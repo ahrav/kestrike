@@ -96,6 +96,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
     )
 }
 
+#[derive(Clone)]
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
@@ -121,13 +122,24 @@ impl Binding {
     }
 }
 
+#[derive(Default)]
+struct Scope {
+    locals: BTreeMap<String, Binding>,
+    items: BTreeMap<String, Binding>,
+}
+
+enum OpaqueSource {
+    Syntax,
+    Macro { item: bool },
+}
+
 struct Index {
     file: File,
     owner: usize,
     function: Option<usize>,
     observing_return: bool,
     block: Option<(super::Place, super::Place)>,
-    scopes: Vec<BTreeMap<String, Binding>>,
+    scopes: Vec<Scope>,
     block_functions: BTreeMap<usize, usize>,
     attribute_owners: BTreeMap<usize, usize>,
     inline: Vec<modules::Part>,
@@ -257,7 +269,10 @@ impl Index {
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.locals.get(name).or_else(|| scope.items.get(name)))
     }
 
     fn register(&mut self, sig: &Signature, visible: bool) -> usize {
@@ -287,16 +302,16 @@ impl Index {
         let items = self
             .scopes
             .iter()
-            .flatten()
-            .filter_map(|(name, binding)| match binding {
-                Binding::Callable(id, true) => Some((name.clone(), Binding::Callable(*id, true))),
-                Binding::Rule(bound, true) => {
-                    Some((name.clone(), Binding::Rule(Arc::clone(bound), true)))
-                }
-                _ => None,
-            })
+            .flat_map(|scope| &scope.items)
+            .map(|(name, binding)| (name.clone(), binding.clone()))
             .collect();
-        let scopes = std::mem::replace(&mut self.scopes, vec![items]);
+        let scopes = std::mem::replace(
+            &mut self.scopes,
+            vec![Scope {
+                items,
+                ..Scope::default()
+            }],
+        );
         self.visit_signature(sig);
         for (arg, input) in self.active_params(sig).into_iter().enumerate() {
             self.bind_pattern(input, |_, projection| match projection {
@@ -351,7 +366,7 @@ impl Index {
         if id.is_some() {
             self.function = id;
         }
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(Scope::default());
         let inputs: Vec<_> = closure
             .inputs
             .iter()
@@ -826,7 +841,7 @@ impl<'ast> Visit<'ast> for Index {
         for attr in &node.attrs {
             self.visit_attribute(attr);
         }
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(Scope::default());
         self.condition(&node.cond);
         self.visit_block(&node.body);
         self.scopes.pop();
@@ -837,11 +852,17 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_attribute(attr);
         }
         self.visit_expr(&node.expr);
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(Scope::default());
         self.mask(&node.pat);
         self.visit_pat(&node.pat);
         self.visit_block(&node.body);
         self.scopes.pop();
+    }
+
+    fn visit_expr_async(&mut self, node: &'ast syn::ExprAsync) {
+        let saved = std::mem::replace(&mut self.observing_return, false);
+        visit::visit_expr_async(self, node);
+        self.observing_return = saved;
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
@@ -935,7 +956,12 @@ impl Index {
             }
             self.macro_names.pop();
         } else {
-            self.opaque_at(mac.path.span(), &path, &mac.tokens, item);
+            self.opaque_at(
+                mac.path.span(),
+                &path,
+                &mac.tokens,
+                OpaqueSource::Macro { item },
+            );
         }
     }
 
@@ -1090,7 +1116,7 @@ impl Index {
             block.brace_token.span.open().into(),
             block.brace_token.span.close().into(),
         ));
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(Scope::default());
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
@@ -1137,7 +1163,7 @@ impl Index {
 
     fn walk_arm(&mut self, arm: &syn::Arm, returns: bool) {
         if self.active(&arm.attrs) {
-            self.scopes.push(BTreeMap::new());
+            self.scopes.push(Scope::default());
             for attr in &arm.attrs {
                 self.visit_attribute(attr);
             }
@@ -1159,7 +1185,7 @@ impl Index {
         for attr in &node.attrs {
             self.visit_attribute(attr);
         }
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(Scope::default());
         self.condition(&node.cond);
         self.walk_block(&node.then_branch, returns);
         self.scopes.pop();
@@ -1294,22 +1320,35 @@ impl Index {
     }
 
     fn opaque(&mut self, span: Span, origin: &str, stream: &TokenStream) {
-        self.opaque_at(span, origin, stream, false);
+        self.opaque_at(span, origin, stream, OpaqueSource::Syntax);
     }
 
-    fn opaque_at(&mut self, span: Span, origin: &str, stream: &TokenStream, item: bool) {
+    fn opaque_at(&mut self, span: Span, origin: &str, stream: &TokenStream, source: OpaqueSource) {
+        let history = matches!(source, OpaqueSource::Macro { .. });
         let mut words = BTreeSet::new();
         let mut constants = BTreeSet::new();
-        let mut groups = vec![stream.clone()];
+        let mut groups = vec![(stream.clone(), history && !self.history_ending, false)];
         let mut sink = false;
-        while let Some(group) = groups.pop() {
+        while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
+            let mut in_import = inherited_import;
             for (index, token) in tokens.iter().enumerate() {
                 match token {
-                    TokenTree::Group(group) => groups.push(group.stream()),
-                    TokenTree::Ident(word) => {
-                        let word = name(word);
+                    TokenTree::Group(group) => groups.push((
+                        group.stream(),
+                        names && !declared_ending_group(&tokens[..index], group.delimiter()),
+                        in_import,
+                    )),
+                    TokenTree::Ident(ident) => {
+                        let word = name(ident);
                         let tail = &tokens[index + 1..];
+                        in_import |= ident == "use";
+                        if names
+                            && (!in_import
+                                || matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as"))
+                        {
+                            self.push(ident.span(), Event::HistoryName(word.clone()));
+                        }
                         sink |= opaque_sink(
                             if self.is_failure_impl && word == "Self" {
                                 "Failure"
@@ -1326,7 +1365,16 @@ impl Index {
                             syn::parse2::<Lit>(TokenStream::from(TokenTree::Literal(token.clone())))
                         {
                             self.literal_words(&lit);
+                            if history
+                                && let Lit::Str(text) = &lit
+                                && !text.token().to_string().starts_with('r')
+                            {
+                                self.push(text.span(), Event::Text(text.value()));
+                            }
                         }
+                    }
+                    TokenTree::Punct(punct) if punct.as_char() == ';' => {
+                        in_import = inherited_import
                     }
                     TokenTree::Punct(_) => {}
                 }
@@ -1351,11 +1399,17 @@ impl Index {
                 words,
                 constants,
                 sink,
-                item,
+                item: matches!(source, OpaqueSource::Macro { item: true }),
                 block: self.block,
             },
         );
     }
+}
+
+fn declared_ending_group(header: &[TokenTree], delimiter: proc_macro2::Delimiter) -> bool {
+    delimiter == proc_macro2::Delimiter::Parenthesis
+        && matches!(header, [.., TokenTree::Ident(owner), TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(item)]
+            if owner.unraw() == "Expect" && a.as_char() == ':' && b.as_char() == ':' && item.unraw() == "Violation")
 }
 
 fn opaque_sink(word: &str, tail: &[TokenTree]) -> bool {

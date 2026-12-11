@@ -496,6 +496,10 @@ fn same_named_closure_and_function_have_separate_callers() {
                 fn dispatch_local() { forward("block item"); }
                 fn forward(rule: &str) { Failure::Violation(0, rule); }
                 forward("after declaration");
+                let forward = |_| ();
+                fn after_shadow() { forward("item under shadow"); }
+                after_shadow();
+                forward("closure decoy");
             }
             { fn forward(_: &str) {} forward("sibling decoy"); }
             forward("closure again");
@@ -507,6 +511,7 @@ fn same_named_closure_and_function_have_separate_callers() {
         &[
             "block item",
             "after declaration",
+            "item under shadow",
             "closure",
             "closure again",
             "function",
@@ -588,6 +593,7 @@ fn configuration_and_test_attributes_attach_to_their_own_items() {
         wrap!(
             #[test]
         );
+        #[::core::prelude::v1::test] fn qualified_unit() { Violation { rule: "qualified test" }; }
         #[opaque(Failure::Violation(0, "attribute of test"))]
         #[doc = "{ attribute brace }"]
         #[test] fn unit() {
@@ -1069,6 +1075,33 @@ fn parsed_macro_declarations_supply_obstructions_instead_of_bindings() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 1);
     assert!(report.failures[0].ends_with("opaque wrap can declare rule constant RULE_TEXT"));
+    let third = format!("wrap! {{ {payload} }}");
+    let report = ast_fixture(
+        &[
+            ("sink.rs", sink),
+            ("remote.rs", remote),
+            ("third.rs", &third),
+        ],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].starts_with("third.rs:1:"));
+    assert!(report.failures[0].ends_with("opaque wrap can declare rule constant RULE_TEXT"));
+    let own = format!("{sink}\nconst RULE_TEXT: &str = \"own\";");
+    assert_ast_rules(
+        ast_fixture(
+            &[
+                ("sink.rs", &own),
+                ("remote.rs", remote),
+                ("third.rs", &third),
+            ],
+            false,
+        )
+        .scan(),
+        &["own"],
+    );
     for wrapper in ["wrap", "::core::stringify"] {
         let source = format!("{wrapper}! {{ #[path = \"child.rs\"] mod false_owner; }}");
         let corpus = ast_fixture(&[("parent.rs", &source), ("child.rs", "")], false);
@@ -1223,6 +1256,10 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
             false,
         ),
         ("fn run() { use crate::rules::{r#SAVED as Kept}; }", true),
+        (
+            "fn run() { Expect::Violation(0, { use crate::rules::{r#SAVED as Kept}; Kept }); }",
+            false,
+        ),
         ("fn run() { emit(r#SAVED); }", true),
         ("const SAVED_MORE: &str = \"different\";", false),
         (
@@ -1231,11 +1268,27 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
         ),
         (r#"fn run() { emit("actual\x20rule"); }"#, true),
         (r#"fn run() { emit("actual rule"suffix); }"#, true),
+        ("fn run() { assert_eq!(observed, r#SAVED); }", true),
+        (r#"fn run() { notice!("actual\x20rule"); }"#, true),
+        ("fn run() { vec![Expect::Violation(0, r#SAVED)]; }", false),
+        ("fn run() { Expect::Violation(0, pass!(r#SAVED)); }", false),
+        (
+            "fn run() { pass!(@tokens; use crate::rules::{r#SAVED};); }",
+            false,
+        ),
+        (
+            "fn run() { pass!(@tokens; use crate::rules::{r#SAVED as Defined};); }",
+            true,
+        ),
+        (
+            r#"fn run() { notice!("SAVED", b"actual rule", c"actual rule", r"actual rule"); }"#,
+            false,
+        ),
     ] {
         let corpus = ast_fixture(&[("net/world_tests/histories/check.rs", source)], false);
         assert_eq!(
             corpus.writes(
-                |path| path.starts_with("net/world_tests/histories"),
+                |path| path == "net/world_tests/histories/check.rs",
                 "actual rule",
                 &constants
             ),
@@ -1275,6 +1328,17 @@ fn declared_forwarding_uses_wrapper_arguments_in_the_named_function() {
 
 #[test]
 fn unsupported_binders_mask_same_named_outer_rule() {
+    assert_ast_rules(
+        ast_scan(
+            r#"
+        fn run() {
+            let (rule, ..) = match item { _ => ("fixed tuple prefix", 42) };
+            Violation { rule };
+        }
+    "#,
+        ),
+        &["fixed tuple prefix"],
+    );
     for (body, expected) in [
         (
             "let (_, .., rule) = match x { _ => (0, 1, \"inner\") }; Violation { rule };",
@@ -1305,7 +1369,7 @@ fn unsupported_binders_mask_same_named_outer_rule() {
             "unsupported closure parameter",
         ),
         (
-            "let rule = match x { _ => { let rule = \"inner\"; rule } }; Violation { rule };",
+            "let rule = match x { _ => { let mut rule = \"inner\"; rule = pick(); rule } }; Violation { rule };",
             "unsupported rule block",
         ),
         (
@@ -1327,6 +1391,34 @@ fn unsupported_binders_mask_same_named_outer_rule() {
         assert_eq!(report.failures.len(), 1, "{body}: {report:?}");
         assert!(report.failures[0].ends_with(expected), "{body}: {report:?}");
     }
+}
+
+#[test]
+fn rule_block_tails_use_their_lexical_bindings() {
+    assert_ast_rules(
+        ast_scan(
+            r#"
+        fn caller(rule: &str) {
+            let rule = match choose { _ => { Failure::Violation(0, rule); "initializer" } };
+            Failure::Violation(0, rule);
+        }
+        fn other() { caller("argument"); }
+    "#,
+        ),
+        &["argument", "initializer"],
+    );
+    assert_ast_rules(
+        ast_scan(
+            r#"
+        fn caller(rule: &str) {
+            let rule = match x { _ => { let rule = "inner"; rule } };
+            Violation { rule };
+        }
+        fn other() { caller("outer decoy"); }
+    "#,
+        ),
+        &["inner"],
+    );
 }
 
 #[test]
@@ -1562,6 +1654,7 @@ fn forwarded_rules_resolve_each_returned_value() {
         r#"let _ = Some("discarded"); None"#,
         r#"let _ = true.then_some("discarded"); None"#,
         r#"let nested = || { return Some("nested return"); }; nested(); None"#,
+        r#"let nested = async { return Some("async return"); }; consume(nested); None"#,
     ] {
         let scanned = forwarding(body);
         assert!(scanned.rules.is_empty(), "{body}: {scanned:?}");

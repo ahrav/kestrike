@@ -21,7 +21,7 @@ pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
     }
 }
 
-type Slot = (usize, usize);
+type Slot = (usize, Option<usize>);
 
 struct Names<'a, F> {
     bind: &'a mut F,
@@ -40,7 +40,7 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                     self.visit_pat(nested);
                 }
             }
-            Pat::Tuple(pat) if !pat.elems.iter().any(|part| matches!(part, Pat::Rest(_))) => {
+            Pat::Tuple(pat) => {
                 let parts: Vec<_> = pat
                     .elems
                     .iter()
@@ -48,8 +48,15 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                         !Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| !attrs.active)
                     })
                     .collect();
-                let width = parts.len();
+                let rest = parts.iter().position(|part| matches!(part, Pat::Rest(_)));
+                let width = rest.is_none().then_some(parts.len());
                 for (index, pat) in parts.into_iter().enumerate() {
+                    if rest.is_some_and(|rest| index >= rest) {
+                        let saved = self.projection.take();
+                        self.visit_pat(pat);
+                        self.projection = saved;
+                        continue;
+                    }
                     if let Some(parts) = &mut self.projection {
                         parts.push((index, width));
                     }
@@ -73,7 +80,11 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
 impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name(ident), binding);
+            let names = match &binding {
+                Binding::Callable(_, true) | Binding::Rule(_, true) => &mut scope.items,
+                _ => &mut scope.locals,
+            };
+            names.insert(name(ident), binding);
         }
     }
 
@@ -145,12 +156,9 @@ impl Index {
                 let Some((_, other)) = &expr.else_branch else {
                     return Value::Unknown("if rule expression has no else");
                 };
-                let then = block_value(&expr.then_branch);
-                self.scopes.push(BTreeMap::new());
+                self.scopes.push(Scope::default());
                 self.mask_condition(&expr.cond);
-                let first = then.map_or(Value::Unknown("unsupported rule block"), |then| {
-                    self.value(then, indices)
-                });
+                let first = self.block_operand(&expr.then_branch, indices);
                 self.scopes.pop();
                 Value::Branches(vec![first, self.value(other, indices)].into())
             }
@@ -158,7 +166,7 @@ impl Index {
                 let mut rules = Vec::new();
                 for arm in &expr.arms {
                     if self.active(&arm.attrs) {
-                        self.scopes.push(BTreeMap::new());
+                        self.scopes.push(Scope::default());
                         self.mask(&arm.pat);
                         if let Some((_, guard)) = &arm.guard {
                             self.mask_condition(guard);
@@ -176,10 +184,7 @@ impl Index {
             Expr::Block(expr) if expr.label.is_some() => {
                 Value::Unknown("unsupported labeled rule block")
             }
-            Expr::Block(expr) => block_value(&expr.block)
-                .map_or(Value::Unknown("unsupported rule block"), |expr| {
-                    self.value(expr, indices)
-                }),
+            Expr::Block(expr) => self.block_operand(&expr.block, indices),
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => Value::Diverges,
             Expr::Macro(expr)
                 if expr.mac.path.is_ident("panic") || expr.mac.path.is_ident("unreachable") =>
@@ -189,10 +194,14 @@ impl Index {
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
                 let elems = self.active_args(&tuple.elems);
-                if elems.len() != width {
+                if width.is_some_and(|width| elems.len() != width) {
                     return Value::Unknown("rule tuple has the wrong arity");
                 }
-                self.value(elems[index], &indices[1..])
+                elems
+                    .get(index)
+                    .map_or(Value::Unknown("tuple arm binds no rule"), |elem| {
+                        self.value(elem, &indices[1..])
+                    })
             }
             _ if !indices.is_empty() => Value::Unknown("tuple pattern binds no rule"),
             Expr::Path(expr)
@@ -226,6 +235,58 @@ impl Index {
         }
     }
 
+    fn block_operand(&mut self, block: &Block, indices: &[Slot]) -> Value {
+        let Some((last, preceding)) = block.stmts.split_last() else {
+            return Value::Unknown("unsupported rule block");
+        };
+        let tail = match last {
+            Stmt::Expr(value, None) => value,
+            Stmt::Expr(value @ (Expr::Return(_) | Expr::Continue(_) | Expr::Break(_)), Some(_)) => {
+                value
+            }
+            _ => return Value::Unknown("unsupported rule block"),
+        };
+        self.scopes.push(Scope::default());
+        let value = if preceding.iter().all(|stmt| self.operand_prefix(stmt)) {
+            self.value(tail, indices)
+        } else {
+            Value::Unknown("unsupported rule block")
+        };
+        self.scopes.pop();
+        value
+    }
+
+    fn operand_prefix(&mut self, stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Local(local) => {
+                let Some(attrs) = self.checked_attrs(&local.attrs) else {
+                    return true;
+                };
+                let Some(init) = &local.init else {
+                    self.mask(&local.pat);
+                    return true;
+                };
+                if init.diverge.is_some() || !pure_operand(&init.expr) {
+                    return false;
+                }
+                if attrs.conditional {
+                    self.bind_pattern(&local.pat, |_, _| {
+                        Binding::rule(Value::Unknown("conditional rule binding"))
+                    });
+                } else {
+                    self.bind_expr(&local.pat, &init.expr);
+                }
+                true
+            }
+            Stmt::Expr(expr, _) if !self.active(expr_attrs(expr)) => true,
+            Stmt::Expr(Expr::Call(call), _) => {
+                matches!(peel(&call.func), Expr::Path(path) if self.failure_path(&path.path, path.qself.as_ref()))
+                    && call.args.iter().all(pure_operand)
+            }
+            _ => false,
+        }
+    }
+
     fn mask_condition(&mut self, expr: &Expr) {
         match expr {
             Expr::Let(expr) => self.mask(&expr.pat),
@@ -238,12 +299,10 @@ impl Index {
     }
 }
 
-fn block_value(block: &Block) -> Option<&Expr> {
-    match block.stmts.as_slice() {
-        [Stmt::Expr(value, None)] => Some(value),
-        [Stmt::Expr(value @ (Expr::Return(_) | Expr::Continue(_) | Expr::Break(_)), Some(_))] => {
-            Some(value)
-        }
-        _ => None,
+fn pure_operand(expr: &Expr) -> bool {
+    match peel(expr) {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Tuple(tuple) => tuple.elems.iter().all(pure_operand),
+        _ => false,
     }
 }

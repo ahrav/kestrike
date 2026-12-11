@@ -35,14 +35,12 @@ impl fmt::Display for Place {
     }
 }
 
-#[derive(Clone)]
 struct Site {
     place: Place,
     owner: usize,
     inline: String,
 }
 
-#[derive(Clone)]
 enum Value {
     Text(String),
     Constant(Vec<String>),
