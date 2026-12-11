@@ -419,6 +419,15 @@ pub(super) fn model_bytes(mut file: File) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) fn beneath(root: &Path, name: &Path) -> io::Result<Vec<u8>> {
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(root)?;
+    model_bytes(confined(&dir, name, libc::RESOLVE_NO_SYMLINKS)?)
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn decoded(bytes: Vec<u8>) -> Result<String, String> {
     let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;
     Ok(newlines(read))

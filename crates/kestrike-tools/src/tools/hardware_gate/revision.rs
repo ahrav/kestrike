@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::python::is_word;
 use crate::text::{Text, is_space, strip_str};
-use crate::tools::json_field::document::{Stop, read};
+use crate::tools::json_field::document::Stop;
 
 /// The device job a revision step belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +92,24 @@ fn appended(path: &OsString, text: &str) -> Result<(), Stop> {
     file.write_all(text.as_bytes()).map_err(failed)
 }
 
+#[cfg(target_os = "linux")]
+fn held(top: &Path, name: &str) -> Result<String, Stop> {
+    let bytes = crate::links::beneath(top, Path::new(name));
+    if let Err(error) = &bytes
+        && matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EXDEV))
+    {
+        return Err(Stop::refused(format!(
+            "{name} stands behind a link, and a revision's file is read through none"
+        )));
+    }
+    crate::tools::json_field::document::decoded(top.join(name).as_os_str(), bytes)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held(_top: &Path, _name: &str) -> Result<String, Stop> {
+    Err(Stop::refused("a revision is read on a Linux host"))
+}
+
 /// `revision` appends each pin of the revision under `top` as `NAME=VALUE` to the file the
 /// variable `GITHUB_ENV` names, and for the hardware job `SPDK_PKG_CONFIG_PATH` with the value of
 /// `NATIVE_SPDK` where that is not empty. It appends `split=true` or `split=false` to the file
@@ -110,9 +128,9 @@ pub fn revision(
     top: &Path,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<String, Stop> {
-    let text = crate::text::newlines(read(top.join(WORKFLOW).as_os_str())?);
+    let text = crate::text::newlines(held(top, WORKFLOW)?);
     let lane = match job {
-        Job::Fis => Some(crate::text::newlines(read(top.join(LANE).as_os_str())?)),
+        Job::Fis => Some(crate::text::newlines(held(top, LANE)?)),
         Job::Hardware => None,
     };
     let members =

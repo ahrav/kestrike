@@ -85,7 +85,15 @@ pub fn read(path: &OsStr) -> Result<String, Stop> {
     if path.as_bytes().contains(&0) {
         return Err(Stop::refused(format!("{shown}: embedded null byte")));
     }
-    let bytes = fs::read(path).map_err(|error| Stop::refused(read_error(&shown, &error)))?;
+    decoded(path, fs::read(path))
+}
+
+/// # Errors
+///
+/// `decoded` returns a `Stop` on a read error or invalid UTF-8.
+pub fn decoded(path: &OsStr, bytes: io::Result<Vec<u8>>) -> Result<String, Stop> {
+    let shown = Path::new(path).display();
+    let bytes = bytes.map_err(|error| Stop::refused(read_error(&shown, &error)))?;
     String::from_utf8(bytes).map_err(|error| {
         let reason = unicode_decode_text(error.as_bytes()).unwrap_or_else(|| error.to_string());
         Stop::refused(format!("{shown}: {reason}"))
