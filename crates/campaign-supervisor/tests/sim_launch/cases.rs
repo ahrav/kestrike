@@ -11,7 +11,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use campaign_supervisor::archive::{Archive, Built, publish};
+use campaign_supervisor::archive::{Archive, Built, Invalid, publish};
 use campaign_supervisor::record::{Artifact, Digest, Native, Pins, Provenance, Text};
 use campaign_supervisor::store::{Name, View, open_host};
 
@@ -464,6 +464,13 @@ pub(crate) fn a_counting_run_records_every_form_under_the_launch_contract() {
         assert_eq!(seen["blocked"], "0000000000000000", "{form}");
         assert_eq!(Path::new(&seen["cwd"]), ended.dir(), "{form}");
         assert_eq!(Path::new(&seen["libraries"]), archive.join("lib"), "{form}");
+        // The launcher starts the worker by the descriptor its verification
+        // read, and the worker, which stands at its name, reads the
+        // archive's path as its own.
+        assert_eq!(Path::new(&seen["exe"]), archive.join("worker"), "{form}");
+        let number = seen["program"].strip_prefix("/proc/self/fd/");
+        let descriptor = number.is_some_and(|number| number.parse::<u32>().is_ok());
+        assert!(descriptor, "{form}: {}", seen["program"]);
         let worker = &artifact.workers[&Text::new(form).expect("ASCII")];
         assert_eq!((worker.ended.as_str(), worker.exit), ("exited", Some(0)));
         let stdout = fs::read(ended.dir().join(format!("{form}.stdout"))).expect("stored");
@@ -511,6 +518,60 @@ pub(crate) fn a_counting_run_records_every_form_under_the_launch_contract() {
     assert_eq!(artifact.run_id.as_str(), "attempt-1");
     let line: serde_json::Value = serde_json::from_str(ended.stdout.trim()).expect("one JSON line");
     assert_eq!(line["class"], "counts");
+}
+
+/// The `campaign gate` subcommand starts the program word a use hands it
+/// through the descriptor it inherits: with another executable at the
+/// worker's name, the released gate runs the verified worker, and the
+/// check after the use refuses the substitute by its digest.
+pub(crate) fn the_gate_starts_the_verified_worker_behind_a_replaced_name() {
+    use std::io::Write;
+    let case = Case::new("gated");
+    let copy = case.dir.join("archive");
+    copy_tree(&archive().0, &copy);
+    let mut archive = Archive::load(&copy).expect("the copy loads");
+    let approved = archive.verify().expect("the copy verifies");
+    let worker = copy.join("worker");
+    fs::remove_file(&worker).expect("the verified worker loses its name");
+    fs::copy("/usr/bin/false", &worker).expect("another executable takes the name");
+    let (template, program) = (approved.command(), approved.program());
+    let mut gate = Command::new(env!("CARGO_BIN_EXE_campaign"));
+    gate.env_clear();
+    for (key, value) in template.get_envs() {
+        if let Some(value) = value {
+            gate.env(key, value);
+        }
+    }
+    gate.arg("gate")
+        .arg("--")
+        .arg(program.path())
+        .arg("--capabilities")
+        .env(PLAN, &case.dir)
+        .current_dir(&case.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    program.pass(&mut gate);
+    let mut gate = gate.spawn().expect("the gate starts");
+    let mut go = gate.stdin.take().expect("the gate's stdin is piped");
+    go.write_all(b"G").expect("the gate is released");
+    drop(go);
+    let ended = wait_output(Launcher(gate));
+    assert!(ended.status.success(), "{ended:?}");
+    assert_eq!(
+        ended.stdout,
+        LISTING.as_bytes(),
+        "the verified worker's listing"
+    );
+    assert_eq!(case.calls(), ["capabilities"]);
+    let seen = case.seen("capabilities");
+    assert_eq!(seen["program"], program.path().display().to_string());
+    drop((template, program));
+    let refused = approved.finish().expect_err("the substitute stands");
+    assert!(
+        matches!(&refused.0, Invalid::Digest(entry) if entry == "worker"),
+        "{refused:?}"
+    );
 }
 
 /// A summary claiming credit with no decision exits 4 although the
