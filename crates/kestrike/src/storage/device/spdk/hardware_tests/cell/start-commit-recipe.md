@@ -1265,10 +1265,10 @@ as no pair.
   alone in a child process, which the test targets take with the feature `child` alone, and the checks under
   which the binder's tool runner owns a process descriptor, which the library takes with no feature, so the
   listing names the crate once, with that one feature. The third is a parser of Rust literals from
-  crates.io, a dev-dependency of the library's test targets, taken with no feature: the test module
-  `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it, `oracle/guard_tests.rs` names
-  it among the crate roots the manifest's dependencies bind, and no file of the cell's directory uses it.
-  The start commit's manifest names none of the three crates.
+  crates.io, a dev-dependency of the library's test targets taken with no feature: the
+  test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it,
+  `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind, and no file of the
+  cell's directory uses it. The start commit's manifest names none of the three crates.
   The three lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
   compares every other line of the listing. Under `LC_ALL=C` each filter compares a line by its bytes: under
   another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
