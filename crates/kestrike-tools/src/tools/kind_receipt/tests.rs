@@ -8,7 +8,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::receipt::{DIGESTS, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check, seed, seed_with};
+use super::receipt::{
+    DIGESTS, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check, check_through, seed, seed_with,
+};
 use crate::gameday::{FileId, Standing};
 use crate::genmc::case::tests::socket_at;
 use crate::host_stop::{Disk, Files};
@@ -616,6 +618,33 @@ fn check_judges_the_bytes_of_the_file_it_opened_where_another_file_takes_the_ent
         );
         fs::rename(&aside, &path).unwrap();
     }
+}
+
+#[test]
+fn check_names_the_descriptors_directory_where_it_does_not_resolve_at_a_read_open() {
+    let scratch = Scratch::new("kind-receipt-descriptors");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let seed = seed_of(&kind);
+    assert_eq!(check_through(Path::new("/proc/self/fd"), &kind), Ok(()));
+    let absent = scratch.0.join("absent");
+    assert_eq!(
+        check_through(&absent, &kind),
+        Err(format!(
+            "{}: {} does not resolve, which a check needs",
+            seed.display(),
+            absent.display()
+        )),
+        "a directory that does not resolve"
+    );
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    assert_eq!(
+        check_through(&empty, &kind),
+        Err(format!("{}: NotFound", seed.display())),
+        "a directory that resolves and holds no descriptor's name"
+    );
+    assert_eq!(check(&kind), Ok(()));
 }
 
 #[derive(Debug, PartialEq, Eq)]

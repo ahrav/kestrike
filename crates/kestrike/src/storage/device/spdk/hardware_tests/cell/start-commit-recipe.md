@@ -962,9 +962,9 @@ syncs neither the receipt nor the kind's files nor a directory, so behind a loss
 name can be gone, the receipt can be empty or cut short, and a file of the kind can be cut short: the
 check is run again then. A kind it refuses with its line of an entry that is no regular file or no
 directory, or of a receipt that is not the two files', is removed and seeded again as in the first two
-states. A line that ends in the kind of an error, as `<path>: PermissionDenied` does, reports an open
-or a read that failed and shows no mismatch: nothing of the kind is removed, and the check is run again
-once that open or read succeeds.
+states. A line that ends in the kind of an error, as `<path>: PermissionDenied` does, or that says
+`/proc/self/fd` does not resolve, reports an open or a read that failed and shows no mismatch: nothing
+of the kind is removed, and the check is run again once that open or read succeeds.
 
 ## Reading a pair
 

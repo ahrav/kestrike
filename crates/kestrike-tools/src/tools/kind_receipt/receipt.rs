@@ -103,8 +103,8 @@ fn open_at(dir: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
     opened_at(dir.as_fd(), &name, flags).map(File::from)
 }
 
-fn through(file: &File) -> PathBuf {
-    PathBuf::from(format!("{DESCRIPTORS}/{}", file.as_raw_fd()))
+fn through(descriptors: &Path, file: &File) -> PathBuf {
+    descriptors.join(file.as_raw_fd().to_string())
 }
 
 #[cfg(test)]
@@ -121,7 +121,12 @@ thread_local! {
 }
 
 /// `regular` checks the entry's type on an `O_PATH | O_NOFOLLOW` descriptor and opens that inode for reading through `/proc/self/fd`, so a read open runs on a regular file alone.
-fn regular(dir: &File, name: &OsStr, shown: &Path) -> Result<(File, Metadata), String> {
+fn regular(
+    descriptors: &Path,
+    dir: &File,
+    name: &OsStr,
+    shown: &Path,
+) -> Result<(File, Metadata), String> {
     let no_file = || format!("{} is no regular file", shown.display());
     let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let held = open_at(dir, name, flags).map_err(|error| match error.raw_os_error() {
@@ -137,8 +142,15 @@ fn regular(dir: &File, name: &OsStr, shown: &Path) -> Result<(File, Metadata), S
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(through(&held))
-        .map_err(|error| unread(shown, &error))?;
+        .open(through(descriptors, &held))
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ENOENT) if !descriptors.exists() => format!(
+                "{}: {} does not resolve, which a check needs",
+                shown.display(),
+                descriptors.display()
+            ),
+            _ => unread(shown, &error),
+        })?;
     let meta = file.metadata().map_err(|error| unread(shown, &error))?;
     #[cfg(test)]
     if let Some(mut hook) = OPENED.take() {
@@ -155,14 +167,19 @@ fn digest(file: &File, shown: &Path) -> Result<String, String> {
 }
 
 pub(super) fn check(kind: &Path) -> Result<(), String> {
+    check_through(Path::new(DESCRIPTORS), kind)
+}
+
+/// `check_through` reads the receipt and the kind's two files through the paths of their descriptor numbers under `descriptors`.
+pub(super) fn check_through(descriptors: &Path, kind: &Path) -> Result<(), String> {
     let place = Place::of(kind)?;
     let (kind, seed) = (place.kind(), place.receipt());
-    let (receipt, meta) = regular(&place.parent, &place.receipt, &seed)?;
+    let (receipt, meta) = regular(descriptors, &place.parent, &place.receipt, &seed)?;
     let dir = place.directory()?;
     let kept = [LOCK, LISTING].map(|name| (name, kind.join(name)));
     let mut files = Vec::new();
     for (name, shown) in &kept {
-        files.push(regular(&dir, OsStr::new(name), shown)?.0);
+        files.push(regular(descriptors, &dir, OsStr::new(name), shown)?.0);
     }
     if meta.nlink() != 1 || meta.mode() & 0o022 != 0 {
         return Err(format!(
@@ -209,7 +226,7 @@ pub(super) fn seed_with(files: &impl Files, kind: &Path, receipt: &Receipt) -> R
     let seed = place.receipt();
     place.directory()?;
     let mut staged = files
-        .open_unnamed(&through(&place.parent))
+        .open_unnamed(&through(Path::new(DESCRIPTORS), &place.parent))
         .map_err(|error| match error.raw_os_error() {
             Some(libc::EOPNOTSUPP | libc::EISDIR) => format!(
                 "{}: its directory takes no file without a name (O_TMPFILE), which a seeding needs",
