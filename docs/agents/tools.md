@@ -1914,5 +1914,6 @@ matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose gra
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
 16,777,216 steps, `MAX_STEPS` of the same file, and a search that needs more is refused, where Python's
 `re` searched with no bound. A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
-where the program read the name as a glob. Two harnesses whose seconds compare as unordered, a `NaN`
-among them, keep the report's order in the Kani summary's ten slowest.
+where the program read the name as a glob. In the Kani summary's ten slowest, a harness whose seconds
+are `NaN` ranks behind every harness whose seconds are a number, and such harnesses keep the report's
+order among themselves, where the program's sort placed each by what its comparisons with `NaN` gave.
