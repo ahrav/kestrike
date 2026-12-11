@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 22 |
+| Revision | 23 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -36,7 +36,8 @@
   layout issued for a layout this one refuses gets no repeat of its create. The create step settles it by the
   adapter's read of the token's volumes (`settle`, one `DescribeVolumes` filtered by the tag
   `kestrike:create-token` and the token; SETTLE-AFTER-REFUSAL in `failover/loss.rs`). One volume under the
-  token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting, with the
+  token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting, under
+  the spec's key where the spec names a key ARN, whose tag items each hold one key and one value, with the
   receipt's layout in `kestrike:layout` and with no snapshot and no source volume, is recorded as a create's
   volume is, and the receipt reads `Created`. The loop then leaves that volume unattached: the adapter refuses
   its layout, so each replace step raises that refusal ahead of the attach record, the naming and the flip
@@ -194,9 +195,12 @@
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.
       Under a pending receipt the loop leaves the volume unattached and the shard gets no replacement from it:
-      escalate to `{escalation_owner}` with the receipt and the volume record. The acts that move the shard on,
+      escalate to `{escalation_owner}` with the receipt and the volume record. The acts that release the volume,
       the volume's retirement (`Reconciler::retire`) and the receipt's next attempt (`Reconciler::abandon`),
-      have no production command: `TBD - BLOCKS EXECUTION`.
+      have no production command: `TBD - BLOCKS EXECUTION`. The next attempt keeps the receipt's layout, which
+      the adapter refuses, so the two acts leave the receipt `Open` with no create sent. The act that gives the
+      shard a replacement, by admitting the stored layout or by starting a replacement under another layout:
+      `TBD - BLOCKS EXECUTION`.
     - `Open` at the attempt after the token's: the read listed no volume under the token, and the receipt moved
       past the candidate's token. A volume that lists under that token is an orphan or a volume left
       `Provisioning` by the tests of the Expected invariant.
@@ -279,9 +283,13 @@
   this step.
 - **Target proof:** the volume id and the shard its token names; the volume's own record, which reads
   `Provisioning` as `Reconciler::provision` wrote it; and step 2's scan repeated right before the act: no shard
-  record of the table names the volume active or spare, and no pending receipt records it. The record shows that
-  the reconciler made the volume: the create step (`create_at`) alone writes that record, with the volume id of
-  the provider's reply to its own create call. It does not show under which token: the record holds no token and
+  record of the table names the volume active or spare, and no pending receipt records it. The create step
+  (`create_at`) alone writes that record, with the volume id of the provider's reply to its own create call or,
+  for an issued receipt of a layout the adapter refuses, with the id of the one volume its settling read listed
+  (What the code does). A reply to the step's own create shows that the reconciler made the volume. A settling
+  read compares tags and shape and names no creator, so a record and a receipt that a settlement wrote show
+  neither who made the volume nor under which token. The record of a create's reply does not show under which
+  token either: the record holds no token and
   names its receipt's shard only where a build that names one created it, and a tag can be stale or copied. With
   a wrong tag, step 2 read the receipt of another shard,
   and a receipt that reads `Issued` under the volume's real token still gets this volume from its retry, which
@@ -291,7 +299,9 @@
   the volume. So the proof also ties the volume to its tag's token, by one of
   two: the receipt of the token's shard records this volume, as a superseded receipt does; or the provider's
   audit record of the volume's `CreateVolume` names the reconciler's principal and the tag's token as its client
-  token. The read of that audit record and its access: `TBD - BLOCKS EXECUTION`, as in step 5. `retire` reads the
+  token. Where the receipt of the token's shard records a layout the adapter refuses, a settlement can have
+  written it, and the proof takes the audit record alone. The read of that audit record and its access:
+  `TBD - BLOCKS EXECUTION`, as in step 5. `retire` reads the
   volume record and the record of the shard it is given, and no other shard's record: it writes only where the
   volume record names the token's shard (RETIRE-UNDER-NAMED-SHARD in `failover/reconcile.rs`), so the scan and
   not the token's shard shows that no shard names the volume. A record that names no shard, which a create under

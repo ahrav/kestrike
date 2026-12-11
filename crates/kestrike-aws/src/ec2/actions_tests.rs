@@ -530,6 +530,51 @@ fn a_settling_read_returns_the_one_volume_a_create_of_the_token_makes() {
     }
 }
 
+#[test]
+fn a_key_arn_in_the_spec_settles_one_equal_listed_key_and_other_key_forms_settle_any() {
+    let created = VolumeId::new(CREATED).unwrap();
+    let page = fixture("describe-volumes-token.xml");
+    let arn = "arn:aws:kms:us-east-1:123456789012:key/237eb1a7-2fa1-44dc-b95e-6c526EXAMPLE";
+    let field = format!("<kmsKeyId>{arn}</kmsKeyId>");
+    assert!(page.contains(&field));
+    let ambiguous = Err(SettleError::Ambiguous);
+    let pages = [
+        ("the spec's key", page.clone(), Ok(Some(created))),
+        (
+            "another key",
+            page.replace("EXAMPLE</kmsKeyId>", "OTHER</kmsKeyId>"),
+            ambiguous,
+        ),
+        ("no key", page.replace(&field, ""), ambiguous),
+        (
+            "two keys",
+            page.replace(&field, &format!("{field}{field}")),
+            ambiguous,
+        ),
+    ];
+    let settle = |key: &str, body: &str| {
+        let keyed = VolumeSpec {
+            kms_key: Some(key.to_owned()),
+            ..spec()
+        };
+        let replay = Replay::new([ok(body)]);
+        let mut adapter = actions_with(client(replay.clone(), "fake", DEADLINE), keyed);
+        let settled = adapter.settle(TOKEN, narrow());
+        assert_eq!(replay.count(), 1, "{key}");
+        settled
+    };
+    for (name, body, settled) in pages {
+        assert_eq!(settle(arn, &body), settled, "{name}");
+        for other in [
+            "alias/kestrike",
+            "arn:aws:kms:us-east-1:123456789012:alias/kestrike",
+            "237eb1a7-2fa1-44dc-b95e-6c526EXAMPLE",
+        ] {
+            assert_eq!(settle(other, &body), Ok(Some(created)), "{name}, {other}");
+        }
+    }
+}
+
 /// A complete reply whose `volumeSet` holds zero items reads `Ok(None)` after one request.
 #[test]
 fn a_settling_read_of_a_complete_empty_listing_shows_no_volume() {
@@ -611,6 +656,40 @@ fn a_settling_read_is_ambiguous_for_several_volumes_and_for_one_a_create_would_n
         (
             "two layout tags",
             page.replace("<tagSet>", &format!("<tagSet>{layout_tag}")),
+        ),
+        (
+            "a tag item of two keys, the token's among them",
+            page.replace(
+                "<tagSet>",
+                &format!("<tagSet><item>{token_key}<key>Name</key><value>{next}</value></item>"),
+            ),
+        ),
+        (
+            "a tag item of two keys, the layout's among them",
+            page.replace(
+                "<tagSet>",
+                &format!(
+                    "<tagSet><item>{layout_key}<key>Name</key><value>64/5/4/100</value></item>"
+                ),
+            ),
+        ),
+        (
+            "a tag item whose key holds the layout's key as an element",
+            page.replace(
+                "<tagSet>",
+                &format!("<tagSet><item><key>{layout_key}</key><value>64/5/4/100</value></item>"),
+            ),
+        ),
+        (
+            "a tag item of two values",
+            page.replace(
+                "<tagSet>",
+                "<tagSet><item><key>Name</key><value>a</value><value>b</value></item>",
+            ),
+        ),
+        (
+            "a tag item of no value",
+            page.replace("<tagSet>", "<tagSet><item><key>Name</key></item>"),
         ),
         ("no tags", page.replace("tagSet>", "tags>")),
         ("another size", page.replace("<size>500<", "<size>501<")),

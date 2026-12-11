@@ -43,9 +43,12 @@
 //!   Multi-Attach enabled, and carries exactly one `TOKEN_TAG` tag, equal
 //!   to the token, and exactly one `LAYOUT_TAG` tag, equal to the
 //!   layout's, and holds an empty or absent `snapshotId` and
-//!   `sourceVolumeId`. The comparison reads the volume in every state and
-//!   under every KMS key: EC2 lists the key's ARN, which an alias or the
-//!   account default in the spec leaves undetermined. Multiple listed volumes, or a single volume that fails
+//!   `sourceVolumeId`. Every item of its `tagSet` holds exactly one `key`
+//!   leaf and one `value` leaf. Where the spec's key is a key ARN, the
+//!   volume's one `kmsKeyId` equals it. An alias, a key ID and the
+//!   account default leave the listed ARN undetermined, and under them
+//!   `settle` accepts any `kmsKeyId`, including an absent field. `settle`
+//!   accepts the volume in every state. Multiple listed volumes, or a single volume that fails
 //!   the comparison, give `SettleError::Ambiguous`. Every other reply, a
 //!   call fault and a token outside that form give `SettleError::Unread`.
 //!   A tag shows what a volume carries; the provider's audit record shows
@@ -142,6 +145,15 @@ impl VolumeSpec {
         let units = (u64::from(self.size_gib) << 30) / IO_UNIT as u64;
         layout.check_created_on(units)
     }
+
+    /// Returns the spec's key when it has the form `arn:<partition>:kms:<region>:<account>:key/<id>`.
+    fn key_arn(&self) -> Option<&str> {
+        let key = self.kms_key.as_deref()?;
+        let mut parts = key.strip_prefix("arn:")?.splitn(5, ':');
+        let service = parts.nth(1)?;
+        let resource = parts.nth(2)?;
+        (service == "kms" && resource.starts_with("key/")).then_some(key)
+    }
 }
 
 /// The reconciler's create, attach and detach requests for one zone, and
@@ -195,6 +207,8 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
     /// adapter's zone and spec (SETTLE-AFTER-REFUSAL).
     fn made(&self, listed: &Element, token: &str, layout: Layout) -> Option<VolumeId> {
         let tags = listed.items("tagSet")?;
+        let pairs = |tag: &Element| tag.text_of("key").is_some() && tag.text_of("value").is_some();
+        tags.iter().all(pairs).then_some(())?;
         let tag = |key: &str| {
             let mut values = tags.iter().filter(|tag| tag.text_of("key") == Some(key));
             let value = values.next()?.text_of("value")?;
@@ -222,7 +236,8 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
                 (Some(_), Some(_)) => false,
             }
         });
-        let made = shaped && tagged && unsourced;
+        let keyed = (self.spec.key_arn()).is_none_or(|arn| listed.text_of("kmsKeyId") == Some(arn));
+        let made = shaped && tagged && unsourced && keyed;
         let id = listed.text_of("volumeId").filter(|_| made)?;
         VolumeId::new(id)
     }

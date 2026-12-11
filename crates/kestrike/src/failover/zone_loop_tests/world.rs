@@ -442,7 +442,7 @@ impl Attacher for World {
 ///
 /// When `volume_units` is `Some(units)`, `Layout::check_created_on(units)` determines which layouts the provider
 /// admits. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
-/// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. After a readable query, `settle` returns the
+/// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. While `refuses` holds an error, each later settling read returns it. After a readable query, `settle` returns the
 /// sole volume in `created` matching the token, `None` for zero matches, or `Ambiguous` for two or more
 /// matches. `reads` counts the settling reads.
 #[derive(Default)]
@@ -455,6 +455,7 @@ pub(crate) struct Provisioner {
     pub(crate) calls: usize,
     pub(crate) volume_units: Option<u64>,
     pub(crate) unread: usize,
+    pub(crate) refuses: Option<SettleError>,
     pub(crate) reads: usize,
     pub(crate) settles: Vec<(String, Layout)>,
 }
@@ -500,6 +501,9 @@ impl Provider for Provisioner {
         if self.unread > 0 {
             self.unread -= 1;
             return Err(SettleError::Unread);
+        }
+        if let Some(error) = self.refuses {
+            return Err(error);
         }
         let mut held = self.created.iter().filter(|(made, _)| made == token);
         match (held.next(), held.next()) {

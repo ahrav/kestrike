@@ -1172,6 +1172,84 @@ fn a_volume_that_lists_after_an_empty_settling_read_is_recorded_at_the_issued_at
     cell.clean();
 }
 
+#[test]
+fn an_unconfirmed_answer_of_the_provider_itself_alarms_at_each_read() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    let provider = &mut cell.fixture.world.provider;
+    provider.volume_units = Some(held.units + 1);
+    provider.refuses = Some(SettleError::Unconfirmed);
+    let unconfirmed = ReconcileError::Settle(SettleError::Unconfirmed);
+    let alarm = Verdict::Alarm(Reason::Step(unconfirmed));
+    let mut reads = 0;
+    for _ in 0..80 {
+        let (_, outcomes) = cell.tick();
+        for read in settled(&outcomes) {
+            assert_eq!(read, (alarm, Err(SettleError::Unconfirmed)));
+            reads += 1;
+        }
+        assert_eq!(receipt(&cell, 1), Some(issued.clone()));
+    }
+    assert!(reads >= 2, "{reads}");
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, reads));
+    cell.clean();
+}
+
+#[test]
+fn the_confirming_read_waits_a_settle_time_from_the_survey_after_the_first_empty_read() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let mut reads = Vec::new();
+    for _ in 0..80 {
+        let surveyed_us = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        if !settled(&outcomes).is_empty() {
+            reads.push((surveyed_us, cell.now_us));
+        }
+    }
+    assert_eq!(reads.len(), 2, "{reads:?}");
+    let settle_us = cell.bounds.config().create_settle_us;
+    let (next_survey_us, confirming_us) = (reads[0].1, reads[1].0);
+    assert!(next_survey_us > reads[0].0, "{reads:?}");
+    assert!(confirming_us - next_survey_us >= settle_us, "{reads:?}");
+    cell.clean();
+}
+
+#[test]
+fn a_named_spare_of_a_refused_layout_is_not_flipped_and_is_retired_on_a_foreign_attachment() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = named(&mut cell);
+    let held = cell.bounds.config().replacement;
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    let mut alarmed = 0;
+    for _ in 0..10 {
+        let (_, outcomes) = cell.tick();
+        alarmed += usize::from(replace_verdict(&outcomes) == Some(refused));
+    }
+    assert!(alarmed > 3, "{alarmed}");
+    let now = cell.shard(1);
+    assert_eq!(now.generation, lost.generation);
+    assert_eq!(now.spare.map(|(spare, _)| spare), Some(replacement));
+    assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    cell.fixture.world.attach(replacement, foreign);
+    for _ in 0..20 {
+        cell.tick();
+    }
+    assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+    assert_eq!(cell.shard(1).spare, None);
+    assert_eq!(cell.shard(1).generation, lost.generation);
+    assert_eq!(flip_breach(&cell, &lost), None);
+}
+
 /// At `replacements_inflight_max = 1` the provider refuses shard 1's open receipt and admits shard 2's layout.
 /// The loop repeatedly raises `TooWide` for shard 1 and preserves its open receipt while shard 2's create proceeds.
 #[test]
