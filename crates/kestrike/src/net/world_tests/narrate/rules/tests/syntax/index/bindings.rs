@@ -84,7 +84,9 @@ impl Index {
     pub(super) fn bind(&mut self, ident: &Ident, binding: Binding) {
         if let Some(scope) = self.scopes.last_mut() {
             let names = match &binding {
-                Binding::Callable(_, true) | Binding::Rule(_, true) => &mut scope.items,
+                Binding::Callable(_, true)
+                | Binding::Rule(_, true)
+                | Binding::ConditionalFunction => &mut scope.items,
                 _ => &mut scope.locals,
             };
             names.insert(name(ident), binding);
@@ -228,6 +230,9 @@ impl Index {
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
+                        Binding::ConditionalFunction => {
+                            Value::Unknown("conditional block function")
+                        }
                     };
                 }
                 if rule_name(name) {

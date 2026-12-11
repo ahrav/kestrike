@@ -109,6 +109,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, bool),
+    ConditionalFunction,
 }
 
 impl Binding {
@@ -752,8 +753,19 @@ impl<'ast> Visit<'ast> for Index {
         }
         if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
             self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id, _)) = self.lookup(&parts[0]) {
-            self.push(expr.span(), Event::Reference(parts, Some(*id)));
+        } else {
+            match self.lookup(&parts[0]) {
+                Some(Binding::Callable(id, _)) => {
+                    self.push(expr.span(), Event::Reference(parts, Some(*id)));
+                }
+                Some(Binding::ConditionalFunction) => {
+                    self.error(
+                        expr.span(),
+                        format!("conditional block function {}", parts[0]),
+                    );
+                }
+                _ => {}
+            }
         }
         visit::visit_expr_path(self, expr);
     }
@@ -795,6 +807,12 @@ impl<'ast> Visit<'ast> for Index {
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
                 let shadowed = binding.is_some() && local.is_none();
+                if matches!(binding, Some(Binding::ConditionalFunction)) {
+                    self.error(
+                        callee.span(),
+                        format!("conditional block function {}", path[0]),
+                    );
+                }
                 let min_arity = args.min_arity;
                 let args = self.call_values(&args);
                 self.push(
@@ -1243,14 +1261,21 @@ impl Index {
                             .iter()
                             .rev()
                             .find_map(|scope| scope.items.get(&path[0]))
-                            .and_then(|binding| match binding {
-                                Binding::Callable(id, true) => Some(*id),
-                                _ => None,
-                            })
                     } else {
                         None
                     };
-                    self.push(alias.span(), Event::Reference(path, local));
+                    match local {
+                        Some(Binding::ConditionalFunction) => {
+                            self.error(
+                                alias.span(),
+                                format!("conditional block function {original}"),
+                            );
+                        }
+                        Some(Binding::Callable(id, true)) => {
+                            self.push(alias.span(), Event::Reference(path, Some(*id)));
+                        }
+                        _ => self.push(alias.span(), Event::Reference(path, None)),
+                    }
                 }
                 let rename = matches!(original.as_str(), "Failure" | "Violation");
                 if !self.history_ending {
@@ -1308,12 +1333,20 @@ impl Index {
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
                     self.renamed_bindings(&item.tree)
                 }
-                Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
+                Stmt::Item(Item::Fn(item)) => {
+                    let Some(attrs) = self.checked_attrs(&item.attrs) else {
+                        continue;
+                    };
                     let id =
                         self.register(&item.sig, !matches!(item.vis, Visibility::Inherited), false);
                     self.block_functions
                         .insert(std::ptr::from_ref(&item.sig), id);
-                    self.bind(&item.sig.ident, Binding::Callable(id, true));
+                    let binding = if attrs.conditional {
+                        Binding::ConditionalFunction
+                    } else {
+                        Binding::Callable(id, true)
+                    };
+                    self.bind(&item.sig.ident, binding);
                 }
                 _ => {}
             }
@@ -1462,7 +1495,7 @@ impl Index {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                Some(Binding::Callable(_, true)) | None => {}
+                Some(Binding::Callable(_, true) | Binding::ConditionalFunction) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {

@@ -1816,6 +1816,47 @@ fn block_function_identity_rejects_namesake_credit() {
 }
 
 #[test]
+fn conditional_block_functions_refuse_unproved_callers() {
+    let producing = "#[cfg(option)] fn send(rule: &str) { Failure::Violation(0, rule); }";
+    let ordinary = "#[cfg(not(option))] fn send(_: &str) {}";
+    for (first, second) in [(ordinary, producing), (producing, ordinary)] {
+        let source = format!(
+            r#"fn run() {{
+                #[cfg(not(option))] fn caller() {{ send("not a rule"); }}
+                {first}
+                {second}
+                #[cfg(not(option))] caller();
+            }}"#,
+        );
+        assert_ast_refusals(
+            &ast_scan(&source),
+            &[
+                "fixture.rs:2:51: conditional block function send",
+                "fixture.rs:5:37: conditional block function caller",
+            ],
+        );
+    }
+    for (gate, expected) in [("option", None), ("any()", Some("module argument"))] {
+        let source = format!(
+            r#"fn send(rule: &str) {{ Failure::Violation(0, rule); }}
+               fn run() {{ #[cfg({gate})] fn send(_: &str) {{}} send("module argument"); }}"#,
+        );
+        let report = ast_scan(&source);
+        if let Some(rule) = expected {
+            assert_ast_rules(report, &[rule]);
+        } else {
+            assert_ast_refusal(&report, "conditional block function send");
+        }
+    }
+    let constant = r#"fn run() {
+        #[cfg(option)] const RULE_TEXT: &str = "one";
+        #[cfg(not(option))] const RULE_TEXT: &str = "two";
+        Failure::Violation(0, RULE_TEXT);
+    }"#;
+    assert_ast_refusal(&ast_scan(constant), "conditional rule binding");
+}
+
+#[test]
 fn helpers_in_local_impls_are_reported_when_their_calls_are_unresolved() {
     let report = ast_scan(
         r#"
