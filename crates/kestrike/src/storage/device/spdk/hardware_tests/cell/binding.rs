@@ -94,11 +94,11 @@ fn instance_id(text: &str) -> bool {
 }
 
 pub(crate) fn boot_id(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    let widths = [8, 4, 4, 4, 12];
-    groups.len() == widths.len()
-        && (groups.iter().zip(widths))
-            .all(|(group, width)| group.len() == width && lower_hex(group))
+    let mut groups = text.split('-');
+    let formed = |width: usize| {
+        (groups.next()).is_some_and(|group| group.len() == width && lower_hex(group))
+    };
+    [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
 }
 
 impl OwnerLock {
@@ -309,10 +309,8 @@ macro_rules! refusal_cases {
 }
 pub(crate) use refusal_cases;
 
-fn standing(
-    mappings: &Mappings,
-    check: Result<(), MappingsError>,
-) -> Result<(Recorded, bool), String> {
+/// `volume_alone` returns the volume entry of a record that holds one, holds no ENI entry, and was bound from the kernel driver `nvme`.
+fn volume_alone(mappings: &Mappings) -> Result<&NvmeBinding, String> {
     if mappings.eni.is_some() {
         return Err("the mappings file records an ENI".to_owned());
     }
@@ -320,6 +318,14 @@ fn standing(
     if nvme.original_driver != KERNEL_DRIVER {
         return Err("the mappings file records another original driver than nvme".to_owned());
     }
+    Ok(nvme)
+}
+
+fn standing(
+    mappings: &Mappings,
+    check: Result<(), MappingsError>,
+) -> Result<(Recorded, bool), String> {
+    let nvme = volume_alone(mappings)?;
     if nvme.kind != DeviceKind::Ebs {
         return Err("the mappings file records a device of another kind".to_owned());
     }
@@ -561,9 +567,10 @@ fn format_3_serial(text: &str) -> Result<String, String> {
     serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
-pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+fn mappings_serial(
+    state: &Path,
+    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -574,10 +581,43 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
-        Ok(mappings) => {
-            standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
-        }
+        Ok(mappings) => admit(&mappings).map(Some),
     }
+}
+
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
+pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+    mappings_serial(state, |mappings| {
+        standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
+    })
+}
+
+/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.
+fn exercised(mappings: &Mappings) -> Result<String, String> {
+    if !boot_id(&mappings.boot) {
+        return Err("the mappings record: a stored boot ID that is empty or malformed".to_owned());
+    }
+    let nvme = volume_alone(mappings)?;
+    let (held, rule) = match nvme.kind {
+        DeviceKind::Ebs | DeviceKind::Hdd => (
+            serial_of(&nvme.volume).as_deref() == Some(nvme.serial.as_str()),
+            "a serial of another volume ID",
+        ),
+        DeviceKind::Nvme => (
+            bind::is_serial(&nvme.serial),
+            "a serial outside a stated serial's form",
+        ),
+    };
+    match held {
+        true => Ok(nvme.serial.clone()),
+        false => Err(format!("the mappings file records {rule}")),
+    }
+}
+
+/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. It returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a format 4 record that `exercised` admits or a valid format 3 record. It returns `Err` for every other record.
+pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
+    mappings_serial(state, exercised)
 }
 
 pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {

@@ -627,7 +627,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal.
-const REPLACEMENTS: [(&str, &str, &str); 43] = [
+const REPLACEMENTS: [(&str, &str, &str); 44] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -869,6 +869,45 @@ const REPLACEMENTS: [(&str, &str, &str); 43] = [
         ADAPTER,
         "/// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.\n",
         "/// format 3 record that `standing` admits. It returns `Err` for every other record.\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "\n",
+            "/// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.\n",
+            "fn exercised(mappings: &Mappings) -> Result<String, String> {\n",
+            "    if !boot_id(&mappings.boot) {\n",
+            "        return Err(\"the mappings record: a stored boot ID that is empty or malformed\".to_owned());\n",
+            "    }\n",
+            "    let nvme = volume_alone(mappings)?;\n",
+            "    let (held, rule) = match nvme.kind {\n",
+            "        DeviceKind::Ebs | DeviceKind::Hdd => (\n",
+            "            serial_of(&nvme.volume).as_deref() == Some(nvme.serial.as_str()),\n",
+            "            \"a serial of another volume ID\",\n",
+            "        ),\n",
+            "        DeviceKind::Nvme => (\n",
+            "            bind::is_serial(&nvme.serial),\n",
+            "            \"a serial outside a stated serial's form\",\n",
+            "        ),\n",
+            "    };\n",
+            "    match held {\n",
+            "        true => Ok(nvme.serial.clone()),\n",
+            "        false => Err(format!(\"the mappings file records {rule}\")),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. It returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a format 4 record that `exercised` admits or a valid format 3 record. It returns `Err` for every other record.\n",
+            "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
+            "    mappings_serial(state, exercised)\n",
+            "}\n",
+        ),
+        concat!(
+            "\n",
+            "/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.\n",
+            "pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {\n",
+            "    recorded_serial(state)\n",
+            "}\n",
+        ),
     ),
     (
         ADAPTER,
@@ -6690,6 +6729,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     let regrouped = "6f2a9a1c0-000-4000-8000-000000000002";
     let longer = format!("{BOOT}0");
     let fewer = "6f2a9a1c-0000-4000-8000";
+    let more = format!("{BOOT}-0000");
     assert_eq!(regrouped.len(), BOOT.len());
     for boot in [
         "the boot",
@@ -6700,6 +6740,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         regrouped,
         &longer,
         fewer,
+        &more,
     ] {
         assert!(!boot_id(boot), "{boot}");
         let host = made_host(scratch.path(), INSTANCE, boot);
@@ -7452,6 +7493,7 @@ fn recorded_serial_reads_a_record_of_format_3_and_of_this_form_s_writer_and_refu
         assert_ne!(text, format_3, "{key}={value}");
         std::fs::write(&path, &text).unwrap();
         let refusal = Record::refusal_of_format_3(key, value);
+        assert_eq!(read(), Err(refusal.clone()), "{key}={value}");
         assert_eq!(held(), Err(refusal), "{key}={value}");
     }
     let broken = [

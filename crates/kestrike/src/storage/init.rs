@@ -675,6 +675,10 @@ pub(crate) fn initialize<P: Platform>(
 
 #[cfg(test)]
 mod tests {
+    macro_rules! unit_test {
+        ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+    }
+
     use std::ptr::NonNull;
 
     use super::super::EngineBudgetExceeded;
