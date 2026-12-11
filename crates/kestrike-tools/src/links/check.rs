@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 
-use super::anchor::{Across, anchor, line_path, resolved_under};
+use super::anchor::{Across, anchor, line_path};
 use super::next;
+use super::registry::End;
+use super::registry::lease::{live, settled};
 use super::registry::{self, ACTION, Model, Registry};
 use crate::text::{Text, text};
 use crate::tla_check::{Case, completes, definitions, identifiers};
@@ -16,11 +18,6 @@ pub enum Outcome {
     Ended(Text),
     /// `stop` returned `true` after the registry's read, before a library step, before reading a
     /// cited Rust file, or during a write-lease wait on the registry, a model or a cited file.
-    Stopped,
-}
-
-pub(super) enum End {
-    Line(Text),
     Stopped,
 }
 
@@ -65,11 +62,16 @@ fn judge(
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<Text>, End> {
     live(stop)?;
+    let root_valid = crate::paths::root(root.as_os_str().as_encoded_bytes()) == "/"
+        && !root.components().any(|part| part == Component::ParentDir)
+        && root.canonicalize().map_err(|error| {
+            End::Line(text!("the root cannot be resolved: ", error.to_string()))
+        })? == root;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
-        let Some((name, file)) = inside(root, path)? else {
+        let Some((name, file)) = root_valid.then(|| inside(path)).flatten() else {
             refusals.push(outside(path));
             continue;
         };
@@ -185,10 +187,6 @@ fn judge(
     Ok(refusals)
 }
 
-pub(super) fn live(stop: &mut dyn FnMut() -> bool) -> Result<(), End> {
-    if stop() { Err(End::Stopped) } else { Ok(()) }
-}
-
 fn outside(path: &Text) -> Text {
     text!(
         path,
@@ -201,33 +199,15 @@ fn unread_model(path: &Text, reason: &str) -> End {
     End::Line(text!(line_path(path), " cannot be read: ", reason))
 }
 
-pub(super) fn settled<T>(
-    stop: &mut dyn FnMut() -> bool,
-    mut open: impl FnMut() -> std::io::Result<T>,
-) -> Result<std::io::Result<T>, End> {
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match open() {
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                live(stop)?;
-                let left = limit.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    return Ok(Err(error));
-                }
-                std::thread::sleep(left.min(crate::process::POLL));
-            }
-            result => return Ok(result),
-        }
-    }
-}
-
 fn model_text(
     root: &Path,
     file: &std::ffi::OsStr,
     cited: &Text,
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Option<String>, End> {
-    let file = match settled(stop, || registry::open_model(root, Path::new(file)))? {
+    let file = match settled(stop, crate::process::POLL, || {
+        registry::open_model(root, Path::new(file))
+    })? {
         Ok(Some(file)) => file,
         Ok(None) => return Ok(None),
         Err(error) => return Err(unread_model(cited, &error.to_string())),
@@ -239,26 +219,13 @@ fn model_text(
         .map_err(|error| unread_model(cited, &error))
 }
 
-fn inside(root: &Path, path: &Text) -> Result<Option<(Text, OsString)>, End> {
-    inside_with(root, path, resolved_under)
-}
-
-pub(super) fn inside_with(
-    root: &Path,
-    path: &Text,
-    resolve: impl FnOnce(&Path, &Text) -> std::io::Result<Option<PathBuf>>,
-) -> Result<Option<(Text, OsString)>, End> {
+fn inside(path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
-        return Ok(None);
+        return None;
     }
-    if !resolve(root, path)
-        .map_err(|error| unread_model(path, &error.to_string()))?
-        .is_some_and(|resolved| resolved.starts_with(root))
-    {
-        return Ok(None);
-    }
-    Ok(path.to_os().map(|file| (name, file)))
+    let file = path.to_os()?;
+    (!file.as_encoded_bytes().contains(&0)).then_some((name, file))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

@@ -21,10 +21,9 @@
 //! as `NaN`, `Infinity` and `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
 //!
 //! The reader reserves room before it grows a container, a text or its record of an object's keys,
-//! and a writer before it grows its text or lists an object's members in key order. [`try_parse`],
-//! [`try_parse_unique`], [`try_indented_by_nonfinite`] and [`try_indented_in_order_by`] return a
-//! failed reservation as [`Unfit`]. Every other reader and writer of the module calls the same code
-//! and passes a failed reservation to [`std::alloc::handle_alloc_error`], which ends the process.
+//! and a writer before it grows its text or lists an object's members in key order. The fallible
+//! readers, writers and copies return [`Unfit`] on a refused reservation. Their infallible entry
+//! points pass the failure to [`std::alloc::handle_alloc_error`], which ends the process.
 //! A command that reports an [`Unfit`] builds its refusal line through the allocator, and a failed
 //! allocation there ends the process.
 
@@ -48,11 +47,14 @@ pub const MAX_INTEGER_DIGITS: usize = 4300;
 /// The reason of the error for nesting past [`MAX_DEPTH`].
 pub const DEPTH_REASON: &str = "nesting deeper than the reader takes";
 
+/// The reason of the error for an integer token of more than [`MAX_INTEGER_DIGITS`] digits.
+pub const DIGITS_REASON: &str = "an integer of more digits than the reader takes";
+
 /// The count of members from which [`parse`] finds a key of an open object through an index of the
 /// keys read so far. Up to it a search of the members costs no more than hashing each key.
 const INDEXED: usize = 64;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Value {
     Object(Object),
     Array(Vec<Value>),
@@ -68,10 +70,67 @@ pub enum Value {
 ///
 /// Zero has `negative == false` and `digits == "0"`, so each integer has one representation and [`Ord`]
 /// compares integers numerically.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Integer {
     negative: bool,
-    digits: String,
+    digits: Digits,
+}
+
+const SHORT_DIGITS: usize = 14;
+
+/// An integer's decimal digits without leading zeros. A run of at most [`SHORT_DIGITS`] digits
+/// stands in the value itself, with zero bytes behind it, and a longer run on the heap, so the
+/// items of an array of short integers take no allocation of their own.
+#[derive(Clone, PartialEq, Eq)]
+enum Digits {
+    Short { count: u8, held: [u8; SHORT_DIGITS] },
+    Long(String),
+}
+
+const _: () = assert!(size_of::<Integer>() <= 32 && size_of::<Value>() <= 32);
+
+impl Digits {
+    fn short(digits: &str) -> Option<Self> {
+        let count = u8::try_from(digits.len()).ok()?;
+        let mut held = [0; SHORT_DIGITS];
+        held.get_mut(..digits.len())?
+            .copy_from_slice(digits.as_bytes());
+        Some(Self::Short { count, held })
+    }
+
+    fn new(digits: &str) -> Self {
+        Self::try_new(digits).unwrap_or_else(|error| error.end())
+    }
+
+    /// `try_new` is [`Digits::new`] with a fallible reservation for a run past
+    /// [`SHORT_DIGITS`] digits.
+    fn try_new(digits: &str) -> Result<Self, Unfit> {
+        match Self::short(digits) {
+            Some(short) => Ok(short),
+            None => Ok(Self::Long(held(digits)?)),
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Short { count, held } => {
+                std::str::from_utf8(&held[..usize::from(*count)]).expect("digits are ASCII")
+            }
+            Self::Long(digits) => digits,
+        }
+    }
+}
+
+impl fmt::Debug for Digits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl Clone for Integer {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(|error| error.end())
+    }
 }
 
 impl Integer {
@@ -89,23 +148,69 @@ impl Integer {
         Some(if digits.is_empty() {
             Self {
                 negative: false,
-                digits: "0".to_owned(),
+                digits: Digits::new("0"),
             }
         } else {
             Self {
                 negative,
-                digits: digits.to_owned(),
+                digits: Digits::new(digits),
             }
         })
     }
 }
 
 impl Integer {
+    pub(crate) fn parts(&self) -> (bool, &str) {
+        (self.negative, self.digits.as_str())
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Unfit> {
+        Ok(Self {
+            negative: self.negative,
+            digits: Digits::try_new(self.digits.as_str())?,
+        })
+    }
+
+    pub(crate) fn try_unsigned(mut number: u128) -> Result<Self, Unfit> {
+        let mut buffer = [0; 39];
+        let mut at = buffer.len();
+        loop {
+            at -= 1;
+            buffer[at] = b'0' + (number % 10) as u8;
+            number /= 10;
+            if number == 0 {
+                break;
+            }
+        }
+        let digits = std::str::from_utf8(&buffer[at..]).expect("decimal digits");
+        Ok(Self {
+            negative: false,
+            digits: Digits::try_new(digits)?,
+        })
+    }
+
+    /// Returns the unsigned sum or `None` when the sum exceeds the digit limit.
+    pub(crate) fn try_add_magnitudes(&self, other: &Self) -> Result<Option<Self>, Unfit> {
+        let sum = add_digits(self.digits.as_str(), other.digits.as_str())?;
+        if sum.len() > MAX_INTEGER_DIGITS {
+            return Ok(None);
+        }
+        let digits = Digits::short(&sum).unwrap_or(Digits::Long(sum));
+        Ok(Some(Self {
+            negative: false,
+            digits,
+        }))
+    }
+
     /// `checked_add` is the sum of the two integers, or `None` when it holds more than
     /// [`MAX_INTEGER_DIGITS`] digits.
     fn checked_add(&self, other: &Self) -> Option<Self> {
         if self.negative == other.negative {
-            return Self::from_digits(self.negative, &add_digits(&self.digits, &other.digits));
+            let mut sum = self
+                .try_add_magnitudes(other)
+                .unwrap_or_else(|error| error.end())?;
+            sum.negative = self.negative;
+            return Some(sum);
         }
         let (larger, smaller) = match self.magnitude(other) {
             Ordering::Less => (other, self),
@@ -113,7 +218,7 @@ impl Integer {
         };
         Self::from_digits(
             larger.negative,
-            &subtract_digits(&larger.digits, &smaller.digits),
+            &subtract_digits(larger.digits.as_str(), smaller.digits.as_str()),
         )
     }
 
@@ -122,7 +227,7 @@ impl Integer {
     pub fn minus_one(&self) -> Option<Self> {
         self.checked_add(&Self {
             negative: true,
-            digits: "1".to_owned(),
+            digits: Digits::new("1"),
         })
     }
 
@@ -135,17 +240,16 @@ impl Integer {
     }
 
     fn magnitude(&self, other: &Self) -> Ordering {
-        self.digits
-            .len()
-            .cmp(&other.digits.len())
-            .then_with(|| self.digits.cmp(&other.digits))
+        let (own, others) = (self.digits.as_str(), other.digits.as_str());
+        own.len().cmp(&others.len()).then_with(|| own.cmp(others))
     }
 }
 
 /// `add_digits` adds two runs of ASCII decimal digits and returns the digits of the sum.
-fn add_digits(left: &str, right: &str) -> String {
+fn add_digits(left: &str, right: &str) -> Result<String, Unfit> {
     let (mut left, mut right) = (left.bytes().rev(), right.bytes().rev());
-    let mut sum = Vec::with_capacity(left.len().max(right.len()) + 1);
+    let mut sum = Vec::new();
+    room(&mut sum, left.len().max(right.len()) + 1)?;
     let mut carry = 0;
     loop {
         let (one, other) = (left.next(), right.next());
@@ -158,7 +262,7 @@ fn add_digits(left: &str, right: &str) -> String {
         carry = total / 10;
     }
     sum.reverse();
-    String::from_utf8(sum).expect("digits are ASCII")
+    Ok(String::from_utf8(sum).expect("digits are ASCII"))
 }
 
 /// `subtract_digits` subtracts the ASCII decimal digits `right` from `left`, which spells a value at least
@@ -179,25 +283,28 @@ fn subtract_digits(left: &str, right: &str) -> String {
 
 impl crate::text::Piece for Integer {
     fn push_to(&self, text: &mut Text) {
-        text.push_str(&self.to_string());
+        crate::text::TryPiece::try_push_to(self, text).unwrap_or_else(crate::text::no_memory);
+    }
+}
+
+impl crate::text::TryPiece for Integer {
+    fn try_push_to(&self, text: &mut Text) -> Result<(), std::collections::TryReserveError> {
+        if self.negative {
+            text.try_push_str("-")?;
+        }
+        text.try_push_str(self.digits.as_str())
     }
 }
 
 impl From<u64> for Integer {
     fn from(value: u64) -> Self {
-        Self {
-            negative: false,
-            digits: value.to_string(),
-        }
+        Self::try_unsigned(value.into()).unwrap_or_else(|error| error.end())
     }
 }
 
 impl From<usize> for Integer {
     fn from(value: usize) -> Self {
-        Self {
-            negative: false,
-            digits: value.to_string(),
-        }
+        Self::try_unsigned(value as u128).unwrap_or_else(|error| error.end())
     }
 }
 
@@ -206,7 +313,7 @@ impl fmt::Display for Integer {
         if self.negative {
             f.write_str("-")?;
         }
-        f.write_str(&self.digits)
+        f.write_str(self.digits.as_str())
     }
 }
 
@@ -229,12 +336,50 @@ impl PartialOrd for Integer {
 }
 
 /// A JSON object: its members in order, each key once.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Object(Vec<(Text, Value)>);
 
 impl From<BTreeMap<Text, Value>> for Object {
     fn from(members: BTreeMap<Text, Value>) -> Self {
         Self(members.into_iter().collect())
+    }
+}
+
+impl Clone for Value {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(|error| error.end())
+    }
+}
+
+impl Value {
+    /// Copies this value, reserving the storage of each container, string and long integer.
+    pub(crate) fn try_clone(&self) -> Result<Self, Unfit> {
+        self.try_clone_kept(|_| true)
+    }
+
+    pub(crate) fn try_clone_kept(&self, keep: fn(&Text) -> bool) -> Result<Self, Unfit> {
+        Ok(match self {
+            Self::Object(object) => Self::Object(object.try_copy(keep, keep)?),
+            Self::Array(items) => {
+                let mut copy = Vec::new();
+                room(&mut copy, items.len())?;
+                for item in items {
+                    copy.push(item.try_clone_kept(keep)?);
+                }
+                Self::Array(copy)
+            }
+            Self::String(text) => Self::String(copied(text)?),
+            Self::Integer(integer) => Self::Integer(integer.try_clone()?),
+            Self::Float(number) => Self::Float(*number),
+            Self::Bool(flag) => Self::Bool(*flag),
+            Self::Null => Self::Null,
+        })
+    }
+}
+
+impl Clone for Object {
+    fn clone(&self) -> Self {
+        self.try_clone().unwrap_or_else(|error| error.end())
     }
 }
 
@@ -267,11 +412,37 @@ impl Object {
 
     /// Replaces an existing key's value in place or appends a new member.
     pub fn insert(&mut self, key: impl Into<Text>, value: Value) {
-        let key = key.into();
+        self.try_insert(key.into(), value)
+            .unwrap_or_else(|error| error.end());
+    }
+
+    pub(crate) fn try_insert(&mut self, key: Text, value: Value) -> Result<(), Unfit> {
         match self.0.iter_mut().find(|(name, _)| *name == key) {
             Some((_, slot)) => *slot = value,
-            None => self.0.push((key, value)),
+            None => {
+                room(&mut self.0, 1)?;
+                self.0.push((key, value));
+            }
         }
+        Ok(())
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Unfit> {
+        self.try_copy(|_| true, |_| true)
+    }
+
+    fn try_copy(
+        &self,
+        keep: impl Fn(&Text) -> bool,
+        inner: fn(&Text) -> bool,
+    ) -> Result<Self, Unfit> {
+        let mut copy = Vec::new();
+        let members = self.0.iter().filter(|(key, _)| keep(key));
+        room(&mut copy, members.clone().count())?;
+        for (key, member) in members {
+            copy.push((copied(key)?, member.try_clone_kept(inner)?));
+        }
+        Ok(Self(copy))
     }
 
     /// The remaining members keep their relative order.
@@ -281,13 +452,11 @@ impl Object {
     }
 
     pub(crate) fn without(&self, key: &str) -> Self {
-        Self(
-            self.0
-                .iter()
-                .filter(|(name, _)| *name != key)
-                .cloned()
-                .collect(),
-        )
+        self.try_without(key).unwrap_or_else(|error| error.end())
+    }
+
+    pub(crate) fn try_without(&self, key: &str) -> Result<Self, Unfit> {
+        self.try_copy(|name| *name != key, |_| true)
     }
 
     pub fn len(&self) -> usize {
@@ -367,6 +536,22 @@ fn room<T>(items: &mut Vec<T>, more: usize) -> Result<(), Unfit> {
     })
 }
 
+/// The count of items from which an open array grows by an eighth of its length.
+const LARGE_ARRAY: usize = 1 << 16;
+
+/// `item_room` reserves room for one more item of an open array. A full array of fewer than
+/// [`LARGE_ARRAY`] items grows as `Vec::try_reserve` grows it; a longer one grows by an eighth
+/// of its length, so a long array's reservation stays within nine eighths of its items.
+fn item_room(items: &mut Vec<Value>) -> Result<(), Unfit> {
+    if items.len() < items.capacity() || items.len() < LARGE_ARRAY {
+        return room(items, 1);
+    }
+    let more = items.len() / 8;
+    items.try_reserve_exact(more).map_err(|_| Unfit {
+        bytes: more.saturating_mul(size_of::<Value>()),
+    })
+}
+
 fn encoded_width(code: u32) -> usize {
     match code {
         ..0x80 => 1,
@@ -381,10 +566,9 @@ fn text_room(text: &mut Text, bytes: usize) -> Result<(), Unfit> {
 }
 
 fn copied(text: &Text) -> Result<Text, Unfit> {
-    let mut copy = Text::new();
-    text_room(&mut copy, text.as_bytes().len())?;
-    copy.push_text(text);
-    Ok(copy)
+    text.try_clone().map_err(|_| Unfit {
+        bytes: text.as_bytes().len(),
+    })
 }
 
 fn held(text: &str) -> Result<String, Unfit> {
@@ -897,7 +1081,7 @@ impl<'a> Reader<'a> {
                 };
                 let (close, reason) = match innermost {
                     Open::Array(items) => {
-                        room(items, 1)?;
+                        item_room(items)?;
                         items.push(value);
                         (b']', "expected ',' or ']'")
                     }
@@ -1044,17 +1228,13 @@ impl<'a> Reader<'a> {
             return Ok(Value::Float(value));
         }
         if integer - digits > MAX_INTEGER_DIGITS {
-            return Err(StrictError::Syntax(error_at(
-                start,
-                "an integer of more digits than the reader takes",
-            ))
-            .into());
+            return Err(StrictError::Syntax(error_at(start, DIGITS_REASON)).into());
         }
         let digits = &text[digits - start..];
         debug_assert!(digits == "0" || !digits.starts_with('0'));
         Ok(Value::Integer(Integer {
             negative: negative && digits != "0",
-            digits: held(digits)?,
+            digits: Digits::try_new(digits)?,
         }))
     }
 
@@ -1184,13 +1364,21 @@ pub fn line(value: &Value) -> String {
 /// `line_sorted` uses the layout of Python's `json.dumps(value, sort_keys=True)`: the layout of [`line`]
 /// with object keys sorted by code point.
 pub fn line_sorted(value: &Value) -> String {
-    written(value, Layout::LINE_SORTED).unwrap_or_else(|unfit| unfit.end())
+    try_line_sorted(value).unwrap_or_else(|unfit| unfit.end())
+}
+
+pub(crate) fn try_line_sorted(value: &Value) -> Result<String, Unfit> {
+    written(value, Layout::LINE_SORTED)
 }
 
 /// `text_sorted` uses the layout of Python's `json.dumps(value, separators=(",", ":"), sort_keys=True)`:
 /// the layout of [`text`] with object keys sorted by code point.
 pub fn text_sorted(value: &Value) -> String {
-    written(value, Layout::COMPACT_SORTED).unwrap_or_else(|unfit| unfit.end())
+    try_text_sorted(value).unwrap_or_else(|unfit| unfit.end())
+}
+
+pub(crate) fn try_text_sorted(value: &Value) -> Result<String, Unfit> {
+    written(value, Layout::COMPACT_SORTED)
 }
 
 /// `indented` uses the layout of Python's `json.dumps(value, indent=2, sort_keys=True)`: object keys sorted
@@ -1480,7 +1668,7 @@ fn write(value: &Value, out: &mut String, layout: Layout) -> Result<(), Unwritte
 
 /// `in_key_order` reserves space for all member references before collecting them. Keys of an
 /// object are distinct, so the unstable sort gives the one order of the keys.
-fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
+pub(crate) fn in_key_order(object: &Object) -> Result<Vec<&(Text, Value)>, Unfit> {
     let mut members: Vec<&(Text, Value)> = Vec::new();
     members.try_reserve_exact(object.len()).map_err(|_| Unfit {
         bytes: object.len().saturating_mul(size_of::<&(Text, Value)>()),
@@ -1500,7 +1688,7 @@ fn write_primitive(value: &Value, out: &mut String, layout: Layout) -> Result<()
             if integer.negative {
                 push(out, "-")?;
             }
-            push(out, &integer.digits)?;
+            push(out, integer.digits.as_str())?;
         }
         Value::Float(value) if value.is_finite() => {
             // `with_float_text` fails where a float's text exceeds its array. The writer returns

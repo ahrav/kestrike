@@ -1,3 +1,8 @@
+//! The replay checks `BufferArena` against traces from `quint/pool.qnt`.
+//!
+//! Each directed trace runs one recipe from `pool::recipes` with `RECIPE_SEED`.
+//! Each named seed in [`SEEDS`] drives [`STEPS`] executions of the model's `step`.
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;

@@ -97,6 +97,49 @@ pub(crate) fn resolve_spelled_text(path: &Text) -> io::Result<Text> {
     Ok(text)
 }
 
+/// `resolve_naming` resolves `path` as [`resolve`] does, with `links` in the place of [`DEPTH`].
+///
+/// # Errors
+///
+/// `resolve_naming` returns the errors of [`resolve`]. Where the walk cannot read a link that
+/// `lstat` reports, the error comes with the bytes the failed `readlink` call was given, the name
+/// Python's `os.readlink` puts in its exception. A [`Loop`] comes with the bytes of the resolved
+/// path whose lookup met the loop. Links that nest more than `links` deep give a [`Nested`].
+pub(crate) fn resolve_naming(
+    path: &Path,
+    links: usize,
+) -> Result<PathBuf, (io::Error, Option<Vec<u8>>)> {
+    let mut naming = Naming {
+        links,
+        unread: None,
+    };
+    let parsed = parsed(path.as_os_str().as_bytes());
+    let seen = &mut HashMap::new();
+    let walked = walk_naming(
+        Vec::new(),
+        &parsed,
+        seen,
+        0,
+        Mode::Lenient,
+        BYTES,
+        &mut naming,
+    );
+    let (joined, _) = match walked {
+        Ok(walked) => walked,
+        Err(error) => return Err((error, naming.unread)),
+    };
+    let absolute = if joined.starts_with(b"/") {
+        joined
+    } else {
+        let base = std::env::current_dir().map_err(|error| (error, None))?;
+        join(base.as_os_str().as_bytes(), &joined)
+    };
+    let looped = normalize(&absolute);
+    let resolved = PathBuf::from(OsString::from_vec(looped.clone()));
+    unlooped(resolved, |path| Text::from_os(path.as_os_str()))
+        .map_err(|error| (error, Some(looped)))
+}
+
 /// `parsed` drops empty and `.` components, joins the rest with `/`, and preserves one leading `/`.
 fn parsed(raw: &[u8]) -> Vec<u8> {
     let mut parsed: Vec<u8> = if raw.starts_with(b"/") {
@@ -128,6 +171,27 @@ impl fmt::Display for Loop {
 }
 
 impl std::error::Error for Loop {}
+
+/// The error of a walk whose links nest past its limit, which a caller tells from the other errors
+/// of kind `Other` by its type.
+#[derive(Debug)]
+pub(crate) struct Nested(String);
+
+impl fmt::Display for Nested {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Nested {}
+
+/// The limit [`walk_naming`] is given and the name it gives beside its result.
+struct Naming {
+    /// `links` limits how deeply the walk may nest link targets.
+    links: usize,
+    /// The bytes a failed `readlink` call was given.
+    unread: Option<Vec<u8>>,
+}
 
 /// `unlooped` returns `path` unless its metadata lookup reports `ELOOP`. The error names `path` as
 /// `text` writes it.
@@ -471,30 +535,101 @@ fn unencodable() -> io::Error {
     )
 }
 
-/// `walk` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
-/// still being resolved, the path with that link and the unread components appended and `false`. `seen`
-/// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
-/// `path`, `rest`, the keys of `seen` and the result are in `spelling`, whose `os` gives the bytes of each
-/// `lstat` and `readlink` call and whose `spelled` converts the target returned by `read_link`. The
-/// nesting error names the bytes of the `lstat` call.
+/// `walk` delegates to [`walk_naming`] and returns the underlying I/O error when `readlink` fails.
 fn walk(
-    mut path: Vec<u8>,
-    mut rest: &[u8],
+    path: Vec<u8>,
+    rest: &[u8],
     seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
     depth: usize,
     mode: Mode,
     spelling: Spelling,
 ) -> io::Result<(Vec<u8>, bool)> {
-    if let Some(stripped) = rest.strip_prefix(b"/") {
-        rest = stripped;
-        path = b"/".to_vec();
+    walk_naming(
+        path,
+        rest,
+        seen,
+        depth,
+        mode,
+        spelling,
+        &mut Naming {
+            links: DEPTH,
+            unread: None,
+        },
+    )
+}
+
+/// One text the walk of [`walk_naming`] reads component by component: the path it was given, or
+/// the target of `link`, the key of the link under resolution.
+struct Level {
+    text: Vec<u8>,
+    at: usize,
+    link: Option<Vec<u8>>,
+}
+
+impl Level {
+    /// `entered` resets `path` to `/` so an absolute link target resolves from the filesystem
+    /// root.
+    fn entered(text: Vec<u8>, link: Option<Vec<u8>>, path: &mut Vec<u8>) -> Self {
+        let at = usize::from(text.starts_with(b"/"));
+        if at == 1 {
+            *path = b"/".to_vec();
+        }
+        Self { text, at, link }
     }
-    while !rest.is_empty() {
-        let (name, tail) = match rest.iter().position(|&byte| byte == b'/') {
-            Some(at) => (&rest[..at], &rest[at + 1..]),
-            None => (rest, &rest[rest.len()..]),
+
+    fn rest(&self) -> &[u8] {
+        &self.text[self.at..]
+    }
+
+    /// `name` gives the bounds of the next component and moves past it and the `/` behind it, or
+    /// gives `None` at the text's end.
+    fn name(&mut self) -> Option<(usize, usize)> {
+        let rest = self.rest();
+        if rest.is_empty() {
+            return None;
+        }
+        let start = self.at;
+        let length = rest.iter().position(|&byte| byte == b'/');
+        let end = start + length.unwrap_or(rest.len());
+        self.at = end + usize::from(length.is_some());
+        Some((start, end))
+    }
+}
+
+/// `walk_naming` resolves `rest` from `path` and returns the result with `true`, or, after meeting a link that is
+/// still being resolved, the path with that link and the unread components appended and `false`. `seen`
+/// maps each link met so far to its resolved path, or to `None` while that link is being resolved.
+/// `path`, `rest`, the keys of `seen` and the result are in `spelling`, whose `os` gives the bytes of each
+/// `lstat` and `readlink` call and whose `spelled` converts the target returned by `read_link`. The
+/// nesting error, a [`Nested`], names the bytes of the `lstat` call that met a link with
+/// `naming.links` links entered. Where a `readlink` call fails, `naming.unread` takes the bytes the
+/// call was given.
+///
+/// The walk keeps the active [`Level`] in `level` and suspended levels in `outer`, so link nesting
+/// does not increase call-stack depth.
+fn walk_naming(
+    mut path: Vec<u8>,
+    rest: &[u8],
+    seen: &mut HashMap<Vec<u8>, Option<Vec<u8>>>,
+    depth: usize,
+    mode: Mode,
+    spelling: Spelling,
+    naming: &mut Naming,
+) -> io::Result<(Vec<u8>, bool)> {
+    let mut outer: Vec<Level> = Vec::new();
+    let mut level = Level::entered(rest.to_vec(), None, &mut path);
+    loop {
+        let Some((start, end)) = level.name() else {
+            if let Some(link) = level.link.take() {
+                seen.insert(link, Some(path.clone()));
+            }
+            match outer.pop() {
+                Some(above) => level = above,
+                None => return Ok((path, true)),
+            }
+            continue;
         };
-        rest = tail;
+        let name = &level.text[start..end];
         if name.is_empty() || name == b"." {
             continue;
         }
@@ -527,26 +662,34 @@ fn walk(
                 path = target.clone();
                 continue;
             }
-            Some(None) => return Ok((join(&next, rest), false)),
+            Some(None) => {
+                let mut unread = join(&next, level.rest());
+                while let Some(above) = outer.pop() {
+                    unread = join(&unread, above.rest());
+                }
+                return Ok((unread, false));
+            }
             None => {}
         }
-        if depth >= DEPTH {
-            return Err(io::Error::other(format!(
-                "links nest more than {DEPTH} deep at {}",
+        if depth.saturating_add(outer.len()) >= naming.links {
+            return Err(io::Error::other(Nested(format!(
+                "links nest more than {} deep at {}",
+                naming.links,
                 String::from_utf8_lossy(&named)
-            )));
+            ))));
         }
-        let target = std::fs::read_link(OsStr::from_bytes(&named))?;
+        let target = match std::fs::read_link(OsStr::from_bytes(&named)) {
+            Ok(target) => target,
+            Err(error) => {
+                naming.unread = Some(named.into_owned());
+                return Err(error);
+            }
+        };
         let target = (spelling.spelled)(target.into_os_string());
         seen.insert(next.clone(), None);
-        let (resolved, complete) = walk(path, &target, seen, depth + 1, mode, spelling)?;
-        if !complete {
-            return Ok((join(&resolved, rest), false));
-        }
-        path = resolved;
-        seen.insert(next, Some(path.clone()));
+        let entered = Level::entered(target, Some(next), &mut path);
+        outer.push(std::mem::replace(&mut level, entered));
     }
-    Ok((path, true))
 }
 
 /// Whether the walk of [`resolve`] and [`realpath`] reads every component of `path`. It is `false`

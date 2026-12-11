@@ -39,46 +39,7 @@ fn java_fixture(path: &Path, script: &str) -> io::Result<Environ> {
             format!("java fixture directory must be one PATH entry: {error}"),
         )
     })?;
-    process::refuse_ignored_sigchld().map_err(io::Error::other)?;
-    let stage = Scratch::under(path, "java-writer");
-    let staged = stage.0.join("script");
-    // The child holds the write descriptor until it exits. A hard link publishes only to a vacant name.
-    let program = format!(
-        r#"test -z "${{{FIXTURE_ROLE}+x}}" || {{ printf '%s\n' 'fixture writer inherited the role variable' >&2; exit 98; }}
-          umask 077; printf '%s' "$2" > "$1""#
-    );
-    let mut writer = Command::new("/bin/sh");
-    writer
-        .env_clear()
-        .args(["-c", &program, "sh"])
-        .arg(&staged)
-        .arg(script)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut child = writer.spawn()?;
-    let pinned = crate::process_support::Pinned::child(&child);
-    let status = match process::exited_within(&mut child, Duration::from_secs(10), None) {
-        Ok(Some(status)) => status,
-        failure => {
-            pinned.signal(libc::SIGKILL)?;
-            let _ = process::exited_within(&mut child, Duration::from_secs(2), None);
-            return Err(failure.err().unwrap_or_else(|| {
-                io::Error::new(io::ErrorKind::TimedOut, "the stand-in's writer timed out")
-            }));
-        }
-    };
-    pinned.released();
-    let output = child.wait_with_output()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "the stand-in's writer ended with {}: {:?}",
-            status,
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700))?;
-    fs::hard_link(&staged, path.join("java"))?;
+    crate::stand_in::install(&path.join("java"), script.as_bytes(), 0o700, |_| {})?;
     Ok(vec![("PATH".into(), path_value)])
 }
 
@@ -133,10 +94,6 @@ fn the_java_fixture_refuses_invalid_path_entries_before_writing() {
         }
         let bin = cwd.join("isolated");
         directory(&bin);
-        assert!(
-            std::env::var_os(FIXTURE_ROLE).is_some(),
-            "the role carries the writer sentinel"
-        );
         java(&bin, SCRIPT);
         assert_eq!(fs::read(bin.join("java")).unwrap(), SCRIPT.as_bytes());
         return;
@@ -178,7 +135,10 @@ fn java_fixture_refuses_automatic_reaping_before_staging() {
             std::time::UNIX_EPOCH,
             "automatic reaping: fixture started setup"
         );
-        assert_eq!(error.to_string(), process::SIGCHLD_IGNORED);
+        assert_eq!(
+            error.to_string(),
+            "SIGCHLD is ignored, so the kernel reaps the child"
+        );
         return;
     }
     let scratch = Scratch::new("tlc-java-reap");
@@ -196,7 +156,7 @@ fn java_fixture_refuses_automatic_reaping_before_staging() {
 }
 
 #[test]
-fn java_fixture_preserves_occupied_leaves_in_private_children() {
+fn java_fixture_replaces_leaves_and_preserves_link_targets() {
     let root = Scratch::new("tlc-java-leaves");
     let first = Scratch::under(&root.0, "bin");
     let second = Scratch::under(&root.0, "bin");
@@ -206,7 +166,8 @@ fn java_fixture_preserves_occupied_leaves_in_private_children() {
         private_dir(&first.0).unwrap_err().kind(),
         io::ErrorKind::AlreadyExists
     );
-    let placeholder = first.0.join("java");
+    let placeholder = root.0.join("original");
+    fs::hard_link(first.0.join("java"), &placeholder).unwrap();
     fs::set_permissions(&placeholder, fs::Permissions::from_mode(0o600)).unwrap();
     let mode = fs::metadata(&placeholder).unwrap().permissions().mode();
     let symlink = second.0.join("java");
@@ -225,17 +186,14 @@ fn java_fixture_preserves_occupied_leaves_in_private_children() {
             0o700,
             "{label}: private child"
         );
-        let result = java_fixture(child, "#!/bin/sh\nexit 99\n");
-        assert_eq!(
-            fs::read(first.0.join("java")).unwrap(),
-            b"first",
-            "{label}: occupied leaf contents"
-        );
-        assert_eq!(
-            result.expect_err(label).kind(),
-            io::ErrorKind::AlreadyExists,
-            "{label}"
-        );
+        let script = "#!/bin/sh\nexit 99\n";
+        java_fixture(child, script).expect(label);
+        let published = child.join("java");
+        let metadata = fs::symlink_metadata(&published).unwrap();
+        assert!(metadata.is_file(), "{label}");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read(published).unwrap(), script.as_bytes());
+        assert_eq!(fs::read(&placeholder).unwrap(), b"first");
         assert_eq!(
             fs::metadata(&placeholder).unwrap().permissions().mode(),
             mode,
@@ -243,8 +201,6 @@ fn java_fixture_preserves_occupied_leaves_in_private_children() {
         );
         assert_eq!(names_in(child), ["java"], "{label}: staging is cleaned");
     }
-    assert_eq!(fs::read_link(&symlink).unwrap(), placeholder);
-    assert_eq!(fs::read_link(&dangling).unwrap(), absent);
     assert_eq!(
         fs::symlink_metadata(absent).unwrap_err().kind(),
         io::ErrorKind::NotFound
@@ -1403,7 +1359,10 @@ fn java_launch_pins_the_child_and_supervision_reaps_its_exit_status() {
             },
         )
         .unwrap();
-    assert_eq!(job.supervise(&mut launched, None).unwrap().code(), Some(7));
+    assert_eq!(
+        job.supervise(&mut launched, None).unwrap().0.code(),
+        Some(7)
+    );
     let descriptor = witness.expect("launch passed the child to the descriptor opener");
     assert!(matches!(
         process::answered(
@@ -1473,7 +1432,7 @@ fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() 
     assert!(
         matches!(&ended, Err(RunFailure::Io(error)) if error.raw_os_error() == Some(libc::EBADF)),
         "{:?}",
-        ended.map(|status| status.code())
+        ended.map(|(status, _)| status.code())
     );
     let id = started.expect("launch passed the child to the descriptor opener");
     assert_eq!(process::held(id).unwrap(), process::Held::Gone);
@@ -1827,7 +1786,7 @@ fn the_supervisor_returns_while_capture_writer_close_is_held() {
 }
 
 #[test]
-fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
+fn the_last_capture_wait_is_clipped_to_the_original_cutoff() {
     use std::cell::Cell;
     use std::os::unix::process::ExitStatusExt;
 
@@ -1848,43 +1807,27 @@ fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
         (cutoff, true),
         (cutoff + tick, false),
     ] {
-        let (send, ended) = mpsc::channel();
-        let mut capture = Capture {
-            cancel: Arc::default(),
-            task: None,
-            ended,
-            ready: None,
-            bytes: None,
-        };
+        let capture: CaptureResult = Arc::default();
+        let publisher = Arc::clone(&capture);
         let mut status = Some((exit, started));
         let clock = Cell::new(cutoff - tick - tick);
-        let woke = Cell::new(false);
-        let mut send = Some(send);
         let outcome = job.observe(
             started,
             &mut status,
             || panic!("the child has already been reaped"),
-            Some(&mut capture),
+            Some(&capture),
             (
                 || clock.get(),
                 |pending, span| {
+                    assert!(pending);
                     assert_eq!(span, tick + tick);
-                    send.take()
-                        .unwrap()
-                        .send((finished, Ok(b"captured".to_vec())))
-                        .unwrap();
-                    if let Some(pending) = pending {
-                        pending.wait(Duration::ZERO);
-                        woke.set(true);
-                    }
+                    *publisher.lock().unwrap() = Some((finished, Ok(b"captured".to_vec())));
                     clock.set(cutoff + tick);
                 },
             ),
         );
         if timely {
-            assert_eq!(outcome.unwrap(), exit);
-            assert!(woke.get());
-            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+            assert_eq!(outcome.unwrap(), (exit, Some(b"captured".to_vec())));
         } else {
             assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
         }
@@ -1892,7 +1835,7 @@ fn a_terminal_capture_wakes_the_final_wait_at_the_original_cutoff() {
 }
 
 #[test]
-fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
+fn the_cutoff_rechecks_capture_published_after_the_last_probe() {
     use std::os::unix::process::ExitStatusExt;
 
     let job = Java {
@@ -1913,25 +1856,19 @@ fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
         (Some(cutoff + tick), false),
         (None, false),
     ] {
-        let (send, ended) = mpsc::channel();
-        let mut capture = Capture {
-            cancel: Arc::default(),
-            task: None,
-            ended,
-            ready: None,
-            bytes: None,
-        };
+        let capture: CaptureResult = Arc::default();
+        let publisher = Arc::clone(&capture);
         let mut status = Some((exit, started));
         let mut remaining = stamp;
         let outcome = job.observe(
             started,
             &mut status,
             || panic!("the child has already been reaped"),
-            Some(&mut capture),
+            Some(&capture),
             (
                 || {
                     if let Some(finished) = remaining.take() {
-                        send.send((finished, Ok(b"captured".to_vec()))).unwrap();
+                        *publisher.lock().unwrap() = Some((finished, Ok(b"captured".to_vec())));
                     }
                     cutoff + tick
                 },
@@ -1939,13 +1876,211 @@ fn the_cutoff_rechecks_capture_published_after_the_last_receive() {
             ),
         );
         if timely {
-            assert_eq!(outcome.unwrap(), exit);
-            assert_eq!(capture.bytes.as_deref(), Some(b"captured".as_slice()));
+            assert_eq!(outcome.unwrap(), (exit, Some(b"captured".to_vec())));
         } else {
             assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
-            assert!(capture.bytes.is_none());
         }
     }
+}
+
+#[test]
+fn a_capture_at_the_cutoff_requires_a_timely_exit_and_no_interrupt() {
+    for (child_exits, interrupted) in [(false, false), (true, false), (true, true)] {
+        let signal = process::Interrupt::new();
+        let job = Java {
+            args: &[],
+            directory: None,
+            environ: &Vec::new(),
+            limit: Duration::from_secs(1),
+            interrupt: Some(&signal),
+            expiry: "capture deadline",
+        };
+        let started = Instant::now();
+        let cutoff = started + job.limit;
+        let after = cutoff + Duration::from_nanos(1);
+        let capture: CaptureResult = Arc::default();
+        let publisher = Arc::clone(&capture);
+        let mut status = interrupted.then_some((ExitStatus::from_raw(0), started));
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || Ok(child_exits.then_some(ExitStatus::from_raw(0))),
+            Some(&capture),
+            (
+                || {
+                    *publisher.lock().unwrap() = Some((cutoff, Ok(b"kept".to_vec())));
+                    if interrupted {
+                        signal.record(libc::SIGINT);
+                    }
+                    after
+                },
+                |_, _| panic!("the cutoff has passed"),
+            ),
+        );
+        if interrupted {
+            assert!(matches!(
+                outcome,
+                Err(RunFailure::Interrupted(libc::SIGINT))
+            ));
+        } else {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+            assert_eq!(status.map(|(_, stamp)| stamp), child_exits.then_some(after));
+        }
+    }
+}
+
+#[test]
+fn ready_capture_waits_for_java_at_the_original_cutoff() {
+    use std::cell::Cell;
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let cutoff = started + job.limit;
+    let tick = Duration::from_nanos(1);
+    let exit = ExitStatus::from_raw(7 << 8);
+    for late in [false, true] {
+        let now = Cell::new(cutoff - tick);
+        let result = Arc::new(Mutex::new(Some((now.get(), Ok(b"ready".to_vec())))));
+        let mut status = None;
+        let outcome = job.observe(
+            started,
+            &mut status,
+            || Ok((now.get() >= cutoff).then_some(exit)),
+            Some(&result),
+            (
+                || now.get(),
+                |pending, span| {
+                    assert!(!pending);
+                    assert_eq!(span, tick);
+                    assert!(result.try_lock().unwrap().is_none());
+                    now.set(if late { cutoff + tick } else { cutoff });
+                },
+            ),
+        );
+        if late {
+            assert!(matches!(outcome, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+        } else {
+            assert_eq!(outcome.unwrap(), (exit, Some(b"ready".to_vec())));
+        }
+    }
+}
+
+#[test]
+fn a_reserved_capture_slot_cannot_hold_the_cutoff() {
+    const ROLE: &str = "KESTRIKE_TLC_BUSY_CAPTURE_SLOT";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_reserved_capture_slot_cannot_hold_the_cutoff",
+            ROLE,
+        );
+        return;
+    }
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &Vec::new(),
+        limit: Duration::from_secs(1),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let started = Instant::now();
+    let capture: CaptureResult = Arc::default();
+    let _held = capture.lock().unwrap();
+    let mut status = Some((ExitStatus::from_raw(0), started));
+    let result = job.observe(
+        started,
+        &mut status,
+        || panic!("Java is reaped"),
+        Some(&capture),
+        (
+            || started + job.limit,
+            |_, _| panic!("the cutoff has passed"),
+        ),
+    );
+    assert!(matches!(result, Err(RunFailure::Limit(text)) if text == "capture deadline"));
+}
+
+#[test]
+fn the_capture_probe_distinguishes_a_live_publisher_from_an_abandoned_slot() {
+    let result = CaptureResult::default();
+    let publisher = Arc::clone(&result);
+    assert!(capture_end(&result).is_none());
+    drop(publisher);
+    assert!(
+        matches!(capture_end(&result), Some((_, Err(RunFailure::Io(error))))
+        if error.to_string() == "the Java capture reader exited without a result")
+    );
+}
+
+#[test]
+fn capture_handoff_uses_one_writer_under_a_descriptor_limit() {
+    const ROLE: &str = "KESTRIKE_TLC_CAPTURE_DESCRIPTOR_BUDGET";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "capture_handoff_uses_one_writer_under_a_descriptor_limit",
+            ROLE,
+        );
+        return;
+    }
+    let scratch = Scratch::new("tlc-capture-fd-budget");
+    let env = java(&scratch.0, "#!/bin/sh\nprintf captured\n");
+    let job = Java {
+        args: &[],
+        directory: None,
+        environ: &env,
+        limit: Duration::from_secs(10),
+        interrupt: None,
+        expiry: "capture deadline",
+    };
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable for the getter and initialized for the setter.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = limit.rlim_max.min(64);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+    }
+    let mut held = Vec::new();
+    loop {
+        match File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
+                break;
+            }
+        }
+    }
+    assert!(held.len() >= 8);
+    held.truncate(held.len() - 2);
+    let (exit, bytes) = job
+        .captured_with(
+            16,
+            "stand-in output",
+            |reader| {
+                assert_eq!(
+                    File::open("/dev/null").unwrap_err().raw_os_error(),
+                    Some(libc::EMFILE)
+                );
+                drop(held);
+                reader
+            },
+            drop,
+        )
+        .unwrap();
+    assert_eq!(exit.code(), Some(0));
+    assert_eq!(bytes, b"captured");
 }
 
 #[test]

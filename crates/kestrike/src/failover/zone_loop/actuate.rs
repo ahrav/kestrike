@@ -175,7 +175,7 @@ pub enum Reason {
     /// The shard record names a spare other than the volume the replacement receipt records as created.
     Spare,
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
-    /// it does not own the shard.
+    /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
 }
 
@@ -950,7 +950,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        if survey.status.tick != tick {
+        let moves = super::deploy::moving(self.deploy.as_ref());
+        if survey.status.tick != tick || self.survey.moves.as_ref() != Some(&moves) {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {

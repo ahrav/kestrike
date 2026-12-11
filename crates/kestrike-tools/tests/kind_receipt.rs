@@ -1,0 +1,170 @@
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kestrike_tools::python::hexdigest;
+use kestrike_tools::temp_dir::make_temp_dir;
+
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
+const USAGE: &str =
+    "usage: kind-receipt check KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256\n";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Self(make_temp_dir("kind-receipt-", &root).expect("the scratch directory is made"))
+    }
+
+    fn kind(&self, lock: &str, listing: &str) -> [String; 2] {
+        let kind = self.0.join("kind");
+        fs::create_dir(&kind).unwrap();
+        fs::write(kind.join("start-form.lock"), lock).unwrap();
+        fs::write(kind.join("closure.txt"), listing).unwrap();
+        [hexdigest(lock.as_bytes()), hexdigest(listing.as_bytes())]
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ran(dir: &Path, umask: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "umask \"$1\" && shift && exec \"$@\"",
+            "sh",
+            umask,
+            BINARY,
+        ])
+        .arg(top)
+        .arg("kind-receipt")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("the tool starts");
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes text");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+fn passed() -> (Option<i32>, String, String) {
+    (Some(0), String::new(), String::new())
+}
+
+fn refused(line: &str) -> (Option<i32>, String, String) {
+    (Some(1), String::new(), format!("kind-receipt: {line}\n"))
+}
+
+#[test]
+fn the_tool_seeds_a_receipt_at_mode_0644_under_each_umask_and_checks_it_by_each_spelling() {
+    for umask in ["000", "022", "077"] {
+        let scratch = Scratch::new();
+        let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+        let seeded = ran(
+            &scratch.0,
+            umask,
+            &["seed", "kind", COMMIT, &lock, &listing],
+        );
+        assert_eq!(seeded, passed(), "the seeding under a umask of {umask}");
+        let seed = scratch.0.join("kind.seed");
+        assert_eq!(
+            fs::read_to_string(&seed).unwrap(),
+            format!("seeded {COMMIT}\n{lock}  start-form.lock\n{listing}  closure.txt\n")
+        );
+        let mode = fs::metadata(&seed).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o644, "the receipt's mode under a umask of {umask}");
+        let whole = scratch.0.join("kind");
+        for named in ["kind", "./kind", "kind/", whole.to_str().unwrap()] {
+            let checked = ran(&scratch.0, umask, &["check", named]);
+            assert_eq!(
+                checked,
+                passed(),
+                "the check of {named} under a umask of {umask}"
+            );
+        }
+        symlink("kind", scratch.0.join("kind-link")).unwrap();
+        fs::copy(&seed, scratch.0.join("kind-link.seed")).unwrap();
+        for named in ["kind-link", "kind-link/"] {
+            let checked = ran(&scratch.0, umask, &["check", named]);
+            assert_eq!(checked, refused("kind-link is no directory"), "{named}");
+        }
+    }
+}
+
+#[test]
+fn each_refusal_is_one_line_on_standard_error_behind_exit_1() {
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
+    assert_eq!(ran(&scratch.0, "022", &seed), passed());
+    assert_eq!(
+        ran(&scratch.0, "022", &seed),
+        refused("kind.seed stands, the receipt of an earlier seeding")
+    );
+    let check = |row: &str, line: &str| {
+        assert_eq!(
+            ran(&scratch.0, "022", &["check", "kind"]),
+            refused(line),
+            "{row}"
+        );
+    };
+    let receipt = scratch.0.join("kind.seed");
+    fs::set_permissions(&receipt, Permissions::from_mode(0o664)).unwrap();
+    check(
+        "a receipt that its group may write",
+        "kind.seed has a second name, or its group or others may write it",
+    );
+    fs::set_permissions(&receipt, Permissions::from_mode(0o644)).unwrap();
+    fs::write(scratch.0.join("kind/closure.txt"), "a v1\nc v2\n").unwrap();
+    check(
+        "the listing replaced",
+        "kind.seed is not the receipt of start-form.lock and closure.txt in kind",
+    );
+    fs::remove_file(scratch.0.join("kind/start-form.lock")).unwrap();
+    check("no lock", "kind/start-form.lock is no regular file");
+    fs::remove_file(&receipt).unwrap();
+    check("no receipt", "kind.seed is no regular file");
+}
+
+#[test]
+fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entry() {
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let upper = lock.to_uppercase();
+    let rows: [&[&str]; 9] = [
+        &[],
+        &["check"],
+        &["check", "kind", "kind"],
+        &["verify", "kind"],
+        &["seed", "kind", COMMIT, &lock],
+        &["seed", "kind", COMMIT, &lock, &listing, "more"],
+        &["seed", "kind", &COMMIT[1..], &lock, &listing],
+        &["seed", "kind", COMMIT, &upper, &listing],
+        &["seed", "kind", COMMIT, &lock, COMMIT],
+    ];
+    for row in rows {
+        let read = ran(&scratch.0, "022", row);
+        assert_eq!(read, (Some(2), String::new(), USAGE.to_owned()), "{row:?}");
+    }
+    let names: Vec<_> = (fs::read_dir(&scratch.0).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["kind"]);
+}

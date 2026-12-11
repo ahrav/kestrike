@@ -370,6 +370,9 @@ pub(crate) fn planned(
     Ok(charge)
 }
 
+/// `warm_at` uses `DRY_NONCE` as a fixed-width nonce placeholder to size a dry charge.
+const DRY_NONCE: u128 = 0;
+
 /// `warm_at` returns `authority` carrying a warm source over a checkpoint of `units` units.
 ///
 /// # Errors
@@ -388,6 +391,7 @@ pub(crate) fn warm_at(
         serial: String::new(),
         session: 0,
         captured: Captured { named, entries: 0 },
+        nonce: DRY_NONCE,
     };
     let source = sourced(layout, &file, &authority)?;
     Ok(warmed(authority, source))

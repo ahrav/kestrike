@@ -1,0 +1,113 @@
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use crate::restart::{rerun, started_again};
+
+const STARTED: &str = "KESTRIKE_CHAOS_HARNESS_ALONE";
+
+/// `built` uses the digest from the case's judge table as a stand-in for a source-derived digest.
+pub(crate) fn built(_top: &Path, judge: &super::Judge<'_>) -> Result<String, crate::json::Text> {
+    Ok(judge.digest.to_owned())
+}
+
+/// `absent` returns false for an unreaped zombie because the kernel retains its `/proc` entry.
+pub(crate) fn absent(pid: &str) -> bool {
+    match fs::read(Path::new("/proc").join(pid.trim()).join("stat")) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+        Err(error) => panic!("the record of process {pid}: {error}"),
+    }
+}
+
+/// Whether the process at `pid` ended: it is absent, or a zombie that its parent has yet to reap.
+pub(crate) fn gone(pid: &str) -> bool {
+    let stat = fs::read(Path::new("/proc").join(pid.trim()).join("stat"));
+    let zombie = |stat: Vec<u8>| {
+        let state = stat.windows(2).rposition(|pair| pair == b") ");
+        state.is_some_and(|at| stat.get(at + 2) == Some(&b'Z'))
+    };
+    absent(pid) || stat.is_ok_and(zombie)
+}
+
+/// `wait_gone` checks `gone(pid)` once more after polling stops, so it can report an exit after the
+/// 30 s cutoff.
+pub(crate) fn wait_gone(pid: &str) -> bool {
+    let cutoff = Instant::now() + Duration::from_secs(30);
+    while !gone(pid) && Instant::now() < cutoff {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    gone(pid)
+}
+
+/// `alone` returns true in the process that runs the case `name` of `module` alone, and starts that
+/// process otherwise. A case runs its body in a process with one thread to prevent a concurrent fork
+/// from inheriting a descriptor the body holds: a writable descriptor for an executable the body
+/// then starts, or a descriptor that holds a file lock the body then takes again.
+pub(crate) fn alone(module: &str, name: &str) -> bool {
+    if started_again(STARTED).is_some() {
+        return true;
+    }
+    let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+    rerun(launcher, module, name, STARTED);
+    false
+}
+
+/// A `Tracer` owns a thread of this process that traces one process.
+pub(crate) struct Tracer {
+    release: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<String>,
+}
+
+impl Tracer {
+    /// `attach` starts a thread that reads the process id a stand-in writes as one line into
+    /// `file`, polls `/proc/<id>/stat` until it names the program `sleep` in the state `S`, then
+    /// attaches to the process with `PTRACE_ATTACH`, which stops it by SIGSTOP, and traces it
+    /// until [`Tracer::release`]. A wait of any thread of this process on that id then reports
+    /// the stop. `sleep` is the program the stand-in ends in, and it sleeps once its `execve` is
+    /// done: an attach ahead of that would queue the SIGTRAP of an `execve` under a tracer
+    /// beside the SIGSTOP.
+    ///
+    /// # Panics
+    ///
+    /// The thread panics where the id or the sleeping program has not come within 30 seconds and
+    /// where the attach fails.
+    pub(crate) fn attach(file: std::path::PathBuf) -> Self {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let cutoff = Instant::now() + Duration::from_secs(30);
+            let id = loop {
+                match fs::read_to_string(&file) {
+                    Ok(line) if line.ends_with('\n') => break line.trim().to_owned(),
+                    _ if Instant::now() >= cutoff => panic!("the stand-in wrote no id"),
+                    _ => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            let record = Path::new("/proc").join(&id).join("stat");
+            let sleeps = |stat: String| stat.contains(" (sleep) S ");
+            while !fs::read_to_string(&record).is_ok_and(sleeps) {
+                assert!(Instant::now() < cutoff, "the stand-in started no sleep");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let pid: libc::pid_t = id.parse().expect("a process id");
+            // SAFETY: `PTRACE_ATTACH` takes the process id and reads no memory of the caller.
+            let attached = unsafe {
+                let unused = std::ptr::null_mut::<libc::c_void>();
+                libc::ptrace(libc::PTRACE_ATTACH, pid, unused, unused)
+            };
+            assert_eq!(attached, 0, "{}", io::Error::last_os_error());
+            let _ = held.recv();
+            id
+        });
+        Self { release, thread }
+    }
+
+    /// `release` ends the tracing thread and returns the process id it traced.
+    pub(crate) fn release(self) -> String {
+        drop(self.release);
+        self.thread.join().expect("the tracer attached")
+    }
+}

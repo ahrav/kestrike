@@ -1,3 +1,6 @@
+//! `pool_recorded.json` records the expected cases, texts, commands and refusals from the pool family's
+//! Python module, and the reach case names of three sample models.
+
 use super::super::extent::tests::{cases_follow, refusals_follow, witnesses_follow};
 
 const DOCUMENT: &str = include_str!("pool_recorded.json");
