@@ -1,3 +1,4 @@
+//! Module identity pairs a crate root with its scoped module path.
 //! A file loaded through an explicit path uses its containing directory
 //! as the base for child module lookup.
 
@@ -14,12 +15,23 @@ mod tests;
 pub(super) struct Part {
     pub(super) name: String,
     pub(super) path: Option<String>,
+    pub(super) scope: Option<Place>,
+}
+
+impl Part {
+    pub(super) fn scoped_name(&self) -> String {
+        match self.scope {
+            Some(scope) => format!("{}@{scope}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 pub(super) struct Declaration {
     pub(super) inline: Vec<Part>,
     pub(super) external: Part,
     pub(super) is_inline: bool,
+    pub(super) quoted: bool,
     pub(super) place: Place,
 }
 
@@ -32,6 +44,19 @@ impl Declaration {
         }
         name
     }
+
+    pub(super) fn scoped_name(&self) -> String {
+        self.inline
+            .iter()
+            .chain([&self.external])
+            .map(|part| format!("{}/", part.scoped_name()))
+            .collect()
+    }
+}
+
+pub(super) struct Location {
+    pub(super) root: String,
+    pub(super) path: String,
 }
 
 #[derive(Copy, Clone, Default, PartialEq, Eq)]
@@ -54,7 +79,13 @@ fn root(path: &str) -> bool {
     matches!(path, "lib.rs" | "main.rs" | "mod.rs")
 }
 
-fn fallback(path: &str) -> String {
+pub(super) fn display_path(path: &str) -> String {
+    path.split_terminator('/')
+        .map(|part| format!("{}/", part.split('@').next().unwrap_or(part)))
+        .collect()
+}
+
+pub(super) fn fallback(path: &str) -> String {
     if root(path) {
         return String::new();
     }
@@ -114,14 +145,15 @@ fn candidates(
 fn record_body<'a>(
     bodies: &mut BTreeMap<(&'a str, String), Option<&'a str>>,
     source: &'a str,
-    name: String,
-    site: Place,
+    declaration: &Declaration,
     path: Option<&'a str>,
     errors: &mut Vec<String>,
 ) {
-    if let Some(previous) = bodies.insert((source, name.clone()), path)
+    if let Some(previous) = bodies.insert((source, declaration.scoped_name()), path)
         && (path.is_none() || previous != path)
     {
+        let site = declaration.place;
+        let name = declaration.name();
         errors.push(format!(
             "{source}:{site}: module {name} has multiple source bodies"
         ));
@@ -132,7 +164,7 @@ pub(super) fn map<'a>(
     files: impl Iterator<Item = (&'a str, &'a [Declaration])>,
     omitted: &BTreeSet<&str>,
     failures: &mut Vec<String>,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<String, Location> {
     let files: BTreeMap<_, _> = files.collect();
     let mut owners: BTreeMap<&str, Modes> = BTreeMap::new();
     let mut edges = BTreeMap::new();
@@ -143,9 +175,8 @@ pub(super) fn map<'a>(
         for (&source, declarations) in &files {
             for declaration in *declarations {
                 let site = declaration.place;
-                let name = declaration.name();
                 if declaration.is_inline {
-                    record_body(&mut bodies, source, name, site, None, &mut errors);
+                    record_body(&mut bodies, source, declaration, None, &mut errors);
                     continue;
                 }
                 let mode = owners.get(source).copied().unwrap_or_default();
@@ -186,14 +217,8 @@ pub(super) fn map<'a>(
                     errors.push(format!("{source}:{site}: ambiguous module file"));
                     continue;
                 }
-                record_body(
-                    &mut bodies,
-                    source,
-                    name.clone(),
-                    site,
-                    Some(target),
-                    &mut errors,
-                );
+                record_body(&mut bodies, source, declaration, Some(target), &mut errors);
+                let name = declaration.scoped_name();
                 let has_path = declaration.external.path.is_some();
                 let mut modes = Modes {
                     explicit: has_path,
@@ -246,11 +271,13 @@ pub(super) fn map<'a>(
             names.push(edge.name.as_str());
             current = edge.parent;
         }
-        let mut name = fallback(current);
-        for part in names.into_iter().rev() {
-            name.push_str(part);
-        }
-        out.insert(path.to_owned(), name);
+        out.insert(
+            path.to_owned(),
+            Location {
+                root: current.to_owned(),
+                path: names.into_iter().rev().collect(),
+            },
+        );
     }
     out
 }

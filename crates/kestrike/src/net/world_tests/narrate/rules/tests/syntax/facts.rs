@@ -16,7 +16,12 @@ pub(super) struct Place {
 
 impl From<Span> for Place {
     fn from(span: Span) -> Self {
-        let pos = span.start();
+        span.start().into()
+    }
+}
+
+impl From<proc_macro2::LineColumn> for Place {
+    fn from(pos: proc_macro2::LineColumn) -> Self {
         Self {
             line: pos.line,
             column: pos.column.saturating_add(1),
@@ -69,6 +74,7 @@ pub(super) struct Function {
     pub(super) arity: usize,
     pub(super) min_arity: usize,
     pub(super) local: bool,
+    pub(super) block: Option<(Place, Place)>,
     pub(super) changed: bool,
     pub(super) returns: Vec<(Site, Value)>,
 }
@@ -96,9 +102,11 @@ pub(super) enum Event {
     Reference(Vec<String>, Option<usize>),
     PathImport {
         name: String,
-        source: Vec<String>,
+        source: Option<Vec<String>>,
         block: Option<(Place, Place)>,
         type_only: bool,
+        conditional: bool,
+        quoted: Option<String>,
     },
     HistoryName(String),
     Text(String),
@@ -106,11 +114,18 @@ pub(super) enum Event {
         name: String,
         words: BTreeSet<String>,
         constants: BTreeSet<String>,
+        qualifiers: BTreeSet<String>,
         sink: bool,
         module: bool,
         item: bool,
+        definition: bool,
         block: Option<(Place, Place)>,
     },
+    MacroInvocation {
+        name: String,
+        block: Option<(Place, Place)>,
+    },
+    TypeDeclaration(String),
     Error(String),
 }
 
@@ -122,6 +137,7 @@ pub(super) struct Owner {
 
 pub(super) struct File {
     pub(super) path: String,
+    pub(super) includes_root_body: bool,
     pub(super) found: Vec<(Site, Event)>,
     pub(super) owners: Vec<Owner>,
     pub(super) functions: Vec<Function>,

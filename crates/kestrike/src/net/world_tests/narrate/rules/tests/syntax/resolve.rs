@@ -21,8 +21,23 @@ pub(in super::super) struct Corpus {
     files: Vec<File>,
     pub(in super::super) modules: BTreeMap<String, String>,
     pruned: Vec<Vec<bool>>,
+    locations: BTreeMap<String, modules::Location>,
     module_errors: Vec<String>,
-    module_names: BTreeSet<String>,
+    module_names: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Clone, Ord, PartialOrd, Eq, PartialEq)]
+struct Namespace<'a> {
+    root: &'a str,
+    path: String,
+}
+
+struct Import<'a> {
+    site: &'a Site,
+    source: Option<&'a [String]>,
+    block: Option<(Place, Place)>,
+    conditional: bool,
+    quoted: Option<&'a str>,
 }
 
 impl Corpus {
@@ -38,7 +53,7 @@ impl Corpus {
             .map(|(path, text)| index::parse(path, text))
             .collect();
         let mut module_errors = Vec::new();
-        let modules = modules::map(
+        let locations = modules::map(
             files
                 .iter()
                 .map(|file| (file.path.as_str(), file.modules.as_slice())),
@@ -47,16 +62,41 @@ impl Corpus {
         );
         module_errors.sort_unstable();
         module_errors.dedup();
-        let module_names = modules
+        let modules = locations
+            .iter()
+            .map(|(file, location)| {
+                (
+                    file.clone(),
+                    format!(
+                        "{}{}",
+                        modules::fallback(&location.root),
+                        modules::display_path(&location.path)
+                    ),
+                )
+            })
+            .collect();
+        let module_names = locations
             .values()
-            .cloned()
+            .map(|location| (location.root.clone(), location.path.clone()))
             .chain(files.iter().flat_map(|file| {
-                let group = &modules[&file.path];
+                let location = &locations[&file.path];
                 file.modules
                     .iter()
-                    .map(move |decl| format!("{group}{}", decl.name()))
+                    .filter(|decl| !decl.quoted)
+                    .map(move |decl| {
+                        (
+                            location.root.clone(),
+                            format!("{}{}", location.path, decl.scoped_name()),
+                        )
+                    })
             }))
-            .collect();
+            .fold(
+                BTreeMap::<_, BTreeSet<_>>::new(),
+                |mut roots, (root, path)| {
+                    roots.entry(root).or_default().insert(path);
+                    roots
+                },
+            );
         let mut corpus = Self {
             pruned: files
                 .iter()
@@ -64,6 +104,7 @@ impl Corpus {
                 .collect(),
             files,
             modules,
+            locations,
             module_errors,
             module_names,
         };
@@ -73,8 +114,26 @@ impl Corpus {
         corpus
     }
 
-    fn group(&self, file: usize, inline: &str) -> String {
-        format!("{}{inline}", self.modules[&self.files[file].path])
+    fn group(&self, file: usize, inline: &str) -> Namespace<'_> {
+        let location = &self.locations[&self.files[file].path];
+        Namespace {
+            root: &location.root,
+            path: format!("{}{inline}", location.path),
+        }
+    }
+
+    fn sees_root(&self, caller: &str, target: &str) -> bool {
+        caller == target
+            || (target == "mod.rs"
+                && !caller.contains('/')
+                && self
+                    .files
+                    .iter()
+                    .any(|file| file.path == caller && file.includes_root_body))
+    }
+
+    fn names(&self, caller: &Namespace<'_>, target: &Namespace<'_>) -> bool {
+        caller.path == target.path && self.sees_root(caller.root, target.root)
     }
 
     fn prune(&mut self) {
@@ -237,7 +296,7 @@ impl Corpus {
         name: &'a str,
         include_block: bool,
         values: bool,
-    ) -> impl Iterator<Item = (&'a Site, &'a [String])> {
+    ) -> impl Iterator<Item = Import<'a>> {
         let scoped = self.files[file]
             .found
             .iter()
@@ -247,6 +306,8 @@ impl Corpus {
                     source,
                     block,
                     type_only,
+                    conditional,
+                    quoted,
                 } if imported == name
                     && (!values || !type_only)
                     && at.inline == site.inline
@@ -255,14 +316,21 @@ impl Corpus {
                         include_block && (start..=end).contains(&site.place)
                     }) =>
                 {
-                    Some((at, source.as_slice(), block.map(|(start, _)| start)))
+                    Some(Import {
+                        site: at,
+                        source: source.as_deref(),
+                        block: *block,
+                        conditional: *conditional || quoted.is_some(),
+                        quoted: quoted.as_deref(),
+                    })
                 }
                 _ => None,
             });
-        let innermost = scoped.clone().filter_map(|(_, _, start)| start).max();
-        scoped
-            .filter(move |(_, _, start)| *start == innermost)
-            .map(|(at, source, _)| (at, source))
+        let cutoff = scoped
+            .clone()
+            .filter_map(|fact| (!fact.conditional).then_some(fact.block))
+            .max();
+        scoped.filter(move |fact| cutoff.is_none_or(|cutoff| fact.block >= cutoff))
     }
 
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
@@ -271,44 +339,74 @@ impl Corpus {
             .is_some()
     }
 
-    fn import_matches(&self, file: usize, site: &Site, name: &str, group: &str) -> bool {
-        self.imports(file, site, name, true, true)
-            .all(|(at, source)| {
-                source.split_last().is_some_and(|(last, prefix)| {
-                    last == name && self.qualify(file, at, prefix).as_deref() == Some(group)
+    fn import_matches(&self, file: usize, site: &Site, name: &str, group: &Namespace<'_>) -> bool {
+        self.imports(file, site, name, true, true).all(|fact| {
+            fact.source
+                .and_then(<[_]>::split_last)
+                .is_some_and(|(last, prefix)| {
+                    last == name
+                        && self
+                            .qualify(file, fact.site, prefix)
+                            .is_some_and(|target| self.names(&target, group))
                 })
-            })
+        })
     }
 
-    fn alias_targets(&self, file: usize, site: &Site, prefix: &[String]) -> Vec<Option<String>> {
+    fn alias_targets(
+        &self,
+        file: usize,
+        site: &Site,
+        prefix: &[String],
+    ) -> Vec<Option<Namespace<'_>>> {
         let Some((name, tail)) = prefix.split_first() else {
             return Vec::new();
         };
-        self.imports(file, site, name, true, false)
-            .map(|(at, path)| {
-                let mut target = path.to_vec();
+        let facts = self.imports(file, site, name, true, false);
+        let mut definite = false;
+        let mut targets: Vec<_> = facts
+            .map(|fact| {
+                definite |= !fact.conditional;
+                let mut target = fact.source?.to_vec();
                 target.extend_from_slice(tail);
-                self.qualify(file, at, &target)
+                self.qualify(file, fact.site, &target)
             })
-            .collect()
+            .collect();
+        if !definite && !targets.is_empty() {
+            targets.push(None);
+        }
+        targets
     }
 
     fn module_bindings<'a>(
         &'a self,
-        module: &'a str,
+        module: &'a Namespace<'_>,
         name: &'a str,
-    ) -> impl Iterator<Item = (usize, &'a Site, &'a [String], bool)> {
+        values: bool,
+    ) -> impl Iterator<Item = (usize, Import<'a>, bool)> {
         self.events()
             .filter_map(move |(file, site, event)| match event {
                 Event::PathImport {
                     name: imported,
                     source,
                     block: None,
-                    type_only: false,
+                    type_only,
+                    conditional,
+                    quoted,
                 } if (imported == name || imported == "*")
-                    && self.group(file, &site.inline) == module =>
+                    && (!values || !type_only)
+                    && self.names(module, &self.group(file, &site.inline)) =>
                 {
-                    Some((file, site, source.as_slice(), imported == "*"))
+                    Some((
+                        file,
+                        Import {
+                            site,
+                            source: source.as_deref(),
+                            block: None,
+                            conditional: *conditional || quoted.is_some(),
+                            quoted: quoted.as_deref(),
+                        },
+                        imported == "*",
+                    ))
                 }
                 _ => None,
             })
@@ -316,12 +414,13 @@ impl Corpus {
 
     fn scope_may_supply(
         &self,
-        module: &str,
+        module: &Namespace<'_>,
         name: &str,
-        declared: impl Fn(&str, &str) -> bool,
-        competes: impl Fn(&str, &str) -> bool,
+        values: bool,
+        declared: impl Fn(&Namespace<'_>, &str) -> bool,
+        competes: impl Fn(&Namespace<'_>, &str) -> bool,
     ) -> bool {
-        let mut pending = vec![(module.to_owned(), name.to_owned())];
+        let mut pending = vec![(module.clone(), name.to_owned())];
         let mut seen = BTreeSet::new();
         while let Some((module, name)) = pending.pop() {
             if !seen.insert((module.clone(), name.clone())) {
@@ -333,12 +432,17 @@ impl Corpus {
                 }
                 continue;
             }
-            let bindings: Vec<_> = self.module_bindings(&module, &name).collect();
-            let named = bindings.iter().any(|(_, _, _, glob)| !glob);
-            for (file, site, source, glob) in bindings {
+            let bindings: Vec<_> = self.module_bindings(&module, &name, values).collect();
+            let named = bindings
+                .iter()
+                .any(|(_, fact, glob)| !glob && !fact.conditional);
+            for (file, fact, glob) in bindings {
                 if named && glob {
                     continue;
                 }
+                let Some(source) = fact.source else {
+                    return true;
+                };
                 let (prefix, target_name) = if glob {
                     (source, name.as_str())
                 } else if let Some((last, prefix)) = source.split_last() {
@@ -346,7 +450,7 @@ impl Corpus {
                 } else {
                     return true;
                 };
-                let Some(target) = self.qualify(file, site, prefix) else {
+                let Some(target) = self.qualify(file, fact.site, prefix) else {
                     return true;
                 };
                 pending.push((target, target_name.to_owned()));
@@ -355,25 +459,33 @@ impl Corpus {
         false
     }
 
-    fn module_may_export_helper(&self, module: &str, name: &str, namespace: &str) -> bool {
+    fn module_may_export_helper(
+        &self,
+        module: &Namespace<'_>,
+        name: &str,
+        namespace: &Namespace<'_>,
+    ) -> bool {
         self.scope_may_supply(
             module,
             name,
+            true,
             |group, name| {
                 self.files.iter().enumerate().any(|(file, source)| {
                     source.functions.iter().any(|function| {
                         !function.local
                             && function.name == name
                             && !self.pruned[file][function.site.owner]
-                            && self.helper_namespace(file, function).as_deref() == Some(group)
+                            && self
+                                .helper_namespace(file, function)
+                                .is_some_and(|target| self.names(group, &target))
                     })
                 })
             },
-            |group, binding| group == namespace && binding == name,
+            |group, binding| self.names(group, namespace) && binding == name,
         )
     }
 
-    fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<String> {
+    fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<Namespace<'_>> {
         let uses_self = prefix == ["Self"];
         let prefix = if uses_self {
             site.impl_owner.as_deref()?
@@ -385,15 +497,128 @@ impl Corpus {
         {
             return None;
         }
-        path_group(&self.group(file, &site.inline), prefix)
+        let group = self.group(file, &site.inline);
+        Some(Namespace {
+            root: group.root,
+            path: path_group(&group.path, prefix)?,
+        })
     }
 
-    fn helper_namespace(&self, file: usize, function: &Function) -> Option<String> {
+    fn helper_namespace(&self, file: usize, function: &Function) -> Option<Namespace<'_>> {
         if function.associated {
             self.qualify(file, &function.site, function.site.impl_owner.as_deref()?)
         } else {
             Some(self.group(file, &function.site.inline))
         }
+    }
+
+    fn knows_module(&self, namespace: &Namespace<'_>) -> bool {
+        let contains = |root| {
+            self.module_names
+                .get(root)
+                .is_some_and(|paths| paths.contains(&namespace.path))
+        };
+        contains(namespace.root) || (self.sees_root(namespace.root, "mod.rs") && contains("mod.rs"))
+    }
+
+    fn declares_function(&self, namespace: &Namespace<'_>, name: &str) -> bool {
+        self.files.iter().enumerate().any(|(file, source)| {
+            source.functions.iter().any(|function| {
+                !function.local
+                    && !function.associated
+                    && function.name == name
+                    && self.names(namespace, &self.group(file, &function.site.inline))
+            })
+        })
+    }
+
+    fn opaque_bindings<'s>(
+        &'s self,
+        file: usize,
+        site: &'s Site,
+        name: &'s str,
+        prefix: &'s [String],
+        declaration: Option<(Place, Place)>,
+    ) -> impl Iterator<Item = (&'s Site, &'s str)> {
+        let facts = &self.files[file].found;
+        facts.iter().filter_map(move |(at, event)| {
+            let Event::Opaque {
+                name: origin,
+                constants,
+                qualifiers,
+                words,
+                item,
+                definition,
+                block,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let could_bind = if prefix.is_empty() {
+                constants.contains(name) || *item && words.contains(name)
+            } else {
+                relative_head(prefix).is_some_and(|head| qualifiers.contains(head))
+            };
+            if !could_bind || self.pruned[file][at.owner] {
+                return None;
+            }
+            let covers = |scope| match (scope, declaration) {
+                (Some(scope), Some(declared)) => {
+                    encloses(scope, site.place) && closer(scope, declared)
+                }
+                (Some(scope), None) => encloses(scope, site.place),
+                (None, Some(_)) => false,
+                (None, None) => true,
+            };
+            let applies = if *definition {
+                facts.iter().any(|(invocation, fact)| {
+                    matches!(fact, Event::MacroInvocation { name, block: scope }
+                        if name == origin && covers(*scope))
+                        && invocation.inline == site.inline
+                        && invocation.inline.starts_with(&at.inline)
+                        && invocation.place > at.place
+                        && block.is_none_or(|scope| encloses(scope, invocation.place))
+                        && !self.pruned[file][invocation.owner]
+                })
+            } else {
+                block.is_some() && at.inline == site.inline && covers(*block)
+            };
+            applies.then_some((at, origin.as_str()))
+        })
+    }
+
+    fn declares_type(&self, module: &Namespace<'_>, name: &str) -> bool {
+        self.knows_module(&Namespace {
+            root: module.root,
+            path: format!("{}{name}/", module.path),
+        }) || self.events().any(|(file, site, event)| {
+            matches!(event, Event::TypeDeclaration(declared) if declared == name)
+                && self.names(module, &self.group(file, &site.inline))
+        })
+    }
+
+    fn scoped_relative_glob(&self, file: usize, site: &Site, prefix: &[String]) -> bool {
+        let Some(head) = relative_head(prefix) else {
+            return false;
+        };
+        let caller = self.group(file, &site.inline);
+        self.imports(file, site, "*", true, false)
+            .filter(|fact| fact.block.is_some())
+            .any(|fact| {
+                fact.source
+                    .and_then(|path| self.qualify(file, fact.site, path))
+                    .is_none_or(|module| {
+                        !self.knows_module(&module)
+                            || self.scope_may_supply(
+                                &module,
+                                head,
+                                false,
+                                |scope, name| self.declares_type(scope, name),
+                                |scope, name| !self.names(scope, &caller) || name != head,
+                            )
+                    })
+            })
     }
 
     fn diagnostic(&self, file: usize, site: &Site, message: &str) -> String {
@@ -406,7 +631,7 @@ type Helper = (usize, usize, usize);
 struct ConstantCandidate<'a> {
     rank: usize,
     here: bool,
-    module: String,
+    module: Namespace<'a>,
     value: &'a Option<String>,
     conditional: bool,
     file: usize,
@@ -495,34 +720,35 @@ impl<'a> Solver<'a> {
     }
 
     fn block_constant_obstructed(&mut self, file: usize, read: &ConstantRead) -> bool {
-        let [name] = read.path.as_slice() else {
+        let Some((name, prefix)) = read.path.split_last() else {
             return false;
         };
         let declaration = read.binding.as_ref().and_then(|bound| bound.declaration);
+        if let Some(declaration) = declaration
+            && [name.as_str(), "*"].into_iter().any(|binding| {
+                self.corpus
+                    .imports(file, &read.site, binding, true, true)
+                    .any(|fact| fact.block.is_some_and(|scope| closer(scope, declaration)))
+            })
+        {
+            self.error(
+                file,
+                &read.site,
+                &format!("cannot resolve imported rule constant {name}"),
+            );
+            return true;
+        }
         let mut blocked = false;
-        for (at, event) in &self.corpus.files[file].found {
-            if let Event::Opaque {
-                name: origin,
-                constants,
-                words,
-                item,
-                block: Some((start, end)),
-                ..
-            } = event
-                && !self.corpus.pruned[file][at.owner]
-                && at.inline == read.site.inline
-                && *start <= read.site.place
-                && read.site.place <= *end
-                && !declaration.is_some_and(|(first, last)| *start <= first && last <= *end)
-                && (constants.contains(name) || *item && words.contains(name))
-            {
-                self.error(
-                    file,
-                    at,
-                    &format!("opaque {origin} can declare rule constant {name}"),
-                );
-                blocked = true;
-            }
+        for (at, origin) in self
+            .corpus
+            .opaque_bindings(file, &read.site, name, prefix, declaration)
+        {
+            self.error(
+                file,
+                at,
+                &format!("opaque {origin} can declare rule constant {name}"),
+            );
+            blocked = true;
         }
         blocked
     }
@@ -532,6 +758,13 @@ impl<'a> Solver<'a> {
         let path = &read.path;
         let (name, prefix) = path.split_last().expect("a constant path has a name");
         let group = self.corpus.group(file, &site.inline);
+        if self.corpus.scoped_relative_glob(file, site, prefix) {
+            return self.error(
+                file,
+                consumer,
+                &format!("cannot resolve glob-imported rule constant {name}"),
+            );
+        }
         let qualified = if prefix.is_empty() {
             None
         } else if let Some(target) = self.corpus.qualify(file, site, prefix) {
@@ -549,6 +782,18 @@ impl<'a> Solver<'a> {
                 .imports(file, site, name, true, true)
                 .next()
                 .is_some();
+        if imported
+            && let Some((at, origin)) = self
+                .corpus
+                .imports(file, site, name, true, true)
+                .find_map(|fact| Some((fact.site, fact.quoted?)))
+        {
+            return self.error(
+                file,
+                at,
+                &format!("opaque {origin} can declare rule constant {name}"),
+            );
+        }
         let mut matches = Vec::new();
         let mut hidden = Vec::new();
         for (other, at, event) in self.corpus.events() {
@@ -561,13 +806,17 @@ impl<'a> Solver<'a> {
                     ..
                 } if declared == name => {
                     let target = self.corpus.group(other, &at.inline);
-                    if qualified.as_ref().is_none_or(|group| group == &target) {
+                    if qualified
+                        .as_ref()
+                        .is_none_or(|group| self.corpus.names(group, &target))
+                    {
                         let rank = if qualified.is_some() {
                             usize::from(other != file)
                         } else if other == file && target == group {
                             0
-                        } else if other == file && !imported && group.starts_with(&target) {
-                            group.len().saturating_sub(target.len())
+                        } else if other == file && !imported && group.path.starts_with(&target.path)
+                        {
+                            group.path.len().saturating_sub(target.path.len())
                         } else {
                             usize::MAX
                         };
@@ -643,24 +892,24 @@ impl<'a> Solver<'a> {
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [ConstantCandidate { here: false, module: target, .. }, ..]
+            [ConstantCandidate { here, module: target, .. }, ..]
                 if prefix.is_empty()
                     && !imported
-                    && self
-                        .corpus
-                        .imports(file, site, "*", true, true)
-                        .any(|(at, path)| {
-                            self.corpus.qualify(file, at, path).is_none_or(|module| {
+                    && self.corpus.imports(file, site, "*", true, true)
+                        .filter(|fact| !*here || fact.block.is_some())
+                        .any(|fact| {
+                            fact.source.and_then(|path| self.corpus.qualify(file, fact.site, path)).is_none_or(|module| {
                                 self.corpus.scope_may_supply(
                                     &module,
                                     name,
+                                    true,
                                     |group, binding| {
                                         self.corpus.events().any(|(file, at, event)| {
                                             matches!(event, Event::Const { name, local: false, .. } if name == binding)
-                                                && self.corpus.group(file, &at.inline) == group
+                                                && self.corpus.names(group, &self.corpus.group(file, &at.inline))
                                         })
                                     },
-                                    |group, binding| group != target || binding != name,
+                                    |group, binding| !self.corpus.names(group, target) || binding != name,
                                 )
                             })
                         }) =>
@@ -747,12 +996,134 @@ impl<'a> Solver<'a> {
         }
         let helper = (file, id, arg);
         if self.helpers.insert(helper) {
-            let group = self.corpus.group(file, &function.site.inline);
+            let file_label = &self.corpus.modules[&self.corpus.files[file].path];
+            let label = format!(
+                "{file_label}{}",
+                modules::display_path(&function.site.inline)
+            );
             self.report
                 .helpers
-                .insert((group, function.name.clone(), arg, function.method));
+                .insert((label, function.name.clone(), arg, function.method));
             self.pending.push(helper);
         }
+    }
+
+    fn bare_helper_binding(
+        &mut self,
+        file: usize,
+        site: &Site,
+        name: &str,
+        expected: &Namespace<'_>,
+        declaration: Option<(Place, Place)>,
+        in_group: bool,
+    ) -> bool {
+        let caller = self.corpus.group(file, &site.inline);
+        if !self.corpus.sees_root(caller.root, expected.root) {
+            return false;
+        }
+        if let Some((at, origin)) = self
+            .corpus
+            .opaque_bindings(file, site, name, &[], declaration)
+            .next()
+        {
+            if in_group {
+                self.error(
+                    file,
+                    at,
+                    &format!("opaque {origin} can shadow helper {name}"),
+                );
+            }
+            return false;
+        }
+        let closer_binding = |scope: Option<(Place, Place)>| {
+            declaration.is_none_or(|outer| scope.is_some_and(|scope| closer(scope, outer)))
+        };
+        let mut imports = self
+            .corpus
+            .imports(file, site, name, true, true)
+            .filter(|fact| closer_binding(fact.block))
+            .peekable();
+        if imports.peek().is_some() {
+            let mut selected = false;
+            let mut unrelated = false;
+            let mut unknown = false;
+            let mut definite = false;
+            for fact in imports {
+                definite |= !fact.conditional;
+                let target = fact
+                    .source
+                    .and_then(<[_]>::split_last)
+                    .and_then(|(last, prefix)| {
+                        self.corpus
+                            .qualify(file, fact.site, prefix)
+                            .map(|scope| (scope, last))
+                    });
+                match target {
+                    Some((scope, last))
+                        if declaration.is_none()
+                            && last == name
+                            && self.corpus.names(&scope, expected) =>
+                    {
+                        selected = true
+                    }
+                    Some((scope, last)) if self.corpus.declares_function(&scope, last) => {
+                        unrelated = true;
+                    }
+                    _ => unknown = true,
+                }
+            }
+            if definite && selected && !unrelated && !unknown {
+                return true;
+            }
+            if selected || (in_group && (unknown || !definite)) {
+                self.error(
+                    file,
+                    site,
+                    &format!("cannot resolve imported helper {name}"),
+                );
+            }
+            return false;
+        }
+        if !in_group {
+            return false;
+        }
+        if declaration.is_none()
+            && !self.corpus.names(&caller, expected)
+            && self.corpus.declares_function(&caller, name)
+        {
+            return false;
+        }
+        if self
+            .corpus
+            .imports(file, site, "*", true, true)
+            .filter(|fact| fact.block.is_some() && closer_binding(fact.block))
+            .any(|fact| {
+                fact.source
+                    .and_then(|path| self.corpus.qualify(file, fact.site, path))
+                    .is_none_or(|module| {
+                        !self.corpus.knows_module(&module)
+                            || self.corpus.scope_may_supply(
+                                &module,
+                                name,
+                                true,
+                                |scope, name| self.corpus.declares_function(scope, name),
+                                |scope, binding| {
+                                    declaration.is_some()
+                                        || !self.corpus.names(scope, expected)
+                                        || binding != name
+                                },
+                            )
+                    })
+            })
+        {
+            self.error(
+                file,
+                site,
+                &format!("cannot resolve glob-imported helper {name}"),
+            );
+            return false;
+        }
+        true
     }
 
     fn helper_calls(&mut self, (owner, id, arg): Helper) {
@@ -776,11 +1147,9 @@ impl<'a> Solver<'a> {
             })
         });
         for (file, site, event) in self.corpus.events() {
-            let base = &self.corpus.modules[&self.corpus.files[file].path];
-            let in_group = base.starts_with(&group)
-                || group
-                    .strip_prefix(base)
-                    .is_some_and(|suffix| site.inline.starts_with(suffix));
+            let caller = self.corpus.group(file, &site.inline);
+            let in_group = self.corpus.sees_root(caller.root, group.root)
+                && caller.path.starts_with(&group.path);
             let (path, local, call) = match event {
                 Event::Call(call) if !call.shadowed => (&call.path, call.local, Some(call)),
                 Event::Reference(path, local) => (path, *local, None),
@@ -800,16 +1169,74 @@ impl<'a> Solver<'a> {
             else {
                 continue;
             };
+            let method = call.is_some_and(|call| call.method);
             let matches = if let Some(local) = local {
-                file == owner && local == id
+                file == owner
+                    && local == id
+                    && (function.block.is_none()
+                        || self.bare_helper_binding(file, site, last, &group, function.block, true))
             } else if function.local {
                 false
             } else if prefix.is_empty() {
-                in_group && (!function.associated || call.is_some_and(|call| call.method))
+                if method {
+                    in_group && function.method
+                } else {
+                    !function.associated
+                        && self.bare_helper_binding(file, site, last, &group, None, in_group)
+                }
             } else {
+                if !self.corpus.sees_root(caller.root, group.root) {
+                    continue;
+                }
+                if let Some((at, origin)) = self
+                    .corpus
+                    .opaque_bindings(file, site, last, prefix, None)
+                    .next()
+                {
+                    self.error(
+                        file,
+                        at,
+                        &format!("opaque {origin} can shadow helper path {}", path.join("::")),
+                    );
+                    continue;
+                }
+                if self.corpus.scoped_relative_glob(file, site, prefix) {
+                    if in_group
+                        || namespace
+                            .as_ref()
+                            .is_some_and(|space| shares_suffix(&space.path, prefix))
+                    {
+                        self.error(
+                            file,
+                            site,
+                            &format!(
+                                "cannot resolve glob-imported helper path {}",
+                                path.join("::")
+                            ),
+                        );
+                    }
+                    continue;
+                }
+                if let Some(head) = relative_head(prefix)
+                    && (in_group
+                        || namespace
+                            .as_ref()
+                            .is_some_and(|space| shares_suffix(&space.path, prefix)))
+                    && let Some((at, origin)) = self
+                        .corpus
+                        .imports(file, site, head, true, false)
+                        .find_map(|fact| Some((fact.site, fact.quoted?)))
+                {
+                    self.error(
+                        file,
+                        at,
+                        &format!("opaque {origin} can shadow helper path {}", path.join("::")),
+                    );
+                    continue;
+                }
                 let target = self.corpus.qualify(file, site, prefix);
                 match (target.as_ref(), namespace.as_ref()) {
-                    (Some(target), Some(expected)) if target == expected => {
+                    (Some(target), Some(expected)) if self.corpus.names(target, expected) => {
                         if ambiguous {
                             self.error(
                                 file,
@@ -826,7 +1253,7 @@ impl<'a> Solver<'a> {
                         let aliases = self.corpus.alias_targets(file, site, prefix);
                         if namespace.as_ref().is_some_and(|namespace| {
                             aliases.iter().flatten().any(|module| {
-                                module == namespace
+                                self.corpus.names(module, namespace)
                                     || self
                                         .corpus
                                         .module_may_export_helper(module, last, namespace)
@@ -842,10 +1269,10 @@ impl<'a> Solver<'a> {
                             && (aliases.is_empty() || aliases.iter().any(Option::is_none))
                             && target
                                 .as_ref()
-                                .is_none_or(|target| !self.corpus.module_names.contains(target))
+                                .is_none_or(|target| !self.corpus.knows_module(target))
                             && (namespace
                                 .as_ref()
-                                .is_some_and(|namespace| shares_suffix(namespace, prefix))
+                                .is_some_and(|namespace| shares_suffix(&namespace.path, prefix))
                                 || (in_group && self.corpus.imported(file, site, &prefix[0], true)))
                         {
                             self.error(
@@ -899,6 +1326,21 @@ impl<'a> Solver<'a> {
             }
         }
     }
+}
+
+fn encloses((start, end): (Place, Place), place: Place) -> bool {
+    (start..=end).contains(&place)
+}
+
+fn closer(inner: (Place, Place), outer: (Place, Place)) -> bool {
+    outer != inner && encloses(outer, inner.0) && encloses(outer, inner.1)
+}
+
+fn relative_head(prefix: &[String]) -> Option<&str> {
+    prefix
+        .first()
+        .map(String::as_str)
+        .filter(|name| !matches!(*name, "" | "crate" | "self" | "super" | "Self"))
 }
 
 fn path_group(group: &str, prefix: &[String]) -> Option<String> {

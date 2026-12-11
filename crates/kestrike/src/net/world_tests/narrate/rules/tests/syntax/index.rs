@@ -300,7 +300,7 @@ struct Scope {
 
 enum OpaqueSource {
     Syntax,
-    Macro { item: bool },
+    Macro { item: bool, definition: bool },
 }
 
 struct Slots<T> {
@@ -342,6 +342,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
     let mut index = Index {
         file: File {
             path: path.to_owned(),
+            includes_root_body: false,
             found: Vec::new(),
             owners: vec![Owner::default()],
             functions: Vec::new(),
@@ -462,7 +463,7 @@ impl Index {
     fn inline_name(&self) -> String {
         self.inline
             .iter()
-            .map(|part| format!("{}/", part.name))
+            .map(|part| format!("{}/", part.scoped_name()))
             .collect()
     }
 
@@ -526,6 +527,7 @@ impl Index {
             arity,
             min_arity,
             local: !self.scopes.is_empty(),
+            block: self.block,
             changed: false,
             returns: Vec::new(),
         });
@@ -534,6 +536,7 @@ impl Index {
 
     fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
         let local_impl = associated && !self.scopes.is_empty();
+        let quoted = !self.macro_names.is_empty() && self.block.is_some();
         let saved_owner = self.impl_owner.clone();
         if !associated {
             self.impl_owner = None;
@@ -557,10 +560,12 @@ impl Index {
                 ..Scope::default()
             }],
         );
+        self.type_parameters(&sig.generics, body.span());
         self.visit_signature(sig);
         let inputs = self.active_params(sig);
         for (arg, input) in inputs.values.iter().enumerate() {
             self.bind_pattern(input, |_, projection| match projection {
+                Some([]) if quoted => Binding::rule(Value::Unknown("opaque block helper binding")),
                 Some([]) if local_impl => {
                     Binding::rule(Value::Unknown("local impl helper calls are unresolved"))
                 }
@@ -594,6 +599,7 @@ impl Index {
             arity,
             min_arity,
             local: true,
+            block: None,
             changed: false,
             returns: Vec::new(),
         });
@@ -684,6 +690,21 @@ impl Index {
     fn active_item(&mut self, item: &Item) {
         let previous = self.conditional;
         self.conditional |= Attributes::read(item_attrs(item)).is_ok_and(|attrs| attrs.conditional);
+        let type_decl = match item {
+            Item::Struct(item) => Some(&item.ident),
+            Item::Enum(item) => Some(&item.ident),
+            Item::Union(item) => Some(&item.ident),
+            Item::Trait(item) => Some(&item.ident),
+            Item::TraitAlias(item) => Some(&item.ident),
+            _ => None,
+        };
+        if let Some(ident) = type_decl {
+            if self.block.is_some() || !self.macro_names.is_empty() {
+                self.path_import(ident.span(), name(ident), None, true);
+            } else {
+                self.push(ident.span(), Event::TypeDeclaration(name(ident)));
+            }
+        }
         if let Item::Verbatim(tokens) = item {
             self.opaque(item.span(), "unparsed item", tokens);
         } else {
@@ -700,9 +721,11 @@ impl Index {
                     name: origin.clone(),
                     words: BTreeSet::new(),
                     constants: BTreeSet::from([name(ident)]),
+                    qualifiers: BTreeSet::new(),
                     sink: false,
                     module: false,
                     item: false,
+                    definition: false,
                     block: self.block,
                 },
             );
@@ -738,6 +761,17 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_attribute(attr);
         }
         for item in &file.items {
+            if let Item::Macro(item) = item
+                && item.ident.is_none()
+                && item.mac.path.leading_colon.is_some()
+                && path_names(&item.mac.path) == ["core", "include"]
+                && syn::parse2::<syn::LitStr>(item.mac.tokens.clone())
+                    .is_ok_and(|path| path.value() == "mod.rs")
+                && Attributes::read(&item.attrs)
+                    .is_ok_and(|attrs| attrs.active && !attrs.conditional)
+            {
+                self.file.includes_root_body = true;
+            }
             self.visit_owned_item(item);
         }
     }
@@ -781,15 +815,18 @@ impl<'ast> Visit<'ast> for Index {
         let part = modules::Part {
             name: name(&item.ident),
             path,
+            scope: self.block.map(|(start, _)| start),
         };
-        if self.macro_names.is_empty() {
-            self.file.modules.push(modules::Declaration {
-                inline: self.inline.clone(),
-                external: part.clone(),
-                is_inline: item.content.is_some(),
-                place: item.ident.span().into(),
-            });
+        if self.block.is_some() {
+            self.path_import(item.ident.span(), part.name.clone(), None, true);
         }
+        self.file.modules.push(modules::Declaration {
+            inline: self.inline.clone(),
+            external: part.clone(),
+            is_inline: item.content.is_some(),
+            quoted: !self.macro_names.is_empty(),
+            place: item.ident.span().into(),
+        });
         if let Some((_, items)) = &item.content {
             self.inline.push(part);
             let enclosing_block = self.block.take();
@@ -834,6 +871,9 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if self.block.is_some() {
+            self.quoted_constant(&item.sig.ident);
+        }
         for attr in &item.attrs {
             self.visit_attribute(attr);
         }
@@ -884,6 +924,7 @@ impl<'ast> Visit<'ast> for Index {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
         let previous_owner = std::mem::replace(&mut self.impl_owner, inherent_owner(item));
         let previous = self.is_failure_impl;
+        self.type_parameters(&item.generics, item.span());
         self.is_failure_impl = type_ends(&item.self_ty, "Failure");
         visit::visit_item_impl(self, item);
         self.is_failure_impl = previous;
@@ -917,16 +958,21 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         self.type_alias(&item.ty);
-        if let syn::Type::Path(ty) = &*item.ty
-            && ty.qself.is_none()
-        {
-            self.path_import(
-                item.ident.span(),
-                name(&item.ident),
-                fact_path(&ty.path),
-                true,
-            );
-        }
+        let mut ty = item.ty.as_ref();
+        let source = loop {
+            ty = match ty {
+                syn::Type::Paren(paren) => &paren.elem,
+                syn::Type::Group(group) => &group.elem,
+                syn::Type::Path(ty)
+                    if ty.qself.is_none()
+                        && ty.path.segments.iter().all(|seg| seg.arguments.is_empty()) =>
+                {
+                    break Some(fact_path(&ty.path));
+                }
+                _ => break None,
+            };
+        };
+        self.path_import(item.ident.span(), name(&item.ident), source, true);
         visit::visit_item_type(self, item);
     }
 
@@ -952,7 +998,7 @@ impl<'ast> Visit<'ast> for Index {
             .then(String::new)
             .into_iter()
             .collect();
-        self.import(&item.tree, &mut prefix);
+        self.import(&item.tree, &mut prefix, false);
         visit::visit_item_use(self, item);
     }
 
@@ -1268,6 +1314,8 @@ impl<'ast> Visit<'ast> for Index {
         }
         if let Some(ident) = &item.ident {
             self.visit_ident(ident);
+        } else {
+            self.record_macro_invocation(&item.mac);
         }
         self.macro_tokens(&item.mac, item.ident.is_none(), item.ident.as_ref());
     }
@@ -1277,6 +1325,7 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &stmt.attrs {
                 self.visit_attribute(attr);
             }
+            self.record_macro_invocation(&stmt.mac);
             let mut tokens = stmt.mac.tokens.clone().into_iter();
             let declaration = matches!((tokens.next(), tokens.next()), (Some(TokenTree::Ident(ident)), None) if rule_name(&name(&ident)));
             self.macro_tokens(&stmt.mac, declaration, None);
@@ -1289,6 +1338,20 @@ impl<'ast> Visit<'ast> for Index {
 }
 
 impl Index {
+    fn record_macro_invocation(&mut self, mac: &syn::Macro) {
+        if self.macro_names.is_empty()
+            && let Some(ident) = mac.path.get_ident()
+        {
+            self.push(
+                ident.span(),
+                Event::MacroInvocation {
+                    name: name(ident),
+                    block: self.block,
+                },
+            );
+        }
+    }
+
     fn macro_tokens(&mut self, mac: &syn::Macro, item: bool, definition: Option<&Ident>) {
         let path = definition.map_or_else(|| path_names(&mac.path).join("::"), name);
         if mac.tokens.is_empty() {
@@ -1333,6 +1396,7 @@ impl Index {
                 &mac.tokens,
                 OpaqueSource::Macro {
                     item: item && !stringify,
+                    definition: definition.is_some(),
                 },
             );
         }
@@ -1505,30 +1569,54 @@ impl Index {
         }
     }
 
-    fn path_import(&mut self, span: Span, name: String, source: Vec<String>, type_only: bool) {
+    fn type_parameters(&mut self, generics: &syn::Generics, scope: Span) {
+        for param in generics.type_params() {
+            self.push(
+                param.span(),
+                Event::PathImport {
+                    name: name(&param.ident),
+                    source: None,
+                    block: Some((scope.start().into(), scope.end().into())),
+                    type_only: true,
+                    conditional: self.conditional,
+                    quoted: None,
+                },
+            );
+        }
+    }
+
+    fn path_import(
+        &mut self,
+        span: Span,
+        name: String,
+        source: Option<Vec<String>>,
+        type_only: bool,
+    ) {
         self.push(
             span,
             Event::PathImport {
                 name,
-                source,
+                source: source.filter(|_| self.macro_names.is_empty()),
                 block: self.block,
                 type_only,
+                conditional: self.conditional,
+                quoted: self.macro_names.last().cloned(),
             },
         );
     }
 
-    fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
+    fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>, opaque: bool) {
         use syn::UseTree;
         let rename = match tree {
             UseTree::Path(path) => {
                 prefix.push(name(&path.ident));
-                self.import(&path.tree, prefix);
+                self.import(&path.tree, prefix, opaque);
                 prefix.pop();
                 return;
             }
             UseTree::Group(group) => {
                 for tree in &group.items {
-                    self.import(tree, prefix);
+                    self.import(tree, prefix, opaque);
                 }
                 return;
             }
@@ -1542,29 +1630,31 @@ impl Index {
                     self.path_import(
                         alias.rename.span(),
                         name(&alias.rename),
-                        path.clone(),
-                        false,
+                        Some(path.clone()),
+                        original == "self",
                     );
                     let local = if path.len() == 1 {
                         self.block_item(&path[0])
                     } else {
                         None
                     };
-                    match local {
-                        Some(Binding::ConditionalFunction) => {
-                            self.error(
-                                alias.span(),
-                                format!("conditional block function {original}"),
-                            );
+                    if self.macro_names.is_empty() {
+                        match local {
+                            Some(Binding::ConditionalFunction) => {
+                                self.error(
+                                    alias.span(),
+                                    format!("conditional block function {original}"),
+                                );
+                            }
+                            Some(Binding::Callable(id, true)) => {
+                                self.push(alias.span(), Event::Reference(path, Some(*id)));
+                            }
+                            _ => self.push(alias.span(), Event::Reference(path, None)),
                         }
-                        Some(Binding::Callable(id, true)) => {
-                            self.push(alias.span(), Event::Reference(path, Some(*id)));
-                        }
-                        _ => self.push(alias.span(), Event::Reference(path, None)),
                     }
                 }
                 let rename = matches!(original.as_str(), "Failure" | "Violation");
-                if !self.history_ending {
+                if !opaque && !self.history_ending {
                     self.push(alias.span(), Event::HistoryName(original));
                 }
                 rename
@@ -1572,22 +1662,22 @@ impl Index {
             UseTree::Name(leaf) => {
                 if leaf.ident == "self" {
                     if let Some(name) = prefix.last() {
-                        self.path_import(leaf.span(), name.clone(), prefix.clone(), false);
+                        self.path_import(leaf.span(), name.clone(), Some(prefix.clone()), true);
                     }
                     return;
                 }
                 let name = name(&leaf.ident);
                 let mut source = prefix.clone();
                 source.push(name.clone());
-                self.path_import(leaf.span(), name, source, false);
+                self.path_import(leaf.span(), name, Some(source), false);
                 false
             }
             UseTree::Glob(glob) => {
-                self.path_import(glob.span(), "*".into(), prefix.clone(), false);
+                self.path_import(glob.span(), "*".into(), Some(prefix.clone()), false);
                 false
             }
         };
-        if rename || prefix.iter().any(|segment| segment == "Failure") {
+        if !opaque && (rename || prefix.iter().any(|segment| segment == "Failure")) {
             self.error(tree.span(), "renames Failure or imports its variants");
         }
     }
@@ -1909,6 +1999,14 @@ impl Index {
         let history = matches!(source, OpaqueSource::Macro { .. });
         let mut words = BTreeSet::new();
         let mut constants = BTreeSet::new();
+        let mut qualifiers = BTreeSet::new();
+        let definition = matches!(
+            source,
+            OpaqueSource::Macro {
+                definition: true,
+                ..
+            }
+        );
         let mut groups = vec![(stream.clone(), history && !self.history_ending, false)];
         let mut sink = false;
         let mut module = false;
@@ -1916,6 +2014,19 @@ impl Index {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
             let imports = opaque_imports(&tokens);
+            if history && !definition && origin.rsplit("::").next() != Some("stringify") {
+                self.macro_names.push(origin.to_owned());
+                for item in imports.values() {
+                    let mut prefix = item
+                        .leading_colon
+                        .is_some()
+                        .then(String::new)
+                        .into_iter()
+                        .collect();
+                    self.import(&item.tree, &mut prefix, true);
+                }
+                self.macro_names.pop();
+            }
             let mut in_import = inherited_import;
             for (index, token) in tokens.iter().enumerate() {
                 match token {
@@ -1934,12 +2045,25 @@ impl Index {
                     TokenTree::Ident(ident) => {
                         let word = name(ident);
                         let tail = &tokens[index + 1..];
-                        in_import |= imports.contains(&index);
+                        in_import |= imports.contains_key(&index);
                         if in_import
                             && rule_name(&word)
                             && matches!(tokens[..index].last(), Some(TokenTree::Ident(keyword)) if keyword == "as")
                         {
                             constants.insert(word.clone());
+                        }
+                        if matches!(
+                            word.as_str(),
+                            "mod" | "struct" | "enum" | "union" | "trait" | "type"
+                        ) && let [TokenTree::Ident(bound), ..] = tail
+                        {
+                            qualifiers.insert(name(bound));
+                        }
+                        if ident == "fn"
+                            && let [TokenTree::Ident(bound), TokenTree::Group(params), ..] = tail
+                            && params.delimiter() == proc_macro2::Delimiter::Parenthesis
+                        {
+                            constants.insert(name(bound));
                         }
                         if ident == "const" || ident == "static" {
                             let declaration = if ident == "static"
@@ -1994,27 +2118,29 @@ impl Index {
                 name: origin.to_owned(),
                 words,
                 constants,
+                qualifiers,
                 sink,
                 module,
-                item: matches!(source, OpaqueSource::Macro { item: true }),
+                item: matches!(source, OpaqueSource::Macro { item: true, .. }),
+                definition,
                 block: if history { self.block } else { None },
             },
         );
     }
 }
 
-fn opaque_imports(tokens: &[TokenTree]) -> BTreeSet<usize> {
-    let mut starts = BTreeSet::new();
+fn opaque_imports(tokens: &[TokenTree]) -> BTreeMap<usize, syn::ItemUse> {
+    let mut starts = BTreeMap::new();
     let mut candidate = None;
     for (index, token) in tokens.iter().enumerate() {
         match token {
             TokenTree::Ident(ident) if ident == "use" => candidate = Some(index),
             TokenTree::Punct(punct) if punct.as_char() == ';' => {
                 if let Some(start) = candidate.take()
-                    && syn::parse2::<syn::ItemUse>(tokens[start..=index].iter().cloned().collect())
-                        .is_ok()
+                    && let Ok(item) =
+                        syn::parse2::<syn::ItemUse>(tokens[start..=index].iter().cloned().collect())
                 {
-                    starts.insert(start);
+                    starts.insert(start, item);
                 }
             }
             _ => {}

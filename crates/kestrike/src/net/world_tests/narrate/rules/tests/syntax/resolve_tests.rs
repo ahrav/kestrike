@@ -383,3 +383,326 @@ fn raise() {
         &["lib.rs:5:5: cannot resolve imported rule constant RULE_TEXT"],
     );
 }
+
+#[test]
+fn quoted_inline_modules_cannot_share_a_helper_with_another_body() {
+    for bodies in [
+        r#"pass! { #[cfg(option)] mod chosen { fn emit(rule: &str) { Failure::Violation(0, rule); } } }
+           #[cfg(not(option))] mod chosen { fn emit(_: &str) {} fn run() { emit("unraised"); } }"#,
+        r#"pass! { #[cfg(option)] mod chosen { fn emit(rule: &str) { Failure::Violation(0, rule); } } }
+           pass! { #[cfg(not(option))] mod chosen { fn emit(_: &str) {} fn run() { emit("unraised"); } } }"#,
+    ] {
+        let source = format!("macro_rules! pass {{ ($item:item) => {{ $item }}; }}\n{bodies}");
+        let report = ast_fixture(&[("lib.rs", &source)], false).scan();
+        assert_ast_refusal(&report, "module chosen/ has multiple source bodies");
+    }
+}
+
+#[test]
+fn a_local_type_binding_cannot_name_an_outer_helper() {
+    let source = r#"
+        struct Checker;
+        impl Checker { fn emit(rule: &str) { Failure::Violation(0, rule); } }
+        struct Other;
+        trait Emit { fn emit(text: &str); }
+        impl Emit for Other { fn emit(_: &str) {} }
+        fn generic<Checker: Emit>() { Checker::emit("type parameter"); }
+        fn run() {
+            { Checker::emit("block type"); struct Checker; impl Checker { fn emit(_: &str) {} } }
+            { Checker::emit("grouped alias"); type Checker = (Other); use crate::Emit; }
+            Checker::emit("actual");
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
+}
+
+#[test]
+fn an_inner_import_cannot_credit_an_enclosing_block_item() {
+    let source = r#"
+        mod other { pub const RULE_TEXT: &str = "imported"; pub fn emit(_: &str) {} }
+        fn run() {
+            const RULE_TEXT: &str = "outer text";
+            fn emit(rule: &str) { Failure::Violation(0, rule); }
+            { Failure::Violation(0, RULE_TEXT); use crate::other::RULE_TEXT; }
+            { emit("unraised"); use crate::other::emit; }
+            { emit("actual"); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert!(report.rules.contains("actual"), "{report:?}");
+    assert!(!report.rules.contains("outer text"), "{report:?}");
+    assert!(!report.rules.contains("unraised"), "{report:?}");
+    assert!(
+        report.rules.contains("imported") || !report.failures.is_empty(),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn qualified_paths_use_the_callers_crate_root() {
+    let report = ast_fixture(&[
+        ("lib.rs", r#"const RULE_TEXT: &str = "library decoy"; fn emit(rule: &str) { Failure::Violation(0, rule); }"#),
+        ("worker.rs", r#"mod child; const RULE_TEXT: &str = "worker"; fn emit(_: &str) {}"#),
+        ("worker/child.rs", r#"fn run() { Failure::Violation(0, crate::RULE_TEXT); crate::emit("unraised"); }"#),
+    ], false).scan();
+    assert_eq!(report.rules, ["worker".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_bare_helper_path_stays_in_its_own_crate() {
+    let report = ast_fixture(&[
+        ("lib.rs", r#"mod inner { fn emit(rule: &str) { Failure::Violation(0, rule); } fn run() { emit("actual"); } }"#),
+        ("main.rs", "mod inner;"),
+        ("inner.rs", r#"fn emit(_: &str) {} fn run() { emit("unraised"); }"#),
+    ], false).scan();
+    assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+#[test]
+fn a_quoted_use_cannot_establish_credit() {
+    let source = r#"
+        macro_rules! pick { (use crate::decoy::$name:ident;) => { let $name = "actual"; } }
+        mod decoy { pub const RULE_TEXT: &str = "unraised"; }
+        fn run() {
+            pick! { use crate::decoy::RULE_TEXT; }
+            Failure::Violation(0, RULE_TEXT);
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(&report, "opaque pick can declare rule constant RULE_TEXT");
+}
+
+#[test]
+fn a_nested_module_can_expand_a_block_macro_definition() {
+    let source = r#"
+        fn run() {
+            macro_rules! declare { () => { const RULE_TEXT: &str = "actual"; }; }
+            mod nested { declare!(); fn raise() { Failure::Violation(0, RULE_TEXT); } }
+        }
+    "#;
+    let report = ast_fixture(
+        &[
+            ("lib.rs", source),
+            ("other.rs", "const RULE_TEXT: &str = \"unraised\";"),
+        ],
+        false,
+    )
+    .scan();
+    assert_ast_refusal(
+        &report,
+        "opaque declare can declare rule constant RULE_TEXT",
+    );
+}
+
+#[test]
+fn a_block_macro_can_obstruct_a_relative_module_path() {
+    let source = r#"
+        macro_rules! pass { (tag, $item:item) => { $item }; }
+        mod labels { pub const RULE_TEXT: &str = "outer"; }
+        fn run() {
+            { pass!(tag, mod labels { pub const RULE_TEXT: &str = "actual"; });
+              Failure::Violation(0, labels::RULE_TEXT); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(&report, "opaque pass can declare rule constant RULE_TEXT");
+}
+
+#[test]
+fn raw_use_in_a_macro_can_obstruct_a_rule_constant() {
+    let source = r#"
+        macro_rules! pass { (tag, $item:item) => { $item }; }
+        mod other { pub const RULE_TEXT: &str = "imported"; }
+        const RULE_TEXT: &str = "unraised";
+        fn run() {
+            pass!(tag, use crate::other::RULE_TEXT;);
+            Failure::Violation(0, RULE_TEXT);
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(&report, "opaque pass can declare rule constant RULE_TEXT");
+}
+
+#[test]
+fn a_block_glob_can_obstruct_an_outer_constant() {
+    let source = r#"
+        mod other { pub const RULE_TEXT: &str = "imported"; }
+        const RULE_TEXT: &str = "unraised";
+        fn run() {
+            use crate::other::*;
+            Failure::Violation(0, RULE_TEXT);
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(
+        &report,
+        "cannot resolve glob-imported rule constant RULE_TEXT",
+    );
+}
+
+#[test]
+fn a_bare_module_helper_is_not_its_imported_namesake() {
+    let source = r#"
+        mod other { pub(crate) fn emit(_: &str) {} }
+        fn emit(rule: &str) { Failure::Violation(0, rule); }
+        fn run() { emit("actual"); { emit("unraised"); use crate::other::emit; } }
+        mod child { fn emit(_: &str) {} fn run() { emit("also unraised"); let _ = emit; } }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+#[test]
+fn same_named_block_modules_keep_separate_bodies() {
+    let source = r#"
+        fn first() { mod child {
+            fn emit(text: &str) { Failure::Violation(0, text); }
+            fn run() { emit("first"); }
+        } }
+        fn second() { mod child {
+            fn emit(_: &str) {}
+            fn run() { emit("unraised"); Failure::Violation(0, "second"); }
+        } }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(
+        report.rules,
+        ["first".into(), "second".into()].into(),
+        "{report:?}"
+    );
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_macro_payload_helper_cannot_make_its_call_a_module_helper_call() {
+    let source = r#"
+        macro_rules! pass { ($item:item) => { $item }; }
+        fn emit(text: &str) { Failure::Violation(0, text); }
+        fn run() { pass! { fn emit(_: &str) {} } emit("unraised"); }
+        fn outer() { emit("actual"); }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
+    assert!(
+        matches!(&report.failures[..], [failure]
+        if failure.ends_with("opaque pass can shadow helper emit")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_quoted_type_rename_is_a_possible_binding() {
+    let source = r#"
+        macro_rules! discard { ($item:item) => {}; }
+        struct Checker;
+        impl Checker { fn emit(text: &str) { Failure::Violation(0, text); } }
+        struct Other;
+        fn run() {
+            discard! { use crate::Other as Checker; }
+            Checker::emit("actual");
+            let _ = Checker::emit;
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(
+        &report,
+        "opaque discard can shadow helper path Checker::emit",
+    );
+}
+
+#[test]
+fn a_crate_path_sees_the_root_body_it_includes() {
+    let roots = [
+        ("lib.rs", r#"::core::include!("mod.rs");"#),
+        ("worker.rs", r#"::core::include!("mod.rs");"#),
+    ];
+    for (caller, include) in roots {
+        let caller_source = format!(
+            r#"{include} fn run() {{ Failure::Violation(0, crate::ROOT_TEXT); crate::emit("included helper"); }}"#
+        );
+        let report = ast_fixture(&[
+            (caller, &caller_source),
+            ("mod.rs", r#"const ROOT_TEXT: &str = "included constant"; fn emit(text: &str) { Failure::Violation(0, text); }"#),
+        ], false).scan();
+        assert_eq!(
+            report.rules,
+            ["included constant".into(), "included helper".into()].into(),
+            "{report:?}"
+        );
+        assert!(report.failures.is_empty(), "{report:?}");
+    }
+}
+
+#[test]
+fn anchored_and_disjoint_reads_keep_their_rule_constant() {
+    let source = r#"
+        macro_rules! pass { (tag, $item:item) => { $item }; }
+        mod labels { pub const RULE_TEXT: &str = "actual"; }
+        fn run() {
+            { pass!(tag, mod labels { pub const RULE_TEXT: &str = "inner"; });
+              Failure::Violation(0, crate::labels::RULE_TEXT); }
+            Failure::Violation(0, labels::RULE_TEXT);
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+#[test]
+fn a_block_glob_can_shadow_a_relative_qualifier() {
+    let source = r#"
+        mod labels { pub const RULE_TEXT: &str = "unraised"; }
+        mod other { pub mod labels { pub const RULE_TEXT: &str = "imported"; } }
+        mod empty {}
+        fn run() {
+            { use crate::other::*; Failure::Violation(0, labels::RULE_TEXT); }
+            { use crate::empty::*; Failure::Violation(0, crate::labels::RULE_TEXT); }
+            { use crate::empty::*; Failure::Violation(0, labels::RULE_TEXT); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["unraised".into()].into(), "{report:?}");
+    assert!(
+        matches!(&report.failures[..], [failure]
+        if failure.ends_with("cannot resolve glob-imported rule constant RULE_TEXT")),
+        "{report:?}"
+    );
+    let negative = source
+        .lines()
+        .filter(|line| !line.contains("empty::*"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let report = ast_fixture(&[("lib.rs", &negative)], false).scan();
+    assert_ast_refusal(
+        &report,
+        "cannot resolve glob-imported rule constant RULE_TEXT",
+    );
+}
+#[test]
+fn a_type_parameter_cannot_credit_a_module_constant() {
+    let source = r#"
+        trait Labels { const RULE_TEXT: &'static str; }
+        mod labels { pub const RULE_TEXT: &str = "unraised"; }
+        fn run<labels: Labels>() { Failure::Violation(0, labels::RULE_TEXT); }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(
+        &report,
+        "cannot resolve rule constant path labels::RULE_TEXT",
+    );
+}
+
+#[test]
+fn a_conditional_import_cannot_prove_a_different_helper_owner() {
+    let source = r#"
+        struct Checker;
+        impl Checker { fn emit(rule: &str) { Failure::Violation(0, rule); } }
+        struct Other;
+        impl Other { fn emit(_: &str) {} }
+        fn run() { #[cfg(option)] use crate::Other as Checker; Checker::emit("possible"); }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusal(&report, "cannot resolve helper path Checker::emit");
+}
