@@ -364,7 +364,7 @@ fn a_build_scratch_whose_name_holds_another_directory_empties_the_directory_it_h
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Changed {
     Filled,
     Substituted,
@@ -380,40 +380,46 @@ fn a_build_scratch_whose_name_changes_while_its_walk_stands_in_a_child_directory
         let (aside, other) = (BuildScratch::new(), BuildScratch::new());
         let scratch = BuildScratch::made(aside.path(), "cell-store");
         let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
-        let below = root.join("below");
+        let held = scratch.anchored();
+        let below = held.join("below");
         std::fs::create_dir(&below).unwrap();
         put(&below.join("made"), b"made").unwrap();
         let inode = std::fs::metadata(&below).unwrap().ino();
         let substituted = std::cell::RefCell::new(None);
         let changing = |dir: &std::fs::File| {
-            if dir.metadata()?.ino() == inode {
+            let mounted = super::owner::mount_root(dir)?;
+            if !mounted && dir.metadata()?.ino() == inode {
                 let substitute = || Substituted::new(&root, &moved, other.path());
                 match change {
-                    Changed::Filled => put(&root.join("late"), b"made")?,
+                    Changed::Filled => put(&held.join("late"), b"made")?,
                     Changed::Substituted => *substituted.borrow_mut() = Some(substitute()),
                     Changed::Gone => std::fs::rename(&root, &moved)?,
                 }
             }
-            Ok(false)
+            Ok(mounted)
         };
         let left = scratch.walked(Walk::new(scratch.device, &changing));
         let (own, substitute) = ((scratch.device, scratch.inode), (other.device, other.inode));
         let stays = "the name holds another entry, which stays".to_owned();
-        let (why, at_name, held): (_, _, &[&str]) = match change {
+        let (why, at_name, entries): (_, _, &[&str]) = match change {
             Changed::Filled => (failed(libc::ENOTEMPTY), Ok(own), &["late"]),
             Changed::Substituted => (stays, Ok(substitute), &[]),
             Changed::Gone => (failed(libc::ENOENT), Err(std::io::ErrorKind::NotFound), &[]),
         };
         assert_eq!(left, [format!("{}: {why}", root.display())], "{change:?}");
-        let named = std::fs::symlink_metadata(&root).map(|meta| (meta.dev(), meta.ino()));
-        let named = named.map_err(|error| error.kind());
-        assert_eq!(named, at_name, "the name, {change:?}");
-        let entries = listed(&scratch.anchored());
-        assert_eq!(entries, held, "the held directory, {change:?}");
+        let named = |path: &Path| {
+            let named = std::fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()));
+            named.map_err(|error| error.kind())
+        };
+        assert_eq!(named(&root), at_name, "the name, {change:?}");
+        assert_eq!(listed(&held), entries, "the held directory, {change:?}");
         drop(substituted);
         if matches!(change, Changed::Gone) {
             std::fs::rename(&moved, &root).unwrap();
         }
+        assert_eq!(named(&root), Ok(own), "the held directory, {change:?}");
+        let back = "the substitute at its own name";
+        assert_eq!(named(other.path()), Ok(substitute), "{back}, {change:?}");
         drop(scratch);
         assert!(absent(&root), "the fixture's name behind the drop");
     }
@@ -463,7 +469,8 @@ fn written_on_each_side_of_a_split_descriptor_table() {
         alone.then(|| {
             let in_leader = |held: &std::fs::File| {
                 let number = held.as_raw_fd().to_string();
-                !absent(&Path::new("/proc/self/fd").join(number))
+                let found = std::fs::symlink_metadata(Path::new("/proc/self/fd").join(number));
+                found.map(drop).map_err(|error| error.kind())
             };
             let own = BuildScratch::directory(scratch.path()).unwrap();
             let tables = (in_leader(&scratch.root), in_leader(&own));
@@ -476,9 +483,9 @@ fn written_on_each_side_of_a_split_descriptor_table() {
     };
     let ((shared, opened), split) = split;
     let seen = "premise: the leader's table lists a descriptor opened ahead of the split";
-    assert!(shared, "{seen}");
+    assert_eq!(shared, Ok(()), "{seen}");
     let apart = "a descriptor opened in the thread, listed in the leader's table";
-    assert!(!opened, "{apart}");
+    assert_eq!(opened, Err(std::io::ErrorKind::NotFound), "{apart}");
     let split = split.unwrap();
     let number = split.file_name().and_then(|number| number.to_str());
     let number: libc::c_int = number.unwrap().parse().unwrap();
@@ -546,21 +553,6 @@ fn the_fixture_writers_on_the_anchored_path_reach_the_held_directory_and_leave_t
         Some("an owner file\n"),
         "the owner record"
     );
-    let mappings = super::binding::mappings_path(Path::new(""));
-    let (of_name, of_held) = (root.join(&mappings), moved.join(&mappings));
-    Record::sample().write(&root);
-    let planted = std::fs::metadata(&of_name).unwrap().ino();
-    std::fs::remove_file(&of_held).unwrap();
-    let (lock, _) = stored_at(&root, &held);
-    drop(lock);
-    let by_name = ["bind.lock", "mappings", "soak-store"];
-    assert_eq!(listed(&root), by_name, "the substitute behind `stored_at`");
-    let named = std::fs::metadata(&of_name).map(|meta| meta.ino()).ok();
-    assert_eq!(named, Some(planted), "the substitute's mappings file");
-    assert!(of_held.is_file(), "the mappings file of `stored_at`");
-    let owner = state::read(&moved, state::OWNER).unwrap();
-    let stored = Some("an earlier owner file\n");
-    assert_eq!(owner.as_deref(), stored, "the owner record of `stored_at`");
     drop(substituted);
 }
 
@@ -595,8 +587,8 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
         path
     };
     let (empty, holding) = (made("empty", 0o700), made("holding", 0o700));
-    let open = made("open", 0o750);
     let masked = (0..6).map(|bit| 0o700 | 1 << bit);
+    let masked = masked.chain([0o750, 0o500, 0o677]);
     let masked: Vec<_> = (masked.map(|mode| (made(&format!("{mode:o}"), mode), mode))).collect();
     let above = [
         ("sticky", 0o1000),
@@ -621,7 +613,6 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
             euid().wrapping_add(1),
             format!("owned by uid {}", euid()),
         ),
-        (&open, euid(), "mode 750".to_owned()),
         (&holding, euid(), "holds \"entry\"".to_owned()),
     ];
     rows.extend(
@@ -640,10 +631,7 @@ fn a_build_scratch_holds_an_empty_private_directory_of_its_user_opened_with_no_l
     }
     let kept = holding.join("entry").is_file() && empty.is_dir();
     let kept = kept && masked.iter().all(|(path, _)| path.is_dir());
-    assert!(
-        kept && open.is_dir() && link.is_symlink(),
-        "the refused entries"
-    );
+    assert!(kept && link.is_symlink(), "the refused entries");
     for admitted in std::iter::once(&empty).chain(above.iter().flatten()) {
         let held = BuildScratch::held(admitted.clone(), real, euid()).map(drop);
         assert_eq!(held, Ok(()), "{admitted:?}");
@@ -1296,7 +1284,7 @@ fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
     stored_at(scratch.path(), &scratch.anchored())
 }
 
-/// `dir` names the fixture directory; `held` is the fixture's anchored path to that directory.
+/// `stored_at` acquires the owner lock at `dir` and writes the mappings and the owner file through `held`, so both records reach the held directory even when `dir` names a replacement.
 fn stored_at(dir: &Path, held: &Path) -> (OwnerLock, Vec<u64>) {
     Record::sample().write(held);
     let mut lock = OwnerLock::acquire(dir).unwrap();
@@ -1304,6 +1292,41 @@ fn stored_at(dir: &Path, held: &Path) -> (OwnerLock, Vec<u64>) {
     assert!(earlier[0] > 0 && earlier.windows(2).all(|pair| pair[0] < pair[1]));
     state::publish(held, state::OWNER, b"an earlier owner file\n").unwrap();
     (lock, earlier)
+}
+
+/// `stored` locks the directory at the fixture's name and reads the mappings file beside that lock, so the substitute holds a mappings record before the call.
+#[test]
+fn a_stored_fixture_whose_name_holds_another_directory_writes_its_records_into_the_directory_it_holds()
+ {
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let mappings = super::binding::mappings_path(Path::new(""));
+    let held = scratch.anchored();
+    Record::sample().write(&other.anchored());
+    let planted = std::fs::metadata(other.anchored().join(&mappings)).unwrap();
+    let substituted = Substituted::new(&root, &moved, other.path());
+    let (lock, _) = stored(&scratch);
+    drop(lock);
+    let by_name = ["bind.lock", "mappings", "soak-store"];
+    assert_eq!(listed(&root), by_name, "the substitute behind `stored`");
+    let named = std::fs::metadata(root.join(&mappings)).map(|meta| meta.ino());
+    let kept = "the substitute's mappings file";
+    assert_eq!(named.ok(), Some(planted.ino()), "{kept}");
+    let mut written = vec![state::OWNER.into(), mappings.into_os_string()];
+    written.sort();
+    assert_eq!(listed(&held), written, "the held directory behind `stored`");
+    let owner = state::read(&held, state::OWNER).unwrap();
+    let stored = Some("an earlier owner file\n");
+    assert_eq!(owner.as_deref(), stored, "the owner record of `stored`");
+    drop(substituted);
+    let named = |path: &Path| std::fs::symlink_metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    let own = Some((scratch.device, scratch.inode));
+    let home = "the held directory, back at its name";
+    assert_eq!(named(&root).ok(), own, "{home}");
+    let substitute = Some((other.device, other.inode));
+    let back = "the substitute, back at its own name";
+    assert_eq!(named(other.path()).ok(), substitute, "{back}");
 }
 
 /// A run draws twice, each time with no store standing, the metadata prefix and the owner file gone and no driver attached: directly behind a zeroing that ran to its end. Each draw starts the sessions of a fresh store, the load's and the restart's opens take sessions of the first draw, the refill's open takes one of the second, and the store that stands behind the run gives the session that follows the second draw's.
