@@ -391,10 +391,14 @@ pub(crate) fn open_evidence(path: &Path) -> Result<(Opened, std::fs::File), supe
 }
 
 /// The directory handle's permission change clears the inherited set-group-ID bit.
+/// [`made`] checks the opened directory's owner, allowed mode bits (0700
+/// plus set-group-ID), and emptiness.
 ///
 /// # Errors
 ///
 /// The call returns `AlreadyExists` when an entry has the path.
+/// The call returns `InvalidData` when [`made`] rejects the opened
+/// directory, which the call leaves unchanged.
 /// A failed open, status query or permission change after creation leaves the new directory in place.
 pub fn create_dir(path: &Path) -> io::Result<()> {
     step::call(Step::Mkdir, || DirBuilder::new().mode(0o700).create(path))?;
@@ -410,22 +414,24 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
             format!("directory created; opening it failed: {error}"),
         )
     })?;
+    made(&dir, &path.display().to_string(), None)?;
     created(&dir)
 }
 
 /// `mkdirat` reports creation status; the subsequent open resolves `name`
-/// again and supplies the descriptor that [`made`] validates. The call
-/// passes the validated directory's descriptor to `created`. An empty
-/// directory of the effective user with mode bits within 0700 and
-/// set-group-ID, renamed onto `name` between the `mkdirat` and the open,
-/// also passes [`made`]; the call then applies `created` to the
-/// replacement.
+/// again and supplies the descriptor that [`made`] validates against
+/// `parent`. [`made`] and `created` operate on the same opened directory.
+/// [`made`] checks the parent's attributes as they stand at validation
+/// time. [`made`] also accepts an empty directory of the effective user,
+/// renamed onto `name` between the `mkdirat` and the open, whose mode
+/// bits lie within 0700 and the parent's set-group-ID bit and which
+/// carries a default ACL only when `parent` has one.
 ///
 /// # Errors
 ///
-/// As [`create_dir`]: `AlreadyExists` when `parent` has an entry `name`,
-/// which the call leaves unchanged. `InvalidData` when [`made`] refuses
-/// the opened directory, which the call leaves unchanged.
+/// `AlreadyExists` when `parent` has an entry `name`, which the call
+/// leaves unchanged. `InvalidData` when [`made`] refuses the opened
+/// directory, which the call leaves unchanged.
 pub(crate) fn create_dir_beneath(parent: &super::Dir, name: &super::Name) -> io::Result<()> {
     step::call(Step::Mkdir, || {
         sys::mkdir(&parent.file, name.as_c_str(), 0o700)
@@ -440,61 +446,73 @@ pub(crate) fn create_dir_beneath(parent: &super::Dir, name: &super::Name) -> io:
             format!("directory created; opening it failed: {error}"),
         )
     })?;
-    let dir = made(parent, name, file)?;
-    created(&dir.file)
+    made(&file, name.as_str(), Some(&parent.file))?;
+    created(&file)
 }
 
-/// Admits `file`, opened as entry `name` of `parent`, as a directory that
-/// `mkdirat` with mode 0700 by this process could have just made: the
-/// effective user owns it, its mode bits lie within 0700 and the
-/// set-group-ID bit a parent passes on, and it is empty. Owner and mode
-/// come from `fstat` and the listing runs beneath `file`, so every
-/// property is read from the opened directory.
+/// [`made`] admits `file` as a directory that a `mkdir` with mode 0700 by
+/// this process could have just made: the effective user owns it, its
+/// mode bits lie within 0700 and the set-group-ID bit, and it is empty.
+/// [`made`] checks the opened directory through `file` and its
+/// inheritance constraints through `parent`. `label` identifies `file` in
+/// validation errors.
+///
+/// With `Some(parent)`, [`made`] admits the set-group-ID bit only if
+/// `parent` has it, and admits a default ACL on `file` only if `parent`
+/// has one.
 ///
 /// # Errors
 ///
-/// [`made`] returns `InvalidData` with the entry name and the property
-/// that failed validation. It adds operation context to status and
-/// listing errors, preserves the `ErrorKind` of I/O errors and maps other
-/// listing errors to `Other`.
-fn made(parent: &super::Dir, name: &super::Name, file: fs::File) -> io::Result<super::Dir> {
+/// [`made`] returns `InvalidData` with `label` and the property that
+/// failed validation. It adds operation context to status, attribute and
+/// listing errors and preserves their `ErrorKind`.
+fn made(file: &fs::File, label: &str, parent: Option<&fs::File>) -> io::Result<()> {
     let refused = |property: String| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "directory entry {}: the opened directory {property}",
-                name.as_str()
-            ),
+            format!("directory entry {label}: the opened directory {property}"),
         )
     };
-    let status = step::call(Step::Stat, || file.metadata()).map_err(|error| {
+    let failed = |reading: &str, error: io::Error| {
         io::Error::new(
             error.kind(),
-            format!("directory created; reading its status failed: {error}"),
+            format!("directory created; reading {reading} failed: {error}"),
         )
-    })?;
+    };
+    let status =
+        step::call(Step::Stat, || file.metadata()).map_err(|error| failed("its status", error))?;
     if status.uid() != sys::euid() {
         return Err(refused(format!("has owner {}", status.uid())));
     }
+    let mut admitted = 0o700 | libc::S_ISGID;
+    let mut acl = true;
+    if let Some(parent) = parent {
+        let above = step::call(Step::Stat, || parent.metadata())
+            .map_err(|error| failed("its parent's status", error))?;
+        admitted = 0o700 | (above.mode() & libc::S_ISGID);
+        acl = step::call(Step::Stat, || sys::has_default_acl(parent))
+            .map_err(|error| failed("its parent's default ACL", error))?;
+    }
     let mode = status.mode() & 0o7777;
-    if mode & !(0o700 | libc::S_ISGID) != 0 {
+    if mode & !admitted != 0 {
         return Err(refused(format!("has mode {mode:04o}")));
     }
-    let dir = super::Dir {
-        file,
-        ino: status.ino(),
-        state: parent.state,
-    };
-    match super::read::holds_only(&dir, &[]) {
-        Ok(true) => Ok(dir),
-        Ok(false) => Err(refused("holds an entry".into())),
-        Err(super::Error::Io(error)) => Err(io::Error::new(
-            error.kind(),
-            format!("directory created; listing it failed: {error}"),
-        )),
-        Err(error) => Err(io::Error::other(format!(
-            "directory created; listing it failed: {error}"
-        ))),
+    if !acl
+        && step::call(Step::Stat, || sys::has_default_acl(file))
+            .map_err(|error| failed("its default ACL", error))?
+    {
+        return Err(refused("has a default ACL".into()));
+    }
+    let mut buffer = vec![0; 4 << 10];
+    loop {
+        let filled = step::call(Step::List, || sys::entries(file, &mut buffer))
+            .map_err(|error| failed("its entries", error))?;
+        if filled == 0 {
+            return Ok(());
+        }
+        if sys::names(&buffer[..filled]).any(|name| name != b"." && name != b"..") {
+            return Err(refused("holds an entry".into()));
+        }
     }
 }
 

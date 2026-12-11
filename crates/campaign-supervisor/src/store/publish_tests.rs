@@ -1077,3 +1077,61 @@ fn target_staging_cleanup_is_guarded_idempotent_and_preserves_other_targets() {
         }
     }
 }
+
+#[test]
+fn a_path_creation_changes_no_directory_renamed_onto_the_path_it_made() {
+    use std::os::unix::fs::MetadataExt;
+    const DEFAULT_ACL: &std::ffi::CStr = c"system.posix_acl_default";
+    let acl: [u8; 28] = [
+        2, 0, 0, 0, 1, 0, 7, 0, 255, 255, 255, 255, 4, 0, 5, 0, 255, 255, 255, 255, 32, 0, 0, 0,
+        255, 255, 255, 255,
+    ];
+    let attributes = |path: &Path| {
+        let mode = fs::symlink_metadata(path).expect("the directory is read");
+        let dir = fs::File::open(path).expect("the directory opens");
+        let acl = sys::xattr(&dir, DEFAULT_ACL, None);
+        (
+            mode.mode() & 0o7777,
+            acl.expect("the scratch file system reads a default ACL"),
+        )
+    };
+    let case = Case::new();
+    let substitute = case.root.join("substitute");
+    fs::create_dir(&substitute).expect("the substitute is made");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o2700))
+        .expect("the substitute takes the set-group-ID bit");
+    let dir = fs::File::open(&substitute).expect("the substitute opens");
+    sys::xattr(&dir, DEFAULT_ACL, Some(&acl)).expect("the scratch file system takes a default ACL");
+    drop(dir);
+    fs::write(substitute.join("kept"), b"kept").expect("the substitute takes an entry");
+    let before = attributes(&substitute);
+    assert!(
+        before.0 == 0o2700 && before.1.is_some(),
+        "premise: the substitute has the set-group-ID bit and a default ACL"
+    );
+    let entries = snapshot(&substitute);
+    let output = case.root.join("output");
+    let (from, onto) = (substitute, output.clone());
+    let mut made = false;
+    let result = observed(
+        move |step| {
+            if made && step == Step::Open {
+                fs::rename(&from, &onto).expect("the substitute takes the made path");
+            }
+            made = step == Step::Mkdir;
+        },
+        || super::create_dir(&output),
+    );
+    assert_eq!(
+        attributes(&output),
+        before,
+        "the call changes the mode or default ACL of a directory it did not make"
+    );
+    assert_eq!(snapshot(&output), entries);
+    assert_eq!(
+        fs::read(output.join("kept")).expect("the entry reads"),
+        b"kept"
+    );
+    let kind = result.as_ref().map_err(std::io::Error::kind);
+    assert_eq!(kind, Err(std::io::ErrorKind::InvalidData), "{result:?}");
+}

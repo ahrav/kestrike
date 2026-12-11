@@ -248,13 +248,17 @@ pub(super) fn dispose(store: &Store, disposition: HardwareDisposition) -> Result
 /// directory opened through `parent`. It runs after [`View::snapshot`]
 /// returns and before the marker read and every row read. Equal device
 /// and inode show that both handles hold one directory at that moment. A
-/// later rename can change which directory the path names.
+/// later rename can change which directory the path names. The path
+/// check requires the snapshot's canonical path to match
+/// `parent.path().join("hardware")` even when the directory identities
+/// match.
 ///
 /// # Errors
 ///
 /// `rows` returns [`crate::store::Error::Replaced`] when the snapshot's
 /// root and the directory opened through `parent` differ in device or
-/// inode. `rows` propagates errors from `parent.open_dir`,
+/// inode, or when the snapshot's canonical path differs from `parent`'s
+/// path joined with `hardware`. `rows` propagates errors from `parent.open_dir`,
 /// [`View::snapshot`], and `store.require_state_marker`.
 pub(crate) fn rows(
     parent: &View,
@@ -263,8 +267,9 @@ pub(crate) fn rows(
     let Some(child) = parent.open_dir(parent.root(), &name("hardware"))? else {
         return Ok((None, Vec::new()));
     };
-    let store = View::snapshot(&parent.path().join("hardware"))?;
-    if store.root().identity() != child.identity() {
+    let entry = parent.path().join("hardware");
+    let store = View::snapshot(&entry)?;
+    if store.root().identity() != child.identity() || store.path() != entry {
         return Err(Error::Store(crate::store::Error::Replaced));
     }
     store.require_state_marker()?;

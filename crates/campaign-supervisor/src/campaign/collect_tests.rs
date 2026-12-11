@@ -3797,13 +3797,14 @@ fn a_hardware_store_replaced_behind_its_confined_open_reaches_no_report_or_colle
     let collect_base = base(&trace);
     let before = snapshot(&mine.state);
     let replaced = crate::store::Error::Replaced.to_string();
-    for symlink in [true, false] {
+    for (symlink, same) in [(true, false), (false, false), (true, true)] {
         let replace = || {
             let (hardware, other, aside) = (hardware.clone(), other.clone(), aside.clone());
             move || {
                 fs::rename(&hardware, &aside).unwrap();
                 if symlink {
-                    std::os::unix::fs::symlink(&other, &hardware).unwrap();
+                    let target = if same { &aside } else { &other };
+                    std::os::unix::fs::symlink(target, &hardware).unwrap();
                 } else {
                     fs::rename(&other, &hardware).unwrap();
                 }
@@ -3819,7 +3820,10 @@ fn a_hardware_store_replaced_behind_its_confined_open_reaches_no_report_or_colle
         };
         let mut refused = 0;
         for at in between.clone() {
-            let context = format!("symlink: {symlink}, step {at} ({:?})", window[at]);
+            let context = format!(
+                "symlink: {symlink}, same inode: {same}, step {at} ({:?})",
+                window[at]
+            );
             let (result, _) = disturbed(report_base + at, replace(), || {
                 crate::campaign::report(&mine.state)
             });
@@ -3845,7 +3849,7 @@ fn a_hardware_store_replaced_behind_its_confined_open_reaches_no_report_or_colle
         }
         assert!(
             refused > 0,
-            "no report holds a replacement (symlink: {symlink})"
+            "no report holds a replacement (symlink: {symlink}, same inode: {same})"
         );
     }
     let report = crate::campaign::report(&mine.state).unwrap();

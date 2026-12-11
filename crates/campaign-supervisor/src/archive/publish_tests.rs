@@ -901,6 +901,9 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
             Step::Mkdir,
             Step::Open,
             Step::Stat,
+            Step::List,
+            Step::List,
+            Step::Stat,
             Step::Chmod,
             Step::Chmod
         ]
@@ -931,9 +934,11 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
     let swapped = output.clone();
     let moved = aside.clone();
     let target = victim.clone();
+    let mut substituted = false;
     let created = observed(
         move |step| {
-            if step == Step::Stat {
+            if step == Step::Stat && !substituted {
+                substituted = true;
                 fs::rename(&swapped, &moved).expect("new directory moves");
                 symlink(&target, &swapped).expect("entry substituted");
             }
@@ -1055,8 +1060,10 @@ fn post_creation_failures_name_the_completed_stage() {
     let case = Case::new();
     for (index, reason) in [
         (1, "opening"),
-        (2, "reading its mode"),
-        (3, "setting its mode"),
+        (2, "reading its status"),
+        (3, "reading its entries"),
+        (5, "reading its mode"),
+        (6, "setting its mode"),
     ] {
         let output = case.root.join(format!("creation-{index}"));
         let (result, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {
