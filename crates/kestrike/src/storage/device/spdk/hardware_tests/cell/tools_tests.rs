@@ -377,19 +377,17 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(children_awaited(), Ok(()));
-        let quiet = super::binding::spawn_quiet();
-        let child = Command::new("/bin/sh")
-            .args(["-c", "sleep 2; exit 3"])
-            .stdout(Stdio::null())
-            .spawn();
-        drop(quiet);
-        child.unwrap()
+        let mut outliving = Command::new("/bin/sh");
+        outliving.args(["-c", "sleep 2; exit 3"]);
+        let mut clock = super::measure::clock_us;
+        let limit = clock().unwrap() + 30_000_000;
+        let ran = super::units::ran("the outliving child", outliving, false, (&mut clock, limit));
+        ran.map_err(String::from)
     });
     in_a_child_this_process_reaps(OUTLIVED, body);
-    let mut child = other.join().unwrap();
+    let ran = other.join().unwrap();
     assert!(!ignored(libc::SIGCHLD));
-    let ended = child.wait().map(|status| status.code());
-    assert_eq!(ended.ok(), Some(Some(3)));
+    assert_eq!(ran.map(|(status, _)| status.code()), Ok(Some(3)));
 }
 
 /// The launcher clears both inherited spellings of the one-case child marker: `EXACT_CHILD` and `KESTRIKE_EXACT_CHILD`.

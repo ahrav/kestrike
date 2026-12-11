@@ -1666,8 +1666,7 @@ fn merge_started(
     out: Option<std::fs::File>,
 ) -> (Option<i32>, String) {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::process::Command;
     let joined = units.map(|unit| unit.to_str().unwrap()).join(":");
     let words = [
         "--exact",
@@ -1682,34 +1681,28 @@ fn merge_started(
         .env("KESTRIKE_CELL_STATE", run)
         .env("KESTRIKE_CELL_UNITS", joined)
         .env_remove("KESTRIKE_CELL_GENERATOR_PPM")
-        .stdin(Stdio::null())
         .stderr(std::fs::File::create_new(said).unwrap());
-    if out.is_none() {
-        // SAFETY: the closure runs in the forked child ahead of its exec and makes one async-signal-safe call,
-        // `close`, on the child's own descriptor 1.
-        unsafe {
-            command.pre_exec(|| match libc::close(libc::STDOUT_FILENO) {
-                0 => Ok(()),
-                _ => Err(std::io::Error::last_os_error()),
-            })
-        };
-    }
-    let out = out.map_or_else(Stdio::null, Stdio::from);
-    let quiet = super::binding::spawn_quiet();
-    let child = command.stdout(out).spawn();
-    drop(quiet);
-    let mut child = child.unwrap();
-    let (began, limit) = (Instant::now(), Duration::from_secs(120));
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if began.elapsed() > limit {
-            let ended = child.kill().and_then(|()| child.wait());
-            panic!("the merge is unfinished at {limit:?}: {ended:?}");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    let held = out.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
+    // SAFETY: the closure runs in the forked child ahead of its exec, behind the null standard output that
+    // `units::ran` sets, and makes one async-signal-safe call on the child's own descriptor 1: `dup2` of `held`,
+    // which `out` keeps open until `ran` returns, or `close`.
+    unsafe {
+        command.pre_exec(move || {
+            let placed = match held {
+                Some(held) => libc::dup2(held, libc::STDOUT_FILENO),
+                None => libc::close(libc::STDOUT_FILENO),
+            };
+            match placed {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        })
     };
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + 120_000_000;
+    let ran = super::units::ran("the merge", command, false, (&mut clock, limit));
+    drop(out);
+    let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     (status.code(), std::fs::read_to_string(said).unwrap())
 }
 
@@ -3005,41 +2998,32 @@ fn a_shape_whose_read_arrays_alone_pass_the_attach_budget_is_refused_and_one_rea
 
 pub(crate) const FILTERED: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process";
 
-/// A byte on the pipe proves that `sched_getaffinity` returned in the child.
-fn affinity_read_ends() -> (Option<libc::c_int>, bool) {
+/// `affinity_read_ends` starts a shell on the calling thread through `units::ran`, which holds the spawn guard over
+/// the start. The shell runs under that thread's filter and keeps it across its exec of `taskset`, which reads the
+/// affinity mask of its own process and then prints it. The returned pair holds the signal that ended the process
+/// and the bytes it wrote: the shell's `r` line shows that the start reached the exec, and a line of `taskset`
+/// behind it shows that `sched_getaffinity` returned.
+fn affinity_read_ends() -> (Option<libc::c_int>, String) {
     use std::io::Read;
-    use std::os::fd::AsRawFd;
-    let (mut returned, read) = std::io::pipe().unwrap();
-    let quiet = super::binding::spawn_quiet();
-    // SAFETY: The child inherits only the calling thread. `sched_getaffinity` uses the child's stack-allocated
-    // `mask`; `write` reads from a static C string.
-    let copy = unsafe { libc::fork() };
-    if copy == 0 {
-        let mut mask = std::mem::MaybeUninit::<libc::cpu_set_t>::uninit();
-        // SAFETY: `mask` holds the byte count passed with it, the one-byte buffer lives through `write`, and
-        // `_exit` terminates the child directly.
-        unsafe {
-            libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), mask.as_mut_ptr());
-            libc::write(read.as_raw_fd(), c"r".as_ptr().cast(), 1);
-            libc::_exit(0)
-        }
-    }
-    drop(quiet);
-    drop(read);
-    assert!(copy > 0, "{}", std::io::Error::last_os_error());
-    let mut status = 0;
-    // SAFETY: `waitpid` writes the wait status of the child `copy` to `status`, which lives through the call.
-    let waited = unsafe { libc::waitpid(copy, &raw mut status, 0) };
-    assert_eq!(waited, copy, "{}", std::io::Error::last_os_error());
-    let mut sent = Vec::new();
-    returned.read_to_end(&mut sent).unwrap();
-    let ended = libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status));
-    (ended, !sent.is_empty())
+    use std::os::unix::process::ExitStatusExt;
+    let (mut said, says) = std::io::pipe().unwrap();
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "echo r >&2; exec taskset -p $$ >&2"])
+        .stderr(says);
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + 60_000_000;
+    let name = "the affinity read";
+    let ran = super::units::ran(name, command, false, (&mut clock, limit));
+    let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let mut written = String::new();
+    said.read_to_string(&mut written).unwrap();
+    (status.signal(), written)
 }
 
 /// The merge checks a shape's buffer length against the rig's chunk length constant, so two units with a shape
-/// merge on a thread whose filter ends the process at `sched_getaffinity`. A forked copy of that thread that reads
-/// its affinity mask ends with `SIGSYS`.
+/// merge on a thread whose filter ends the process at `sched_getaffinity`. A program started on that thread that
+/// reads its affinity mask ends with `SIGSYS`.
 #[test]
 fn units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process() {
     super::tools_tests::in_a_child_this_process_reaps(FILTERED, || {
@@ -3054,7 +3038,7 @@ fn units_with_a_shape_merge_on_a_thread_whose_affinity_read_ends_the_process() {
         super::tools_tests::end_at_calls(&[libc::SYS_sched_getaffinity]);
         assert_eq!(
             affinity_read_ends(),
-            (Some(libc::SIGSYS), false),
+            (Some(libc::SIGSYS), "r\n".to_owned()),
             "premise: under the filter a read of the affinity ends its process"
         );
         let mut pair = Pair::golden();
