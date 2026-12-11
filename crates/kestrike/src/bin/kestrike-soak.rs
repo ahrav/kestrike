@@ -38,6 +38,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use kestrike::bind::OwnerLock;
 use kestrike::soak::{
     BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, device_acceptance, exit_status,
     names_mappings, open_receipt, soak_bound,
@@ -107,7 +108,7 @@ fn soak() -> ExitCode {
         allow_no_iommu: allow_no_iommu(),
         ..SMOKE_BOUND
     };
-    let file = |state: &Path| open_receipt(Path::new(&receipt_path), state);
+    let file = |state: &OwnerLock| open_receipt(Path::new(&receipt_path), state);
     match soak_bound(mappings.as_ref(), SoakConfig { seed, ..SMOKE }, bound, file) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some((failure, reach))) => {

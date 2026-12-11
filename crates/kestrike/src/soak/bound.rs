@@ -468,7 +468,7 @@ pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
-    receipt: impl FnOnce(&Path) -> Result<W, String>,
+    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
     let reservations = super::policy::reservation_inputs(|name| {
         std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
@@ -569,7 +569,7 @@ pub(super) type StoreOpened = (NvmeBinding, Reach, Opened, Option<DeviceClaim>);
 pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
-    receipt: impl FnOnce(&Path) -> Result<W, String>,
+    receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
 ) -> Result<(W, StoreOpened), String> {
     let read = lock
         .mappings()
@@ -581,7 +581,7 @@ pub(super) fn receipted<W>(
         super::policy::admitted(nvme, super::store::reach(nvme))
             .map_err(|refused| refused.to_string())?;
     }
-    let receipt = receipt(lock.state_dir())?;
+    let receipt = receipt(lock)?;
     let Recorded { nvme, .. } = current(host, read?)?;
     Ok((receipt, store_opened(host, lock, nvme)?))
 }
@@ -654,6 +654,7 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         current if current.as_os_str().is_empty() => Path::new("."),
         state => state,
     };
+    let named = state;
     let refused = |error: &dyn std::fmt::Debug| {
         format!(
             "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
@@ -685,7 +686,9 @@ pub(super) fn owner_lock_on(host: &Host, mappings: &Path) -> Result<OwnerLock, S
         }
     })?;
     authority_directory(&state).map_err(|error| refused(&error))?;
-    let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    let lock = OwnerLock::acquire(&state)
+        .and_then(|lock| lock.reached_by(named))
+        .map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;
     Ok(lock)
