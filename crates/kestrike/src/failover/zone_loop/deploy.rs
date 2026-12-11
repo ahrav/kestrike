@@ -356,7 +356,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
-        let Ok(view) = &survey.observation.zone else {
+        let Ok(view) = &survey.observation().zone else {
             return;
         };
         if self.deploy.is_none() {
@@ -447,7 +447,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             })
             .collect();
-        let rows = &survey.status.shards;
+        let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
                 let at = rows
@@ -480,7 +480,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 })
             })
             .collect();
-        let complete = survey.observation.complete;
+        let complete = survey.observation().complete;
         let unread = (view.shards.iter()).any(|seen| match &view.census {
             Ok(census) => seen.unread(census),
             Err(_) => seen.records.is_err(),
@@ -502,9 +502,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
-                hosts: survey.status.holds.zone_host || suspecting,
+                hosts: survey.status().holds.zone_host || suspecting,
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
-                warming: survey.status.holds.warm_up || unreported,
+                warming: survey.status().holds.warm_up || unreported,
                 designating,
                 // The survey reads the records of the directory's shards alone.
                 inventory: false,
@@ -520,7 +520,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         survey: &Survey,
         now_us: u64,
     ) -> Option<Vec<(Shard, Option<Blocker>)>> {
-        let view = survey.observation.zone.as_ref().ok()?;
+        let view = survey.observation().zone.as_ref().ok()?;
         let observation = self.gate_view(survey, view, now_us, designating(survey));
         let blockers = (observation.shards.iter()).map(|fact| (fact.shard, fact.blocker));
         Some(blockers.collect())
@@ -532,7 +532,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// unreleased, and the copy's end state. `None` while the phase is closed or the zone view failed.
     #[cfg(test)]
     pub(crate) fn gate_answers(&self, survey: &Survey, now_us: u64) -> Option<[GateAnswer; 2]> {
-        let view = survey.observation.zone.as_ref().ok()?;
+        let view = survey.observation().zone.as_ref().ok()?;
         let deploy = self.deploy.as_ref()?;
         let designating = designating(survey);
         let answer = |every: bool| {
@@ -589,7 +589,7 @@ pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
 fn designating(survey: &Survey) -> bool {
-    (survey.plan.steps.iter()).any(|step| {
+    (survey.plan().steps.iter()).any(|step| {
         matches!(
             step,
             Step::Designate { .. } | Step::Replace { host: Some(_), .. }

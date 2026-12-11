@@ -340,7 +340,7 @@ fn an_admitted_transfer_sends_one_request_to_the_owner_bound_to_its_record_and_n
     let mut states = Vec::new();
     for _ in 0..4 {
         let survey = zone.step();
-        states.push(survey.status.gate.map(|(state, _)| state));
+        states.push(survey.status().gate.map(|(state, _)| state));
     }
     assert_eq!(
         zone.fixture.commits(),
@@ -473,7 +473,7 @@ fn a_replayed_command_sends_one_request_and_a_reopened_phase_sends_above_the_ear
 }
 
 fn census_steps(survey: &Survey) -> usize {
-    (survey.plan.steps.iter())
+    (survey.plan().steps.iter())
         .filter(|step| step.shard() == record_shard())
         .filter(|step| {
             matches!(
@@ -522,18 +522,21 @@ fn an_unreleased_transfer_withholds_the_shard_s_census_steps_until_its_slot_ends
 fn the_zone_status_carries_no_gate_until_the_phase_opens() {
     let mut zone = Zone::new();
     let closed = zone.step();
-    assert_eq!(closed.status.gate, None);
+    assert_eq!(closed.status().gate, None);
     zone.open(100);
     zone.step();
     let held = zone.step();
     assert_eq!(
-        held.status.gate,
+        held.status().gate,
         Some((State::Held, Some(Reason::Rebuilding)))
     );
     zone.rebuild(Vec::new());
     zone.step();
     let idle = zone.step();
-    assert_eq!(idle.status.gate, Some((State::Idle, Some(Reason::NoWave))));
+    assert_eq!(
+        idle.status().gate,
+        Some((State::Idle, Some(Reason::NoWave)))
+    );
 }
 
 /// A whole survey of a phase that has run no deploy phase publishes `Held` with `Rebuilding`, stores no outcome and
@@ -546,7 +549,7 @@ fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     zone.publish();
     let opened = zone.survey();
     assert_eq!(
-        opened.status.gate,
+        opened.status().gate,
         Some((State::Held, Some(Reason::Rebuilding)))
     );
     assert_eq!(
@@ -566,7 +569,10 @@ fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     zone.rebuild(Vec::new());
     zone.step();
     let idle = zone.step();
-    assert_eq!(idle.status.gate, Some((State::Idle, Some(Reason::NoWave))));
+    assert_eq!(
+        idle.status().gate,
+        Some((State::Idle, Some(Reason::NoWave)))
+    );
     zone.open(200);
     zone.publish();
     let survey = zone.survey();
@@ -577,7 +583,7 @@ fn the_first_survey_of_an_opened_or_reopened_phase_carries_its_gate() {
     );
     let reopened = zone.actuated(survey);
     assert_eq!(
-        reopened.status.gate,
+        reopened.status().gate,
         Some((State::Held, Some(Reason::Rebuilding)))
     );
 }
@@ -698,7 +704,10 @@ fn a_tick_with_an_unread_zone_view_publishes_a_hold_and_keeps_its_commands() {
     zone.step();
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let unread = zone.unread();
-    assert_eq!(unread.status.gate, Some((State::Held, Some(Reason::Store))));
+    assert_eq!(
+        unread.status().gate,
+        Some((State::Held, Some(Reason::Store)))
+    );
     assert_eq!(zone.requests().len(), 0);
     zone.step();
     let answered = zone.fixture.zone.deployed().unwrap();
@@ -835,7 +844,7 @@ fn an_owner_whose_fresh_report_the_listing_contradicts_admits_no_handoff() {
     zone.instance_state(OWNER, InstanceState::Stopping);
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let survey = zone.step();
-    let owner = (survey.observation.zone.as_ref().unwrap().hosts.iter())
+    let owner = (survey.observation().zone.as_ref().unwrap().hosts.iter())
         .find(|view| view.entry.host == host(OWNER))
         .unwrap()
         .verdict;
@@ -912,7 +921,7 @@ fn a_host_with_no_accepted_report_since_the_loop_s_start_holds_a_handoff_until_i
     zone.rebuild(Vec::new());
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let held = zone.step();
-    assert!(!held.status.holds.warm_up);
+    assert!(!held.status().holds.warm_up);
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Rebuilding)]);
     assert_eq!(zone.requests().len(), 0);
@@ -1072,10 +1081,10 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
     for exiting in [false, true] {
         zone.exit = exiting.then(|| ExitOperation::new([9; 16]).unwrap());
         let survey = zone.step();
-        let mut plan = survey.plan.clone();
+        let mut plan = survey.plan().clone();
         plan.steps = vec![designate, resting];
         let deploy = zone.fixture.zone.deploy.as_ref();
-        crate::failover::zone_loop::deploy::withhold(deploy, &survey.observation, &mut plan);
+        crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
         assert!(
             plan.steps.contains(&resting),
             "a designation of a host out of flight goes ahead"
@@ -1089,7 +1098,7 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
     let survey = (0..12)
         .map(|_| zone.step())
         .find(|survey| {
-            let view = survey.observation.zone.as_ref().unwrap();
+            let view = survey.observation().zone.as_ref().unwrap();
             let owner = view
                 .hosts
                 .iter()
@@ -1097,10 +1106,10 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
             owner.unwrap().verdict == lost
         })
         .expect("the terminated owner reads lost");
-    let mut plan = survey.plan.clone();
+    let mut plan = survey.plan().clone();
     plan.steps = vec![designate];
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::withhold(deploy, &survey.observation, &mut plan);
+    crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
     assert_eq!(
         plan.steps,
         [designate],
@@ -1164,7 +1173,7 @@ fn an_unread_tick_after_a_halt_publishes_the_halt_and_raises_no_hold_alarm() {
     assert_eq!((outcome.state, outcome.reason), halted);
     for _ in 0..40 {
         let unread = zone.unread();
-        assert_eq!(unread.status.gate, Some(halted));
+        assert_eq!(unread.status().gate, Some(halted));
         let outcome = zone.fixture.zone.deployed().unwrap();
         assert_eq!(
             (outcome.state, outcome.reason, outcome.hold_alarm),
@@ -1353,7 +1362,7 @@ fn an_admitted_restart_sends_one_restart_request_to_the_owner_and_its_slot_ends_
     let mut states = Vec::new();
     for _ in 0..3 {
         let survey = zone.step();
-        states.push(survey.status.gate);
+        states.push(survey.status().gate);
     }
     assert_eq!(zone.unreleased(), 0);
     assert_eq!(zone.requests().len(), 1);
@@ -1368,9 +1377,9 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let survey = zone.step();
     assert!(
-        !survey.plan.shards[0].protected,
+        !survey.plan().shards[0].protected,
         "{:?}",
-        survey.plan.shards[0]
+        survey.plan().shards[0]
     );
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
@@ -1486,7 +1495,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     );
     let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
     let record = cell.shard(1);
-    let named = (planned.plan.steps.iter())
+    let named = (planned.plan().steps.iter())
         .find_map(|step| match *step {
             Step::Designate { host, .. } => Some(host),
             _ => None,
@@ -1511,14 +1520,14 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     let designated = |survey: &Survey| {
         let designates =
             |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
-        survey.plan.steps.iter().any(designates)
+        survey.plan().steps.iter().any(designates)
     };
     let exit = |status| {
         let operation = ExitOperation::new([9; 16]).unwrap();
         Some(Exit { operation, status })
     };
     let alone = surveyed_with(&mut cell, None);
-    assert!(designated(&alone), "{:?}", alone.plan.steps);
+    assert!(designated(&alone), "{:?}", alone.plan().steps);
     let in_progress = [
         ExitStatus::Received,
         ExitStatus::Draining,
@@ -1533,7 +1542,11 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     ];
     for status in in_progress {
         let paired = surveyed_with(&mut cell, exit(status));
-        assert!(!designated(&paired), "{status:?}: {:?}", paired.plan.steps);
+        assert!(
+            !designated(&paired),
+            "{status:?}: {:?}",
+            paired.plan().steps
+        );
     }
     let ended = [
         ExitStatus::Exited,
@@ -1544,7 +1557,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     ];
     for status in ended {
         let free = surveyed_with(&mut cell, exit(status));
-        assert!(designated(&free), "{status:?}: {:?}", free.plan.steps);
+        assert!(designated(&free), "{status:?}: {:?}", free.plan().steps);
     }
     let moved = vec![(record.owner, MoveId::new([7; 16]))];
     let restored = cell.zone.rebuild_deploy(vec![row], moved, cell.now_us);
@@ -1553,7 +1566,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     assert!(
         !designated(&beside_the_move),
         "{:?}",
-        beside_the_move.plan.steps
+        beside_the_move.plan().steps
     );
 }
 
@@ -1569,7 +1582,7 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move() {
         Some(Ok(()))
     );
     let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
-    let named = (planned.plan.steps.iter())
+    let named = (planned.plan().steps.iter())
         .find_map(|step| match *step {
             Step::Designate { host, .. } => Some(host),
             _ => None,
@@ -1579,7 +1592,7 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move() {
     let designated = |survey: &Survey| {
         let designates =
             |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
-        survey.plan.steps.iter().any(designates)
+        survey.plan().steps.iter().any(designates)
     };
     let draining = || {
         let operation = ExitOperation::new([9; 16]).unwrap();
@@ -1589,7 +1602,7 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move() {
     let decided = |cell: &mut Actuated, command: Command| {
         assert_eq!(cell.zone.command(command), Ok(()));
         let mut survey = surveyed_with(cell, None);
-        survey.plan.steps.clear();
+        survey.edit().plan.steps.clear();
         cell.actuate(&survey);
         cell.now_us += 10 * S;
         cell.zone.deployed().unwrap().decisions.clone()
@@ -1598,7 +1611,7 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move() {
     assert!(
         designated(&beside_the_exit),
         "{:?}",
-        beside_the_exit.plan.steps
+        beside_the_exit.plan().steps
     );
     let id = MoveId::new([7; 16]);
     let restored = cell
@@ -1610,15 +1623,15 @@ fn a_survey_plans_no_designation_of_a_host_under_a_move() {
         .collect();
     assert_eq!(moves, [(named, id)]);
     let at_rest = surveyed_with(&mut cell, None);
-    assert!(!designated(&at_rest), "{:?}", at_rest.plan.steps);
-    let blocker = state_of(&at_rest.plan, 1).1;
+    assert!(!designated(&at_rest), "{:?}", at_rest.plan().steps);
+    let blocker = state_of(at_rest.plan(), 1).1;
     assert_eq!(blocker, Some(Blocker::NoEligibleHost));
     let paired = surveyed_with(&mut cell, draining());
-    assert!(!designated(&paired), "{:?}", paired.plan.steps);
+    assert!(!designated(&paired), "{:?}", paired.plan().steps);
     let ended = decided(&mut cell, Command::HostMoved { host: named, id });
     assert_eq!(ended, [Decision::Accepted]);
     let free = surveyed_with(&mut cell, draining());
-    assert!(designated(&free), "{:?}", free.plan.steps);
+    assert!(designated(&free), "{:?}", free.plan().steps);
 }
 
 /// The survey hands its plan the hosts of the open phase's standing moves: with the host a survey reserves as the
@@ -1639,7 +1652,7 @@ fn a_survey_reserves_no_host_under_a_move_as_a_shard_s_new_standby() {
     assert!(
         other.is_some_and(|other| other != chosen),
         "{:?}",
-        beside.plan.steps
+        beside.plan().steps
     );
 }
 
@@ -1653,9 +1666,9 @@ fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_su
     let opened = cell.zone.open_served(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     let unknown = cell.survey();
-    assert_eq!(unknown.plan.steps, [], "{:?}", unknown.plan.steps);
+    assert_eq!(unknown.plan().steps, [], "{:?}", unknown.plan().steps);
     let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
-    assert_eq!(state_of(&unknown.plan, 1), unplaced);
+    assert_eq!(state_of(unknown.plan(), 1), unplaced);
     let rebuilt = cell
         .zone
         .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
@@ -1699,7 +1712,7 @@ fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_su
 
 /// The host a survey reserves as shard 1's new standby.
 fn reserved(survey: &Survey) -> Option<crate::failover::records::Host> {
-    (survey.plan.steps.iter()).find_map(|step| match *step {
+    (survey.plan().steps.iter()).find_map(|step| match *step {
         Step::Reserve { host, .. } => Some(host),
         _ => None,
     })
@@ -1711,10 +1724,10 @@ fn held_ticks(cell: &mut Actuated, ticks: usize) -> (ShardState, Option<Blocker>
     let mut read = None;
     for tick in 0..ticks {
         let survey = cell.survey();
-        assert_eq!(survey.plan.steps, [], "tick {tick}");
+        assert_eq!(survey.plan().steps, [], "tick {tick}");
         cell.actuate(&survey);
         cell.now_us += 10 * S;
-        read = Some(state_of(&survey.plan, 1));
+        read = Some(state_of(survey.plan(), 1));
     }
     read.expect("one tick or more")
 }
@@ -1741,7 +1754,7 @@ fn a_served_loop_gives_no_host_a_role_until_its_controller_s_open_phase_has_rebu
     assert_eq!(held_ticks(&mut cell, warm), unplaced);
     assert!(cell.zone.gate().is_none());
     let closed = cell.survey();
-    assert_eq!(closed.plan.steps, []);
+    assert_eq!(closed.plan().steps, []);
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     cell.actuate(&closed);
@@ -1792,7 +1805,7 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         assert_eq!(unopened, None);
         let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
         assert!(reserved(&enrolling).is_some());
-        assert_eq!(enrolling.status.gate, None);
+        assert_eq!(enrolling.status().gate, None);
         let warm = ((cell.now_us - start_us) / (10 * S)) as usize + 2;
         let gate = StandbyGate::qualified();
         let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
@@ -1813,7 +1826,7 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         assert_eq!(stale.err(), Some(Discard::Superseded));
         let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
         assert_eq!(held_ticks(&mut cell, warm), unplaced);
-        assert_eq!(cell.survey().status.gate, None);
+        assert_eq!(cell.survey().status().gate, None);
         assert_eq!(stored(&cell), refused);
     }
 }
@@ -1828,11 +1841,11 @@ fn actuate_refuses_a_survey_that_an_earlier_loop_took_under_another_reading_of_t
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Err(OpenRefusal::Unserved));
     let mut latest = cell.survey();
-    while latest.status.tick < kept.status.tick {
+    while latest.status().tick < kept.status().tick {
         latest = cell.survey();
     }
-    assert_eq!(latest.status.tick, kept.status.tick);
-    assert_eq!(latest.plan.steps, []);
+    assert_eq!(latest.status().tick, kept.status().tick);
+    assert_eq!(latest.plan().steps, []);
     let stored = |cell: &Actuated| {
         let now = cell.snapshot();
         (now.shards, now.census)
@@ -1852,10 +1865,10 @@ fn actuate_refuses_a_survey_of_an_earlier_loop_at_the_same_tick_number_and_readi
     cell.restart();
     let gate = StandbyGate::qualified();
     let mut latest = cell.survey();
-    while latest.status.tick < kept.status.tick {
+    while latest.status().tick < kept.status().tick {
         latest = cell.survey();
     }
-    assert_eq!(latest.status.tick, kept.status.tick);
+    assert_eq!(latest.status().tick, kept.status().tick);
     let stored = |cell: &Actuated| {
         let now = cell.snapshot();
         (now.shards, now.census)
@@ -1926,7 +1939,7 @@ fn exit_of_shard_2(status: ExitStatus) -> Option<(u32, Exit)> {
 /// Whether `survey` plans the designation of host 1, the transfer's target, for shard 2.
 fn designates_the_target(survey: &Survey) -> bool {
     let named = |step: &Step| matches!(*step, Step::Designate { shard, host: named, .. } if shard.get() == 2 && named == host(1));
-    survey.plan.steps.iter().any(named)
+    survey.plan().steps.iter().any(named)
 }
 
 /// APART at the loop's survey, for a transfer's target. The gate refuses a transfer onto the standby of another
@@ -1990,10 +2003,10 @@ fn a_survey_plans_no_designation_of_an_unreleased_transfer_s_target_for_another_
         host,
         target: crate::failover::retire::Target::of(&cell.shard(number)),
     };
-    let mut plan = paired.plan.clone();
+    let mut plan = paired.plan().clone();
     plan.steps = vec![step(2, host(1)), step(2, host(4)), step(1, host(1))];
     let deploy = cell.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::withhold(deploy, &paired.observation, &mut plan);
+    crate::failover::zone_loop::deploy::withhold(deploy, paired.observation(), &mut plan);
     assert_eq!(
         plan.steps,
         [step(2, host(4)), step(1, host(1))],
@@ -2004,15 +2017,15 @@ fn a_survey_plans_no_designation_of_an_unreleased_transfer_s_target_for_another_
     assert!(
         designates_the_target(&exited),
         "an owner out of flight takes the target: {:?}",
-        exited.plan.steps
+        exited.plan().steps
     );
     let again = surveyed_over(&mut cell, draining);
-    assert!(!designates_the_target(&again), "{:?}", again.plan.steps);
+    assert!(!designates_the_target(&again), "{:?}", again.plan().steps);
 
     cell.lose(3);
     let lost = crate::failover::zone_loop::evidence::HostEvidence::Lost;
     let reads_lost = |survey: &Survey| {
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         (view.hosts.iter()).any(|view| view.entry.host == host(3) && view.verdict == lost)
     };
     let survey = (0..12)
@@ -2025,7 +2038,7 @@ fn a_survey_plans_no_designation_of_an_unreleased_transfer_s_target_for_another_
     assert!(
         designates_the_target(&survey),
         "a lost owner's shard takes the target: {:?}",
-        survey.plan.steps
+        survey.plan().steps
     );
 }
 
@@ -2041,7 +2054,7 @@ fn a_transfer_admitted_a_tick_before_its_target_s_withheld_designation_sends_its
     let mut commanded = false;
     for _ in 0..40 {
         let survey = surveyed_over(&mut cell, draining);
-        if survey.plan.steps.iter().any(attaches) {
+        if survey.plan().steps.iter().any(attaches) {
             cell.zone.command(handoff_of(&cell, 1)).unwrap();
             commanded = true;
         }
@@ -2174,12 +2187,12 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
     };
     let kept = |cell: &mut Actuated| -> Vec<(u32, u64)> {
         let survey = surveyed_over(cell, None);
-        let mut plan = survey.plan.clone();
+        let mut plan = survey.plan().clone();
         plan.steps = [(5, 4), (5, 3), (2, 2), (5, 1), (4, 4)]
             .map(|(number, named)| step(cell, number, named))
             .to_vec();
         let deploy = cell.zone.deploy.as_ref();
-        crate::failover::zone_loop::deploy::withhold(deploy, &survey.observation, &mut plan);
+        crate::failover::zone_loop::deploy::withhold(deploy, survey.observation(), &mut plan);
         (plan.steps.iter())
             .map(|step| match *step {
                 Step::Designate { shard, host, .. } => (shard.get(), host.get()),
@@ -2274,10 +2287,10 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
     });
     let census = super::actuate::census_of(cell.store());
     let survey = turn(&mut cell, None);
-    assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan.steps);
+    assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     for _ in 0..3 {
         let survey = turn(&mut cell, withdrawn);
-        assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan.steps);
+        assert_eq!(census_steps(&survey), 0, "{:?}", survey.plan().steps);
     }
     assert_eq!(super::actuate::census_of(cell.store()), census);
     assert_eq!(unreleased(&cell), 1);
@@ -2446,7 +2459,7 @@ fn a_store_regression_alarm_of_the_loop_s_client_halts_the_gate_while_an_action_
     assert_eq!((outcome.state, outcome.reason), halted);
     zone.publish();
     let next = zone.surveyed();
-    assert_eq!(next.status.gate, Some(halted));
+    assert_eq!(next.status().gate, Some(halted));
     assert_eq!(zone.requests().len(), 1);
 }
 
@@ -2466,7 +2479,7 @@ fn a_restarted_loop_s_warm_up_refuses_a_handoff() {
     zone.rebuild(Vec::new());
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let survey = zone.step();
-    assert!(survey.status.holds.warm_up);
+    assert!(survey.status().holds.warm_up);
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Rebuilding)]);
     assert_eq!(zone.requests().len(), 0);
@@ -2526,7 +2539,7 @@ fn an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure() {
 fn held(zone: &mut Zone) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let survey = zone.step();
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::held(deploy, &survey.observation)
+    crate::failover::zone_loop::deploy::held(deploy, survey.observation())
 }
 
 #[test]
@@ -2563,7 +2576,7 @@ fn a_replacement_that_names_a_standby_this_tick_refuses_a_handoff() {
     zone.publish();
     let directory = Ok(zone.fixture.directory());
     let mut survey = (zone.fixture.zone).survey(directory, &mut zone.fixture.world, zone.now_us);
-    survey.plan.steps.push(Step::Replace {
+    survey.edit().plan.steps.push(Step::Replace {
         shard: record.shard,
         target: Target::of(&stale),
         host: Some(host(1)),
@@ -2608,7 +2621,7 @@ fn a_census_slot_of_a_listed_shard_with_no_record_refuses_a_handoff() {
     open.unwrap().create(Key::Standbys(ZONE), census).unwrap();
     zone.fixture.zone.command(zone.handoff(8)).unwrap();
     let survey = zone.step();
-    assert!(survey.observation.complete.store);
+    assert!(survey.observation().complete.store);
     let refused = zone.fixture.zone.deployed().unwrap();
     assert_eq!(refused.decisions, [Decision::Refused(Reason::Store)]);
 }
@@ -2622,7 +2635,10 @@ fn failed_lookup(zone: &mut Zone, queue: impl FnOnce(&mut Zone)) -> Survey {
     zone.step();
     zone.fixture.world.log.borrow_mut().clear();
     let idle = zone.step();
-    assert_eq!(idle.status.gate, Some((State::Idle, Some(Reason::NoWave))));
+    assert_eq!(
+        idle.status().gate,
+        Some((State::Idle, Some(Reason::NoWave)))
+    );
     let events = zone.fixture.world.events();
     let reads = events.iter().filter_map(|event| match event {
         super::world::Event::Read(key) => Some(*key),
@@ -2639,9 +2655,9 @@ fn failed_lookup(zone: &mut Zone, queue: impl FnOnce(&mut Zone)) -> Survey {
     }
     zone.fixture.store.schedule(Arm::Unavailable);
     let failed = zone.surveyed();
-    let view = failed.observation.zone.as_ref().unwrap();
+    let view = failed.observation().zone.as_ref().unwrap();
     assert!(view.census.is_ok() && view.shards.iter().all(|shard| shard.records.is_ok()));
-    assert!(!failed.observation.complete.store);
+    assert!(!failed.observation().complete.store);
     failed
 }
 
@@ -2651,7 +2667,10 @@ fn a_failed_volume_record_lookup_publishes_a_store_hold_over_the_last_phase_s_st
     zone.open(100);
     zone.rebuild(Vec::new());
     let failed = failed_lookup(&mut zone, |_| {});
-    assert_eq!(failed.status.gate, Some((State::Held, Some(Reason::Store))));
+    assert_eq!(
+        failed.status().gate,
+        Some((State::Held, Some(Reason::Store)))
+    );
 }
 
 #[test]
@@ -2663,7 +2682,10 @@ fn a_tick_whose_zone_view_reads_beside_a_failed_store_read_decides_its_commands_
     let failed = failed_lookup(&mut zone, |zone| {
         zone.fixture.zone.command(zone.handoff(7)).unwrap();
     });
-    assert_eq!(failed.status.gate, Some((State::Held, Some(Reason::Store))));
+    assert_eq!(
+        failed.status().gate,
+        Some((State::Held, Some(Reason::Store)))
+    );
     let outcome = zone.fixture.zone.deployed().unwrap();
     assert_eq!(outcome.decisions, [Decision::Refused(Reason::Store)]);
     assert_eq!(
@@ -2715,7 +2737,7 @@ impl Zone {
     }
 
     fn report_of(survey: &Survey, number: u64) -> Option<&crate::failover::report::HostReport> {
-        (survey.observation.zone.as_ref().unwrap().hosts.iter())
+        (survey.observation().zone.as_ref().unwrap().hosts.iter())
             .find(|view| view.entry.host == host(number))
             .unwrap()
             .report
@@ -2735,7 +2757,7 @@ fn a_host_retired_from_the_loop_s_first_survey_that_publishes_no_report_holds_no
     zone.fixture.zone.command(zone.handoff(7)).unwrap();
     let survey = zone.step();
     assert!(Zone::report_of(&survey, BYSTANDER).is_none());
-    assert!(!survey.status.holds.warm_up);
+    assert!(!survey.status().holds.warm_up);
     let admitted = zone.fixture.zone.deployed().unwrap();
     assert!(
         matches!(admitted.decisions[..], [Decision::Admitted(_)]),
@@ -2846,7 +2868,7 @@ fn read_lost(zone: &mut Zone, number: u64) -> Survey {
     (0..12)
         .map(|_| zone.step())
         .find(|survey| {
-            let view = survey.observation.zone.as_ref().unwrap();
+            let view = survey.observation().zone.as_ref().unwrap();
             let found = view
                 .hosts
                 .iter()
@@ -2862,7 +2884,7 @@ fn held_on(
     survey: &Survey,
 ) -> std::collections::BTreeSet<crate::net::ownership::Shard> {
     let deploy = zone.fixture.zone.deploy.as_ref();
-    crate::failover::zone_loop::deploy::held(deploy, &survey.observation)
+    crate::failover::zone_loop::deploy::held(deploy, survey.observation())
 }
 
 /// A transfer's target that holds a live attach of the active volume with no enrolled pair cannot take over, so
@@ -2919,7 +2941,7 @@ fn an_unreleased_transfer_whose_owner_reads_lost_beside_an_unenrolled_target_hol
     );
     assert_eq!(standing.standby, Some(host(TARGET)));
     let active = &crate::failover::zone_loop::actuate::records(
-        survey.observation.zone.as_ref().unwrap(),
+        survey.observation().zone.as_ref().unwrap(),
         record.shard,
     )
     .unwrap()
@@ -3061,7 +3083,7 @@ fn a_withheld_transfer_s_shard_takes_no_enrollment_unit_from_another_shard_s_rep
             "the transfer's shard stays withheld"
         );
         let reserves = |step: &&Step| matches!(step, Step::Reserve { .. }) && step.shard() == other;
-        reserved.push(survey.plan.steps.iter().filter(reserves).count());
+        reserved.push(survey.plan().steps.iter().filter(reserves).count());
     }
     assert_eq!(zone.unreleased(), 1, "the transfer stays in flight");
     assert!(
@@ -3232,9 +3254,9 @@ fn hold_tick_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> HoldTic
     cell.actuate(&survey);
     cell.enroll_listed();
     cell.now_us += 10 * S;
-    let row = &survey.status.shards[0];
+    let row = &survey.status().shards[0];
     assert_eq!(row.shard.get(), 1);
-    let records = survey.observation.zone.as_ref().unwrap().shards[0]
+    let records = survey.observation().zone.as_ref().unwrap().shards[0]
         .records
         .as_ref()
         .unwrap()
@@ -3337,9 +3359,9 @@ fn owner_tick(cell: &mut Actuated, owner: Option<VolumeEntry>) -> OwnerTick {
     cell.actuate(&survey);
     cell.enroll_listed();
     cell.now_us += 10 * S;
-    let row = &survey.status.shards[0];
+    let row = &survey.status().shards[0];
     assert_eq!(row.shard.get(), 1);
-    let view = survey.observation.zone.as_ref().unwrap();
+    let view = survey.observation().zone.as_ref().unwrap();
     let records = crate::failover::zone_loop::actuate::records(view, row.shard).unwrap();
     let outcome = cell.zone.deployed().unwrap();
     OwnerTick {
@@ -3692,7 +3714,7 @@ fn view_with_a_held_row(rows: u8, held: Option<u32>) -> (Vec<(u32, Option<Blocke
     zone.open(200);
     zone.rebuild(log.collect());
     let mut survey = zone.survey();
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let mut records = view.shards[0].records.clone().unwrap().unwrap();
     records.held = true;
     assert_eq!(owner_hold(&records), Some(Blocker::RestartHeld));
@@ -3703,9 +3725,9 @@ fn view_with_a_held_row(rows: u8, held: Option<u32>) -> (Vec<(u32, Option<Blocke
             records: Ok(Some(records.clone())),
         })
         .collect();
-    let mut row = survey.status.shards[0];
+    let mut row = survey.status().shards[0];
     row.blocker = Some(Blocker::LossUnconfirmed);
-    survey.status.shards = (1..=12)
+    survey.edit().status.shards = (1..=12)
         .map(|number| {
             let mut row = row;
             row.shard = shard(number);
@@ -3853,7 +3875,7 @@ impl Zone {
         let schema = REFUSED.iter().position(|kind| *kind == Refused::Schema);
         Ticked {
             outcome: self.fixture.zone.deployed().unwrap().clone(),
-            warm_up: survey.status.holds.warm_up,
+            warm_up: survey.status().holds.warm_up,
             schema: tick.part.events.refused[schema.unwrap()],
             requests: self.fixture.world.requests.len(),
         }

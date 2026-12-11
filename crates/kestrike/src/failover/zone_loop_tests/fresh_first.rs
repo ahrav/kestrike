@@ -71,11 +71,11 @@ fn designated_under(bounds: ZoneBounds) -> Cell {
 }
 
 fn plan_of(survey: &Survey, number: u32) -> (ShardState, Option<Blocker>) {
-    state_of(&survey.plan, number)
+    state_of(survey.plan(), number)
 }
 
 fn verdict_of(survey: &Survey, host: Host) -> HostEvidence {
-    let view = survey.observation.zone.as_ref().unwrap();
+    let view = survey.observation().zone.as_ref().unwrap();
     let found = view.hosts.iter().find(|held| held.entry.host == host);
     found.map_or(HostEvidence::Unknown, |held| held.verdict)
 }
@@ -134,13 +134,13 @@ fn lose_and_wait(cell: &mut Cell, hosts: &[Host]) {
 fn reserves(survey: &Survey, number: u32) -> bool {
     let reserve =
         |step: &Step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(number));
-    survey.plan.steps.iter().any(reserve)
+    survey.plan().steps.iter().any(reserve)
 }
 
 fn releases(survey: &Survey, number: u32) -> bool {
     let release =
         |step: &Step| matches!(step, Step::Release { shard: at, .. } if *at == shard(number));
-    survey.plan.steps.iter().any(release)
+    survey.plan().steps.iter().any(release)
 }
 
 /// The verdict of the first outcome whose step `wanted` selects.
@@ -170,12 +170,12 @@ fn withheld(survey: &Survey) -> bool {
 
 /// Whether the plan releases any census entry.
 fn plans_release(survey: &Survey) -> bool {
-    (survey.plan.steps.iter()).any(|step| matches!(step, Step::Release { .. }))
+    (survey.plan().steps.iter()).any(|step| matches!(step, Step::Release { .. }))
 }
 
 /// The census entry of shard `number` that `survey` read.
 fn observed_slot(survey: &Survey, number: u32) -> Option<crate::failover::standbys::Entry> {
-    let view = survey.observation.zone.as_ref().ok()?;
+    let view = survey.observation().zone.as_ref().ok()?;
     view.census.as_ref().ok()?.slot(shard(number))
 }
 
@@ -381,7 +381,7 @@ fn a_fresh_need_takes_no_entry_of_a_live_named_standby() {
             "{:?}",
             plan_of(&survey, OUTSIDE)
         );
-        assert!(!plans_release(&survey), "{:?}", survey.plan.steps);
+        assert!(!plans_release(&survey), "{:?}", survey.plan().steps);
     }
     assert_eq!(census_of(cell.store()), Some(census.clone()));
     assert_eq!(cell.shard(OUTSIDE).standby, None);
@@ -396,7 +396,7 @@ fn a_fresh_need_takes_no_entry_of_a_live_named_standby() {
     let entry = census.slot(shard(1)).unwrap();
     assert!(first.standby == Some(entry.host) && entry.target != Target::of(&first));
     let mut survey = cell.survey();
-    survey.plan.steps.clear();
+    survey.edit().plan.steps.clear();
     let planted = [
         Step::Reserve {
             shard: shard(1),
@@ -414,7 +414,7 @@ fn a_fresh_need_takes_no_entry_of_a_live_named_standby() {
             target: Target::of(&cell.shard(OUTSIDE)),
         },
     ];
-    survey.plan.steps.extend(planted);
+    survey.edit().plan.steps.extend(planted);
     let outcomes = cell.actuate(&survey);
     let verdict = |step: Step| {
         outcomes
@@ -460,13 +460,13 @@ fn a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit()
         observed_slot(&first, bare).map(|slot| slot.host),
         Some(lost)
     );
-    assert!(reserves(&first, bare), "{:?}", first.plan.steps);
+    assert!(reserves(&first, bare), "{:?}", first.plan().steps);
     assert!(
         census_full(&first, OUTSIDE),
         "{:?}",
         plan_of(&first, OUTSIDE)
     );
-    assert!(!plans_release(&first), "{:?}", first.plan.steps);
+    assert!(!plans_release(&first), "{:?}", first.plan().steps);
     act(&mut cell, &first);
     let mut replaced = false;
     for _ in 0..80 {
@@ -476,7 +476,7 @@ fn a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit()
             "{:?}",
             plan_of(&survey, OUTSIDE)
         );
-        assert!(!plans_release(&survey), "{:?}", survey.plan.steps);
+        assert!(!plans_release(&survey), "{:?}", survey.plan().steps);
         replaced = cell.shard(bare).standby.is_some_and(|host| host != lost);
         if replaced {
             break;
@@ -538,7 +538,7 @@ fn a_fresh_need_after_an_admitted_re_reservation_stays_refused() {
     let first = first_lost(&mut cell, &[owner_of(OUTSIDE, HOSTS)], idle);
     assert_eq!(cell.shard(TAKEN).standby, None);
     assert_eq!(observed_slot(&first, TAKEN), Some(entry));
-    assert!(!withheld(&first), "{:?}", first.plan.steps);
+    assert!(!withheld(&first), "{:?}", first.plan().steps);
     assert!(
         census_full(&first, OUTSIDE),
         "{:?}",
@@ -694,7 +694,7 @@ fn two_loops_racing_a_re_reservation_against_a_release_end_as_the_winning_write_
             reserves(&lagging, TAKEN) && plan_of(&lagging, OUTSIDE) == unread,
             "{order:?}"
         );
-        assert!(withheld(&current), "{order:?}: {:?}", current.plan.steps);
+        assert!(withheld(&current), "{order:?}: {:?}", current.plan().steps);
         let released = |outcomes: &[Outcome]| {
             verdict_where(outcomes, |step| matches!(step, Step::Release { .. }))
         };

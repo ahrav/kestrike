@@ -416,7 +416,7 @@ pub(crate) type Tried = Vec<(Step, u64)>;
 
 /// Whether `survey`'s plan reads `shard` as enrolling for a fresh need.
 fn fresh(survey: &Survey, shard: Shard) -> bool {
-    let plan = survey.plan.shards.iter().find(|plan| plan.shard == shard);
+    let plan = survey.plan().shards.iter().find(|plan| plan.shard == shard);
     plan.is_some_and(|plan| {
         matches!(
             plan.state,
@@ -509,8 +509,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
-        self.actuated = survey.status.tick;
-        let Ok(view) = &survey.observation.zone else {
+        self.actuated = survey.status().tick;
+        let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
         self.forget(view, now_us);
@@ -534,7 +534,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             calls: config.calls_per_tick,
         };
         let mut stopped = BTreeSet::new();
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         self.tried.retain(|(tried, _)| steps.contains(tried));
         let order = self.order(survey, view);
@@ -592,7 +592,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if ran && self.charged(view, &step) {
                 self.tried.retain(|(tried, _)| *tried != step);
                 if budget.writes < left && verdict != Verdict::Advance {
-                    self.tried.push((step, survey.status.tick));
+                    self.tried.push((step, survey.status().tick));
                 }
             }
             if matches!(
@@ -612,7 +612,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy(survey, now_us, effects);
         // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
         // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
-        let refused = survey.plan.refused.iter().map(|&step| Outcome {
+        let refused = survey.plan().refused.iter().map(|&step| Outcome {
             step,
             verdict: Verdict::Alarm(Reason::Binding),
             reply: None,
@@ -702,7 +702,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// their first tried step, the least recent first. A shard that enrolls for a fresh need keeps its places. The
     /// release of a census entry outside `view` is no write step of this count.
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
         let counted = |step: &&Step| self.charged(view, step);
         if self.tried.is_empty() || steps.iter().filter(counted).count() <= budget {
@@ -740,7 +740,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
     /// `actuate` drops `detach_settle_us` after its return, so a detach that is due again reads as never requested.
     fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let fresh = |shard: Shard| fresh(survey, shard);
         let attached = |shard: Shard, host: Host| {
             let active = &records(view, shard)?.active;
@@ -971,9 +971,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        let issued = (self.survey.issued.as_ref())
-            .is_some_and(|issued| std::sync::Arc::ptr_eq(issued, &survey.issued));
-        if !issued || survey.status.tick != tick || survey.moves != self.moving() {
+        let issued = self.survey.issued(survey);
+        if !issued || survey.status().tick != tick || *survey.moves() != self.moving() {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {

@@ -307,7 +307,7 @@ fn a_correlated_loss_holds_until_the_operator_releases_it() {
         let (survey, _) = cell.tick();
         let held_state = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
         let plan = survey
-            .plan
+            .plan()
             .shards
             .iter()
             .find(|plan| plan.shard == shard(1))
@@ -373,7 +373,7 @@ fn a_lost_owner_host_starts_no_replacement() {
     for _ in 0..30 {
         let (survey, _) = cell.tick();
         let replaces = |step: &Step| matches!(step, Step::Replace { .. });
-        assert!(!survey.plan.steps.iter().any(replaces));
+        assert!(!survey.plan().steps.iter().any(replaces));
     }
     assert!(receipt(&cell, 1).is_none());
     assert_eq!(calls(&cell), 0);
@@ -801,7 +801,7 @@ fn attached(cell: &mut Cell) -> VolumeId {
         }
         let survey = cell.survey();
         let advances = survey
-            .plan
+            .plan()
             .steps
             .iter()
             .any(|step| matches!(step, Step::Replace { .. }));
@@ -1689,7 +1689,7 @@ fn a_latch_on_a_stale_survey_never_reaches_the_provider() {
         .unwrap();
     let released = operator.release_hold(&OperatorRelease::diagnosed(), open.request);
     assert!(released.unwrap().value().released);
-    let records = survey.observation.zone.as_ref().unwrap().shards[0]
+    let records = survey.observation().zone.as_ref().unwrap().shards[0]
         .records
         .as_ref()
         .unwrap()
@@ -2752,7 +2752,7 @@ fn a_flip_another_reconciler_committed_is_not_reported_as_this_step_s() {
     let survey = cell.survey();
     assert!(
         survey
-            .plan
+            .plan()
             .steps
             .iter()
             .any(|step| matches!(step, Step::Replace { .. })),
@@ -3054,7 +3054,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
         crate::failover::report::status::health_at(Some(crate::failover::loss::Health::Lost));
     let others_of = |cell: &mut Cell, number: u32| {
         let survey = cell.survey();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         let found = view.shards.iter().find(|held| held.shard == shard(number));
         let records = found.unwrap().records.as_ref().unwrap().as_ref().unwrap();
         records.judgement.others
@@ -3125,7 +3125,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
     assert_eq!(unnamed, controls::volume_unnamed(), "volume-unnamed");
     assert_eq!(record_of(&cell, lost.active).state, VolumeState::Active);
     let (survey, _) = cell.tick();
-    let plan = (survey.plan.shards.iter()).find(|plan| plan.shard == shard(2));
+    let plan = (survey.plan().shards.iter()).find(|plan| plan.shard == shard(2));
     let plan = plan.unwrap();
     assert_eq!(
         (plan.state, plan.blocker),
@@ -3175,7 +3175,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
 fn a_planted_step_starts_no_receipt_on_an_incomplete_view() {
     let (mut cell, _lost) = lost_zone();
     let judged = |survey: &crate::failover::zone_loop::plan::Survey| {
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         view.shards[0]
             .records
             .as_ref()
@@ -3200,8 +3200,8 @@ fn a_planted_step_starts_no_receipt_on_an_incomplete_view() {
     let now = judged(&survey);
     assert!(now.confirmed && !now.complete && now.others == 0, "{now:?}");
     let replaces = |step: &Step| matches!(step, Step::Replace { .. });
-    assert!(!survey.plan.steps.iter().any(replaces));
-    survey.plan.steps.push(Step::Replace {
+    assert!(!survey.plan().steps.iter().any(replaces));
+    survey.edit().plan.steps.push(Step::Replace {
         shard: shard(1),
         target: crate::failover::retire::Target::of(&cell.shard(1)),
         host: None,
@@ -3439,7 +3439,7 @@ fn a_correlated_hold_is_written_on_a_tick_whose_budget_is_spent() {
         panic!("no receipt of shard {number} within 40 ticks");
     };
     let correlated = |survey: &Survey, number: u32| {
-        let shards = &survey.observation.zone.as_ref().unwrap().shards;
+        let shards = &survey.observation().zone.as_ref().unwrap().shards;
         let view = shards.iter().find(|view| view.shard == shard(number));
         let records = view.and_then(|view| view.records.as_ref().ok()?.as_ref());
         records.is_some_and(|records| records.judgement.others > 0 && records.judgement.confirmed)
@@ -3546,12 +3546,12 @@ fn a_replacement_host_below_the_era_floor_records_no_attach() {
     let (mut cell, _lost) = lost_zone();
     let replacement = created(&mut cell);
     let mut survey = cell.survey();
-    let planned = survey.plan.steps.iter().find_map(|step| match *step {
+    let planned = survey.plan().steps.iter().find_map(|step| match *step {
         Step::Replace { host, .. } => host,
         _ => None,
     });
     let planned = planned.expect("the plan chose the replacement's host");
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let held = (view.hosts.iter_mut()).find(|held| held.entry.host == planned);
     let report = held.unwrap().report.as_mut().unwrap();
     std::sync::Arc::make_mut(report).host.build.era = crate::failover::records::MIN_ERA - 1;
@@ -3574,12 +3574,12 @@ fn a_replacement_host_the_view_reads_lost_records_no_attach() {
     let (mut cell, _lost) = lost_zone();
     let replacement = created(&mut cell);
     let mut survey = cell.survey();
-    let planned = survey.plan.steps.iter().find_map(|step| match *step {
+    let planned = survey.plan().steps.iter().find_map(|step| match *step {
         Step::Replace { host, .. } => host,
         _ => None,
     });
     let planned = planned.expect("the plan chose the replacement's host");
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let held = (view.hosts.iter_mut()).find(|held| held.entry.host == planned);
     held.unwrap().verdict = crate::failover::zone_loop::evidence::HostEvidence::Lost;
     let outcomes = cell.actuate(&survey);
@@ -3701,7 +3701,8 @@ fn the_create_waits_for_the_configured_run_of_complete_views() {
         cell.fixture.world.volume(volume(1), error());
         for _ in 0..20 {
             let survey = cell.survey();
-            let open = (survey.plan.steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
+            let open =
+                (survey.plan().steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
             if open {
                 let outcomes = cell.actuate(&survey);
                 assert_eq!(effects(&outcomes).len(), 1, "the receipt's start");
@@ -3896,13 +3897,13 @@ fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
             cell.fixture.world.volume(volume(2), in_use());
         }
         let (survey, _) = tick_withdrawn(&mut cell, requested);
-        let plan = (survey.plan.shards.iter())
+        let plan = (survey.plan().shards.iter())
             .find(|plan| plan.shard == shard(1))
             .unwrap();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         ticks.push(Seen {
             row: (plan.state, plan.blocker),
-            replace: (survey.plan.steps.iter())
+            replace: (survey.plan().steps.iter())
                 .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(1))),
             due: hold_due(records(view, shard(1)).unwrap()),
         });

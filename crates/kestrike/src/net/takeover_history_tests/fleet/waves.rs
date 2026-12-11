@@ -1040,7 +1040,7 @@ impl<'c> Fleet<'c> {
             .filter(|&(_, _, at)| self.rising_at(at))
             .collect();
         // The admitted restarts whose shard the report the loop read shows held or refused on the admitted host.
-        let held: Vec<u32> = match &survey.observation.zone {
+        let held: Vec<u32> = match &survey.observation().zone {
             Ok(view) => (self.waves.pending.iter())
                 .filter(|(of, ..)| *of == zone.0)
                 .filter_map(|&(_, host, at, _)| {
@@ -1059,7 +1059,7 @@ impl<'c> Fleet<'c> {
                 .collect(),
             Err(_) => Vec::new(),
         };
-        let exiting: Vec<u64> = match &survey.observation.zone {
+        let exiting: Vec<u64> = match &survey.observation().zone {
             Ok(view) => (view.hosts.iter())
                 .filter(|host| {
                     host.report.as_ref().is_some_and(|report| {
@@ -1088,7 +1088,7 @@ impl<'c> Fleet<'c> {
         let mut armed = Vec::new();
         let wave_log = self.waves.log.clone();
         let mut log = wave_log.borrow_mut();
-        if let Ok(view) = &survey.observation.zone {
+        if let Ok(view) = &survey.observation().zone {
             for index in 0..log.transfers.len() {
                 let transfer = log.transfers[index];
                 let status = (view.hosts.iter())
@@ -1244,7 +1244,7 @@ impl<'c> Fleet<'c> {
         // attempt count of the record its survey read.
         for index in 0..log.transfers.len() {
             let shard = log.transfers[index].shard;
-            let read = (survey.observation.zone.as_ref().ok())
+            let read = (survey.observation().zone.as_ref().ok())
                 .and_then(|view| view.shards.iter().find(|seen| seen.shard.get() == shard))
                 .and_then(|seen| seen.records.as_ref().ok()?.as_ref())
                 .map(|records| (records.record.owner.get(), records.record.attempts));
