@@ -143,6 +143,15 @@ fn each_starting_line_of_a_scanned_file_is_a_finding_and_no_line_of_another_file
         [line("python3 a"), line("  env python3 c")]
     );
     assert_eq!(findings(b"notes.md", Some(b"python3 a\n")), []);
+    // A shell script names no interpreter in its first line and starts the free-threaded one.
+    let threaded = b"#!/bin/sh\nexec python3.13t -m tool\n";
+    assert_eq!(
+        findings(b"tools/run.sh", Some(threaded)),
+        [Finding::Starts(
+            b"tools/run.sh".to_vec(),
+            b"exec python3.13t -m tool".to_vec()
+        )]
+    );
     assert_eq!(findings(b"run.sh", None), []);
 }
 

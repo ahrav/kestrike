@@ -258,11 +258,16 @@ fn the_hooks_refuse_each_change_and_the_pre_push_hook_starts_no_later_check_behi
 /// environment names a repository and an index that do not stand, which the build script's Git
 /// children must not read.
 fn built_in(repo: &Repo, directory: &Path) -> (Option<i32>, String) {
+    built_into(repo, directory, &repo.temp.join("target"))
+}
+
+/// `built_into` is [`built_in`] with `target` as the target directory.
+fn built_into(repo: &Repo, directory: &Path, target: &Path) -> (Option<i32>, String) {
     let mut cargo = repo.command(env!("CARGO"));
     cargo
         .current_dir(directory)
         .args(["check", "--workspace", "--offline", "--quiet"])
-        .env("CARGO_TARGET_DIR", repo.temp.join("target"))
+        .env("CARGO_TARGET_DIR", target)
         .env("GIT_DIR", repo.temp.join("absent.git"))
         .env("GIT_INDEX_FILE", repo.temp.join("absent.index"))
         .env_remove("CARGO_BUILD_BUILD_DIR");
@@ -329,6 +334,39 @@ fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without
             "{copy:?}: {said}"
         );
     }
+    // A second checkout that builds into the first one's target directory gets its own verdict,
+    // and the first keeps its own behind it: Cargo runs the script for the checkout it builds.
+    let other = passing("no-python-build-other");
+    other.commit(&files);
+    added(&other, "tools/new.py", "x = 1\n");
+    let target = repo.temp.join("target");
+    let (code, said) = built_into(&other, &other.repo, &target);
+    assert_eq!(code, Some(101), "{said}");
+    let line = format!("  {NAME}: the index: tools/new.py: the file's name is a Python file's\n");
+    assert!(said.contains(&line), "{said}");
+    assert_eq!(built(&repo), (Some(0), String::new()));
+    // A checkout below a directory whose name holds a line feed has an index path of two lines,
+    // which the script does not hand to Cargo as a path to watch.
+    let split = repo.temp.join("two\nlines");
+    fs::create_dir(&split).expect("the directory is made");
+    let init = other
+        .command("git")
+        .args(["clone", "-q", "--no-hardlinks"])
+        .arg(&repo.repo)
+        .arg(split.join("clone"))
+        .output()
+        .expect("git starts");
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let (code, said) = built_into(&repo, &split.join("clone"), &repo.temp.join("split-target"));
+    assert_eq!(code, Some(101), "{said}");
+    assert!(
+        said.contains("the reply is no absolute path of one line"),
+        "{said}"
+    );
 }
 
 /// `checkout` is a command in the checkout's top directory without the caller's `GIT_`
@@ -876,4 +914,43 @@ fn the_command_line_names_exactly_one_mode() {
             run.stderr
         );
     }
+}
+
+/// A replace ref stands in for no object the tool reads: a script whose stored first line names
+/// an interpreter fails though a replacement gives Git another blob for it.
+#[test]
+fn a_replaced_object_is_read_as_the_repository_stores_it() {
+    let repo = passing("no-python-replaced");
+    let stored = repo.blob(b"#!/usr/bin/env python3\n");
+    let stand_in = repo.blob(b"#!/bin/sh\n");
+    repo.stage("100755", &stored, b"bin/tool");
+    repo.git(&["replace", &stored, &stand_in]);
+    assert_eq!(repo.git(&["cat-file", "blob", &stored]), "#!/bin/sh");
+    let fault = ["bin/tool: the file's first line names a Python interpreter"];
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &fault))
+    );
+}
+
+/// A verdict that cannot be written is exit 120: the pass line to a full device, and the
+/// sentence on standard error names the stream.
+#[test]
+fn a_failed_write_of_the_verdict_is_exit_120() {
+    let repo = passing("no-python-full");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the full device opens");
+    let mut command = repo.command(BINARY);
+    command
+        .arg(&repo.temp)
+        .arg(NAME)
+        .arg("--staged")
+        .stdin(std::process::Stdio::null())
+        .stdout(full);
+    let run = command.output().expect("the tool starts");
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(120), "{said}");
+    assert!(said.starts_with("no-python: standard output: "), "{said}");
 }

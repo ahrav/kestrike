@@ -48,10 +48,10 @@ pub fn scanned(path: &[u8], first: &[u8]) -> bool {
 }
 
 /// `starts` tells whether `line` starts a Python interpreter: the line is no comment, its first
-/// byte that is no space or tab being other than `#`, and it holds `python`, alone or followed
-/// by digits and dots and then by one `t` behind a digit, as a whole word. A word ends at the
-/// line's end and at each byte other than an ASCII letter, a digit, `_` and `-`. To its left a
-/// `.` continues it as well, and a `-` continues it only behind a letter, a digit or `_`, so
+/// byte that is no space or tab being other than `#`, and it holds `python` as a whole word,
+/// alone or followed by digits and dots, which one `t` may follow behind a digit. A word ends
+/// at the line's end and at each byte other than an ASCII letter, a digit, `_` and `-`. To its
+/// left a `.` continues it as well, and a `-` continues it only behind a letter, a digit or `_`, so
 /// `setup-python` holds no such word and `${PYTHON:-python3}`, `env python3`,
 /// `python3.12 -m venv` and `python3.13t` each hold one.
 pub fn starts(line: &[u8]) -> bool {

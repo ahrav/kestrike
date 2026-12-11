@@ -1342,8 +1342,8 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   whose first line opens with `#!` and such a word, in a `.yml` or `.yaml` file under `.github/`, in a
   file named `Makefile`, `makefile` or `GNUmakefile` or whose name ends in `.mk`, and in a file under
   `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
-  byte that is no space or tab being other than `#`, and holds `python`, alone or followed by digits
-  and dots and then by one `t` behind a digit, as a whole word: `python`, `python3`,
+  byte that is no space or tab being other than `#`, and holds `python` as a whole word, alone or
+  followed by digits and dots, which one `t` may follow behind a digit: `python`, `python3`,
   `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none.
 
 The rule reads text, and these pass it. Each stays the reviewer's, as
@@ -1392,8 +1392,11 @@ readings of the checkout's list to the same rows.
 
 The hosted step runs on a pull request of this repository, on a push to `main`, on the workflow's
 schedule and on a manual start, and reads the head each time: of a push that adds several commits to
-`main` it reads the last one's tree, after the push. `main` moves by one merge for each pull request,
-whose test merge the step read ahead of it.
+`main` it reads the last one's tree, after the push. Two kinds of change get no run of the step: a
+pull request from a fork, which the job's condition leaves out, and a push to `main` whose run GitHub
+replaces while it waits behind a running one of the workflow's concurrency group; the run of the later
+push reads its own head. `main` moves by one merge for each pull request, whose test merge the step
+read ahead of it.
 
 The package `no-python` holds the build script and a library with no item, whose test target holds
 no case and makes a test build of the workspace build the package. The script compiles the rule's three source
