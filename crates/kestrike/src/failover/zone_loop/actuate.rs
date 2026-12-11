@@ -950,7 +950,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        if survey.status.tick != tick || survey.moves != self.moving() {
+        let issued = (self.survey.issued.as_ref())
+            .is_some_and(|issued| std::sync::Arc::ptr_eq(issued, &survey.issued));
+        if !issued || survey.status.tick != tick || survey.moves != self.moving() {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {

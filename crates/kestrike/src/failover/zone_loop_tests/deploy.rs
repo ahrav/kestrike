@@ -1844,6 +1844,34 @@ fn actuate_refuses_a_survey_that_an_earlier_loop_took_under_another_reading_of_t
     assert_eq!(stored(&cell), before);
 }
 
+#[test]
+fn actuate_refuses_a_survey_of_an_earlier_loop_at_the_same_tick_number_and_reading_of_the_moves() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let mut cell = Actuated::new(6, 1);
+    let kept = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    cell.restart();
+    let gate = StandbyGate::qualified();
+    let mut latest = cell.survey();
+    while latest.status.tick < kept.status.tick {
+        latest = cell.survey();
+    }
+    assert_eq!(latest.status.tick, kept.status.tick);
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let before = stored(&cell);
+    let world = &mut cell.fixture.world;
+    let foreign = cell.zone.actuate(&gate, &kept, cell.now_us, world);
+    assert_eq!(foreign.err(), Some(Discard::Superseded));
+    assert_eq!(stored(&cell), before);
+    let world = &mut cell.fixture.world;
+    let own = cell
+        .zone
+        .actuate(&gate, &latest.clone(), cell.now_us, world);
+    assert!(own.is_ok(), "{:?}", own.err());
+}
+
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
 /// host 2 names host 1 standby and shard 2 of host 3 names host 5. Hosts 1 and 5 alone differ from both owners in
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
