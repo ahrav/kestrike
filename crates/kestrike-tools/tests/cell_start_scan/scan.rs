@@ -1,4 +1,5 @@
-//! The scanner returns each process start it recognizes, its line and the guard that credits it.
+//! The scanner returns each recognized process start with its line and any credit from a live
+//! guard or the spawner's path.
 
 use std::collections::BTreeMap;
 
@@ -18,12 +19,16 @@ const METHODS: &str = "spawn output status";
 const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
 
-/// The scan credits [`SPAWNS`] calls through this path to the spawner's module because that
-/// module takes the spawn guard. Under a live guard of the caller the spawner waits on that
-/// guard, so the scan reports a call there that ends in the spawner's type and method.
+/// The spawner's module takes the spawn guard, so the scan credits to that module a call of a
+/// [`SPAWNS`] method through `crate::exact_child::ExactChild` and a call of [`ENTRY`] through
+/// `crate::exact_child`. The spawner waits on a guard its caller holds, so the scan reports a call
+/// under a held guard that names the spawner's type and method or ends in `exact_child::run`.
 const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
 const SPAWNS: &str = "spawn spawn_under";
+const ENTRY: &str = "run";
 const BINDINGS: &str = "mod as type struct enum union";
+/// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
+/// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
 const MARK: &str = "libc : : SYS_close_range , 3_i64 , 0xffff_ffff_i64 , \
     libc : : CLOSE_RANGE_CLOEXEC as : : core : : primitive : : i64 , 0_i64 , 0_i64 , 0_i64";
 
@@ -47,7 +52,8 @@ impl std::fmt::Display for Credit {
     }
 }
 
-/// `credit` is `None` for a start the scan reports. `function` names the enclosing named body.
+/// `credit` is `None` for a start the scan reports. `function` names the enclosing named body; it
+/// is empty for a start outside a named body or read after the tree walk.
 #[derive(Debug)]
 pub struct Start {
     pub line: usize,
@@ -139,13 +145,14 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
     let (method, library) = (listed(METHODS, named), named == "libc" && colons(1));
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
     let threaded = named == "spawn" && word(-3) == "thread";
+    let renamed = library && word(3) == "self" && word(4) == "as";
     let token = if listed(CALLS, named) || named == HELPER {
         named.to_owned()
     } else if strict && method && word(-1) == "." && matches!(word(1), "()" | "(#") {
         format!(".{named}()")
     } else if colons(-2)
         && !threaded
-        && (method || listed(SPAWNS, named))
+        && (method || listed(SPAWNS, named) || named == ENTRY && word(-3) == SPAWNER[1])
         && (!colons(1) || word(3) == "<")
     {
         named.to_owned()
@@ -154,7 +161,9 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
             || strict && (matches!(word(3), "{" | "*") || word(3) == "self" && word(4) != "as"))
     {
         format!("libc::{}", word(3))
-    } else if strict && matches!(named, "Command" | "libc" | "include") && word(1) == "as" {
+    } else if strict
+        && (matches!(named, "Command" | "libc" | "include") && word(1) == "as" || renamed)
+    {
         format!("{named} as")
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
@@ -327,6 +336,21 @@ impl Scan {
         self.attributed.contains(&paren.span.open().start())
     }
 
+    /// `spawner` holds for a qualified self type whose path ends in the spawner's type or in an
+    /// alias of it, so `<crate::exact_child::ExactChild>::spawn` reads as a call of the spawner.
+    fn spawner(&self, mut own: &syn::Type) -> bool {
+        while let syn::Type::Paren(syn::TypeParen { elem, .. })
+        | syn::Type::Group(syn::TypeGroup { elem, .. }) = own
+        {
+            own = elem;
+        }
+        let syn::Type::Path(own) = own else {
+            return false;
+        };
+        let last = own.path.segments.last().map(|step| name(&step.ident));
+        last.is_some_and(|last| last == SPAWNER[2] || self.aliases.contains(&last))
+    }
+
     fn marked(&self, call: &syn::ExprCall) -> Option<LineColumn> {
         let Some(Expr::Path(number)) = call.args.first() else {
             return None;
@@ -459,11 +483,17 @@ impl<'ast> Visit<'ast> for Scan {
             let held =
                 |body: &(String, Guards, bool, bool)| body.3 || body.1.iter().any(|guard| guard.2);
             let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(held));
-            let whole = ends(path, &[root, module, spawner, &named], true);
-            let spawned = plain && spawns && !held && whole;
+            let whole = if spawns {
+                ends(path, &[root, module, spawner, &named], true)
+            } else {
+                ends(path, &[root, module, ENTRY], true)
+            };
+            let spawned = plain && !held && whole;
             let typed = |typed: &str| ends(path, &[typed, &named], false);
             let typed = typed(spawner) || self.aliases.iter().any(|alias| typed(alias));
-            let waits = spawns && (held || !plain) && typed;
+            let own = path.qself.as_ref().is_some_and(|own| self.spawner(&own.ty));
+            let entry = ends(path, &[module, ENTRY], false);
+            let waits = (held || !plain) && (spawns && (typed || own) || entry);
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
             let exact = plain && !self.globbed && ends(path, &["libc", "syscall"], true);
             let mark = exact.then(|| self.marked(call)).flatten();
@@ -539,6 +569,22 @@ impl<'ast> Visit<'ast> for Scan {
             idents(tokens.clone(), &mut found);
             let bound = found.iter().filter(|ident| name(ident) == "libc");
             bound.for_each(|ident| self.record(ident, "libc".to_owned(), false));
+            // The item imports the helper where the helper's name is a leaf of its tree: the name
+            // occupies the source-name position and ends its group or precedes `,` or `;`.
+            for ident in found.iter().filter(|ident| name(ident) == HELPER) {
+                let leaf = self
+                    .places
+                    .get(&at(ident))
+                    .is_some_and(|(level, place, _)| {
+                        let words = &self.levels[*level].0;
+                        let next = words.get(*place + 1).map(String::as_str);
+                        let renames = *place > 0 && words[*place - 1] == "as";
+                        !renames && matches!(next, None | Some("," | ";"))
+                    });
+                if leaf {
+                    self.places.remove(&at(ident));
+                }
+            }
         }
         let (outer, foreign) = (self.strict, self.foreign);
         self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));

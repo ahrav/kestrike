@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 42] = [
+pub const KINDS: [(&str, &str); 46] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -340,9 +340,10 @@ pub const KINDS: [(&str, &str); 42] = [
     (
         concat!(
             "use crate::numbers::libc::self;\nuse x::libc::self as other;\nuse {::std::io, crate::numbers::libc};\npub use {::std::fmt, numbers::libc};\n",
+            "use {::std::io, ::libc::c_int, ::libc::c_uint};\n",
             "fn f() {\n    let g = spawn_quiet();\n    use {::std::env, numbers::libc};\n    use numbers::libc::{self};\n    m!(use numbers::libc::self;);\n}\n",
         ),
-        "1|libc::self, 3|libc, 4|libc, 7|libc, 8|libc::{, 9|libc::self",
+        "1|libc::self, 2|libc as, 3|libc, 4|libc, 5|libc, 5|libc, 8|libc, 9|libc::{, 10|libc::self",
     ),
     (
         concat!(
@@ -390,6 +391,36 @@ pub const KINDS: [(&str, &str); 42] = [
         ),
         "3|spawn, 5|spawn_under|crate::exact_child, 9|spawn, 13|spawn, 17|spawn, 21|spawn",
     ),
+    (
+        concat!(
+            "fn qualified() {\n    let g = spawn_quiet();\n    let a = <crate::exact_child::ExactChild>::spawn(case, &env);\n    let b = <ExactChild>::spawn_under(\"env\", &[], case, &env);\n    let c = <crate::exact_child::ExactChild>::spawn(#[cfg(any())] other, case, &env);\n    let d = <ExactChild as Spawns>::spawn(case, &env);\n    let e = <std::thread::Builder>::spawn(builder, f);\n}\n",
+            "type E = crate::exact_child::ExactChild;\nfn aliased() {\n    let g = spawn_quiet();\n    let child = <E>::spawn(case, &env);\n}\n",
+            "fn free() {\n    let a = <crate::exact_child::ExactChild>::spawn(case, &env);\n}\n",
+        ),
+        "3|spawn, 4|spawn_under, 5|spawn, 6|spawn, 7|spawn|g, 12|spawn, 15|spawn",
+    ),
+    (
+        concat!(
+            "fn whole() {\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "fn held() {\n    let g = spawn_quiet();\n    crate::exact_child::run(id, deadline, body);\n    exact_child::run(id, deadline, body);\n}\n",
+            "fn near() {\n    exact_child::run(id, deadline, body);\n    crate::other::exact_child::run(id, deadline, body);\n    crate::exact_child::run::<F>(id, deadline, body);\n    let f = crate::exact_child::run;\n    m!(crate::exact_child::run(id, deadline, body));\n    crate::exact_child::run(#[cfg(any())] other, id, deadline, body);\n    run(id, deadline, body);\n    other::run(id, deadline, body);\n    crate::exact_child::run_through(id);\n}\n",
+            "fn ended() {\n    let g = spawn_quiet();\n    drop(g);\n    crate::exact_child::run(id, deadline, body);\n}\n",
+            "use crate::exact_child::run;\n",
+            "fn closure() {\n    let g = spawn_quiet();\n    let f = || crate::exact_child::run(id, deadline, body);\n}\n",
+        ),
+        "2|run|crate::exact_child, 6|run, 7|run, 10|run, 11|run, 12|run, 13|run, 14|run, 15|run, 23|run|crate::exact_child, 25|run, 28|run",
+    ),
+    (
+        "use libc::self as c;\nuse ::libc::self as d;\nfn f() {\n    let g = spawn_quiet();\n    unsafe { c::system(line) };\n    m!(use libc::self as e;);\n}\n",
+        "1|libc as, 2|libc as, 6|libc as",
+    ),
+    (
+        concat!(
+            "use {::std::io, super::binding::spawn_quiet};\nuse {::std::fmt, a::b as spawn_quiet};\nuse {::std::env, super::binding::spawn_quiet as quiet};\nuse {::std::path, super::spawn_quiet::held};\n",
+            "use {::std::ffi, super::binding::{spawn_quiet, moved}};\nfn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n",
+        ),
+        "2|spawn_quiet, 3|spawn_quiet, 4|spawn_quiet, 8|.status()|g",
+    ),
 ];
 
 /// [`SPAWNER_PLANTS`] uses this source as its baseline.
@@ -397,13 +428,15 @@ pub const SPAWNER: &str = concat!(
     "use kept_threads::child;\n",
     "pub(crate) use kept_threads::child::{\n    DRAINS, Outcome, credited, entered, is_child, report, signals_sent,\n};\n",
     "use kept_threads::child::{Launch, Launched};\n",
+    "use crate::bind::fixture::spawn_quiet;\n",
     "fn quiet(launch: &mut Launch) -> io::Result<Launched> {\n    let quiet = spawn_quiet();\n    let child = launch.spawn();\n    drop(quiet);\n    child\n}\n",
     "pub(crate) fn run(id: &str, deadline: Duration, body: impl FnOnce()) {\n    fn inner() {}\n    child::run_through(quiet, id, deadline, body);\n}\n",
+    "pub(crate) struct ExactChild(child::ExactChild);\n",
     "impl ExactChild {\n    pub(crate) fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {\n        child::ExactChild::spawn_through(quiet, id, env).map(Self)\n    }\n",
     "    pub(crate) fn spawn_under(program: &str, leading: &[&str], id: &str) -> io::Result<Self> {\n        child::ExactChild::spawn_under_through(self::quiet, program, leading, id, &[]).map(Self)\n    }\n}\n",
 );
 
-pub const SPAWNER_PLANTS: [(&str, &str, &str); 8] = [
+pub const SPAWNER_PLANTS: [(&str, &str, &str); 14] = [
     (
         "entered, is_child, report, signals_sent,\n};\n",
         "entered, enters, is_child, report, signals_sent,\n};\nfn entered() {\n    enters(quiet);\n}\n",
@@ -443,6 +476,36 @@ pub const SPAWNER_PLANTS: [(&str, &str, &str); 8] = [
         "    drop(quiet);\n    child\n",
         "    child\n",
         "quiet {letquiet=spawn_quiet();letchild=launch.spawn();child}",
+    ),
+    (
+        "    child::run_through(",
+        "    <child::ExactChild>::spawn_through(other, id, env);\n    child::run_through(",
+        "run type child::ExactChild",
+    ),
+    (
+        "    child::run_through(",
+        "    type E = child::ExactChild;\n    E::spawn_through(other, id, env);\n    child::run_through(",
+        "run type child::ExactChild",
+    ),
+    (
+        "    child::run_through(",
+        "    const quiet: Start = other;\n    child::run_through(",
+        "run child::run_through",
+    ),
+    (
+        "    child::run_through(",
+        "    static quiet: Start = other;\n    child::run_through(",
+        "run child::run_through",
+    ),
+    (
+        "        child::ExactChild::spawn_through(quiet, id, env)",
+        "        let _quiet = spawn_quiet();\n        child::ExactChild::spawn_through(quiet, id, env)",
+        "spawn spawn_quiet",
+    ),
+    (
+        "use crate::bind::fixture::spawn_quiet;\n",
+        "use crate::other::spawn_quiet;\n",
+        "use crate::other::spawn_quiet",
     ),
 ];
 

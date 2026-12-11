@@ -2648,9 +2648,12 @@ process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
 its whole path. The credit is a read of syntax. The spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
-holds none: the scan credits a call of the spawner where no spawn guard is
-live in the calling function or in a body around it, and fails on a call of
-the spawner's type under a live guard. The cases read
+holds none: the scan credits a call written
+`crate::exact_child::ExactChild::spawn`,
+`crate::exact_child::ExactChild::spawn_under` or `crate::exact_child::run`
+where no spawn guard is held in the calling function or in a body around it,
+and fails under a held guard on a call that names the spawner's type with
+either method or whose path ends in `exact_child::run`. The cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
