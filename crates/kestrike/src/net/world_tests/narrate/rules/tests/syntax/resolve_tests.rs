@@ -283,14 +283,58 @@ fn an_empty_glob_cannot_obstruct_another_known_glob() {
 }
 
 #[test]
+fn a_nested_empty_glob_cannot_obstruct_a_known_constant() {
+    let source = r#"
+        const RULE_TEXT: &str = "parent";
+        mod empty {}
+        mod bridge { pub use super::empty::*; }
+        mod child {
+            use super::*;
+            use super::bridge::*;
+            fn run() { Failure::Violation(0, RULE_TEXT); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["parent".into()].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_aliased_module_prefers_its_own_function_over_a_glob() {
+    let source = r#"
+        mod producing { pub fn check(rule: &str) { Failure::Violation(0, rule); } }
+        mod exporter {
+            pub use crate::producing::*;
+            pub fn check(_text: &str) {}
+        }
+        mod caller {
+            use crate::exporter as via;
+            fn run() { via::check("ordinary call"); let _ = via::check; }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_ast_refusals(&report, &["lib.rs:2:52: check is a visible helper"]);
+}
+
+#[test]
 fn an_untracked_glob_obstructs_a_sole_remote_namesake() {
-    let source = "use ::untracked::*; fn run() { Failure::Violation(0, RULE_TEXT); }";
     let remote = "const RULE_TEXT: &str = \"remote namesake\";";
-    let report = ast_fixture(&[("lib.rs", source), ("other.rs", remote)], false).scan();
-    assert_ast_refusal(
-        &report,
-        "cannot resolve glob-imported rule constant RULE_TEXT",
-    );
+    for (source, reason) in [
+        (
+            "use ::untracked::*; fn run() { Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            r#"mod source { pub const OTHER: &str = "imported"; }
+               mod bridge { pub use super::source::OTHER as RULE_TEXT; }
+               use bridge::*;
+               fn run() { Failure::Violation(0, RULE_TEXT); }"#,
+            "ambiguous rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("lib.rs", source), ("other.rs", remote)], false).scan();
+        assert_ast_refusal(&report, reason);
+    }
 }
 
 #[test]

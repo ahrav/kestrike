@@ -300,22 +300,63 @@ impl Corpus {
             })
     }
 
-    fn module_may_export_helper(&self, module: &str, name: &str, namespace: &str) -> bool {
-        self.module_bindings(module, name)
-            .any(|(file, site, source, glob)| {
-                let prefix = if glob {
-                    Some(source)
+    fn scope_may_supply(
+        &self,
+        module: &str,
+        name: &str,
+        declared: impl Fn(&str, &str) -> bool,
+        competes: impl Fn(&str, &str) -> bool,
+    ) -> bool {
+        let mut pending = vec![(module.to_owned(), name.to_owned())];
+        let mut seen = BTreeSet::new();
+        while let Some((module, name)) = pending.pop() {
+            if !seen.insert((module.clone(), name.clone())) {
+                continue;
+            }
+            if declared(&module, &name) {
+                if competes(&module, &name) {
+                    return true;
+                }
+                continue;
+            }
+            let bindings: Vec<_> = self.module_bindings(&module, &name).collect();
+            let named = bindings.iter().any(|(_, _, _, glob)| !glob);
+            for (file, site, source, glob) in bindings {
+                if named && glob {
+                    continue;
+                }
+                let (prefix, target_name) = if glob {
+                    (source, name.as_str())
+                } else if let Some((last, prefix)) = source.split_last() {
+                    (prefix, last.as_str())
                 } else {
-                    source
-                        .split_last()
-                        .filter(|(last, _)| *last == name)
-                        .map(|(_, prefix)| prefix)
+                    return true;
                 };
-                prefix.is_some_and(|prefix| {
-                    self.qualify(file, site, prefix)
-                        .is_none_or(|target| target == namespace)
+                let Some(target) = self.qualify(file, site, prefix) else {
+                    return true;
+                };
+                pending.push((target, target_name.to_owned()));
+            }
+        }
+        false
+    }
+
+    fn module_may_export_helper(&self, module: &str, name: &str, namespace: &str) -> bool {
+        self.scope_may_supply(
+            module,
+            name,
+            |group, name| {
+                self.files.iter().enumerate().any(|(file, source)| {
+                    source.functions.iter().any(|function| {
+                        !function.local
+                            && function.name == name
+                            && !self.pruned[file][function.site.owner]
+                            && self.helper_namespace(file, function).as_deref() == Some(group)
+                    })
                 })
-            })
+            },
+            |group, binding| group == namespace && binding == name,
+        )
     }
 
     fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<String> {
@@ -528,13 +569,17 @@ impl<'a> Solver<'a> {
                         .imports(file, site, "*", true, true)
                         .any(|(at, path)| {
                             self.corpus.qualify(file, at, path).is_none_or(|module| {
-                                module != *target
-                                    && (matches.iter().any(|(_, _, group, _)| *group == module)
-                                        || self
-                                            .corpus
-                                            .module_bindings(&module, name)
-                                            .next()
-                                            .is_some())
+                                self.corpus.scope_may_supply(
+                                    &module,
+                                    name,
+                                    |group, binding| {
+                                        self.corpus.events().any(|(file, at, event)| {
+                                            matches!(event, Event::Const { name, local: false, .. } if name == binding)
+                                                && self.corpus.group(file, &at.inline) == group
+                                        })
+                                    },
+                                    |group, binding| group != target || binding != name,
+                                )
                             })
                         }) =>
             {
