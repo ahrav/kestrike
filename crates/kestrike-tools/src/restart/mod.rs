@@ -11,8 +11,7 @@ mod own;
 #[path = "../../tests/restart/ran.rs"]
 mod ran;
 #[cfg(target_os = "linux")]
-#[path = "../../tests/restart/sigchld.rs"]
-mod sigchld;
+use crate::stand_in::waitable;
 #[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
 #[cfg(target_os = "linux")]

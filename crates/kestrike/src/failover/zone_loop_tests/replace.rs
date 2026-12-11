@@ -1044,6 +1044,61 @@ fn a_draining_owner_gives_the_replacement_to_the_host_of_fewest_roles() {
     assert_eq!(sent, [(now.active, instance)]);
 }
 
+/// The replacement of a draining owner's shard is attached to a host that owns no shard, and the controller's
+/// record holds a standing move of that host. With the spare named, each tick's `Replace` step waits `Attacher`
+/// and the stored shard record keeps its owner, generation and active volume. The tick after the move's
+/// `HostMoved` flips the shard to the spare on that host.
+#[test]
+fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends() {
+    use crate::failover::rollout::{Bounds, Command, MoveId};
+    let (mut cell, lost) = lost_zone();
+    cell.drain(lost.owner);
+    let spare = named(&mut cell);
+    let (_, attacher) = cell.shard(1).spare.unwrap();
+    let owns = |host| (1..=cell.fixture.shards).any(|number| cell.shard(number).owner == host);
+    assert!(!owns(attacher));
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
+    let id = MoveId::new([7; 16]);
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let named = cell.shard(1);
+    let waits = Some(Verdict::Wait(Reason::Attacher));
+    for _ in 0..4 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
+        assert_eq!(cell.shard(1), named);
+        let standing: Vec<_> = (cell.zone.gate().unwrap().host_moves())
+            .map(|held| (held.host, held.read_us))
+            .collect();
+        assert_eq!(standing, [(attacher, None)]);
+    }
+    assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 200), Ok(()));
+    for _ in 0..2 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
+        assert_eq!(cell.shard(1), named);
+        assert_eq!(cell.zone.gate().unwrap().host_moves().count(), 0);
+    }
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let (_, outcomes) = cell.tick();
+    assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
+    assert_eq!(cell.shard(1), named);
+    let ended = Command::HostMoved { host: attacher, id };
+    cell.zone.command(ended).unwrap();
+    cell.run_until(4, |cell| flipped(cell, &lost));
+    replaced_once(&cell, &lost, false).unwrap();
+    let now = cell.shard(1);
+    assert_eq!((now.owner, now.active), (attacher, spare));
+}
+
 /// LOSS-NEEDS-EVIDENCE per effect: with an open receipt and the active volume still in `error`, a tick whose view is
 /// incomplete makes no create, and the first complete tick after it makes none either, since its run of complete
 /// views starts again; the create follows once the run reaches its length.

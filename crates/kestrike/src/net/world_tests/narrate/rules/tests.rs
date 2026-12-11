@@ -116,14 +116,81 @@ impl<'s> Code<'s> {
         (whole && matches!(kind, Lexeme::Word | Lexeme::Punct)).then_some(at)
     }
 
-    fn find(self, from: usize, pattern: &str) -> Option<usize> {
-        self.matches(from..self.text.len(), pattern).next()
-    }
-
     fn word(self, at: usize) -> Option<(&'s str, usize)> {
         let span = self.spans[self.index(at)?];
         let text = &self.text[at..span.end];
         (span.kind == Lexeme::Word).then_some((text.strip_prefix("r#").unwrap_or(text), span.end))
+    }
+
+    fn keyword(self, at: usize, keyword: &str) -> Option<usize> {
+        let (_, end) = self.word(at)?;
+        (self.text.get(at..end) == Some(keyword)).then_some(end)
+    }
+
+    fn significant_before(self, at: usize) -> impl Iterator<Item = &'s Span> {
+        let end = self.spans.partition_point(|span| span.start < at);
+        self.spans[..end]
+            .iter()
+            .rev()
+            .filter(|span| !matches!(span.kind, Lexeme::Space | Lexeme::Comment))
+    }
+
+    fn constant_header(self, at: usize) -> Option<(&'s str, usize)> {
+        let (name, end) = self.word(self.past_space(at + "const".len()))?;
+        let colon = self.past_space(end);
+        let bytes = self.text.as_bytes();
+        if bytes.get(colon) != Some(&b':') {
+            return None;
+        }
+        let mut prefix = self.significant_before(at).peekable();
+        let punct = |span: &Span| (span.kind == Lexeme::Punct).then(|| bytes[span.start]);
+        while prefix.peek().and_then(|span| punct(span)) == Some(b']') {
+            let mut depth = 0;
+            for span in prefix.by_ref() {
+                match punct(span) {
+                    Some(b']') => depth += 1,
+                    Some(b'[') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut marker = prefix.next().and_then(punct);
+            if marker == Some(b'!') {
+                marker = prefix.next().and_then(punct);
+            }
+            if marker != Some(b'#') {
+                return None;
+            }
+        }
+        if matches!(prefix.next().and_then(punct), Some(b'<' | b',')) {
+            return None;
+        }
+        Some((name, self.past_space(colon + 1)))
+    }
+
+    fn value_after_type(self, ty: usize) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let mut cursor = self.index(ty)?;
+        let mut angles = 0usize;
+        while let Some(span) = self.spans.get(cursor) {
+            cursor += 1;
+            if span.kind != Lexeme::Punct {
+                continue;
+            }
+            match bytes[span.start] {
+                b'(' | b'[' | b'{' => cursor = self.index(self.close(span.start))? + 1,
+                b'<' => angles += 1,
+                b'>' if angles > 0 && bytes[span.start - 1] != b'-' => angles -= 1,
+                b'=' if angles == 0 => return Some(span.end),
+                b';' | b'}' => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     fn words<'n>(self, name: &'n str) -> impl Iterator<Item = Range<usize>> + use<'s, 'n> {
@@ -170,13 +237,16 @@ impl<'s> Code<'s> {
             .map_or(self.text.len(), |span| span.start)
     }
 
-    fn cooked(self, at: usize) -> Option<&'s str> {
+    fn delimited_string(self, at: usize) -> Option<&'s str> {
         let Lexeme::Str { delimiter_end } = self.spans[self.index(at)?].kind else {
             return None;
         };
-        self.text[at..delimiter_end]
-            .starts_with('"')
-            .then(|| &self.text[at..delimiter_end])
+        Some(&self.text[at..delimiter_end])
+    }
+
+    fn cooked(self, at: usize) -> Option<&'s str> {
+        self.delimited_string(at)
+            .filter(|literal| literal.starts_with('"'))
     }
 
     fn initializer(self, value: usize) -> Option<&'s str> {
@@ -433,59 +503,248 @@ fn test_ranges(code: Code<'_>, uncommented: &str) -> Vec<std::ops::RangeInclusiv
     ranges
 }
 
-fn blank_tests(text: &str) -> String {
-    blank_source("<fixture>", text)
-}
-
 /// Each source path's module, as a `/`-separated path with a trailing
 /// `/`: empty for the crate root, `src/mod.rs` included; a `#[path]` file
 /// under the module its declaration names; else the file's own path, a
-/// `mod.rs` file its directory's.
+/// `mod.rs` file its directory's. A path-attributed module declaration
+/// inside a macro invocation, a macro definition or an attribute is a
+/// panic: that text can declare the module, and the walk reads module
+/// edges from attached attributes alone.
 fn modules(sources: &[Source]) -> std::collections::HashMap<String, String> {
     let mut declared = std::collections::HashMap::new();
     for source in sources {
         let dir = source.path.rsplit_once('/').map_or("", |(dir, _)| dir);
         let code = source.code();
-        const ATTRIBUTE: &str = "#[path = ";
-        for at in code.matches(0..code.text.len(), ATTRIBUTE) {
-            let value = at + ATTRIBUTE.len();
-            let Some(literal) = code.cooked(value) else {
+        let mut consumed = 0;
+        let mut visible = Vec::new();
+        for span in declaration_tokens(code) {
+            let at = span.start;
+            if &code.text[at..span.end] != "#" {
+                continue;
+            }
+            visible.push(at);
+            if at < consumed {
+                continue;
+            }
+            let Some((after, path)) = path_declaration(code, at) else {
                 continue;
             };
-            let Some(item) = code.find(value + literal.len(), "mod ") else {
-                continue;
-            };
-            let path = unescape(literal).unwrap_or_else(|error| {
+            consumed = after;
+            if let Some((path, name)) = path {
+                let target = if dir.is_empty() {
+                    path
+                } else {
+                    format!("{dir}/{path}")
+                };
+                let owner = (source.path.clone(), name.to_owned());
+                let first = declared
+                    .entry(target.clone())
+                    .or_insert_with(|| owner.clone());
+                assert_eq!(first, &owner, "{target}: conflicting path module owners");
+            }
+        }
+        for at in code.matches(0..code.text.len(), "#") {
+            if visible.binary_search(&at).is_err()
+                && let Some((_, Some((_, name)))) = path_declaration(code, at)
+            {
                 panic!(
-                    "{}: invalid path literal at byte {value}: {error}",
-                    code.path
-                )
-            });
-            let target = match dir {
-                "" => path,
-                dir => format!("{dir}/{path}"),
-            };
-            if let Some((name, _)) = code.word(code.past_space(item + 4)) {
-                declared.insert(target, (source.path.clone(), name.to_owned()));
+                    "{}: path attribute for module {name} inside a macro or an attribute",
+                    source.path
+                );
             }
         }
     }
     fn of(path: &str, declared: &std::collections::HashMap<String, (String, String)>) -> String {
-        if matches!(path, "lib.rs" | "main.rs" | "mod.rs") {
-            return String::new();
+        let mut names = Vec::new();
+        let mut current = path;
+        let mut module = loop {
+            if matches!(current, "lib.rs" | "main.rs" | "mod.rs") {
+                break String::new();
+            }
+            let Some((parent, name)) = declared.get(current) else {
+                let stem = current
+                    .strip_suffix("/mod.rs")
+                    .unwrap_or(current.trim_end_matches(".rs"));
+                break format!("{stem}/");
+            };
+            assert!(
+                names.len() < declared.len(),
+                "{path}: cycle in path module declarations"
+            );
+            names.push(name);
+            current = parent;
+        };
+        for name in names.into_iter().rev() {
+            module.push_str(name);
+            module.push('/');
         }
-        if let Some((parent, name)) = declared.get(path) {
-            return format!("{}{name}/", of(parent, declared));
-        }
-        let module = path
-            .strip_suffix("/mod.rs")
-            .unwrap_or(path.trim_end_matches(".rs"));
-        format!("{module}/")
+        module
     }
     let paths = sources.iter().map(|source| &source.path);
     paths
         .map(|path| (path.clone(), of(path, &declared)))
         .collect()
+}
+
+fn declaration_tokens(code: Code<'_>) -> impl Iterator<Item = &Span> {
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        while let Some(span) = code.spans.get(cursor) {
+            cursor += 1;
+            let at = span.start;
+            if span.kind == Lexeme::Word {
+                return Some(span);
+            }
+            if span.kind != Lexeme::Punct {
+                continue;
+            }
+            let bytes = code.text.as_bytes();
+            if bytes[at] == b'#' {
+                let next = code.past_space(span.end);
+                let open = if bytes.get(next) == Some(&b'!') {
+                    code.past_space(next + 1)
+                } else {
+                    next
+                };
+                if bytes.get(open) == Some(&b'[') {
+                    cursor = code.index(code.close(open)).unwrap() + 1;
+                    return Some(span);
+                }
+            } else if matches!(bytes[at], b'(' | b'[' | b'{') && macro_group(code, at) {
+                cursor = code.index(code.close(at)).unwrap() + 1;
+            }
+        }
+        None
+    })
+}
+
+fn macro_group(code: Code<'_>, open: usize) -> bool {
+    let mut before = code.significant_before(open);
+    let text = |span: &Span| &code.text[span.start..span.end];
+    if before.next().is_some_and(|span| text(span) == "!") {
+        return before.next().is_some_and(|span| {
+            span.kind == Lexeme::Word && !crate::oracle::guard_tests::KEYWORDS.contains(&text(span))
+        });
+    }
+    before.next().is_some_and(|span| text(span) == "!")
+        && before
+            .next()
+            .is_some_and(|span| text(span) == "macro_rules")
+}
+
+fn path_declaration(code: Code<'_>, hash: usize) -> Option<(usize, Option<(String, &str)>)> {
+    let bytes = code.text.as_bytes();
+    let mut open = outer_attribute(code, hash)?;
+    let mut path = None;
+    let mut conditional = false;
+    let mut active = true;
+    let item = loop {
+        let close = code.close(open);
+        let start = code.past_space(open + 1);
+        if let Some((name, end)) = code.word(start) {
+            let after_name = code.past_space(end);
+            if name == "path" && bytes.get(after_name) == Some(&b'=') {
+                path = Some((code.past_space(after_name + 1), close));
+            } else if name == "cfg" {
+                let text = &code.text[after_name..close];
+                active &= crate::oracle::guard_tests::tokens(text) != ["(", "any", "(", ")", ")"];
+            } else if name == "cfg_attr" {
+                conditional |= cfg_attr_path(&code.text[after_name..close]);
+            }
+        }
+        let next = code.past_space(close + 1);
+        match outer_attribute(code, next) {
+            Some(next_open) => open = next_open,
+            None => break next,
+        }
+    };
+    let declaration = (|| {
+        if !active || (path.is_none() && !conditional) {
+            return None;
+        }
+        let name_start = code.keyword(past_visibility(code, item), "mod")?;
+        let (name, end) = code.word(code.past_space(name_start))?;
+        if bytes.get(code.past_space(end)) != Some(&b';') {
+            return None;
+        }
+        assert!(
+            !conditional,
+            "{}: conditional path for module {name}",
+            code.path
+        );
+        let (value, close) = path?;
+        let literal_end = code.index(value).map(|i| code.spans[i].end);
+        let literal = code
+            .delimited_string(value)
+            .filter(|literal| {
+                let end = value + literal.len();
+                literal_end == Some(end) && code.past_space(end) == close
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: expected a complete path literal at byte {value}",
+                    code.path
+                )
+            });
+        let path = unescape(literal).unwrap_or_else(|error| {
+            panic!(
+                "{}: invalid path literal at byte {value}: {error}",
+                code.path
+            )
+        });
+        Some((path, name))
+    })();
+    Some((item, declaration))
+}
+
+fn cfg_attr_path(text: &str) -> bool {
+    let mut pending = vec![text];
+    while let Some(text) = pending.pop() {
+        let Some(group) = text
+            .trim_matches(is_pattern_space)
+            .strip_prefix('(')
+            .and_then(|text| text.strip_suffix(')'))
+        else {
+            continue;
+        };
+        let parts = split(group, false);
+        let Some((predicate, applied)) = parts.split_first() else {
+            continue;
+        };
+        if crate::oracle::guard_tests::tokens(predicate) == ["any", "(", ")"] {
+            continue;
+        }
+        for arg in applied {
+            let (_, end) = lexeme(arg, 0);
+            match &arg[..end] {
+                "path" | "r#path" => return true,
+                "cfg_attr" => pending.push(arg[end..].trim_matches(is_pattern_space)),
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+fn past_visibility(code: Code<'_>, at: usize) -> usize {
+    let Some(end) = code.keyword(at, "pub") else {
+        return at;
+    };
+    let next = code.past_space(end);
+    if code.text.as_bytes().get(next) == Some(&b'(') {
+        code.past_space(code.close(next) + 1)
+    } else {
+        next
+    }
+}
+
+fn outer_attribute(code: Code<'_>, hash: usize) -> Option<usize> {
+    let bytes = code.text.as_bytes();
+    if bytes.get(hash) != Some(&b'#') {
+        return None;
+    }
+    let open = code.past_space(hash + 1);
+    (bytes.get(open) == Some(&b'[')).then_some(open)
 }
 
 /// Each private `fn`, `static` or `const` item `text` declares at its top
@@ -505,7 +764,8 @@ fn items(code: Code<'_>) -> Vec<(String, std::ops::RangeInclusive<usize>)> {
         match bytes[at] {
             b'[' | b'(' if span.kind == Lexeme::Punct => group_end = code.close(at) + 1,
             b'{' if span.kind == Lexeme::Punct => {
-                let module = previous[0] == Some("mod") && previous[1].is_some();
+                let module = previous[0] == Some((Lexeme::Word, "mod"))
+                    && previous[1].is_some_and(|(kind, _)| kind == Lexeme::Word);
                 blocks.push(module && blocks.last() == Some(&true));
             }
             b'}' if span.kind == Lexeme::Punct => {
@@ -518,6 +778,7 @@ fn items(code: Code<'_>) -> Vec<(String, std::ops::RangeInclusive<usize>)> {
                     .into_iter()
                     .find(|kind| line.starts_with(kind));
                 if let Some(kind) = kind
+                    && !visible_function(code, item)
                     && let Some((name, name_end)) = code.word(code.past_space(item + kind.len()))
                 {
                     let end = if kind == "fn " {
@@ -534,7 +795,7 @@ fn items(code: Code<'_>) -> Vec<(String, std::ops::RangeInclusive<usize>)> {
             _ => {}
         }
         if span.kind != Lexeme::Space {
-            previous = [previous[1], Some(&text[at..span.end])];
+            previous = [previous[1], Some((span.kind, &text[at..span.end]))];
         }
     }
     out
@@ -562,12 +823,29 @@ fn blank_unnamed(sources: &mut [Source]) {
         .collect();
     let words = |source: &Source| {
         let mut uses = Uses::new();
-        let words = source
-            .text
-            .split(|c: char| !unicode_ident::is_xid_continue(c));
-        for word in words.filter(|word| !word.is_empty()) {
-            *uses.entry(word.to_owned()).or_default() += 1;
+        let count = |uses: &mut Uses, text: &str| {
+            let words = text.split(|c: char| !unicode_ident::is_xid_continue(c));
+            for word in words.filter(|word| !word.is_empty()) {
+                *uses.entry(word.to_owned()).or_default() += 1;
+            }
+        };
+        let code = source.code();
+        let mut from = 0;
+        for span in code.spans {
+            let token = &code.text[span.start..span.end];
+            let prefix = match span.kind {
+                Lexeme::Word if token.starts_with("r#") => 2,
+                Lexeme::Lifetime if token.starts_with("'r#") => 3,
+                Lexeme::Str { .. } => token.find('"').unwrap_or(0),
+                Lexeme::Char if token.starts_with('b') => 1,
+                _ => 0,
+            };
+            if prefix != 0 {
+                count(&mut uses, &code.text[from..span.start]);
+                from = span.start + prefix;
+            }
         }
+        count(&mut uses, &code.text[from..]);
         uses
     };
     let mut uses: Vec<Uses> = sources.iter().map(words).collect();
@@ -610,21 +888,34 @@ fn skip(text: &str, at: usize) -> usize {
     end
 }
 
+fn let_equals(code: Code<'_>, start: usize, stop: usize) -> usize {
+    let text = code.text;
+    let eq = start + item_end_at(text, start, b'=');
+    let colon = start + item_end_at(text, start, b':');
+    if colon < eq.min(stop) {
+        code.value_after_type(code.past_space(colon + 1))
+            .map_or(stop, |value| (value - 1).min(stop))
+    } else {
+        eq
+    }
+}
+
+fn let_pattern(header: &str) -> &str {
+    header[..item_end_at(header, 0, b':')].trim_matches(is_pattern_space)
+}
+
+fn binding_name(text: &str) -> &str {
+    let binding = text.split_once('@').map_or(text, |(binding, _)| binding);
+    let name = binding.trim_matches(is_pattern_space);
+    let name = after_keyword(name, "ref").unwrap_or(name);
+    let name = after_keyword(name, "mut").unwrap_or(name);
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
 fn parameter_names(text: &str) -> Vec<String> {
     split(text, true)
         .into_iter()
-        .map(|part| {
-            let name = part
-                .split(':')
-                .next()
-                .unwrap()
-                .trim_matches(is_pattern_space);
-            let name = name
-                .strip_prefix("mut")
-                .filter(|rest| rest.starts_with(is_pattern_space))
-                .map_or(name, |rest| rest.trim_start_matches(is_pattern_space));
-            name.strip_prefix("r#").unwrap_or(name).to_owned()
-        })
+        .map(|part| binding_name(part.split(':').next().unwrap()).to_owned())
         .collect()
 }
 
@@ -665,29 +956,57 @@ fn close(text: &str, open: usize) -> usize {
     .close(open)
 }
 
-/// `text` split at its top-level commas, each part trimmed; with `angles`,
-/// a comma inside `<..>` is not top level.
-fn split(text: &str, angles: bool) -> Vec<&str> {
+/// Splits nonempty comma-separated parts at bracket and angle depth zero.
+/// At bracket depth zero, `<` opens an angle group in types, after `::`,
+/// at the start of a part after `&`, `*`, `!` or `-` prefixes, or inside
+/// another angle group. A `>` in `->` belongs to the arrow.
+fn split(text: &str, types: bool) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let end = comma_or_end(text, start, types);
+        let part = text[start..end].trim_matches(is_pattern_space);
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        start = end + 1;
+    }
+    parts
+}
+
+fn comma_or_end(text: &str, start: usize, types: bool) -> usize {
     let bytes = text.as_bytes();
-    let (mut parts, mut start, mut depth, mut at) = (Vec::new(), 0, 0i32, 0);
+    let (mut depth, mut angles, mut at) = (0i32, 0, start);
     while at < bytes.len() {
         let end = skip(text, at);
         match bytes[at] {
             b'(' | b'[' | b'{' => depth += 1,
-            b'<' if angles => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
-            b'>' if angles && (at == 0 || bytes[at - 1] != b'-') => depth -= 1,
-            b',' if depth == 0 => {
-                parts.push(text[start..at].trim_matches(is_pattern_space));
-                start = at + 1;
+            b'<' if depth == 0
+                && (types
+                    || angles > 0
+                    || text[start..at]
+                        .chars()
+                        .all(|c| is_pattern_space(c) || matches!(c, '&' | '*' | '!' | '-'))
+                    || text[..at]
+                        .trim_end_matches(is_pattern_space)
+                        .ends_with("::")) =>
+            {
+                angles += 1
             }
+            b'>' if depth == 0 && angles > 0 && bytes[at - 1] != b'-' => angles -= 1,
+            b',' if depth == 0 && angles == 0 => return at,
             _ => {}
         }
         at = end;
     }
-    parts.push(text[start..].trim_matches(is_pattern_space));
-    parts.retain(|part| !part.is_empty());
-    parts
+    text.len()
+}
+
+fn after_keyword<'s>(text: &'s str, keyword: &str) -> Option<&'s str> {
+    let rest = text.strip_prefix(keyword)?;
+    rest.starts_with(is_pattern_space)
+        .then(|| rest.trim_start_matches(is_pattern_space))
 }
 
 fn unescape(literal: &str) -> Result<String, litrs::ParseError> {
@@ -727,26 +1046,43 @@ struct Scan {
 
 impl Scan {
     /// The string constant `name` names from `path`: the one `path`
-    /// declares, else the only one any source declares.
+    /// declares, else the only one any source declares. Unless `path`
+    /// declares exactly one, a header of `name` inside a macro invocation,
+    /// a macro definition or an attribute is a failure, whichever source
+    /// holds it: that text can declare the constant the site names.
     fn constant(&mut self, sources: &[Source], path: &str, name: &str, site: &str) {
         let mut found = Vec::new();
+        let mut hidden = false;
         for source in sources {
             let code = source.code();
+            if !code.text.contains(name) || !code.text.contains("const") {
+                continue;
+            }
+            let visible: Vec<usize> = constant_starts(code).collect();
             for at in code.matches(0..code.text.len(), "const") {
-                let Some((word, end)) = code.word(code.past_space(at + "const".len())) else {
+                let Some((word, ty)) = code.constant_header(at) else {
                     continue;
                 };
-                if word != name || code.text.as_bytes().get(code.past_space(end)) != Some(&b':') {
+                if word != name {
                     continue;
                 }
-                let literal = code.punctuation(end, b"=;").and_then(|eq| {
-                    (code.text.as_bytes()[eq] == b'=').then_some(())?;
-                    code.initializer(eq + 1)
-                });
+                if visible.binary_search(&at).is_err() {
+                    hidden = true;
+                    continue;
+                }
+                let literal = code
+                    .value_after_type(ty)
+                    .and_then(|value| code.initializer(value));
                 found.push((source.path == path, literal));
             }
         }
         let own: Vec<_> = found.iter().filter(|(own, _)| *own).collect();
+        if hidden && own.len() != 1 {
+            self.failures.push(format!(
+                "{site}: {name} is declared inside a macro or an attribute"
+            ));
+            return;
+        }
         match (own.as_slice(), found.as_slice()) {
             ([(_, literal)], _) | ([], [(_, literal)]) => match literal.map(unescape) {
                 Some(Ok(text)) => {
@@ -791,15 +1127,15 @@ impl Scan {
         if constant(name) {
             return self.constant(sources, &source.path, name, &site);
         }
-        if let Some(condition) = arg.strip_prefix("if ") {
+        if let Some(condition) = after_keyword(arg, "if") {
             return self.branches(sources, source, pos, condition, &site);
         }
+        let arg = name;
         if !identifier(arg) {
             return self
                 .failures
                 .push(format!("{site}: unsupported expression"));
         }
-        let text = &source.text;
         let code = source.code();
         let group = self.modules[&source.path].clone();
         let Some((name, params, method, at, body)) = enclosing(code, pos) else {
@@ -807,18 +1143,17 @@ impl Scan {
                 .failures
                 .push(format!("{site}: outside every function"));
         };
-        if let Some((bound, init, index)) = binding(code, body, pos, arg) {
+        let closure = closure(code, body, pos, arg);
+        let local_body = closure.as_ref().map_or(body, |(_, _, start)| *start);
+        if let Some((bound, init, index)) = binding(code, local_body, pos, arg) {
             return self.bound(sources, source, bound, (init, index), &site);
         }
-        if let Some((name, params)) = closure(code, body, pos)
-            && let Some(index) = params.iter().position(|param| param == arg)
-        {
+        if let Some((name, index, _)) = closure {
             self.helpers.insert((group, name, index, false));
             return;
         }
         if let Some(index) = params.iter().position(|param| param == arg) {
-            let line = text[..at].rsplit('\n').next().unwrap();
-            if line.trim_start().starts_with("pub") {
+            if visible_function(code, at) {
                 let reason = "a visible helper, whose callers outside its module go unscanned";
                 return self.failures.push(format!("{site}: {name} is {reason}"));
             }
@@ -891,10 +1226,10 @@ impl Scan {
         (init, index): (&str, Option<usize>),
         site: &str,
     ) {
-        if init.starts_with("if ") && index.is_none() {
+        if after_keyword(init, "if").is_some() && index.is_none() {
             return self.argument(sources, source, at, init);
         }
-        let Some(arms) = init.strip_prefix("match ").and_then(|_| arms(init)) else {
+        let Some(arms) = after_keyword(init, "match").and_then(|_| arms(init)) else {
             return self.failures.push(format!("{site}: unsupported binding"));
         };
         for arm in arms {
@@ -938,25 +1273,26 @@ impl Scan {
             text,
             spans: &spans,
         };
-        let Some(open) = code.punctuation(0, b"{") else {
+        let condition =
+            text.trim_start_matches(|c| is_pattern_space(c) || matches!(c, '&' | '*' | '!' | '-'));
+        if code.keyword(text.len() - condition.len(), "if").is_some() {
             return self
                 .failures
-                .push(format!("{site}: unsupported expression"));
-        };
-        let end = code.close(open);
-        self.argument(sources, source, pos, &text[open + 1..end]);
-        let rest = text[end + 1..].trim_start_matches(is_pattern_space);
-        match rest.strip_prefix("else") {
-            Some(other) => {
-                let other = other.trim_matches(is_pattern_space);
-                let other = other
-                    .strip_prefix('{')
-                    .and_then(|inner| inner.strip_suffix('}'))
-                    .unwrap_or(other);
-                self.argument(sources, source, pos, other);
-            }
-            None => self.failures.push(format!("{site}: an if without else")),
+                .push(format!("{site}: unsupported if condition"));
         }
+        let Some((open, end, other)) = outer_braces(code).find_map(|(open, end)| {
+            code.keyword(code.past_space(end + 1), "else")
+                .map(|other| (open, end, other))
+        }) else {
+            return self.failures.push(format!("{site}: an if without else"));
+        };
+        self.argument(sources, source, pos, &text[open + 1..end]);
+        let other = text[other..].trim_matches(is_pattern_space);
+        let other = other
+            .strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .unwrap_or(other);
+        self.argument(sources, source, pos, other);
     }
 }
 
@@ -980,24 +1316,31 @@ fn in_scope(text: &str, from: usize, to: usize) -> bool {
     true
 }
 
-/// The name and parameter names of the innermost closure bound by
-/// `let NAME = |..|` after `body` whose body holds `pos` in `text`.
-fn closure(code: Code<'_>, body: usize, pos: usize) -> Option<(String, Vec<String>)> {
+/// Returns the helper name, parameter index and body start of the
+/// innermost named closure that binds `wanted` at `pos`. Its `let`
+/// binding can carry `ref`, `mut`, and a type annotation.
+fn closure(
+    code: Code<'_>,
+    body: usize,
+    pos: usize,
+    wanted: &str,
+) -> Option<(String, usize, usize)> {
     let text = code.text;
     for at in code.reverse_matches(body..pos, "let") {
         let start = code.past_space(at + 3);
-        let Some((name, name_end)) = code.word(start) else {
-            continue;
-        };
-        let eq = start + item_end_at(text, start, b'=');
-        if eq >= pos || eq >= start + item_end_at(text, start, b';') {
+        let stop = start + item_end_at(text, start, b';');
+        let eq = let_equals(code, start, stop);
+        if eq >= pos || eq >= stop {
             continue;
         }
-        let annotation = text[name_end..eq].trim_matches(is_pattern_space);
-        if !annotation.is_empty() && !annotation.starts_with(':') {
+        let name = binding_name(let_pattern(&text[start..eq]));
+        if !crate::oracle::guard_tests::is_identifier(name) {
             continue;
         }
-        let first_bar = code.past_space(eq + 1);
+        let mut first_bar = code.past_space(eq + 1);
+        if let Some(end) = code.keyword(first_bar, "move") {
+            first_bar = code.past_space(end);
+        }
         if text.as_bytes().get(first_bar) != Some(&b'|') {
             continue;
         }
@@ -1012,9 +1355,28 @@ fn closure(code: Code<'_>, body: usize, pos: usize) -> Option<(String, Vec<Strin
             continue;
         }
         let names = parameter_names(&text[first_bar + 1..bar]);
-        return Some((name.to_owned(), names));
+        if let Some(index) = names.iter().position(|name| name == wanted) {
+            return Some((name.to_owned(), index, start));
+        }
     }
     None
+}
+
+fn visible_function(code: Code<'_>, function: usize) -> bool {
+    let mut prefix = code.significant_before(function).peekable();
+    let text = |span: &Span| &code.text[span.start..span.end];
+    while prefix.peek().is_some_and(|span| {
+        matches!(text(span), "async" | "const" | "extern" | "unsafe")
+            || matches!(span.kind, Lexeme::Str { .. })
+    }) {
+        prefix.next();
+    }
+    if prefix.peek().is_some_and(|span| text(span) == ")")
+        && !prefix.by_ref().any(|span| text(span) == "(")
+    {
+        return false;
+    }
+    prefix.next().is_some_and(|span| text(span) == "pub")
 }
 
 /// The innermost function definition whose body holds `pos` in `text`:
@@ -1057,27 +1419,59 @@ fn binding<'s>(
     for at in code.reverse_matches(body..pos, "let") {
         let start = code.past_space(at + 3);
         let stop = start + item_end_at(text, start, b';');
-        let eq = start + item_end_at(text, start, b'=');
-        let pattern = text[start..stop.min(eq).min(pos)].trim_matches(is_pattern_space);
-        let index = match pattern.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
-            Some(tuple) => split(tuple, false).iter().position(|part| *part == name),
-            None => (code.word(start).is_some_and(|(word, _)| word == name)).then_some(0),
-        };
-        let Some(index) = index else {
+        let eq = let_equals(code, start, stop);
+        let conditional = code
+            .significant_before(at)
+            .next()
+            .is_some_and(|span| matches!(&text[span.start..span.end], "if" | "while" | "&"));
+        if stop >= pos && !conditional {
             continue;
-        };
+        }
+        let pattern = let_pattern(&text[start..stop.min(eq).min(pos)]);
+        let (index, unsupported) =
+            if let Some(tuple) = pattern.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
+                let parts = split(tuple, false);
+                let Some(index) = parts.iter().position(|part| binding_name(part) == name) else {
+                    continue;
+                };
+                (Some(index), parts[..index].contains(&".."))
+            } else if binding_name(pattern) == name {
+                (None, false)
+            } else {
+                continue;
+            };
         if !in_scope(text, at, pos) {
             continue;
         }
-        let init = if eq < stop && eq < pos {
+        let init = if !unsupported && eq < stop && eq < pos {
             &text[code.past_space(eq + 1)..stop]
         } else {
             ""
         };
-        let tuple = pattern.starts_with('(');
-        return Some((at, init, tuple.then_some(index)));
+        return Some((at, init, index));
     }
     None
+}
+
+fn outer_braces(code: Code<'_>) -> impl Iterator<Item = (usize, usize)> {
+    let mut cursor = 0;
+    std::iter::from_fn(move || {
+        while let Some(span) = code.spans.get(cursor) {
+            cursor += 1;
+            if span.kind != Lexeme::Punct {
+                continue;
+            }
+            let byte = code.text.as_bytes()[span.start];
+            if matches!(byte, b'(' | b'[' | b'{') {
+                let close = code.close(span.start);
+                cursor = code.index(close).unwrap() + 1;
+                if byte == b'{' {
+                    return Some((span.start, close));
+                }
+            }
+        }
+        None
+    })
 }
 
 /// The result expression of each arm of the `match` expression `text`,
@@ -1090,8 +1484,10 @@ fn arms(text: &str) -> Option<Vec<&str>> {
         text,
         spans: &spans,
     };
-    let open = code.punctuation(0, b"{")?;
-    let inner = &text[open + 1..code.close(open)];
+    let scrutinee = code.past_space(code.keyword(0, "match")?);
+    let (open, close) = outer_braces(code)
+        .find(|&(open, close)| open > scrutinee && code.past_space(close + 1) == text.len())?;
+    let inner = &text[open + 1..close];
     let bytes = inner.as_bytes();
     let (mut out, mut at) = (Vec::new(), 0);
     while !inner[at..].trim_matches(is_pattern_space).is_empty() {
@@ -1105,7 +1501,7 @@ fn arms(text: &str) -> Option<Vec<&str>> {
             out.push(tail);
             end + 1
         } else {
-            let end = start + item_end_at(inner, start, b',');
+            let end = comma_or_end(inner, start, false);
             out.push(inner[start..end].trim_matches(is_pattern_space));
             end + 1
         };
@@ -1185,17 +1581,21 @@ fn body_of<'s>(code: Code<'s>, name: &str) -> Option<(usize, &'s str)> {
 /// Whether the parenthesis closing at `end` ends a pattern: a match arm,
 /// an alternative or a `let` pattern, rather than an expression.
 fn pattern(text: &str, end: usize) -> bool {
-    let rest = text[end + 1..].trim_start_matches([')', ' ', '\n']);
+    let rest = text[end + 1..].trim_start_matches(|c| c == ')' || is_pattern_space(c));
     let alternative = rest.starts_with('|') && !rest.starts_with("||");
-    rest.starts_with("=>") || alternative || rest.starts_with("= ")
+    let assignment = rest
+        .strip_prefix('=')
+        .is_some_and(|tail| !tail.starts_with('='));
+    assignment || alternative
 }
 
 /// Scans `sources` for the violations they can raise. A sink is
 /// `Failure::Violation(..)` or a `Violation { .. }` literal, whitespace
 /// before the bracket allowed. The scan fails on a `Failure::Violation` it
 /// does not see called, a `use` that imports `Failure`'s variants or renames
-/// `Failure`, a `type` alias of it, and a helper passed as a value or called
-/// by path. It reads no macro expansion and no other alias of the type.
+/// `Failure`, a `type` alias of it, a helper passed as a value, a method
+/// helper called by path, and explicit generic arguments on a matching
+/// registered helper call. The scan reads lexical source spellings.
 fn scan(sources: &[Source]) -> Scan {
     let mut scan = Scan {
         modules: modules(sources),
@@ -1212,7 +1612,7 @@ fn scan(sources: &[Source]) -> Scan {
             let alias = after.strip_prefix("::").is_some_and(|tail| {
                 tail.trim_start_matches(is_pattern_space)
                     .starts_with(['{', '*'])
-            }) || after.starts_with("as") && code.word(next) == Some(("as", next + 2))
+            }) || code.keyword(next, "as").is_some()
                 || before.ends_with('=') && after.starts_with(';');
             if alias {
                 let site = format!("{}:{}", source.path, line(hit.start));
@@ -1249,23 +1649,19 @@ fn scan(sources: &[Source]) -> Scan {
             if text.as_bytes().get(open) != Some(&b'{') {
                 continue;
             }
-            let index = code.index(at).unwrap();
-            let named = code.spans[..index]
-                .iter()
-                .rev()
-                .find(|span| !matches!(span.kind, Lexeme::Space | Lexeme::Comment))
+            let named = code
+                .significant_before(at)
+                .next()
                 .is_some_and(|span| matches!(&text[span.start..span.end], "struct" | "enum"));
             let end = code.close(open);
             if named || pattern(text, end) {
                 continue;
             }
             for field in split(&text[open + 1..end], false) {
-                match field.split_once(':') {
-                    _ if field == "rule" => scan.argument(sources, source, open, "rule"),
-                    Some((name, value)) if name.trim_matches(is_pattern_space) == "rule" => {
-                        scan.argument(sources, source, open, value);
-                    }
-                    _ => {}
+                let (name, value) = field.split_once(':').unwrap_or((field, field));
+                let name = name.trim_matches(is_pattern_space);
+                if name.strip_prefix("r#").unwrap_or(name) == "rule" {
+                    scan.argument(sources, source, open, value);
                 }
             }
         }
@@ -1295,7 +1691,15 @@ fn scan(sources: &[Source]) -> Scan {
                     continue;
                 }
                 let qualified_method = method && before.ends_with("::");
-                if called && !qualified_method && before.ends_with('.') != method {
+                let generic_call = text[open..].starts_with("::")
+                    && bytes.get(code.past_space(open + 2)) == Some(&b'<');
+                let member = before.ends_with('.') && !before.ends_with("..");
+                if (called || generic_call) && !qualified_method && member != method {
+                    continue;
+                }
+                if generic_call {
+                    scan.failures
+                        .push(format!("{site}: {name} uses explicit generic arguments"));
                     continue;
                 }
                 if !called || qualified_method {
@@ -1570,7 +1974,8 @@ fn test_items_leave_the_scan_and_harness_code_stays() {
     assert!(put.is_some_and(|put| put.text.contains("fn scene_drawn")));
     let mut added = vec![Source::new(
         "net/added_tests.rs",
-        blank_tests(
+        blank_source(
+            "net/added_tests.rs",
             "//! A test file.\nstatic FIXTURE: Failure = Failure::Violation(Obligation::Bytes, \"a test-only rule\");\n\
             fn checked() -> Failure {\n    FIXTURE\n}\n#[test]\nfn uses() {\n    checked();\n}\n\
             fn harness(first: &FirstFailure) {\n    first.record(Failure::Violation(\
@@ -1613,7 +2018,7 @@ fn a_brace_in_a_test_attributes_string_opens_no_body() {
         "#[test]\n#[should_panic(expected = r#\"an \"Item {\" field\"#)]\n\
             fn t() {\n    plant();\n}\nfn harness() {\n    \"kept\";\n}\n",
     ] {
-        let blanked = blank_tests(text);
+        let blanked = blank_source("fixture.rs", text);
         let kept = text.find("fn harness").unwrap();
         assert_eq!(&blanked[kept..], &text[kept..]);
         assert!(blanked[..kept].trim().is_empty(), "{blanked}");
@@ -1773,9 +2178,19 @@ fn a_raw_string_is_one_literal() {
         assert_eq!(passed(&text), [literal], "{ahead:?}");
     }
     for open in [r##"(r#"a", "b")"##, r#"("a)"#] {
-        assert!(std::panic::catch_unwind(|| passed(open)).is_err(), "{open}");
+        assert_eq!(lexeme(open, 1), (Lexeme::Unclosed, open.len()), "{open}");
+        let error = std::panic::catch_unwind(|| passed(open)).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<String>().unwrap(),
+            "<fixture>: unclosed string at byte 1"
+        );
     }
-    assert!(std::panic::catch_unwind(|| close("{ /* }", 0)).is_err());
+    let error = std::panic::catch_unwind(|| close("{ /* }", 0)).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<String>().unwrap(),
+        "<fixture>: unclosed bracket at byte 0"
+    );
+    assert_eq!(close("{ /* } */ }", 0), 10);
     let groups = "\"a\"#r\"x\" ".repeat(64);
     let literals: Vec<_> = (0..64)
         .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
@@ -1790,7 +2205,11 @@ fn a_larger_raw_delimiter_keeps_the_candidate_prefix_inside() {
     assert_eq!(close(replay, 0), 25);
     let source = Source::new("fixture.rs", replay.into());
     let candidate = replay.find("#r\"").unwrap() + 1;
-    assert_eq!(source.code().find(candidate, ")"), Some(25));
+    assert_eq!(source.code().index(candidate), None);
+    assert_eq!(
+        source.code().matches(candidate..replay.len(), ")").next(),
+        Some(25)
+    );
     let inner = Source::new("fixture.rs", "\"(\"".into());
     let error = std::panic::catch_unwind(|| inner.code().close(1)).unwrap_err();
     assert_eq!(
@@ -1836,6 +2255,24 @@ record("decoy caller")"#;
 }
 
 #[test]
+fn searches_use_whole_code_words_and_opaque_literal_starts() {
+    let text = r##"record prefixrecord record_tail "record" r#"record"# record"##;
+    let source = Source::new("fixture.rs", text.into());
+    let code = source.code();
+    let final_word = text.len() - "record".len();
+    assert_eq!(
+        code.matches(0..text.len(), "record").collect::<Vec<_>>(),
+        [0, final_word]
+    );
+    assert_eq!(
+        code.words("record").collect::<Vec<_>>(),
+        [0..6, final_word..text.len()]
+    );
+    assert_eq!(code.matches(0..text.len(), "\"record\"").next(), None);
+    assert_eq!(code.matches(0..text.len(), "r#\"record\"#").next(), None);
+}
+
+#[test]
 fn a_path_attribute_inside_a_literal_does_not_reparent_a_module() {
     let parent = Source::new(
         "parent.rs",
@@ -1847,6 +2284,112 @@ const NOTE: &str = r#"#[path = "child.rs"] mod decoy;"#;
     );
     let child = Source::new("child.rs", String::new());
     assert_eq!(modules(&[parent, child])["child.rs"], "parent/real/");
+}
+
+#[test]
+fn path_attributes_follow_the_item_through_other_attributes() {
+    for text in [
+        r#"#[path = r"child.rs"] mod r#real;"#,
+        "#[path = \"child.rs\"]\n#[doc = stringify!(mod decoy)]\npub(crate) mod real;",
+        "# [path = \"child.rs\"]\n# [doc = \"text\"] pub mod r#real;",
+        "fn run() { pass({ #[path = \"child.rs\"] mod real; }); }",
+    ] {
+        let parent = Source::new("parent.rs", text.into());
+        let child = Source::new("child.rs", String::new());
+        assert_eq!(
+            modules(&[parent, child])["child.rs"],
+            "parent/real/",
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_cyclic_path_module_chain_reports_the_source() {
+    let sources = [
+        Source::new("a.rs", r#"#[path = r"b.rs"] mod b;"#.into()),
+        Source::new("b.rs", r#"#[path = "a.rs"] mod a;"#.into()),
+    ];
+    let error = std::panic::catch_unwind(|| modules(&sources)).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<String>().unwrap(),
+        "a.rs: cycle in path module declarations"
+    );
+}
+
+#[test]
+fn only_attached_path_attributes_supply_module_edges() {
+    let child = "pub fn run() { super::send(\"child rule\"); }";
+    let owner = "#[allow(dead_code)] #[path = \"child.rs\"] mod real;\nfn send(rule: &str) { Failure::Violation(0, rule); }";
+    for other in [
+        "#[cfg(any())] #[path = \"child.rs\"] mod decoy;",
+        "#[path = r\"child.rs\"] #[cfg(any())] mod decoy;",
+        "#[path = \"child.rs\"] pub fn hold() {} mod decoy;",
+        "#[cfg_attr(test, doc = \"path = decoy\")] mod decoy;",
+        "#[cfg_attr(any(), path = \"child.rs\")] mod decoy;",
+    ] {
+        for reversed in [false, true] {
+            let mut sources = [
+                Source::new("parent.rs", owner.into()),
+                Source::new("child.rs", child.into()),
+                Source::new("z.rs", other.into()),
+            ];
+            if reversed {
+                sources.reverse();
+            }
+            assert_eq!(modules(&sources)["child.rs"], "parent/real/", "{other}");
+            blank_unnamed(&mut sources);
+            let scan = scan(&sources);
+            assert_eq!(scan.rules, [String::from("child rule")].into(), "{other}");
+            assert!(scan.failures.is_empty(), "{other}: {:?}", scan.failures);
+        }
+    }
+}
+
+#[test]
+fn an_unresolved_or_conflicting_module_path_is_diagnosed() {
+    let message = |sources: &[Source]| {
+        *std::panic::catch_unwind(|| modules(sources))
+            .unwrap_err()
+            .downcast::<String>()
+            .unwrap()
+    };
+    let child = "pub fn run() { super::send(\"child rule\"); }";
+    for path in [
+        "#[cfg_attr(test, path = \"child.rs\")]",
+        "#[cfg_attr(test, path = \"child.rs\") \u{200e}]",
+        "#[cfg_attr(test, cfg_attr(unix, path = \"child.rs\"))]",
+    ] {
+        let parent =
+            format!("{path} mod real;\nfn send(rule: &str) {{ Failure::Violation(0, rule); }}");
+        let sources = [
+            Source::new("parent.rs", parent),
+            Source::new("child.rs", child.into()),
+        ];
+        assert_eq!(
+            message(&sources),
+            "parent.rs: conditional path for module real"
+        );
+    }
+    for (value, diagnostic) in [
+        ("\"child.rs\"suffix", "expected a complete"),
+        ("concat!(\"child.rs\")", "expected a complete"),
+        ("b\"child.rs\"", "invalid"),
+    ] {
+        let text = format!("#[path = {value}] mod real;");
+        let found = message(&[Source::new("parent.rs", text)]);
+        assert!(
+            found.starts_with(&format!("parent.rs: {diagnostic} path literal at byte 9")),
+            "{found}"
+        );
+    }
+    let parent = Source::new("parent.rs", "#[path = \"child.rs\"] mod real;".into());
+    let other = Source::new("z.rs", "#[path = r\"child.rs\"] mod other;".into());
+    let mut sources = [parent, other];
+    for _ in 0..2 {
+        assert!(message(&sources).contains("child.rs: conflicting path module owners"));
+        sources.swap(0, 1);
+    }
 }
 
 #[test]
@@ -1900,6 +2443,7 @@ fn call() {
     raise(0, "plain helper");
     r#raise(0, "raw helper");
     r#Violation { rule: "struct rule" };
+    Violation { r#rule: "raw field" };
     Failure::Violation(0, "plain tuple");
     let café = |first: (u32, u32), rule: &str| Failure::Violation(first, rule);
     café ((0, 1), "unicode helper");
@@ -1918,6 +2462,7 @@ use super::r#Failure as F;"#;
             "plain helper",
             "raw helper",
             "struct rule",
+            "raw field",
             "plain tuple",
             "unicode helper",
             "typed helper",
@@ -1928,7 +2473,7 @@ use super::r#Failure as F;"#;
     );
     assert_eq!(
         scanned.failures,
-        ["fixture.rs:18: imports or renames Failure's variants"]
+        ["fixture.rs:19: imports or renames Failure's variants"]
     );
     let catalog = Source::new("catalog.rs", "const r#SAVED: &str = \"value\";".into());
     let rows = catalog_constants_in(catalog.code());
@@ -1960,7 +2505,7 @@ fn only_complete_ordinary_string_tokens_match_a_quoted_spelling() {
 fn source_syntax_accepts_rust_pattern_whitespace() {
     for mark in ['\u{200e}', '\u{200f}'] {
         let text = format!(
-            "fn f() {{ Failure::Violation(0,{mark}\"tuple\"); Violation {{{mark}rule:{mark}\"struct\"}}; }}"
+            "fn f() {{ Failure::Violation(0,{mark}\"tuple\"); Violation {{{mark}rule:{mark}\"struct\"}}; match x {{ Failure::Violation(0, \"pattern\"){mark}=> (), _ => (), }} }}"
         );
         let scanned = scan(&[Source::new("fixture.rs", text)]);
         assert_eq!(scanned.rules, ["tuple", "struct"].map(String::from).into());
@@ -1983,6 +2528,287 @@ fn source_syntax_accepts_rust_pattern_whitespace() {
                 "{}",
                 source.text
             );
+        }
+    }
+}
+
+#[test]
+fn raw_rule_fields_follow_the_same_resolution_as_plain_fields() {
+    let text = r#"fn forward(r#rule: &str) { Violation { r#rule }; }
+fn caller() {
+    forward("shorthand rule");
+    Violation { r#rule: "named rule" };
+    r#Violation { r#rule: pick() };
+}"#;
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(
+        scan.rules,
+        ["shorthand rule", "named rule"].map(String::from).into()
+    );
+    assert_eq!(
+        scan.failures,
+        ["fixture.rs:5: \" pick()\": unsupported expression"]
+    );
+}
+
+#[test]
+fn visible_helpers_stay_visible_after_pattern_whitespace() {
+    for mark in ['\u{200e}', '\u{200f}'] {
+        for (separator, line) in [(" ", 1), ("\n", 2)] {
+            let text = format!(
+                "{mark}pub(crate){separator}fn forward(rule: &str) {{ Failure::Violation(0, rule); }}"
+            );
+            let scan = scan(&[Source::new("fixture.rs", text.clone())]);
+            assert_eq!(scan.helpers, BTreeSet::new(), "{text}");
+            assert_eq!(
+                scan.failures,
+                [format!(
+                    "fixture.rs:{line}: \"rule\": forward is a visible helper, whose callers outside its module go unscanned"
+                )]
+            );
+        }
+    }
+    let text = "pub fn unrelated() {} fn forward(rule: &str) { Failure::Violation(0, rule); } fn caller() { forward(\"private rule\"); }";
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(scan.rules, [String::from("private rule")].into());
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
+fn visibility_survives_function_qualifiers() {
+    for qualifier in ["async", "const", "unsafe", "extern \"C\""] {
+        for public in ["pub", "pub(crate)"] {
+            let text = format!(
+                "{public} {qualifier} fn forward(rule: &str) {{ Failure::Violation(0, rule); }}"
+            );
+            let scan = scan(&[Source::new("fixture.rs", text)]);
+            assert_eq!(scan.helpers, BTreeSet::new());
+            assert_eq!(
+                scan.failures,
+                [
+                    "fixture.rs:1: \"rule\": forward is a visible helper, whose callers outside its module go unscanned"
+                ]
+            );
+        }
+    }
+    let text = "unsafe extern \"C\" fn forward(rule: &str) { Failure::Violation(0, rule); } fn caller() { forward(\"private\"); }";
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(scan.rules, [String::from("private")].into());
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
+fn multiline_visible_helpers_survive_pruning() {
+    let make = |path, text| Source::new(path, blank_source(path, text));
+    let mut sources = [
+        make(
+            "owner.rs",
+            "pub(crate)\nfn send(rule: &str) { Failure::Violation(0, rule); }",
+        ),
+        make(
+            "caller.rs",
+            "pub fn run() { super::owner::send(\"rule\"); }",
+        ),
+    ];
+    blank_unnamed(&mut sources);
+    let scan = scan(&sources);
+    assert_eq!(scan.helpers, BTreeSet::new());
+    assert_eq!(
+        scan.failures,
+        [
+            "owner.rs:2: \"rule\": send is a visible helper, whose callers outside its module go unscanned"
+        ]
+    );
+}
+
+#[test]
+fn reference_constants_exclude_const_parameters_and_follow_lifetimes() {
+    let text = "hold!(\"marker\"const SAVED: &str = \"decoy\";);\nfn buffer<const SAVED: usize>() {}\nconst r#SAVED:\u{200e}&'static\u{200f}str = \"constant rule\";\nfn caller() { Failure::Violation(0, SAVED); }";
+    let source = Source::new("fixture.rs", text.into());
+    assert_eq!(
+        catalog_constants_in(source.code()),
+        [("SAVED".into(), "constant rule".into())]
+    );
+    let scan = scan(&[source]);
+    assert_eq!(scan.rules, [String::from("constant rule")].into());
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
+fn a_rule_constant_can_use_a_type_alias() {
+    let supporting = Source::new("types.rs", "pub type Rule = &'static str;".into());
+    let text = "use crate::types::Rule as Label;\nconst RULE_TEXT: Label = \"alias rule\";\nfn buffer<const N: usize, #[allow(unused)] const RULE_TEXT: usize>() {}\nfn caller() { Failure::Violation(0, RULE_TEXT); }";
+    let source = Source::new("fixture.rs", text.into());
+    assert_eq!(
+        catalog_constants_in(source.code()),
+        [("RULE_TEXT".into(), "alias rule".into())]
+    );
+    let scan = scan(&[source, supporting]);
+    assert_eq!(scan.rules, [String::from("alias rule")].into());
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
+fn const_items_follow_inner_attributes() {
+    for src in [
+        "#![allow(dead_code)]\nconst RULE_TEXT: &str = \"local\";\nfn caller() { Failure::Violation(0, RULE_TEXT); }",
+        "fn note() { let _ = stringify!(const RULE_TEXT: &str = \"decoy\";); }\n#[doc = stringify!(const RULE_TEXT: &str = \"attribute\";)]\nconst RULE_TEXT: &str = \"local\";\nfn caller() { Failure::Violation(0, RULE_TEXT); }",
+        "mod sub { #![allow(dead_code)] const RULE_TEXT: &str = \"local\"; fn caller() { Failure::Violation(0, RULE_TEXT); } }",
+        "fn caller() { #![allow(dead_code)] const RULE_TEXT: &str = \"local\"; Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        let local = Source::new("fixture.rs", src.into());
+        let remote = Source::new("remote.rs", "const RULE_TEXT: &str = \"remote\";".into());
+        assert_eq!(
+            catalog_constants_in(local.code()),
+            [("RULE_TEXT".into(), "local".into())]
+        );
+        let scan = scan(&[local, remote]);
+        assert_eq!(scan.rules, [String::from("local")].into());
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+    }
+}
+
+#[test]
+fn constant_assignment_follows_the_whole_type() {
+    let head = "const RULE_TEXT: <T as Label<{ let _ = \"decoy\"; 0 }>>::Rule";
+    for (value, rule) in [("\"actual\"", Some("actual")), ("pick()", None)] {
+        let local = Source::new(
+            "fixture.rs",
+            format!("{head} = {value};\nfn caller() {{ Failure::Violation(0, RULE_TEXT); }}"),
+        );
+        let remote = Source::new("remote.rs", "const RULE_TEXT: &str = \"remote\";".into());
+        let rows = catalog_constants_in(local.code());
+        assert_eq!(
+            rows,
+            rule.map(|r| ("RULE_TEXT".into(), r.to_owned()))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        let history = Source::new(
+            "net/world_tests/histories/fixture.rs",
+            "fn caller() { Failure::Violation(0, RULE_TEXT); }".into(),
+        );
+        assert_eq!(
+            history_written(&[history], &["actual"], &rows),
+            rule.into_iter().collect::<Vec<_>>()
+        );
+        let scan = scan(&[local, remote]);
+        assert_eq!(scan.rules, rule.map(String::from).into_iter().collect());
+        if rule.is_some() {
+            assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+        } else {
+            assert_eq!(
+                scan.failures,
+                ["fixture.rs:2: \"RULE_TEXT\": unsupported initializer for RULE_TEXT"]
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unsupported_alias_typed_constant_shadows_a_remote_literal() {
+    let local = Source::new(
+        "fixture.rs",
+        "type Rule = &'static str;\nconst RULE_TEXT: Rule = pick();\nfn caller() { Failure::Violation(0, RULE_TEXT); }".into(),
+    );
+    let remote = Source::new(
+        "remote.rs",
+        "const RULE_TEXT: &str = \"remote rule\";".into(),
+    );
+    let scan = scan(&[local, remote]);
+    assert!(scan.rules.is_empty(), "{:?}", scan.rules);
+    assert_eq!(
+        scan.failures,
+        ["fixture.rs:3: \"RULE_TEXT\": unsupported initializer for RULE_TEXT"]
+    );
+}
+
+#[test]
+fn a_constant_header_inside_a_macro_or_an_attribute_blocks_the_remote_fallback() {
+    let sink = "fn caller() { Failure::Violation(0, RULE_TEXT); }";
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    for hidden in [
+        "wrap! { const RULE_TEXT: &str = \"hidden\"; }",
+        "macro_rules! declare { () => { const RULE_TEXT: &str = \"hidden\"; }; }",
+        "#[doc = stringify!(const RULE_TEXT: &str = \"hidden\";)] fn note() {}",
+    ] {
+        let own = [
+            ("fixture.rs", format!("{hidden}\n{sink}")),
+            ("remote.rs", remote.into()),
+        ];
+        let third = [
+            ("fixture.rs", format!("\n{sink}")),
+            ("remote.rs", remote.into()),
+            ("z.rs", hidden.into()),
+        ];
+        for files in [&own[..], &third[..]] {
+            for reversed in [false, true] {
+                let mut sources: Vec<_> = files
+                    .iter()
+                    .map(|(path, text)| Source::new(path, text.clone()))
+                    .collect();
+                if reversed {
+                    sources.reverse();
+                }
+                let scan = scan(&sources);
+                assert!(scan.rules.is_empty(), "{hidden}: {:?}", scan.rules);
+                assert_eq!(
+                    scan.failures,
+                    [
+                        "fixture.rs:2: \"RULE_TEXT\": RULE_TEXT is declared inside a macro or an attribute"
+                    ],
+                    "{hidden}"
+                );
+            }
+        }
+        let declared = format!("const RULE_TEXT: &str = \"own\";\n{sink}");
+        let scan = scan(&[
+            Source::new("z.rs", hidden.into()),
+            Source::new("fixture.rs", declared),
+        ]);
+        assert_eq!(scan.rules, [String::from("own")].into(), "{hidden}");
+        assert!(scan.failures.is_empty(), "{hidden}: {:?}", scan.failures);
+    }
+}
+
+#[test]
+fn a_path_attribute_inside_a_macro_or_an_attribute_is_diagnosed() {
+    let child = "pub fn run() { super::send(\"child rule\"); }";
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); }";
+    let message = |sources: &[Source]| {
+        *std::panic::catch_unwind(|| modules(sources))
+            .unwrap_err()
+            .downcast::<String>()
+            .unwrap()
+    };
+    for hidden in [
+        "wrap! { #[path = \"child.rs\"] mod real; }",
+        "macro_rules! declare { () => { #[path = \"child.rs\"] mod real; }; }",
+        "const NOTE: &str = stringify!(#[path = r\"child.rs\"] mod real;);",
+        "#[doc = stringify!(#[path = r\"child.rs\"] mod real;)] pub fn hold() {}",
+    ] {
+        let sources = [
+            Source::new("parent.rs", format!("{hidden}\n{send}")),
+            Source::new("child.rs", child.into()),
+        ];
+        assert_eq!(
+            message(&sources),
+            "parent.rs: path attribute for module real inside a macro or an attribute",
+            "{hidden}"
+        );
+        let owner = format!("#[path = \"child.rs\"] mod real;\n{send}");
+        let mut sources = [
+            Source::new("parent.rs", owner),
+            Source::new("child.rs", child.into()),
+            Source::new("z.rs", hidden.into()),
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                message(&sources),
+                "z.rs: path attribute for module real inside a macro or an attribute",
+                "{hidden}"
+            );
+            sources.reverse();
         }
     }
 }
@@ -2111,6 +2937,176 @@ fn attributes_preserve_impl_methods_and_inline_modules_prune_private_items() {
 }
 
 #[test]
+fn raw_prefixes_do_not_keep_an_unreferenced_private_item() {
+    for (note, expected) in [
+        ("", None),
+        ("let note = \"r\";", Some("private rule")),
+        ("r#r();", Some("private rule")),
+        ("let note = \"suffix\"r;", Some("private rule")),
+    ] {
+        let text = format!(
+            "fn r() {{ Failure::Violation(0, \"private rule\"); }}\npub fn caller() {{ let r#other = 0; {note} }}"
+        );
+        let mut sources = [Source::new("fixture.rs", text)];
+        blank_unnamed(&mut sources);
+        let scan = scan(&sources);
+        assert_eq!(scan.rules, expected.map(String::from).into_iter().collect());
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+    }
+}
+
+#[test]
+fn literal_and_lifetime_markers_do_not_keep_private_items() {
+    for (name, token) in [
+        ("r", r#"r"text""#),
+        ("r", r##"r#"text"#"##),
+        ("r", "'r#name"),
+        ("b", r#"b"text""#),
+        ("b", "b'x'"),
+        ("c", r#"c"text""#),
+        ("br", r#"br"text""#),
+        ("cr", r#"cr"text""#),
+    ] {
+        let text = format!(
+            "fn {name}() {{ Failure::Violation(0, \"fixture rule\"); }}\npub fn control() {{ quote!({token}); }}"
+        );
+        let mut sources = [Source::new("fixture.rs", text)];
+        blank_unnamed(&mut sources);
+        let scan = scan(&sources);
+        assert_eq!(scan.rules, BTreeSet::new(), "{token}");
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+    }
+}
+
+#[test]
+fn helper_calls_distinguish_generic_arguments_from_argument_commas() {
+    let text = r#"fn free<T>(rule: &str) { Failure::Violation(0, rule); }
+fn caller(rule: &str) {
+    let mut record = |first: (u32, u32), rule: &str| Failure::Violation(first, rule);
+    let ref note = |rule: &str| Failure::Violation(0, rule);
+    record(select::<A, B>(), "closure rule");
+    note("reference closure rule");
+    free::<u8>("unresolved rule");
+}
+fn invoke() { caller("enclosing rule"); }"#;
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(
+        scan.rules,
+        ["closure rule", "reference closure rule"]
+            .map(String::from)
+            .into()
+    );
+    assert_eq!(
+        scan.failures,
+        ["fixture.rs:7: free uses explicit generic arguments"]
+    );
+}
+
+#[test]
+fn qualified_generic_paths_keep_the_rule_argument_slot() {
+    let text = r#"fn emit(first: usize, second: &str, rule: &str) { Failure::Violation(0, rule); }
+fn caller() {
+    emit(<T as Kind<A, B>>::FIRST, "decoy", "qualified");
+    emit(&<T as Kind<A, B>>::FIRST, "decoy", "borrowed");
+    emit(-<T as Kind<A, B>>::FIRST, "decoy", "negated");
+    emit(left < right, "decoy", "comparison");
+    Failure::Violation(<T as Kind<A, B>>::FIRST, "direct");
+}"#;
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(
+        scan.rules,
+        ["qualified", "borrowed", "negated", "comparison", "direct"]
+            .map(String::from)
+            .into()
+    );
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
+fn a_range_operand_preserves_the_free_helper_call_kind() {
+    let text = r#"fn emit<T>(rule: &str) -> usize { Failure::Violation(0, rule); 0 }
+fn caller() {
+    let _ = ..emit("range");
+    let _ = ..=emit("inclusive");
+    let _ = ..emit::<T>("unresolved");
+}"#;
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(scan.rules, ["range", "inclusive"].map(String::from).into());
+    assert_eq!(
+        scan.failures,
+        ["fixture.rs:5: emit uses explicit generic arguments"]
+    );
+}
+
+#[test]
+fn closure_parameters_and_enclosing_bindings_follow_lexical_order() {
+    for binding in ["call", "call @ _", "ref call @ _", "mut call"] {
+        for mode in ["", "move "] {
+            let text = format!(
+                r#"fn caller(rule: &str) {{
+    let rule = match choose {{ _ => "outer local" }};
+    let {binding} = {mode}|rule: &str| Failure::Violation(0, rule);
+    call("closure call");
+}}
+fn other() {{ caller("function call"); }}"#
+            );
+            let scan = scan(&[Source::new("fixture.rs", text)]);
+            assert_eq!(
+                scan.rules,
+                [String::from("closure call")].into(),
+                "{binding} {mode}"
+            );
+            assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+        }
+    }
+    for binding in ["mut rule", "ref rule"] {
+        let text = format!(
+            r#"fn caller() {{
+    let {binding} = match choose {{ _ => "outer local" }};
+    let call = |rule: &str| Failure::Violation(0, rule);
+    call("closure call");
+}}"#
+        );
+        let scan = scan(&[Source::new("fixture.rs", text)]);
+        assert_eq!(
+            scan.rules,
+            [String::from("closure call")].into(),
+            "{binding}"
+        );
+        assert_eq!(
+            scan.helpers,
+            [("fixture/".into(), "call".into(), 0, false)].into()
+        );
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+    }
+    let text = r#"fn caller() {
+    let call = |rule: &str| {
+        let ref rule = match choose { _ => "inner local" };
+        Failure::Violation(0, rule);
+    };
+    call("closure call");
+}"#;
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(scan.rules, [String::from("inner local")].into());
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
+fn the_initializer_uses_the_previous_binding() {
+    let text = r#"fn caller(rule: &str) {
+    let rule = match choose { _ => { Failure::Violation(0, rule); "initializer" } };
+    Failure::Violation(0, rule);
+}
+fn other() { caller("argument"); }"#;
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(
+        scan.rules,
+        ["argument", "initializer"].map(String::from).into()
+    );
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
 fn qualified_method_calls_report_the_unresolved_site() {
     let text = r#"impl Checker {
     fn record(&self, rule: &str) { Failure::Violation(0, rule); }
@@ -2168,14 +3164,101 @@ fn branches_and_arms_skip_literal_braces() {
 }
 
 #[test]
+fn scrutinee_and_condition_blocks_do_not_supply_rule_bodies() {
+    let text = "fn f() { let rule = match\tpick({}) { _ => \"actual arm\" }; Failure::Violation(0, rule); Failure::Violation(0, if\npick({}) { \"then\" } else { \"else\" }); }";
+    let scanned = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(
+        scanned.rules,
+        ["actual arm", "then", "else"].map(String::from).into()
+    );
+    assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
+    assert_eq!(
+        arms(r#"match { pick() } { _ => "actual" }"#),
+        Some(vec!["\"actual\""])
+    );
+    assert_eq!(arms(r#"match pick() { _ => "actual" }.to_owned()"#), None);
+    assert_eq!(
+        arms("match x { 0 => pick::<A, B>(), _ => <T as Kind<A, B>>::FIRST }"),
+        Some(vec!["pick::<A, B>()", "<T as Kind<A, B>>::FIRST"])
+    );
+    for prefix in ["", "!"] {
+        let text = format!(
+            "fn f() {{ Failure::Violation(0, if {prefix}if cond {{ true }} else {{ false }} {{ \"then\" }} else {{ \"else\" }}); }}"
+        );
+        let scan = scan(&[Source::new("fixture.rs", text)]);
+        assert_eq!(scan.rules, BTreeSet::new());
+        assert!(
+            matches!(scan.failures.as_slice(), [failure] if failure.ends_with(": unsupported if condition"))
+        );
+    }
+}
+
+#[test]
+fn single_equals_ends_a_pattern_and_double_equals_keeps_a_sink() {
+    let text = "fn f() { let Failure::Violation(_, _) =\nfixture(); let Failure::Violation(_, _)=fixture(); let _ = Failure::Violation(0, \"comparison\")==fixture(); }";
+    let scan = scan(&[Source::new("fixture.rs", text.into())]);
+    assert_eq!(scan.rules, [String::from("comparison")].into());
+    assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+}
+
+#[test]
 fn a_shadowing_binding_survives_unrelated_declarations_and_line_breaks() {
-    for (initializer, expected) in [
-        (r#"match kind { _ => "local rule" }"#, Some("local rule")),
-        ("pick()", None),
+    for (pattern, initializer, expected) in [
+        (
+            "rule",
+            r#"match kind { _ => "local rule" }"#,
+            Some("local rule"),
+        ),
+        ("rule", "pick()", None),
+        ("mut rule", "pick()", None),
+        ("rule @ _", "pick()", None),
+        ("ref rule", "pick()", None),
+        (
+            "mut\trule",
+            "match\tchoose { _ => \"mutable local\" }",
+            Some("mutable local"),
+        ),
+        (
+            "ref\u{200e}rule",
+            "match\nchoose { _ => \"borrowed local\" }",
+            Some("borrowed local"),
+        ),
+        ("(_first, ref mut r#rule @ _)", "pick()", None),
+        (
+            "(_first, mut r#rule): (u32, &str)",
+            r#"match kind { _ => (0, "tuple rule") }"#,
+            Some("tuple rule"),
+        ),
+        ("(_first, rule): (u32, &str)", "pick()", None),
+        (
+            "(_first, mut rule)",
+            r#"match kind { _ => (0, "mutable tuple rule") }"#,
+            Some("mutable tuple rule"),
+        ),
+        (
+            "(_first, r#rule)",
+            r#"match kind { _ => (0, "raw tuple rule") }"#,
+            Some("raw tuple rule"),
+        ),
+        (
+            "rule: Label<Box<dyn Family<Rule = u8>>>",
+            r#"match kind { _ => "typed rule" }"#,
+            Some("typed rule"),
+        ),
+        (
+            "(_first, .., mut r#rule): (u32, &str, &str, &str)",
+            r#"match kind { _ => (0, "ignored", "wrong", "actual") }"#,
+            None,
+        ),
+        (
+            "(_first, ref r#rule, ..): (u32, &str, &str, &str)",
+            r#"match kind { _ => (0, "actual", "wrong", "ignored") }"#,
+            Some("actual"),
+        ),
     ] {
         let text = format!(
             r#"fn f(rule: &str) {{
-    let rule =
+    let {pattern} =
         {initializer};
     let _later: usize;
     black_box(" = ");
@@ -2187,7 +3270,8 @@ fn caller() {{ f("caller rule"); }}"#
         let scanned = scan(&[Source::new("fixture.rs", text)]);
         assert_eq!(
             scanned.rules,
-            expected.map(String::from).into_iter().collect()
+            expected.map(String::from).into_iter().collect(),
+            "{pattern}"
         );
         match expected {
             Some(_) => assert!(scanned.failures.is_empty(), "{:?}", scanned.failures),
@@ -2209,13 +3293,17 @@ fn unclosed_literals_name_the_source_and_absolute_offset() {
 
 #[test]
 fn a_raw_strings_content_is_no_code_to_a_walker() {
-    let text = "fn a() {\n    r#\"\"}\"\"#;\n}\nfn b() {}\n";
+    let text = "fn a(param: [u8; \"{\".len()]) {\n    r#\"\"}\"\"#;\n}\nfn b() {}\n";
     let source = Source::new("fixture.rs", text.into());
-    let names: Vec<String> = items(source.code())
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
-    assert_eq!(names, ["a", "b"]);
+    let a_end = text.find("\n}\n").unwrap() + 1;
+    let b_start = text.find("fn b()").unwrap();
+    assert_eq!(
+        items(source.code()),
+        [
+            ("a".into(), 0..=a_end),
+            ("b".into(), b_start..=text.len() - 2)
+        ]
+    );
     assert_eq!(
         split(r##"a, r#"",""#, b"##, false),
         ["a", r##"r#"",""#"##, "b"]
@@ -2224,7 +3312,7 @@ fn a_raw_strings_content_is_no_code_to_a_walker() {
     assert!(!in_scope(r##"r#""}""#; } x"##, 0, 13));
     assert_eq!(arrow(r##"r#""=>""# => x"##), Some(10));
     assert_eq!(item_end_at(r##"r#"";""#; x"##, 0, b';'), 8);
-    let source = Source::new("fixture.rs", r##"mark(r#""K_RULE""#)"##.into());
+    let source = Source::new("fixture.rs", r##"mark(r#"" K_RULE ""#)"##.into());
     assert!(!raises_by_name(source.code(), "K_RULE"));
     let source = Source::new(
         "fixture.rs",
@@ -2257,7 +3345,8 @@ fn path_children_and_inline_test_modules_are_scanned() {
     );
     let mut nested = vec![Source::new(
         "net/nested_tests.rs",
-        blank_tests(
+        blank_source(
+            "net/nested_tests.rs",
             "//! A test file.\n#[cfg(test)]\npub(crate) mod inner {\n    fn helper(first: &FirstFailure) {\n        \
             first.record(Failure::Violation(Obligation::Bytes, \"a module helper's rule\"));\n    }\n    \
             pub(crate) fn run() {\n        helper();\n    }\n    #[test]\n    fn t() {\n        \
@@ -2290,10 +3379,14 @@ fn forwarded_rules_resolve_each_returned_value() {
     let scanned = scan(&[forwarding(
         r##"    let note = r#"Some("decoy")"#;
     if a { return Some("x"); }
+    if c { return r#Some("raw wrapper"); }
     b.then_some("y")"##,
     )]);
     assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
-    assert_eq!(scanned.rules, BTreeSet::from(["x".into(), "y".into()]));
+    assert_eq!(
+        scanned.rules,
+        ["x", "raw wrapper", "y"].map(String::from).into()
+    );
     let scanned = scan(&[forwarding(
         "    if a { return Some(\"x\"); }\n    Some(pick())",
     )]);
@@ -2337,23 +3430,40 @@ fn catalog_constants() -> Vec<(String, String)> {
     catalog_constants_in(catalog.code())
 }
 
+fn constant_starts(code: Code<'_>) -> impl Iterator<Item = usize> {
+    declaration_tokens(code)
+        .filter_map(move |span| (&code.text[span.start..span.end] == "const").then_some(span.start))
+}
+
 fn catalog_constants_in(code: Code<'_>) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for at in code.matches(0..code.text.len(), "const") {
-        let start = code.past_space(at + "const".len());
-        let Some((name, end)) = code.word(start) else {
+    for at in constant_starts(code) {
+        let Some((name, ty)) = code.constant_header(at) else {
             continue;
         };
-        let Some(rest) = code.text[end..].strip_prefix(": &str =") else {
+        let Some(value) = code.value_after_type(ty) else {
             continue;
         };
-        let value = code.text.len() - rest.len();
-        let literal = code.initializer(value).unwrap_or_else(|| {
-            panic!(
+        let Some(literal) = code.initializer(value) else {
+            let direct_str = if code.text.as_bytes().get(ty) == Some(&b'&') {
+                let mut primitive = code.past_space(ty + 1);
+                if let Some(index) = code.index(primitive)
+                    && code.spans[index].kind == Lexeme::Lifetime
+                {
+                    primitive = code.past_space(code.spans[index].end);
+                }
+                code.word(primitive)
+                    .is_some_and(|(word, end)| word == "str" && code.past_space(end) + 1 == value)
+            } else {
+                false
+            };
+            assert!(
+                !direct_str,
                 "{}: unsupported initializer for {name} at byte {value}",
                 code.path
-            )
-        });
+            );
+            continue;
+        };
         let text = unescape(literal).unwrap_or_else(|error| {
             panic!(
                 "{}: invalid initializer for {name} at byte {value}: {error}",
@@ -2397,13 +3507,7 @@ fn raises_by_name(code: Code<'_>, name: &str) -> bool {
             word.strip_prefix("r#").unwrap_or(word) == name
                 && !endings.iter().any(|range| range.contains(&span.start))
                 && (!imports.iter().any(|range| range.contains(&span.start))
-                    || code
-                        .word(code.past_space(span.end))
-                        .is_some_and(|(word, end)| {
-                            word == "as"
-                                && &text[end - 2..end] == "as"
-                                && end - 2 == code.past_space(span.end)
-                        }))
+                    || code.keyword(code.past_space(span.end), "as").is_some())
         })
 }
 
@@ -2411,8 +3515,11 @@ fn raises_by_name(code: Code<'_>, name: &str) -> bool {
 /// `net/world_tests/histories` writes: the source holds the quoted text,
 /// or it names a catalog constant of that text as [`raises_by_name`]
 /// reads it.
-fn history_written<'t>(sources: &[Source], texts: &[&'t str]) -> Vec<&'t str> {
-    let constants = catalog_constants();
+fn history_written<'t>(
+    sources: &[Source],
+    texts: &[&'t str],
+    constants: &[(String, String)],
+) -> Vec<&'t str> {
     let histories: Vec<&Source> = sources
         .iter()
         .filter(|source| source.path.starts_with("net/world_tests/histories"))
@@ -2452,7 +3559,7 @@ fn a_history_source_that_raises_a_catalog_constant_writes_its_text() {
     );
     let source = |path: &str, text: &str| Source::new(path, blank_source(path, text));
     let history = |text: &str| source("net/world_tests/histories/added.rs", text);
-    let written = |source: Source| history_written(&[source], ORACLE);
+    let written = |source: Source| history_written(&[source], ORACLE, &constants);
     let forwarding = format!(
         "//! The control fails through COMPLETE_MISREAD.\n{USE}fn judge(world: &mut Mixed, outcome: \
         Outcome, bytes: &[u8]) -> u64 {{\n    if handout_misread(world, outcome, bytes) {{\n        \
@@ -2533,7 +3640,10 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
         "an abandonment of an attempt that was not Unknown",
     ];
     let misread = "a refused read exposed bytes";
-    let histories: BTreeSet<&str> = history_written(sources(), ORACLE).into_iter().collect();
+    let constants = catalog_constants();
+    let histories: BTreeSet<&str> = history_written(sources(), ORACLE, &constants)
+        .into_iter()
+        .collect();
     assert!(forwarded.iter().all(|text| histories.contains(text)));
     assert!(histories.contains(misread));
     let shared: BTreeSet<&str> = HISTORY_SHARED.iter().copied().collect();
@@ -2559,7 +3669,7 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
     // A cluster text a history source writes has two producers, the cluster
     // checker and that history's step, and is scoped `cluster` then
     // `history`.
-    let clustered = history_written(sources(), CLUSTER);
+    let clustered = history_written(sources(), CLUSTER, &constants);
     assert_eq!(clustered, CLUSTER_SHARED);
     for text in clustered {
         assert_eq!(scopes_of(text), ["cluster", "history"], "{text}");
