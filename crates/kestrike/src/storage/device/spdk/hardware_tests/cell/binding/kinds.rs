@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::commands::{Owner, owner_of, start_of, stop_of};
@@ -14,7 +14,8 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Untenured, command, marked,
+    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_attribute,
+    shown_directory,
 };
 use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
@@ -251,21 +252,62 @@ impl Local {
         }
     }
 
-    /// `sighted` resolves the stated serial once and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a controller that the kernel driver is still listing gives that answer: no controller of the serial, a controller with no namespace yet, an attribute that is missing, or another address, namespace or geometry. Every other answer, such as a listing that cannot be read whole or a second controller of the serial, stays as it is at a later read.
+    /// `sighted` resolves the stated serial and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a later read can answer otherwise while the kernel driver lists the recorded function's controller. Such a listing gives these answers: no controller of the serial, a controller with no namespace, another namespace or geometry at the recorded address, and an answer that left an attribute unread (`unread`) while the listing holds an entry without it (`unlisted`). Every other answer states what the listing holds and stays as it is at a later read: a model or a PCI pair read as another kind's, more than one namespace, a second controller of the serial, another address, a listing that cannot be read whole, and an attribute that stays unread where every entry holds it. For that last answer `sighted` resolves the serial a second time behind `unlisted`, since an entry can gain the attribute between the resolver's read and that look: the same answer again, with every entry still holding the attribute at a second look, stays, and any other answer is the read's.
     fn sighted(&self, record: &Recorded) -> Result<(), (String, bool)> {
-        let listing = |error: &IdentityError| {
-            matches!(
-                error,
-                IdentityError::NotFound
-                    | IdentityError::Namespaces(_)
-                    | IdentityError::Attribute(_)
-            )
+        let located = || self.located(record.serial());
+        sighted_by(record, located, |name| self.unlisted(name, record.bdf()))
+    }
+
+    /// Whether the listing holds an entry without what an answer left unread, by the name `unread` gives it: a controller without its `serial` while no controller holds a serial that cannot be read, the controller at `bdf` without its `model`, a namespace of that controller without its `nsid`, `size` or `queue/logical_block_size`, or the function at `bdf` without its `vendor` or `device`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed where it stands, and so is a controller's function link or its own listing, which stand with its entry. An entry counts as one without the attribute only where its directory is on the mount of the host's sysfs root; an entry whose own read fails counts as one that holds it.
+    fn unlisted(&self, name: &str, bdf: &str) -> bool {
+        let sys = self.host().sys();
+        let without = |entry: &Path, attribute: &str| {
+            let dir = fs::canonicalize(entry);
+            let on_sys = dir.is_ok_and(|dir| shown_directory(sys, &dir).is_ok());
+            let read = fs::symlink_metadata(entry.join(attribute));
+            on_sys && read.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
-        match self.located(record.serial()) {
-            Ok(live) if live.sits_at(record) => Ok(()),
-            Ok(_) => Err(("another address, namespace or geometry".to_owned(), true)),
-            Err(Unlocated::Identity(error)) => Err((format!("{error:?}"), listing(&error))),
-            Err(Unlocated::Stated(why)) => Err((why, false)),
+        let listed = |dir: &Path| -> Vec<PathBuf> {
+            let entries = fs::read_dir(dir).into_iter().flatten();
+            entries.flatten().map(|entry| entry.path()).collect()
+        };
+        let at_record = |controller: &PathBuf| {
+            let function = fs::canonicalize(controller.join("device")).ok();
+            function.as_deref().and_then(Path::file_name) == Some(bdf.as_ref())
+        };
+        let text = |entry: &Path| Some(entry.file_name()?.to_str()?.to_owned());
+        let namespaces = |controller: PathBuf| {
+            let prefix = text(&controller).map(|name| format!("{name}n"));
+            let named = move |entry: &PathBuf| {
+                let id = text(entry).zip(prefix.as_ref()).and_then(|(name, prefix)| {
+                    name.strip_prefix(prefix.as_str()).map(str::to_owned)
+                });
+                id.is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            };
+            listed(&controller).into_iter().filter(named)
+        };
+        let controllers = listed(&sys.join("class/nvme")).into_iter();
+        match name {
+            "serial" => {
+                let controllers: Vec<PathBuf> = controllers.collect();
+                let unreadable = |entry: &PathBuf| {
+                    !without(entry, name) && shown_attribute(sys, &entry.join(name)).is_none()
+                };
+                controllers.iter().any(|entry| without(entry, name))
+                    && !controllers.iter().any(unreadable)
+            }
+            MODEL => controllers
+                .filter(at_record)
+                .any(|entry| without(&entry, name)),
+            "nsid" | "size" | "queue/logical_block_size" => controllers
+                .filter(at_record)
+                .flat_map(namespaces)
+                .any(|entry| without(&entry, name)),
+            PAIR => {
+                let function = self.host().0.pci(bdf);
+                without(&function, "vendor") || without(&function, "device")
+            }
+            _ => false,
         }
     }
 
@@ -296,6 +338,50 @@ impl Local {
 enum Unlocated {
     Identity(IdentityError),
     Stated(String),
+}
+
+/// The name `unread` gives a controller's model that the resolver could not read.
+const MODEL: &str = "model";
+/// The name `unread` gives a function's PCI pair that the resolver could not read.
+const PAIR: &str = "vendor and device";
+
+/// What an answer of the identity's read left unread: the attribute of an `Attribute` answer, `MODEL` for a model with no reading, `PAIR` for a PCI pair with no reading. `None` for an answer that states a reading.
+fn unread(error: &IdentityError) -> Option<&'static str> {
+    match error {
+        IdentityError::Attribute(name) => Some(name),
+        IdentityError::KindModel { read: None, .. } => Some(MODEL),
+        IdentityError::KindPci { read: None, .. } => Some(PAIR),
+        _ => None,
+    }
+}
+
+/// `sighted_by` is `Local::sighted` over its two reads: `located`, the resolver's read of the record's serial, and `unlisted`, whether the listing holds an entry without what an answer left unread.
+fn sighted_by(
+    record: &Recorded,
+    located: impl Fn() -> Result<Resolved, Unlocated>,
+    unlisted: impl Fn(&str) -> bool,
+) -> Result<(), (String, bool)> {
+    let mut read = located();
+    let mut held = false;
+    if let Err(Unlocated::Identity(error)) = &read
+        && unread(error).is_some_and(|name| !unlisted(name))
+    {
+        let again = located();
+        let same = matches!(&again, Err(Unlocated::Identity(same)) if same == error);
+        held = same && unread(error).is_some_and(|name| !unlisted(name));
+        read = again;
+    }
+    let listing = |error: &IdentityError| match error {
+        IdentityError::NotFound | IdentityError::Namespaces(0) => true,
+        error => unread(error).is_some() && !held,
+    };
+    match read {
+        Ok(live) if live.sits_at(record) => Ok(()),
+        Ok(live) if live.bdf() != record.bdf() => Err(("another address".to_owned(), false)),
+        Ok(_) => Err(("another namespace or geometry".to_owned(), true)),
+        Err(Unlocated::Identity(error)) => Err((format!("{error:?}"), listing(&error))),
+        Err(Unlocated::Stated(why)) => Err((why, false)),
+    }
 }
 
 fn unbound(why: &str, error: Option<&BindError>) -> Unbound {
@@ -795,11 +881,17 @@ with that text's variables and two of its own:
   KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
 fill and check have one case for every kind, the case that text names, and read neither of these two
 variables.
-Under these two kinds the owner's release of the device behind its stop, and its read of the returned block
-node, end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading
-of the stop request while it serves. Where that end has passed or is unread, or the stop was requested before
-the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
-storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1.
+Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the
+unit's stop timeout, counted from the owner's first reading of the stop request while it serves. The owner
+admits its release and the read of the returned block node ahead of that end alone and refuses an answer that
+comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the
+end. Where that end has passed or is unread, or the stop was
+requested before the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
+storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Behind its release the owner
+also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096
+bytes or fails. A read with no answer by that end stays in the kernel on a thread of its own: the owner writes
+its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past
+the unit's stop timeout.
 An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
 release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
 one whole limit.";
