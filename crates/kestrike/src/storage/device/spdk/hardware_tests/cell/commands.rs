@@ -20,10 +20,10 @@ use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NODE_POLL, Reads, Standing, Steps, Stopped,
-    Untenured, bind, clock_us, collides, custody_begun, custody_ended, handed_back, handed_serial,
-    held_to, inside, kernel_read, left_of, mark_written, marked, placed, released_then, state_rule,
-    tagged, unrecorded_read,
+    Admitted, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NODE_POLL, NodeRead, Reads, Standing, Steps,
+    Stopped, Untenured, bind, clock_us, collides, custody_begun, custody_ended, handed_back,
+    handed_serial, held_to, inside, kernel_node, kernel_read, left_of, mark_written, marked,
+    placed, read_within, released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -862,8 +862,8 @@ pub(crate) struct Hand<'a> {
     pub(crate) binder: &'a dyn Owner,
     pub(crate) early: bool,
     pub(crate) clock: &'a dyn Fn() -> Option<u64>,
-    /// The read of a released record's block node: `kernel_read` in the owner.
-    pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<String>,
+    /// The read of a released record's block node: `kernel_node` in the owner. The call resolves the record's controller on the owner's thread, and the read it returns opens and reads the node.
+    pub(crate) read: &'a dyn Fn(&dyn Reads, &str, &Recorded) -> Option<NodeRead>,
     /// Whether the unit's stop was requested: `Serving::requested` in the owner.
     pub(crate) stop_asked: &'a dyn Fn() -> bool,
     pub(crate) pause: &'a dyn Fn(Duration),
@@ -922,7 +922,7 @@ impl Hand<'_> {
             let released = released_then(
                 || (self.binder).release_under(lock, self.serial, whole, &span),
                 || window(&mut opened, self.base.limit_s).unwrap_or(0),
-                |admitted| (self.read)(self.binder, self.serial, admitted),
+                |admitted| (self.read)(self.binder, self.serial, admitted).and_then(|read| read()),
                 &mut now,
                 || (self.pause)(NODE_POLL),
             );
@@ -960,8 +960,10 @@ impl Hand<'_> {
 
     /// `parted` hands the device back behind the owner's stop. `until` is the clock reading at which the parting
     /// ends: the release's wait behind its own bind takes what the clock leaves of it, and for a kind that
-    /// `parts_by_read` the read of the released record's block node ends at it too. A node that is unread at
-    /// `until` ends the parting as a failed one.
+    /// `parts_by_read` the read of the released record's block node ends at it too. The hand runs that read on a
+    /// thread of its own and waits for its answer what the clock leaves of `until`, so a read that the device holds
+    /// leaves the owner's thread free at `until`. A node that is unread at `until`, or whose read is still running
+    /// then, ends the parting as a failed one.
     pub(crate) fn parted(
         &self,
         boot: String,
@@ -984,14 +986,18 @@ impl Hand<'_> {
                 Some(Err(passed)) => Err(passed),
                 Some(Ok(())) => {
                     let mut now = || (self.clock)();
-                    let read =
-                        |admitted: &Recorded| (self.read)(self.binder, self.serial, admitted);
-                    let pause = || {
+                    let left = || {
                         let left_us = (self.clock)().map_or(0, |now| until_us.saturating_sub(now));
-                        (self.pause)(NODE_POLL.min(Duration::from_micros(left_us)));
+                        Duration::from_micros(left_us)
                     };
+                    let read = |admitted: &Recorded| {
+                        let node = (self.read)(self.binder, self.serial, admitted)?;
+                        read_within(node, left()).transpose()
+                    };
+                    let pause = || (self.pause)(NODE_POLL.min(left()));
                     let late = "the block node's read returned at or past the parting's end";
                     released_then(release, || until_us, read, &mut now, pause)
+                        .and_then(|read| read)
                         .and_then(|_| ahead(late))
                 }
             };
@@ -1298,7 +1304,7 @@ fn tenure(
         binder,
         early: no_iommu_allowed(),
         clock: &clock_us,
-        read: &kernel_read,
+        read: &kernel_node,
         stop_asked: &Serving::requested,
         pause: &std::thread::sleep,
     };

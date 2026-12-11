@@ -498,7 +498,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &super::measure::kernel_read,
+            read: &super::measure::kernel_node,
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
@@ -568,7 +568,7 @@ fn a_mapping_changed_behind_the_admission_is_released_by_no_hand_back_of_the_adm
         binder: &binder,
         early: false,
         clock: &|| stepped(&now),
-        read: &super::measure::kernel_read,
+        read: &super::measure::kernel_node,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
     };
@@ -597,7 +597,7 @@ fn a_hand_back_opens_the_window_of_its_node_wait_after_the_release() {
         binder: &binder,
         early: false,
         clock: &clock,
-        read: &super::measure::kernel_read,
+        read: &super::measure::kernel_node,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
     };
@@ -639,7 +639,7 @@ fn a_hand_back_whose_window_s_opening_reading_fails_reads_no_node() {
         binder: &binder,
         early: false,
         clock: &clock,
-        read: &super::measure::kernel_read,
+        read: &super::measure::kernel_node,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
     };
@@ -668,7 +668,7 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
         binder: &binder,
         early: false,
         clock: &|| stepped(&now),
-        read: &super::measure::kernel_read,
+        read: &super::measure::kernel_node,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
     };
@@ -682,12 +682,13 @@ fn a_hand_back_reads_the_node_through_one_resolution_of_the_released_record() {
     let source = include_str!("commands.rs");
     let back = &source[source.find("    pub(crate) fn back(").unwrap()..];
     let back = &back[..back.find("\n    }\n").unwrap()];
-    let read = "|admitted| (self.read)(self.binder, self.serial, admitted),";
+    let read =
+        "|admitted| (self.read)(self.binder, self.serial, admitted).and_then(|read| read()),";
     assert_eq!(back.matches(read).count(), 1, "{back}");
     assert!(!back.contains("unrecorded_read"), "{back}");
     let tenure = &source[source.find("\nfn tenure(").unwrap()..];
     let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
-    assert_eq!(tenure.matches("        read: &kernel_read,\n").count(), 1);
+    assert_eq!(tenure.matches("        read: &kernel_node,\n").count(), 1);
 }
 
 /// `held_last` publishes `Opened::Refused` with reason `superseded` for a later start or `history` for an unreadable
@@ -4017,7 +4018,7 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     let source = include_str!("measure.rs");
     let read = concat!(
         "    let controller = host.resolved(serial).ok()?;\n",
-        "    node_read(host, controller.namespace(), |rdev| {\n",
+        "    node_read(host.host(), controller.namespace(), |rdev| {\n",
         "        let sys = host.host().sys();\n",
         "        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
         "    })\n",
@@ -8129,7 +8130,7 @@ fn a_refused_ready_hold_stops_the_driver_and_hands_back_ahead_of_a_stalled_diagn
             binder: &binder,
             early: false,
             clock: &|| stepped(&now),
-            read: &super::measure::kernel_read,
+            read: &super::measure::kernel_node,
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
@@ -11290,7 +11291,7 @@ fn owner_cleanup(blocked_end: bool) -> String {
             binder: &binder,
             early: true,
             clock: &stepped,
-            read: &super::measure::kernel_read,
+            read: &super::measure::kernel_node,
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };

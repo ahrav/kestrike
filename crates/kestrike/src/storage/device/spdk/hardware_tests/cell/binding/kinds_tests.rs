@@ -7,8 +7,8 @@ use super::super::super::commands::{Owner, Settle, owner_by, ruled_by, settle_by
 use super::super::super::commands_tests::euid;
 use super::super::super::inputs::{Inputs, Reader};
 use super::super::super::measure::{
-    NODE_POLL, Reads, Standing, Steps, Stopped, bind, concluded, custody_ended, device as probed,
-    returned,
+    NODE_POLL, NodeRead, Reads, Standing, Steps, Stopped, bind, concluded, custody_ended,
+    device as probed, returned,
 };
 use super::super::super::measure_steps_tests::{freed, made_host};
 use super::super::super::measure_tests::{
@@ -2258,12 +2258,17 @@ fn a_release_ends_its_wait_at_an_answer_that_no_later_listing_changes() {
     }
 }
 
+/// A read of a block node that answers `label` at once.
+fn answering(label: &'static str) -> NodeRead {
+    Box::new(move || Some(label.to_owned()))
+}
+
 /// The owner's parting hand of these kinds reads the block node of the released record back ahead of a clean end. It hands the read the stated serial and the record the release returned, polls until the read answers or the parting's end, and reports a clean end only behind an answer. The first row runs the owner's own read over this tree, which holds no node under the host's device root.
 #[test]
 fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_s_block_node() {
     use super::super::super::commands::{Hand, taken};
     use super::super::super::exercise::{record_name, start_record};
-    use super::super::super::measure::kernel_read;
+    use super::super::super::measure::kernel_node;
     use super::super::super::state as files;
     let _quiet = spawn_quiet();
     let rows = [
@@ -2287,7 +2292,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
         let asked = std::cell::RefCell::new(Vec::new());
         let scripted = |_: &dyn Reads, serial: &str, whole: &Recorded| {
             asked.borrow_mut().push((serial.to_owned(), whole.clone()));
-            (Some(asked.borrow().len()) == answers_at).then(|| "ok".to_owned())
+            (Some(asked.borrow().len()) == answers_at).then(|| answering("ok"))
         };
         let hand = Hand {
             base: &base,
@@ -2297,7 +2302,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
             early: false,
             clock: &clock,
             read: match row {
-                "the owner's read" => &kernel_read,
+                "the owner's read" => &kernel_node,
                 _ => &scripted,
             },
             stop_asked: &|| false,
@@ -2336,12 +2341,14 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
     }
 }
 
-/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`.
+/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`. Each row's read moves the clock to its own reading when it runs, behind the reading at which the hand opens its wait.
 #[test]
 fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_the_parting_s_end() {
     use super::super::super::commands::{Hand, taken};
     use super::super::super::exercise::{record_name, start_record};
     use super::super::super::state as files;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
     let _quiet = spawn_quiet();
     const END: u64 = 1_000_000;
     const TICK: u64 = 100_000;
@@ -2358,16 +2365,17 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
         let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
         files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
         taken(state, 1, &handed.boot, false).unwrap();
-        let now = std::cell::Cell::new(0u64);
-        let clock = || {
-            now.set(now.get() + TICK);
-            Some(now.get())
-        };
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = || Some(now.fetch_add(TICK, Ordering::SeqCst) + TICK);
         let opened = std::cell::RefCell::new(Vec::new());
         let slow = |_: &dyn Reads, _: &str, _: &Recorded| {
-            opened.borrow_mut().push(now.get());
-            now.set(returns_at);
-            Some("ok".to_owned())
+            opened.borrow_mut().push(now.load(Ordering::SeqCst));
+            let now = now.clone();
+            let read: NodeRead = Box::new(move || {
+                now.store(returns_at, Ordering::SeqCst);
+                Some("ok".to_owned())
+            });
+            Some(read)
         };
         let hand = Hand {
             base: &base,
@@ -2532,6 +2540,84 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
     assert_eq!(paused[0].1, NODE_POLL, "a whole poll ahead of the end");
 }
 
+/// A read of the block node that is still running at the parting's end ends the parting failed at that end. The hand runs the read on a thread of its own, so the owner's thread stops waiting at the end while the read stays blocked. The read here blocks until the case lets it go, `HELD` at most.
+#[test]
+fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::measure::{NodeRead, clock_us};
+    use super::super::super::state as files;
+    use std::sync::mpsc;
+    let _quiet = spawn_quiet();
+    const SPAN: Duration = Duration::from_secs(1);
+    const HELD: Duration = Duration::from_secs(10);
+    let handed = Handed::new();
+    assert!(handed.local.parts_by_read());
+    let state = &handed.cell.state;
+    let base = handed.cell.inputs("nvme1n1").base();
+    let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+    files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(state, 1, &handed.boot, false).unwrap();
+    let (go, held) = mpsc::channel::<()>();
+    let held = std::cell::RefCell::new(Some(held));
+    let (ran, began) = mpsc::channel();
+    let (returned, ended) = mpsc::channel();
+    let blocking = |_: &dyn Reads, _: &str, _: &Recorded| {
+        let held = held.borrow_mut().take().expect("one read of the node");
+        let (ran, returned) = (ran.clone(), returned.clone());
+        let read: NodeRead = Box::new(move || {
+            let _ = ran.send(std::thread::current().id());
+            let _ = held.recv_timeout(HELD);
+            let _ = returned.send(());
+            Some("ok".to_owned())
+        });
+        Some(read)
+    };
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: LOCAL_SERIAL,
+        binder: &handed.local,
+        early: false,
+        clock: &clock_us,
+        read: &blocking,
+        stop_asked: &|| false,
+        pause: &std::thread::sleep,
+    };
+    let opened = std::time::Instant::now();
+    let end = clock_us().unwrap() + u64::try_from(SPAN.as_micros()).unwrap();
+    let parting = (handed.cell.lock(), Some(end));
+    let parted = hand.parted(
+        handed.boot.clone(),
+        &handed.recorded,
+        Stopped::Clean,
+        parting,
+    );
+    let waited = opened.elapsed();
+    assert!(!parted, "a read that is still running at the end");
+    assert!(
+        waited < HELD / 2,
+        "the owner waited {waited:?} on a read that blocks {HELD:?}, with {SPAN:?} to its end"
+    );
+    assert!(clock_us().unwrap() >= end, "the wait ran to the end");
+    let reader = began.recv_timeout(SPAN).expect("the read began");
+    assert_ne!(
+        reader,
+        std::thread::current().id(),
+        "the read ran on the owner's own thread"
+    );
+    assert!(
+        ended.try_recv().is_err(),
+        "the read was still running when the parting ended"
+    );
+    go.send(()).unwrap();
+    ended
+        .recv_timeout(HELD)
+        .expect("the read returns once let go");
+    let back = handed.device();
+    assert_eq!((back.0, back.2.as_str()), (None, "\n"), "the release");
+}
+
 /// The owner's hand-back gives its release the span of a parting for the wait behind the release's own bind: seven sixteenths of the limit, half of it less one sixteenth. Where the unit's stop is already requested it gives no time, so the release reads the identity once.
 #[test]
 fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_request() {
@@ -2564,7 +2650,7 @@ fn a_hand_back_gives_its_release_a_parting_s_span_and_no_time_behind_a_stop_requ
             binder: &told,
             early: false,
             clock: &clock,
-            read: &|_: &dyn Reads, _: &str, _: &Recorded| Some("ok".to_owned()),
+            read: &|_: &dyn Reads, _: &str, _: &Recorded| Some(answering("ok")),
             stop_asked: &|| asked,
             pause: &std::thread::sleep,
         };
@@ -2623,7 +2709,7 @@ fn a_parting_with_no_reading_of_a_requested_stop_takes_no_time() {
         let read = std::cell::Cell::new(0);
         let counted = |_: &dyn Reads, _: &str, _: &Recorded| {
             read.set(read.get() + 1);
-            Some("ok".to_owned())
+            Some(answering("ok"))
         };
         let hand = Hand {
             base: &base,

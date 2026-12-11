@@ -8257,11 +8257,17 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     let source = include_str!("measure.rs");
     let read = concat!(
         "    let controller = returned(host, serial, whole)?;\n",
-        "    node_read(host, controller.namespace(), |rdev| {\n",
-        "        same_node(host.host().sys(), rdev, serial, whole)\n",
-        "    })\n",
+        "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
+        "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
+        "    Some(Box::new(move || {\n",
+        "        node_read(&host, &namespace, |rdev| {\n",
+        "            same_node(host.sys(), rdev, &serial, &whole)\n",
+        "        })\n",
+        "    }))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
+    let whole = "    kernel_node(host, serial, whole)?()\n";
+    assert_eq!(source.matches(whole).count(), 1);
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
     let steps = [
