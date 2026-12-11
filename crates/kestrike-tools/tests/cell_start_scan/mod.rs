@@ -85,7 +85,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 16] = [
+const CREDITED: [&str; 17] = [
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
@@ -101,6 +101,7 @@ const CREDITED: [&str; 16] = [
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
+    "tools_tests.rs a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys spawn crate::exact_child",
     "units.rs ran .spawn() quiet",
 ];
 
