@@ -175,6 +175,8 @@ pub(super) fn marks_its_start(command: &mut Command, marker: &Path) {
 struct Watched(OwnedFd);
 
 impl Watched {
+    /// The value `pidfd_open` returns is owned once `/proc` shows it as a pidfd of the process
+    /// that holds `id`.
     fn of(id: libc::pid_t) -> Self {
         Self(watch(id).unwrap_or_else(|error| panic!("pidfd_open({id}): {error}")))
     }
@@ -335,8 +337,8 @@ fn a_child_that_writes_past_the_kept_bytes_is_killed_and_named() {
 #[test]
 fn a_process_descriptor_of_no_positive_id_is_refused_as_invalid() {
     for id in [0, -1, libc::pid_t::MIN] {
-        let refused = watch(id).err().and_then(|error| error.raw_os_error());
-        assert_eq!(refused, Some(libc::EINVAL), "{id}");
+        let refused = watch(id).err().map(|error| error.kind());
+        assert_eq!(refused, Some(io::ErrorKind::InvalidInput), "{id}");
     }
 }
 

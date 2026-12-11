@@ -499,6 +499,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_stop_signal_ends_the_report_with_no_document_and_no_scratch_directory,
     ),
     (
+        "a_harness_started_with_sigchld_ignored_waits_for_its_children",
+        a_harness_started_with_sigchld_ignored_waits_for_its_children,
+    ),
+    (
+        "the_harness_waits_for_a_child_it_started",
+        the_harness_waits_for_a_child_it_started,
+    ),
+    (
         "a_cut_after_the_commit_record_is_repaired_without_a_rebuild",
         a_cut_after_the_commit_record_is_repaired_without_a_rebuild,
     ),
@@ -5995,6 +6003,70 @@ fn an_ignored_sigchld_leaves_the_reports_helpers_waitable() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let document: Value = serde_json::from_slice(&output.stdout).expect("a document");
     assert_eq!(document["flags"], json!([]), "{document:#}");
+}
+
+/// The harness that runs the cases gives SIGCHLD its default disposition
+/// with no flags, whatever its parent left, so each child a case starts
+/// stays waitable and keeps its process ID until the case's wait: a harness
+/// started with SIGCHLD ignored runs [`the_harness_waits_for_a_child_it_started`]
+/// to a pass.
+fn a_harness_started_with_sigchld_ignored_waits_for_its_children() {
+    const INNER: &str = "the_harness_waits_for_a_child_it_started";
+    let mut harness = Command::new(std::env::current_exe().expect("this executable"));
+    harness
+        .args(["--exact", INNER, "--test-threads=1"])
+        .env_remove(fake::CASE)
+        .stdin(Stdio::null());
+    // SAFETY: between fork and exec the hook calls `signal`, which is
+    // async-signal-safe.
+    unsafe {
+        harness.pre_exec(|| {
+            if libc::signal(libc::SIGCHLD, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = harness.output().expect("the harness runs");
+    let lines = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && lines.contains(&format!("test {INNER} ... ok")),
+        "{output:?}"
+    );
+}
+
+/// SIGCHLD has its default disposition without `SA_NOCLDWAIT` in the
+/// harness, and a wait for a child that has exited returns its status.
+fn the_harness_waits_for_a_child_it_started() {
+    // SAFETY: an all-zero `sigaction` is a valid value for the call to
+    // fill, and a null new action leaves the disposition as it is.
+    let found = unsafe {
+        let mut found: libc::sigaction = std::mem::zeroed();
+        assert_eq!(
+            libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut found),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        found
+    };
+    assert_eq!(found.sa_sigaction, libc::SIG_DFL, "SIGCHLD's disposition");
+    assert_eq!(found.sa_flags & libc::SA_NOCLDWAIT, 0, "SIGCHLD's flags");
+    let mut child = Command::new(std::env::current_exe().expect("this executable"))
+        .arg("--list")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("a child starts");
+    let until = Instant::now() + WAIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the child's status") {
+            break status;
+        }
+        assert!(Instant::now() < until, "the child did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success(), "{status}");
 }
 
 fn a_stop_signal_ends_the_report_with_no_document_and_no_scratch_directory() {
