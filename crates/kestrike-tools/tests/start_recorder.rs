@@ -10,17 +10,18 @@
 //! branch of that source. It emits one line per `link_section` identifier, naming the section
 //! from the string literal after `=` and the tokens of the attributed item, and one
 //! line per `closed_at_start` that follows `fn`. For a source that holds a `link_section`
-//! identifier, it also emits one line per call of `fcntl` whose operands name `F_GETFD`, with the
-//! call's operand tokens. The first test compares the report for the package with [`RECORDED`]:
-//! one `extern "C" fn()` static initialized to `record`, one definition of `closed_at_start`, and
-//! one call whose third operand is spelled `0 as libc::c_ulong`, the type that musl's variadic
-//! `fcntl` reads. [`report`] emits a diagnostic line for each selected source that fails to lex
-//! and each malformed `link_section = "..."` assignment. Either diagnostic makes the output
-//! differ from [`RECORDED`].
+//! identifier, it also emits one line per parenthesis group that follows the identifier `fcntl`
+//! in the same group and names `F_GETFD`, with that group's operand tokens, and one line per
+//! `F_GETFD` outside every such group. The first test compares the report for the package with
+//! [`RECORDED`]: one `extern "C" fn()` static initialized to `record`, one definition of
+//! `closed_at_start`, and one call whose third operand is spelled `0 as libc::c_ulong`, the type
+//! that musl's variadic `fcntl` reads. [`report`] emits a diagnostic line for each selected
+//! source that fails to lex and each malformed `link_section = "..."` assignment. Either
+//! diagnostic makes the output differ from [`RECORDED`].
 //!
 //! The comparison checks source tokens, so it covers the registrations spelled in the selected
-//! sources. The runtime test checks that the harness writes help to standard error when standard
-//! output starts closed.
+//! sources. The runtime test starts the harness under the deadline of `restart::bounded` and
+//! checks that the harness writes help to standard error when standard output starts closed.
 
 use std::fs;
 use std::io::Read as _;
@@ -94,17 +95,20 @@ impl<'a> Source<'a> {
             .direct_entries(None)?
             .map(|(index, _)| index)
             .collect();
-        let led = |index: usize| {
-            matches!(entries[index].kind(), Kind::DocComment)
-                || self.spelled(index) == "#"
-                || self.bracket(index) == Some(Bracket::Square)
-        };
         let at = direct.iter().position(|index| *index == attribute)?;
-        let first = (0..at)
-            .rev()
-            .take_while(|before| led(direct[*before]))
-            .last()
-            .unwrap_or(at);
+        let mut first = at.checked_sub(1)?;
+        loop {
+            let before = |back: usize| first.checked_sub(back).map(|place| direct[place]);
+            if before(1).is_some_and(|index| matches!(entries[index].kind(), Kind::DocComment)) {
+                first -= 1;
+            } else if before(1).is_some_and(|index| self.bracket(index) == Some(Bracket::Square))
+                && before(2).is_some_and(|index| self.spelled(index) == "#")
+            {
+                first -= 2;
+            } else {
+                break;
+            }
+        }
         let mut item = Vec::new();
         for index in direct[first..].iter().copied() {
             if matches!(entries[index].kind(), Kind::DocComment) {
@@ -148,7 +152,8 @@ impl<'a> Source<'a> {
     fn asked(&self, at: usize) -> Option<(std::ops::Range<usize>, String)> {
         let entries = self.tokens.entries();
         let call = entries.get(at + 1)?;
-        if self.bracket(at + 1) != Some(Bracket::Parenthesis) {
+        if self.bracket(at + 1) != Some(Bracket::Parenthesis) || call.group() != entries[at].group()
+        {
             return None;
         }
         let end = call.range().end;
@@ -270,10 +275,15 @@ fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
             }
             if !kind.is_file() {
                 let bytes = name.as_encoded_bytes();
-                let module = bytes.ends_with(b".rs")
-                    || fs::metadata(package.join(&path)).is_ok_and(|to| to.is_dir());
-                if bytes.starts_with(b".") || !module {
+                if bytes.starts_with(b".") {
                     continue;
+                }
+                if !bytes.ends_with(b".rs") {
+                    let to = fs::metadata(package.join(&path))
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    if !to.is_dir() {
+                        continue;
+                    }
                 }
                 return Err(format!(
                     "{}: the entry is neither a regular file nor a directory",
@@ -437,17 +447,39 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
         "src/planted.rs: an F_GETFD stands outside a call of fcntl",
         "a command bound to a name beside the accepted call gives a line of its own"
     );
+    for call in [
+        "(|fd, cmd, _| (unsafe { libc::fcntl(fd, cmd) }, libc::fcntl))\
+         (fd, libc::F_GETFD, 0 as libc::c_ulong).0",
+        "two(libc::fcntl)(fd, libc::F_GETFD, 0 as libc::c_ulong)",
+        "({ two_operands; libc::fcntl })(fd, libc::F_GETFD, 0 as libc::c_ulong)",
+    ] {
+        assert_eq!(
+            planted(&RECORDER.replace(CALL, call)),
+            [
+                one[1].as_str(),
+                one[2].as_str(),
+                "src/planted.rs: an F_GETFD stands outside a call of fcntl",
+            ],
+            "{call}"
+        );
+    }
     let callee = RECORDER.replace(
         CALL,
         &format!("{CALL};\n        (libc::fcntl)(fd, libc::F_GETFD)"),
     );
     assert_eq!(
-        planted(&callee)[..2],
-        [
-            "src/planted.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD".to_owned(),
-            one[0].clone(),
-        ],
+        planted(&callee)[3],
+        "src/planted.rs: an F_GETFD stands outside a call of fcntl",
         "a parenthesized callee beside the accepted call gives a line of its own"
+    );
+    let inner = format!(
+        "#![allow(unused_imports)]\n{attributes}{STATIC}\n{}",
+        RECORDER.replace(&format!("{attributes}{STATIC}\n"), "")
+    );
+    assert_eq!(
+        planted(&inner),
+        one,
+        "an inner attribute ahead of the recorder stays out of the item's line"
     );
     let rows: [(&str, &[&str]); 8] = [
         (
@@ -529,13 +561,29 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
         ["src/.hidden.rs", "src/section.rs", "src/tools/recorder.rs"]
     );
 
+    let looped = std::io::Error::from_raw_os_error(libc::ELOOP).to_string();
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
+    for (name, to, refusal) in [
+        (
+            "module",
+            "tools",
+            "the entry is neither a regular file nor a directory",
+        ),
+        ("gone", "absent", absent.as_str()),
+        ("turn", "turn", looped.as_str()),
+    ] {
+        let link = src.join(name);
+        symlink(to, &link).expect("the link is made");
+        assert_eq!(sources(&scratch), Err(format!("src/{name}: {refusal}")));
+        fs::remove_file(&link).expect("the link is removed");
+    }
+
     let linked = src.join("linked.rs");
     symlink("tools/recorder.rs", &linked).expect("the link is made");
     assert_eq!(
         sources(&scratch),
         Err("src/linked.rs: the entry is neither a regular file nor a directory".to_owned())
     );
-    let looped = std::io::Error::from_raw_os_error(libc::ELOOP).to_string();
     assert_eq!(read_source(&linked), Err(looped));
     fs::remove_file(&linked).expect("the link is removed");
 
@@ -584,19 +632,19 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
 #[cfg(target_os = "linux")]
 #[test]
 fn the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output() {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
+    use std::time::Duration;
 
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let started = |closed: &str| {
-        Command::new("/bin/sh")
+        let mut command = Command::new("/bin/sh");
+        command
             .args(["-c", &format!("exec \"$@\"{closed}"), "sh"])
             .arg(env!("CARGO_BIN_EXE_kestrike-tools"))
             .arg(&top)
             .args(["chaos-run-scenario", "--help"])
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()
-            .expect("the harness starts")
+            .env_clear();
+        crate::restart::bounded(command, Duration::from_secs(60))
     };
     let open = started("");
     assert_eq!(open.status.code(), Some(2), "{open:?}");

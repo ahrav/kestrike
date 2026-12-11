@@ -737,12 +737,14 @@ dependency or the Rust runtime links in, of which function a tool calls, or of a
 another place or under another suffix. It fails on a second `link_section`, whatever section it names; on
 a `link_section` whose item, with its outer attributes, is other than
 `#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
-at the file's top level; on a second `fn closed_at_start`; on a call of `fcntl` in the recorder's file
-whose operands name `F_GETFD` and whose operand tokens differ from
-`fd, libc::F_GETFD, 0 as libc::c_ulong`; and on an identifier `F_GETFD` in that file outside such a
-call. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file nor a
-directory and whose name ends in `.rs` or leads to a directory. It passes over every other entry of
-that kind, an editor's lock link and a backup link among them. A second case plants each of those forms.
+at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
+directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
+`fd, libc::F_GETFD, 0 as libc::c_ulong`; and on an identifier `F_GETFD` in that file outside such
+operands. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file
+nor a directory where its name ends in `.rs`, where it leads to a directory, or where the read of what
+it leads to fails. It passes over a hidden entry of that kind by its name alone, an editor's lock
+link among them, and over each other visible one, as a backup link that leads to a file. A second case
+plants each of those forms.
 On Linux, a third case walks a planted tree, and a fourth starts the built `chaos-run-scenario --help`
 with descriptor 1 closed and requires the help on standard error. `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
