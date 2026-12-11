@@ -84,7 +84,7 @@ use std::path::Path;
 ///   or above `pid_t`'s range, for which `pidfd_open` is not called, and
 ///   each failed check's error, which leaves the value open and unowned.
 pub fn of_child(child: u32) -> io::Result<OwnedFd> {
-    numbered_proc().map_err(refused)?.of_child(child)
+    check_proc()?.of_child(child)
 }
 
 /// Opens a process descriptor for the process that holds process ID
@@ -98,7 +98,7 @@ pub fn of_child(child: u32) -> io::Result<OwnedFd> {
 ///
 /// As [`of_child`], less the errors of the wait and of the parent check.
 pub fn of_process(process: u32) -> io::Result<OwnedFd> {
-    numbered_proc().map_err(refused)?.of_process(process)
+    check_proc()?.of_process(process)
 }
 
 #[derive(Debug)]
@@ -435,35 +435,86 @@ pub(crate) struct Record {
     pub(crate) device: u64,
 }
 
-/// `owned` takes ownership of `number`, the result of an open of `name`
-/// relative to `dir`, once `fstat` on `number` and `fstatat` on the name
-/// report the same device and inode. `fstatat` leaves a final symlink
-/// unfollowed.
+/// `STATX_MNT_ID` in `stx_mask` marks `stx_mnt_id` as valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    device: (u32, u32),
+    inode: u64,
+    mount: Option<u64>,
+}
+
+const STATX_TYPE: u32 = 0x0001;
+const STATX_INO: u32 = 0x0100;
+const STATX_MNT_ID: u32 = 0x1000;
+
+pub(crate) fn seen(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<Seen> {
+    // SAFETY: `statx` holds integers alone, so all-zero bytes are a value
+    // of it.
+    let mut found: libc::statx = unsafe { std::mem::zeroed() };
+    let mask = STATX_TYPE | STATX_INO | STATX_MNT_ID;
+    // SAFETY: `statx` reads the NUL-terminated `name`, which lives through
+    // the call, and writes `found`, storage for one `statx`.
+    let read = unsafe {
+        raw(
+            libc::SYS_statx,
+            [
+                Word::from(dir),
+                name.as_ptr() as usize as Word,
+                Word::from(flags),
+                Word::from(mask),
+                (&raw mut found) as usize as Word,
+                0,
+            ],
+        )
+    };
+    if read < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let written = STATX_TYPE | STATX_INO;
+    let kind = libc::mode_t::from(found.stx_mode) & libc::S_IFMT;
+    if read != 0 || found.stx_mask & written != written || kind == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("`statx` returned {read} and wrote no file type and inode"),
+        ));
+    }
+    Ok(Seen {
+        device: (found.stx_dev_major, found.stx_dev_minor),
+        inode: found.stx_ino,
+        mount: (found.stx_mask & STATX_MNT_ID != 0).then_some(found.stx_mnt_id),
+    })
+}
+
+/// `owned` takes ownership of `number` when the descriptor and the entry
+/// at `dir`/`name` have the same device and inode and the entry passes
+/// the `root` check. For `Some(root)`, `owned` requires matching mount IDs
+/// when both are available and matching devices otherwise. The name
+/// lookup inspects the final symlink itself.
 ///
 /// # Errors
 ///
 /// `owned` returns the error of either status call, and `InvalidData`
 /// when the two calls identify different files. On error, `owned` leaves
 /// descriptor ownership unchanged.
-fn owned(number: RawFd, dir: RawFd, name: &CStr) -> io::Result<File> {
-    let found = status(number)?;
-    // SAFETY: `stat` holds integers alone, so all-zero bytes are a value
-    // of it.
-    let mut named: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fstatat` reads the NUL-terminated `name`, which lives
-    // through the call, and writes `named`, storage for one `stat`.
-    let read = unsafe {
-        libc::fstatat(
-            dir,
-            name.as_ptr(),
-            &raw mut named,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
+pub(crate) fn owned(
+    number: RawFd,
+    dir: RawFd,
+    name: &CStr,
+    root: Option<&Seen>,
+) -> io::Result<File> {
+    let found = seen(number, c"", libc::AT_EMPTY_PATH)?;
+    let named = seen(dir, name, libc::AT_SYMLINK_NOFOLLOW)?;
+    let crossed = root.is_some_and(|root| match (root.mount, named.mount) {
+        (Some(held), Some(reached)) => held != reached,
+        _ => root.device != named.device,
+    });
+    if crossed {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the name {name:?} stands on another mount than the held `/proc`"),
+        ));
     }
-    if (found.st_dev, found.st_ino) != (named.st_dev, named.st_ino) {
+    if (found.device, found.inode) != (named.device, named.inode) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -472,7 +523,7 @@ fn owned(number: RawFd, dir: RawFd, name: &CStr) -> io::Result<File> {
             ),
         ));
     }
-    // SAFETY: `fstat` read `number` as an open descriptor of the file that
+    // SAFETY: `statx` read `number` as an open descriptor of the file that
     // `name` identifies. The comparison establishes file identity. The
     // caller must retain exclusive ownership of `number` from the
     // successful open until `File::from_raw_fd` takes ownership.
@@ -488,8 +539,10 @@ fn owned(number: RawFd, dir: RawFd, name: &CStr) -> io::Result<File> {
 /// descriptor closed.
 pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
     let name = CString::new(name.as_os_str().as_bytes())?;
+    let held = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+    seen(root.as_raw_fd(), &name, libc::AT_SYMLINK_NOFOLLOW)?;
     let number = opened(root, &name)?;
-    let read = owned(number, root.as_raw_fd(), &name)?;
+    let read = owned(number, root.as_raw_fd(), &name, Some(&held))?;
     let device = regular(read.as_raw_fd())?;
     in_proc(read.as_raw_fd())?;
     let bytes = bounded(read.as_raw_fd(), limit)?;
@@ -501,6 +554,7 @@ pub(crate) const ROOT_FLAGS: libc::c_int =
 
 pub(crate) fn proc_root() -> io::Result<File> {
     const PROC: &CStr = c"/proc";
+    seen(libc::AT_FDCWD, PROC, libc::AT_SYMLINK_NOFOLLOW)?;
     // SAFETY: The `/proc` C string remains valid throughout `openat`.
     let fd = unsafe {
         raw(
@@ -517,7 +571,7 @@ pub(crate) fn proc_root() -> io::Result<File> {
     };
     let fd = returned("openat", fd)
         .map_err(|error| io::Error::new(error.kind(), format!("open `/proc`: {error}")))?;
-    let root = owned(fd, libc::AT_FDCWD, PROC)?;
+    let root = owned(fd, libc::AT_FDCWD, PROC, None)?;
     if kind(root.as_raw_fd())?.0 != libc::S_IFDIR {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

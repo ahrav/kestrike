@@ -102,10 +102,6 @@ fn name(text: &str) -> Name {
     Name::new(text).expect("lifecycle names are valid components")
 }
 
-pub(crate) fn check_proc() -> Result<kept_threads::descriptor::Proc, Error> {
-    Ok(kept_threads::descriptor::check_proc()?)
-}
-
 pub(crate) fn charge(store: &Store, directory: &Dir, attempt: &Text) -> Result<Creation, Error> {
     let creation = store.create_record(
         directory,
@@ -229,8 +225,13 @@ impl Custody {
         directory: &Dir,
         launch: Launch,
     ) -> Result<Running, Error> {
-        let proc = check_proc()?;
+        let proc = self.check_proc()?;
         self.launch_checked(&proc, store, directory, launch)
+    }
+
+    pub(crate) fn check_proc(&mut self) -> Result<kept_threads::descriptor::Proc, Error> {
+        sys::reap_ended(&mut self.unreaped_gates);
+        Ok(kept_threads::descriptor::check_proc()?)
     }
 
     pub(crate) fn launch_checked(

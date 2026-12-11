@@ -97,13 +97,10 @@ impl Drop for Case {
             // SAFETY: signaling stays tied to the opened descriptor across PID reuse.
             // The null siginfo pointer requests the kernel's default signal information.
             unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    process.as_raw_fd(),
-                    libc::SIGKILL,
-                    std::ptr::null::<libc::siginfo_t>(),
-                    0,
-                );
+                let (descriptor, signal, none): (libc::c_long, libc::c_long, libc::c_long) =
+                    (process.as_raw_fd().into(), libc::SIGKILL.into(), 0);
+                let call = libc::SYS_pidfd_send_signal;
+                libc::syscall(call, descriptor, signal, none, none, none, none);
             }
         }
     }

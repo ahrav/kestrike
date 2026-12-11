@@ -292,7 +292,7 @@ pub(crate) fn admit(
         }
         return Err(error.into());
     }
-    let proc = crate::custody::check_proc().map_err(Error::custody)?;
+    let proc = custody.check_proc().map_err(Error::custody)?;
     let mut directory = None;
     for component in ["triage", id, "steps"] {
         let parent = directory.as_ref().unwrap_or_else(|| store.root());

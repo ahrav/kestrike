@@ -254,7 +254,7 @@ fn start_after(
             Error::Rejected("invalid attempt launcher")
         }
     })?;
-    let proc = crate::custody::check_proc()?;
+    let proc = custody.check_proc()?;
     let attempts = crate::layout::make_shard(store, crate::layout::ATTEMPTS, &id)?;
     store.mkdir(&attempts, &name(&id))?;
     let root = store

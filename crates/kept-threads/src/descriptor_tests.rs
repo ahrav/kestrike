@@ -20,8 +20,8 @@ use super::super::{ExactChild, Outcome, READERS, credited, entered, is_child, re
 use super::*;
 use crate::descriptor::{
     FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, bounded, check_proc, child_of, in_own_namespace,
-    in_proc, kind, names_pid, names_process, of_child, of_process, open_descriptor, opened,
-    parented, proc_numbers_caller, proc_root, record, regular, returned,
+    in_proc, kind, names_pid, names_process, of_child, of_process, open_descriptor, opened, owned,
+    parented, proc_numbers_caller, proc_root, record, regular, returned, seen,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -2033,7 +2033,7 @@ fn a_record_on_another_mount_is_refused() {
 fn held_numbers() -> usize {
     // SAFETY: `F_GETFD` takes a descriptor number by value and returns
     // `EBADF` for an unassigned one.
-    let open = |number: &RawFd| unsafe { libc::fcntl(*number, libc::F_GETFD) } != -1;
+    let open = |number: &RawFd| unsafe { libc::fcntl(*number, libc::F_GETFD, 0) } != -1;
     (0..4096).filter(open).count()
 }
 
@@ -2197,6 +2197,16 @@ fn a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount() {
                 .starts_with("check `/proc`: read the fdinfo of descriptor "),
             "{refused}"
         );
+        let own = std::process::id();
+        for open in [of_process(own).map(drop), of_child(own).map(drop)] {
+            let open = open.expect_err("an open passes an `fdinfo` behind a mount");
+            assert_eq!(open.kind(), io::ErrorKind::CrossesDevices, "{open}");
+            assert!(
+                open.to_string()
+                    .starts_with("check `/proc`: read the fdinfo of descriptor "),
+                "{open}"
+            );
+        }
         assert_eq!(
             held_numbers(),
             before,
@@ -2234,5 +2244,129 @@ fn a_checked_root_opens_its_child_behind_a_mount_over_proc() {
             ),
             "{outcome:?}"
         );
+    });
+}
+
+fn identity(file: &fs::File) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let status = file
+        .metadata()
+        .expect("premise: the held file reads its status");
+    (status.dev(), status.ino())
+}
+
+#[test]
+fn a_refused_status_of_the_name_fails_an_open_before_any_descriptor() {
+    let id = "child::tests::descriptor::a_refused_status_of_the_name_fails_an_open_before_any_descriptor";
+    run(id, DEADLINE, || {
+        let own = std::process::id();
+        let root = proc();
+        let before = held_numbers();
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(&[libc::SYS_statx], refused);
+        for _ in 0..ROUNDS {
+            let opens = [
+                check_proc().map(drop),
+                of_process(own).map(drop),
+                of_child(own).map(drop),
+            ];
+            for open in opens {
+                let open = open.expect_err("an open passes a refused status of `/proc`");
+                assert_eq!(open.kind(), io::ErrorKind::PermissionDenied, "{open}");
+                assert!(open.to_string().starts_with("check `/proc`: "), "{open}");
+            }
+            let read = record(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+                .expect_err("a record passes a refused status of its name");
+            assert_eq!(read.kind(), io::ErrorKind::PermissionDenied, "{read}");
+        }
+        assert_eq!(
+            held_numbers(),
+            before,
+            "{ROUNDS} refused status calls left descriptors open"
+        );
+    });
+}
+
+#[test]
+fn an_unwritten_status_leaves_a_held_number_unowned() {
+    let id = "child::tests::descriptor::an_unwritten_status_leaves_a_held_number_unowned";
+    run(id, DEADLINE, || {
+        let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+        let held = read.as_raw_fd();
+        let was = identity(&fs::File::from(OwnedFd::from(read.try_clone().unwrap())));
+        let root = proc();
+        let beneath = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+            .expect("premise: the held `/proc` reads its status");
+        answered(&[libc::SYS_statx], libc::SECCOMP_RET_ERRNO);
+        let unwritten = "`statx` returned 0 and wrote no file type and inode";
+        let adoptions = [
+            owned(held, libc::AT_FDCWD, c"/proc", None),
+            owned(
+                held,
+                root.as_raw_fd(),
+                c"thread-self/status",
+                Some(&beneath),
+            ),
+        ];
+        for adopted in adoptions {
+            let adopted = adopted.map(std::mem::forget);
+            let adopted = adopted.expect_err("two unwritten status records pass as one file");
+            assert_eq!(
+                (adopted.kind(), adopted.to_string()),
+                (io::ErrorKind::InvalidData, unwritten.to_owned())
+            );
+            assert!(
+                same_pipe(held, &mut write, was),
+                "the refusal closed or replaced the held pipe"
+            );
+        }
+        let checked = check_proc().expect_err("a check passes an unwritten status of `/proc`");
+        assert_eq!(
+            (checked.kind(), checked.to_string()),
+            (
+                io::ErrorKind::InvalidData,
+                format!("check `/proc`: {unwritten}")
+            )
+        );
+    });
+}
+
+#[test]
+fn a_record_name_behind_a_mount_leaves_a_held_number_unowned() {
+    let id = "child::tests::descriptor::a_record_name_behind_a_mount_leaves_a_held_number_unowned";
+    under_mounts(id, || {
+        let root = proc();
+        let beneath = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+            .expect("premise: the held `/proc` reads its status");
+        let program = std::env::current_exe().expect("premise: the case names its program");
+        let elsewhere = fs::File::open(&program).expect("premise: the program opens");
+        let sibling = fs::File::open("/proc/self/status").expect("premise: a record opens");
+        let sources = [
+            (program.to_str().expect("premise: a text path"), &elsewhere),
+            ("/proc/self/status", &sibling),
+        ];
+        let name = c"thread-self/status";
+        for (source, held) in sources {
+            let was = identity(held);
+            bound(source, "/proc/thread-self/status");
+            let by_name = fs::File::open("/proc/thread-self/status")
+                .expect("premise: the mounted name opens by its path");
+            assert_eq!(
+                identity(&by_name),
+                was,
+                "premise: the name gives the held file behind the mount"
+            );
+            let adopted = owned(held.as_raw_fd(), root.as_raw_fd(), name, Some(&beneath));
+            let adopted = adopted.map(std::mem::forget);
+            let adopted = adopted.expect_err("a number passes on a name behind a mount");
+            assert_eq!(
+                (adopted.kind(), adopted.to_string()),
+                (
+                    io::ErrorKind::InvalidData,
+                    format!("the name {name:?} stands on another mount than the held `/proc`")
+                )
+            );
+            assert_eq!(identity(held), was, "the refusal replaced the held file");
+        }
     });
 }

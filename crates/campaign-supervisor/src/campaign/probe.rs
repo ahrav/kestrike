@@ -156,7 +156,7 @@ pub(super) fn probe(
     if custody.interruption()?.is_some() {
         return Err(Error::Held("controller interruption requires drain".into()));
     }
-    let proc = crate::custody::check_proc()?;
+    let proc = custody.check_proc()?;
     let (id, directory) = directory(store, "probe")?;
     crate::custody::charge(store, &directory, &id)?;
     let path = store.path().join("probes").join(id.as_str());

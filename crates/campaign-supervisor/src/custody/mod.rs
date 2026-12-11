@@ -16,7 +16,7 @@ pub use crate::store::cgroup::Counters;
 pub use configuration::{Launch, Limits, Timing};
 pub use error::Error;
 pub use run::{EvidenceTree, Running, Stopped, Waited};
-pub(crate) use run::{MAX_PIDS, charge, charged, check_proc};
+pub(crate) use run::{MAX_PIDS, charge, charged};
 
 pub(crate) const LAUNCHER_STDOUT: &str = "launcher.stdout";
 pub(crate) const LAUNCHER_STDERR: &str = "launcher.stderr";

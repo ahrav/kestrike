@@ -183,7 +183,7 @@ pub(in crate::campaign) fn add(
     }
     let limits = super::super::configuration::limits(config);
     super::super::dispatch::ancestor_fit(&custody, limits, config)?;
-    let proc = crate::custody::check_proc()?;
+    let proc = custody.check_proc()?;
     let (id, dir, staged) = stage(store, bundle, input_bound)?;
     let charge = crate::sim::branch_probe_charge(staged.bytes);
     if charge.bytes > u128::from(config.file_bytes())

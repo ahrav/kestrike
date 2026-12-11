@@ -1546,6 +1546,42 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused() {
+        const ID: &str =
+            "sys::tests::a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let mut gate = quiet("/bin/sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let proc =
+            kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
+        proc_root_open_is_refused();
+        let again = kept_threads::descriptor::of_child(gate.id()).map(drop);
+        let bound = Duration::from_secs(20);
+        let opened =
+            super::Process::open_or_reap(&proc, &mut gate, bound, Duration::from_millis(1));
+        let running = opened.as_ref().map(|process| process.reap());
+        gate.kill().unwrap();
+        gate.wait().unwrap();
+        let again = again.expect_err("premise: the filter refuses a second open of `/proc`");
+        assert!(
+            again
+                .to_string()
+                .starts_with("check `/proc`: open `/proc`: "),
+            "{again}"
+        );
+        assert!(
+            matches!(running, Ok(Ok(None))),
+            "the gate opens beneath the checked root and runs: {running:?}"
+        );
+    }
+
     /// A gate whose process descriptor does not open is ended and reaped
     /// before the open's error returns: its standard input is closed and
     /// no child of this process stands at its PID.
