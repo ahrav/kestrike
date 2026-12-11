@@ -8695,6 +8695,70 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     assert!(places.is_sorted(), "{places:?}");
 }
 
+/// The child records the device hand-back before the parent reads the first byte of SPDK's parse errors from the stalled error stream.
+#[test]
+fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream() {
+    use super::measure::Stopped::Clean;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_NATIVE";
+    if let Some(root) = stalled_child_root(ROOT) {
+        let _quiet = super::binding::spawn_quiet();
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let (binder, state) = (bound.binder(), bound.state.as_path());
+        let (_, boot) = bound.mappings.pair();
+        let now = std::cell::Cell::new(0);
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+        };
+        taken(state, 1, boot, false).unwrap();
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let mut id = spdk_sys::spdk_nvme_transport_id::default();
+        // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+        let parsed =
+            unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, c"traddr".as_ptr()) };
+        let logged = (parsed != 0).to_string();
+        super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
+        let parted = hand.parted(boot.to_owned(), &binding, Clean, locked(state));
+        let parted = format!("{parted} {}", bound.record().is_none());
+        super::owner_tests::put(&root.join("parted"), parted.as_bytes()).unwrap();
+        super::owner_tests::put(&root.join("ended"), b"").unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let take = || {
+        let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
+        match (read("logged")?.as_str(), read("parted")?.as_str()) {
+            ("true", "true true") => Ok(()),
+            marks => Err(std::io::Error::other(format!(
+                "the refused parse's and the hand-back's marks read {marks:?}"
+            ))),
+        }
+    };
+    let (text, ended) = stalled(case, (ROOT, root), take);
+    let told = [
+        ":parse_next_key: *ERROR*: Key without ':' or '=' separator",
+        ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID",
+    ];
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    assert_eq!(lines.len(), told.len(), "{text:?}");
+    for (line, told) in lines.iter().zip(told) {
+        let whole = line.starts_with('[') && line.ends_with(&format!("{told}\n"));
+        assert!(whole, "{line:?} is the library's line of {told:?}");
+    }
+    assert!(ended.success(), "{ended}");
+    assert!(root.join("ended").exists(), "the child's end: {ended}");
+}
+
 #[test]
 fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);
