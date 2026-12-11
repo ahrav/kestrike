@@ -1434,11 +1434,24 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
     match printed {
         Ok(()) => ended.exit,
         Err(error) => {
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "measure: standard output: {:?}", error.kind());
+            super::said::said(format_args!("measure: standard output: {:?}", error.kind()));
             1
         }
     }
+}
+
+/// `finished_held` prints the end through `finished` and then runs `hold`, under one `Deferred` scope: the line of a failed print waits in the queue while `hold` runs and is written at the return.
+pub(crate) fn finished_held(
+    inputs: &Inputs,
+    ended: Ended,
+    locked: bool,
+    out: &mut impl Write,
+    hold: impl FnOnce(),
+) -> i32 {
+    let _said = super::said::Deferred::begin();
+    let exit = finished(inputs, ended, locked, out);
+    hold();
+    exit
 }
 
 pub(crate) fn published(
@@ -2061,11 +2074,14 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
     );
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
-    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());
-    if unproven {
-        let boot = || Some(device.boot.clone());
-        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
-    }
+    let hold = || {
+        if unproven {
+            let boot = || Some(device.boot.clone());
+            mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
+        }
+    };
+    let out = &mut std::io::stdout().lock();
+    let exit = finished_held(&sealed_in, ended, locked, out, hold);
     parted(sealing, unstopped);
     drop(tools);
     exit

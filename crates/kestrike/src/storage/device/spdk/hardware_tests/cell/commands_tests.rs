@@ -13737,6 +13737,76 @@ fn a_stop_mark_s_hold_under_no_scope_writes_the_mark_ahead_of_a_stalled_diagnost
     assert_eq!(written.matches("_said").count(), 1, "{written}");
 }
 
+/// The measure command's end with a writer whose reader has closed as its standard output, an error stream that
+/// takes no byte and a stop mark whose first write fails: the failed print's line waits in the queue of
+/// `finished_held` while the hold writes the mark again, and both lines are written at the return. The parent reads
+/// the mark while the error pipe stays full.
+#[test]
+fn a_measure_command_s_failed_print_waits_behind_the_stop_mark_s_hold() {
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_PRINT";
+    const MARK: &str = "cell-unstopped";
+    if let Some(root) = stalled_child_root(ROOT) {
+        let state = root.join("state");
+        super::owner_tests::private(&state);
+        let inputs = super::measure_tests::inputs(&state);
+        let ended = super::record::Ended {
+            exit: 0,
+            measures: vec!["MEASURE one".to_owned()],
+            record: serde_json::json!({ "exit": 0 }),
+        };
+        let (reader, mut out) = std::io::pipe().unwrap();
+        drop(reader);
+        let marker = state.join(MARK);
+        std::fs::create_dir(&marker).unwrap();
+        let hold = || {
+            super::owner_tests::put(&root.join("held"), b"").unwrap();
+            let pause = || std::fs::remove_dir(&marker).unwrap();
+            super::measure::mark_written(&state, || Some(BOOT.to_owned()), pause);
+        };
+        let exit = super::measure::finished_held(&inputs, ended, false, &mut out, hold);
+        super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_measure_command_s_failed_print_waits_behind_the_stop_mark_s_hold",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (text, ended) = stalled(case, (ROOT, root), || {
+        match std::fs::read(root.join("state").join(MARK))? {
+            mark if mark == BOOT.as_bytes() => Ok(()),
+            mark => Err(std::io::Error::other(format!("the mark reads {mark:?}"))),
+        }
+    });
+    let held =
+        "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
+    let said = format!("measure: standard output: BrokenPipe\n{MARK}: InvalidData: {held}\n");
+    assert_eq!(text, said);
+    assert!(ended.success(), "{ended}");
+    let exit = std::fs::read_to_string(root.join("ended")).ok();
+    assert_eq!(exit.as_deref(), Some("1"), "the failed print's exit");
+    let source = include_str!("measure.rs");
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        &text[..text.find("\n}\n").unwrap()]
+    };
+    let closed = body("\npub(crate) fn finished_held(");
+    let order = [
+        ") -> i32 {\n    let _said = super::said::Deferred::begin();\n",
+        "finished(inputs, ended, locked, out)",
+        "hold();",
+    ];
+    let places = order.map(|step| closed.find(step).expect(step));
+    assert!(places.is_sorted(), "{closed}");
+    let finished = body("\npub(crate) fn finished(");
+    assert_eq!(finished.matches("super::said::said(").count(), 1);
+    assert_eq!(finished.matches("stderr").count(), 0, "{finished}");
+    let command = body("\npub(crate) fn command(");
+    assert_eq!(command.matches(" finished(").count(), 0, "{command}");
+    assert_eq!(command.matches(" finished_held(&sealed_in, ").count(), 1);
+}
+
 /// `linked` names the unnamed file through the calling thread's own descriptor table. On a thread whose table is
 /// private, the leader's table holds another file at the same descriptor number, and the linked name holds the
 /// thread's file.
