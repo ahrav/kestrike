@@ -960,11 +960,12 @@ impl Hand<'_> {
 
     /// `parted` hands the device back behind the owner's stop. `until` is the clock reading at which the parting
     /// ends: the release's wait behind its own bind takes what the clock leaves of it, and for a kind that
-    /// `parts_by_read` the read of the released record's block node ends at it too. The hand runs that read on a
-    /// thread of its own and waits for its answer what the clock leaves of `until`, so a read that the device holds
-    /// leaves the owner's thread free at `until`. A node that is unread at `until`, or whose read is still running
-    /// then, ends the parting as a failed one, and so does a read that returned less than one whole block or an
-    /// error: the parting's words then hold that read's label.
+    /// `parts_by_read` the hand's wait for the read of the released record's block node ends at it too. The hand
+    /// runs that read on a thread of its own and waits for its answer what the clock leaves of `until`, read again
+    /// behind the thread's start, so a read that the device holds leaves the owner's thread free at `until` and
+    /// stays on its own thread until the kernel returns it. A node that is unread at `until`, or whose read has
+    /// given no answer then, ends the parting as a failed one, and so does a read that returned fewer than the
+    /// 4,096 bytes it asked for or an error: the parting's words then hold that read's label.
     pub(crate) fn parted(
         &self,
         boot: String,
@@ -987,15 +988,12 @@ impl Hand<'_> {
                 Some(Err(passed)) => Err(passed),
                 Some(Ok(())) => {
                     let mut now = || (self.clock)();
-                    let left = || {
-                        let left_us = (self.clock)().map_or(0, |now| until_us.saturating_sub(now));
-                        Duration::from_micros(left_us)
-                    };
+                    let to_end = || super::tools::until((self.clock)(), until_us);
                     let read = |admitted: &Recorded| {
                         let node = (self.read)(self.binder, self.serial, admitted)?;
-                        read_within(node, left()).transpose()
+                        read_within(node, &to_end).transpose()
                     };
-                    let pause = || (self.pause)(NODE_POLL.min(left()));
+                    let pause = || (self.pause)(NODE_POLL.min(to_end()));
                     let late = "the block node's read returned at or past the parting's end";
                     let whole = |label: String| match label == WHOLE_READ {
                         true => ahead(late),
