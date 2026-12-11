@@ -7,8 +7,8 @@ pub mod grade;
 pub use formats::{Family, FormatRefusal, FormatSet, Versions, compatible};
 pub use gate::{
     Action, ActionKind, Authorization, Bounds, BoundsError, Command, Decision, Flight, Gate,
-    HostFact, Inputs, Observation, Reason, RebuildError, Release, ShardFact, State, TickOutcome,
-    Wave, room,
+    HostFact, Inputs, MoveId, Moving, Observation, Reason, RebuildError, Release, ShardFact, State,
+    TickOutcome, Wave, room,
 };
 pub use grade::{Grade, grade};
 

@@ -6,7 +6,6 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// The remote-tracking ref whose commit the default base is the head's merge base with.
@@ -137,8 +136,7 @@ fn programs(names: &[&str], modes: &[u32]) -> (PathBuf, Vec<PathBuf>) {
     for (directory, mode) in directories.iter().zip(modes) {
         fs::create_dir(directory).expect("the directory is made");
         let program = directory.join("git");
-        fs::write(&program, "#!/bin/sh\n").expect("the program is written");
-        fs::set_permissions(&program, fs::Permissions::from_mode(*mode)).expect("the mode is set");
+        crate::stand_in::executable_mode(&program, "#!/bin/sh\n", *mode);
     }
     (scratch, directories)
 }

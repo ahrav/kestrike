@@ -51,7 +51,7 @@ use crate::failover::report::{
     Restart, Resume, VolumeEntry,
 };
 use crate::failover::retire::Stale;
-use crate::failover::rollout::{Bounds, Command, Decision, Reason, State};
+use crate::failover::rollout::{Bounds, Command, Decision, MoveId, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
 use crate::failover::zone_loop::ZoneLoop;
@@ -67,7 +67,7 @@ use super::actuate::Cell as Actuated;
 use super::directory::{host_key, instance};
 use super::observe::{Fixture, S, START, ZONE, entry, error, volume};
 use super::replace::{receipt, warning};
-use super::survey::{designate_all, roomy_fixture, warm};
+use super::survey::{designate_all, roomy_fixture, state_of, warm};
 
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
 
@@ -252,7 +252,16 @@ impl Zone {
     }
 
     fn rebuild(&mut self, log: Vec<crate::failover::rollout::Action>) {
-        let rebuilt = self.fixture.zone.rebuild_deploy(log, self.now_us);
+        let rebuilt = self
+            .fixture
+            .zone
+            .rebuild_deploy(log, Vec::new(), self.now_us);
+        assert_eq!(rebuilt, Some(Ok(())));
+    }
+
+    /// Rebuilds the open phase's gate from an empty action log and the controller's standing `moves`.
+    fn restore(&mut self, moves: Vec<(crate::failover::records::Host, MoveId)>) {
+        let rebuilt = (self.fixture.zone).rebuild_deploy(Vec::new(), moves, self.now_us);
         assert_eq!(rebuilt, Some(Ok(())));
     }
 
@@ -926,6 +935,74 @@ fn a_reopened_phase_keeps_the_queued_commands_and_a_resend_past_the_progress_bou
     assert_eq!(zone.unreleased(), 1);
 }
 
+/// A later directory omits the zone's one shard, whose stored record still names its owner. The loop's view holds
+/// no inventory of the records outside the directory's shards, so the gate refuses the move of that owner, and of
+/// every other host, `Inventory` and records none.
+#[test]
+fn a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_alone() {
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    let listing = zone.fixture.listing.as_mut().unwrap();
+    listing.version += 1;
+    listing.shards.clear();
+    zone.step();
+    assert_eq!(zone.record().owner, host(OWNER));
+    let id = MoveId::new([7; 16]);
+    for number in [OWNER, TARGET] {
+        let host = host(number);
+        let command = Command::HostMove { host, id };
+        zone.fixture.zone.command(command).unwrap();
+    }
+    zone.step();
+    let answered = zone.fixture.zone.deployed().unwrap().clone();
+    let refused = Decision::Refused(Reason::Inventory);
+    assert_eq!(answered.decisions, [refused, refused]);
+    assert_eq!(zone.fixture.zone.gate().unwrap().host_moves().count(), 0);
+    assert_eq!(zone.record().owner, host(OWNER));
+}
+
+/// The controller's record holds one standing move, of the shard's standby host. A `Handoff` onto that host waits
+/// in the queue while the phase is reopened. The reopened phase's gate takes the move with its rebuild and decides
+/// the queued `Handoff` behind it: refused `HostMove`, with no action admitted and no request sent. The `HostMoved`
+/// of the move's identity ends it, and the next `Handoff` is admitted and sent.
+#[test]
+fn a_reopened_phase_decides_a_queued_handoff_behind_the_controller_s_standing_moves() {
+    let mut zone = Zone::new();
+    let target = host(TARGET);
+    let id = MoveId::new([7; 16]);
+    zone.open(100);
+    zone.restore(vec![(target, id)]);
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.open(200);
+    zone.restore(vec![(target, id)]);
+    zone.step();
+    let answered = zone.fixture.zone.deployed().unwrap().clone();
+    assert_eq!(answered.decisions, [Decision::Refused(Reason::HostMove)]);
+    assert_eq!(answered.admitted, []);
+    let standing: Vec<_> = (zone.fixture.zone.gate().unwrap().host_moves())
+        .map(|held| (held.host, held.id, held.read_us))
+        .collect();
+    assert_eq!(standing, [(target, id, None)]);
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (0, 0));
+    let ended = Command::HostMoved { host: target, id };
+    zone.fixture.zone.command(ended).unwrap();
+    zone.fixture.zone.command(zone.handoff(8)).unwrap();
+    zone.step();
+    let freed = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(
+            freed.decisions[..],
+            [Decision::Accepted, Decision::Admitted(_)]
+        ),
+        "{freed:?}"
+    );
+    zone.step();
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
 #[test]
 fn an_unread_tick_publishes_no_decisions_and_a_long_outage_raises_the_hold_alarm() {
     let mut zone = Zone::new();
@@ -1385,6 +1462,11 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     let gate = StandbyGate::qualified();
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
     let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
     let record = cell.shard(1);
     let named = (planned.plan.steps.iter())
@@ -1406,7 +1488,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         retry: 0,
     };
     assert_eq!(
-        cell.zone.rebuild_deploy(vec![row], cell.now_us),
+        cell.zone.rebuild_deploy(vec![row], Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let designated = |survey: &Survey| {
@@ -1447,6 +1529,163 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         let free = surveyed_with(&mut cell, exit(status));
         assert!(designated(&free), "{status:?}: {:?}", free.plan.steps);
     }
+    let moved = vec![(record.owner, MoveId::new([7; 16]))];
+    let restored = cell.zone.rebuild_deploy(vec![row], moved, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let beside_the_move = surveyed_with(&mut cell, None);
+    assert!(
+        !designated(&beside_the_move),
+        "{:?}",
+        beside_the_move.plan.steps
+    );
+}
+
+#[test]
+fn a_survey_plans_no_designation_of_a_host_under_a_move() {
+    let mut cell = Actuated::new(6, 1);
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
+    let planned = cell.planned(|step| matches!(step, Step::Designate { .. }));
+    let named = (planned.plan.steps.iter())
+        .find_map(|step| match *step {
+            Step::Designate { host, .. } => Some(host),
+            _ => None,
+        })
+        .expect("a planned designation");
+    assert_ne!(named, cell.shard(1).owner);
+    let designated = |survey: &Survey| {
+        let designates =
+            |step: &Step| matches!(*step, Step::Designate { host, .. } if host == named);
+        survey.plan.steps.iter().any(designates)
+    };
+    let draining = || {
+        let operation = ExitOperation::new([9; 16]).unwrap();
+        let status = ExitStatus::Draining;
+        Some(Exit { operation, status })
+    };
+    let decided = |cell: &mut Actuated, command: Command| {
+        assert_eq!(cell.zone.command(command), Ok(()));
+        let mut survey = surveyed_with(cell, None);
+        survey.plan.steps.clear();
+        cell.actuate(&survey);
+        cell.now_us += 10 * S;
+        cell.zone.deployed().unwrap().decisions.clone()
+    };
+    let beside_the_exit = surveyed_with(&mut cell, draining());
+    assert!(
+        designated(&beside_the_exit),
+        "{:?}",
+        beside_the_exit.plan.steps
+    );
+    let id = MoveId::new([7; 16]);
+    let restored = cell
+        .zone
+        .rebuild_deploy(Vec::new(), vec![(named, id)], cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let moves: Vec<_> = (cell.zone.gate().unwrap().host_moves())
+        .map(|held| (held.host, held.id))
+        .collect();
+    assert_eq!(moves, [(named, id)]);
+    let at_rest = surveyed_with(&mut cell, None);
+    assert!(!designated(&at_rest), "{:?}", at_rest.plan.steps);
+    let blocker = state_of(&at_rest.plan, 1).1;
+    assert_eq!(blocker, Some(Blocker::NoEligibleHost));
+    let paired = surveyed_with(&mut cell, draining());
+    assert!(!designated(&paired), "{:?}", paired.plan.steps);
+    let ended = decided(&mut cell, Command::HostMoved { host: named, id });
+    assert_eq!(ended, [Decision::Accepted]);
+    let free = surveyed_with(&mut cell, draining());
+    assert!(designated(&free), "{:?}", free.plan.steps);
+}
+
+/// The survey hands its plan the hosts of the open phase's standing moves: with the host a survey reserves as the
+/// shard's new standby under a move, the next survey reserves another host.
+#[test]
+fn a_survey_reserves_no_host_under_a_move_as_a_shard_s_new_standby() {
+    let mut cell = Actuated::new(6, 1);
+    let reserved = |survey: &Survey| {
+        (survey.plan.steps.iter()).find_map(|step| match *step {
+            Step::Reserve { host, .. } => Some(host),
+            _ => None,
+        })
+    };
+    let first = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let chosen = reserved(&first).unwrap();
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    let moves = vec![(chosen, MoveId::new([7; 16]))];
+    let restored = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let beside = cell.survey();
+    let other = reserved(&beside);
+    assert!(
+        other.is_some_and(|other| other != chosen),
+        "{:?}",
+        beside.plan.steps
+    );
+}
+
+#[test]
+fn a_survey_gives_no_new_role_before_the_rebuild_and_a_rebuild_supersedes_the_survey_ahead_of_it() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let mut cell = Actuated::new(6, 1);
+    let reserved = |survey: &Survey| {
+        (survey.plan.steps.iter()).find_map(|step| match *step {
+            Step::Reserve { host, .. } => Some(host),
+            _ => None,
+        })
+    };
+    let first = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let chosen = reserved(&first).unwrap();
+    let gate = StandbyGate::qualified();
+    let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    let world = &mut cell.fixture.world;
+    let behind = cell.zone.actuate(&gate, &first, cell.now_us, world);
+    assert_eq!(behind.err(), Some(Discard::Superseded));
+    let unknown = cell.survey();
+    assert_eq!(unknown.plan.steps, [], "{:?}", unknown.plan.steps);
+    let unplaced = (ShardState::NoCandidate, Some(Blocker::NoEligibleHost));
+    assert_eq!(state_of(&unknown.plan, 1), unplaced);
+    let rebuilt = cell
+        .zone
+        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let planned = cell.survey();
+    assert_eq!(reserved(&planned), Some(chosen));
+    let moves = vec![(chosen, MoveId::new([7; 16]))];
+    let restored = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+    assert_eq!(restored, Some(Ok(())));
+    let world = &mut cell.fixture.world;
+    let stale = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+    assert_eq!(stale.err(), Some(Discard::Superseded));
+    let beside = cell.survey();
+    let other = reserved(&beside);
+    assert!(other.is_some_and(|other| other != chosen), "{other:?}");
+    let twice = vec![
+        (chosen, MoveId::new([7; 16])),
+        (chosen, MoveId::new([8; 16])),
+    ];
+    let refused = cell.zone.rebuild_deploy(Vec::new(), twice, cell.now_us);
+    let conflict = crate::failover::rollout::RebuildError::Move(chosen);
+    assert_eq!(refused, Some(Err(conflict)));
+    let world = &mut cell.fixture.world;
+    let behind = cell.zone.actuate(&gate, &beside, cell.now_us, world);
+    assert_eq!(behind.err(), Some(Discard::Superseded));
+    let unrebuilt = cell.survey();
+    assert_eq!(reserved(&unrebuilt), None);
+    let moves = vec![(chosen, MoveId::new([7; 16]))];
+    let again = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+    assert_eq!(again, Some(Ok(())));
+    let rebuilt = reserved(&cell.survey());
+    assert!(rebuilt.is_some_and(|other| other != chosen), "{rebuilt:?}");
 }
 
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
@@ -1473,7 +1712,8 @@ fn shared_candidate() -> Actuated {
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..3 {
@@ -1712,7 +1952,8 @@ fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_sl
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..6 {
@@ -1813,7 +2054,8 @@ fn a_committed_transfer_keeps_its_slot_until_the_loop_names_and_enrolls_a_standb
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let operation = ExitOperation::new([7; 16]).unwrap();
@@ -2053,7 +2295,8 @@ fn a_designation_the_loop_plans_this_tick_refuses_a_handoff_of_its_shard() {
     let opened = cell.zone.open_deploy(&gate, gate_bounds(), deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     let survey = cell.planned(|step| matches!(step, Step::Designate { .. }));
@@ -2720,7 +2963,8 @@ fn lost_under_a_wave() -> Actuated {
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..3 {
@@ -2759,7 +3003,8 @@ fn lost_under_a_transfer() -> Actuated {
     let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
     assert_eq!(opened, Ok(()));
     assert_eq!(
-        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        cell.zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us),
         Some(Ok(()))
     );
     for _ in 0..3 {
