@@ -728,19 +728,28 @@ fn first_read(reached: &[Step]) -> usize {
     reads.expect("it reads")
 }
 
+fn record_s_open(reached: &[Step]) -> std::ops::Range<usize> {
+    let read = first_read(reached);
+    let opened = &reached[read - 2..read];
+    assert_eq!(opened, [Step::Open, Step::Stat], "the record's open");
+    read - 2..read
+}
+
 #[test]
 fn a_file_of_the_same_bytes_at_the_record_s_name_is_refused_at_its_read() {
     let _processes = processes();
-    let refusals = refusals_with_a_stand_in(
-        "build",
-        |reached| {
-            let read = first_read(reached);
-            let opened = &reached[read - 2..read];
-            assert_eq!(opened, [Step::Open, Step::Stat], "the record's open");
-            read - 2..read
-        },
-        copied,
-    );
+    let refusals = refusals_with_a_stand_in("build", record_s_open, copied);
+    assert_eq!(refusals, 1, "the pair that spans the record's open");
+}
+
+#[test]
+fn a_file_past_the_record_s_bound_at_the_record_s_name_is_refused_as_changed() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in("build", record_s_open, |_, name| {
+        let oversize = fs::File::create(name).expect("a file takes the name");
+        let past = crate::record::BOUND + 1;
+        oversize.set_len(past).expect("it grows past the bound");
+    });
     assert_eq!(refusals, 1, "the pair that spans the record's open");
 }
 

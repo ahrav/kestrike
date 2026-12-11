@@ -258,12 +258,13 @@ impl Archive {
     fn check(&self) -> Result<(Identities, Program), Invalid> {
         let before = self.identities()?;
         let root = self.view.root();
-        let read = self.view.read(root, &name(RECORD), BOUND);
-        let read = present(read, RECORD)?;
-        if read.identity() != before.record {
+        let record = present(self.view.open_file(root, &name(RECORD)), RECORD)?;
+        if record.identity() != before.record {
             return Err(Invalid::Changed);
         }
-        if Digest::of(read.bytes()) != self.id {
+        let bytes = self.view.read_opened(&record, BOUND);
+        let bytes = bytes.map_err(|why| Invalid::Unreadable(RECORD.to_owned(), why))?;
+        if Digest::of(&bytes) != self.id {
             return Err(Invalid::Digest(RECORD.to_owned()));
         }
         let host_machine = sys::machine().map_err(Invalid::Io)?;
