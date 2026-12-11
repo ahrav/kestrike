@@ -5,17 +5,18 @@
 //! frozen script gave under the limit the row's `start` names in kibibytes.
 //!
 //! The tool's image holds address space the script never held, and its size follows the build's
-//! profile and the tools the binary carries. The file's `tool_room` names two sizes in kibibytes.
-//! Its `base_kib` is the size the rows' limits are counted from. The replay starts the tool
-//! under a row's limit plus the built image's mapped size less `base_kib` ([`Room::limit`]). The
-//! mapped size is what the image keeps mapped behind `execve`: the pages of its `LOAD` segments
-//! at the host's page size, a page two segments share counted once ([`kept`]). With `base_kib`
-//! at the mapped size of the image the rows were checked against, each start has the room above
-//! its image that it had on that image, and on an image of that size the limit is the row's own.
-//! Its `headroom_kib` is room the starts nearest the image's size have to spare: the headroom
-//! case in `stage_forms.rs` starts them with that much less and requires the classes they have
-//! under their limits. Both sizes were measured on Linux AArch64 with pages of 4 KiB; the room a
-//! start needs above its image follows the host's loader, C library and page size.
+//! profile and the tools the binary carries. The address space limit applies both to the initial
+//! mapping at `execve` and to the pages that remain mapped. [`span`] counts the initial mapping
+//! of a position-independent image: from the first segment's start rounded down to a page
+//! boundary to the furthest segment's end rounded up to a page boundary. [`kept`] counts the
+//! pages of the `LOAD` segments that remain mapped. The file's `tool_room` holds
+//! `base_kept_kib` and `base_span_kib`, the two sizes of the image the rows were checked
+//! against, and `headroom_kib`, all in kibibytes. [`Room::limit`] adds the larger of the two
+//! signed size differences to the row's limit: the built image's kept pages less
+//! `base_kept_kib`, and its span less `base_span_kib`. For each size, the adjusted limit
+//! preserves at least the room above that size that the row had on the base image.
+//! The headroom case in `stage_forms.rs` runs the starts whose limits are closest to the
+//! image's size with `headroom_kib` less and requires the classes they have under their limits.
 //!
 //! The script's interpreter sets its character-type locale at its start, and the C library maps
 //! the host's locale archive for a locale it finds there. A row whose `start` names
@@ -243,6 +244,9 @@ pub(super) struct Image {
 /// the pages between two segments left out. It gives `None` for a `page` of zero and where a
 /// sum leaves the range of `u64`.
 fn kept(loads: &[(u64, u64)], page: u64) -> Option<u64> {
+    if page == 0 {
+        return None;
+    }
     let (mut covered, mut bytes) = (0u64, 0u64);
     for &(start, length) in loads {
         let first = start.checked_div(page)?.checked_mul(page)?;
@@ -822,6 +826,8 @@ fn the_mapped_size_counts_each_kept_page_once_and_no_page_between_segments() {
     );
     assert_eq!(kept(&[(0, 0)], 0x1000), Some(0));
     assert_eq!(kept(&[(0, 1)], 0), None);
+    assert_eq!(kept(&[], 0), None);
+    assert_eq!(kept(&[], 0x1000), Some(0));
     assert_eq!(kept(&[(u64::MAX, 1)], 0x1000), None);
 }
 
