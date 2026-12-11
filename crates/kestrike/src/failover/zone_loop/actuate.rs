@@ -1,9 +1,16 @@
 //! [`ZoneLoop::actuate`] carries out one survey's plan through the gated `Reconciler` steps and the [`Attacher`].
 //!
-//! - TICK-ORDER: `actuate` acts only on the survey whose tick number is the loop's latest, once, at an elapsed time
-//!   no earlier than that survey's and less than `tick_us` after it. Any other call returns a [`Discard`] before its
-//!   first effect. `actuate` reads `now_us` once, at entry; the
-//!   caller passes the survey this loop returned and keeps the call's steps within the tick.
+//! - TICK-ORDER: `actuate` acts only on the survey this loop issued last, as the loop issued it, once, at an
+//!   elapsed time no earlier than that survey's and less than `tick_us` after it. Each survey carries the identity
+//!   its loop issued it under and the reading of the moves outside the gate its plan was made under (SERVED in
+//!   `zone_loop::deploy`). The loop holds the identity of its latest survey until its next survey, a reopen of its
+//!   deploy phase (`ZoneLoop::open_deploy` over an open phase) or a `ZoneLoop::rebuild_deploy` that succeeds, each
+//!   of which withdraws it. `ZoneLoop::admits` requires that identity, the loop's tick number and a reading of the
+//!   moves equal to the loop's own at the call. A survey's observation, plan and status are private to
+//!   `zone_loop::plan`, whose `ZoneLoop::survey` is their one writer outside test builds (ISSUED-WHOLE), so the
+//!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
+//!   [`Discard`] before its first effect. `actuate` reads `now_us` once, at entry; the caller keeps the call's
+//!   steps within the tick.
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
@@ -105,6 +112,9 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
+    /// The survey does not hold the identity of the loop's latest survey, as after a later survey, a reopen of the
+    /// deploy phase, a rebuild of its gate, or for a survey of another loop; or its tick number or its reading of
+    /// the moves differs from the loop's.
     Superseded,
     /// The loop already actuated this survey.
     Repeated,

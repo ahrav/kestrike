@@ -2374,7 +2374,7 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
-    /// The identity the loop issued its last survey under.
+    /// The identity the loop issued its last survey under, until [`Memory::revoke`] withdraws it.
     issued: Option<Arc<()>>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
@@ -2463,9 +2463,16 @@ impl Memory {
         Some((self.tick, started_us, last_us))
     }
 
-    /// Whether `survey` carries the identity the loop issued its last survey under.
+    /// Whether `survey` carries the identity the loop issued its last survey under and no
+    /// [`Memory::revoke`] followed that survey.
     pub(super) fn issued(&self, survey: &Survey) -> bool {
         (self.issued.as_ref()).is_some_and(|issued| Arc::ptr_eq(issued, &survey.issued))
+    }
+
+    /// Withdraws the identity of the loop's last survey, as the loop's next survey does, so
+    /// `ZoneLoop::actuate` refuses that survey `Superseded`.
+    pub(super) fn revoke(&mut self) {
+        self.issued = None;
     }
 
     /// Keeps the exposure clocks of the shards `directory` lists and drops every other clock.

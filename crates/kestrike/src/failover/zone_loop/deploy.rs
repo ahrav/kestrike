@@ -234,7 +234,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// ```
     ///
     /// A reopened phase takes over the open phase's queued commands, so each command [`ZoneLoop::command`] accepted
-    /// gets a decision.
+    /// gets a decision. A reopen withdraws the identity of the loop's latest survey (TICK-ORDER in
+    /// `zone_loop::actuate`): that survey's plan read the earlier gate, so [`ZoneLoop::actuate`] refuses it
+    /// `Superseded` and the loop's next survey is the first one the new gate's phase carries out. A first open
+    /// replaces no gate and leaves the latest survey admissible.
     ///
     /// # Errors
     ///
@@ -271,7 +274,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
-        let commands = (self.deploy.take()).map_or_else(Vec::new, |deploy| deploy.commands);
+        let reopened = self.deploy.take();
+        if reopened.is_some() {
+            self.survey.revoke();
+        }
+        let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
             gate: Gate::new(bounds),
             started_s,
@@ -286,7 +293,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log and its standing moves outside
-    /// the gate. `None` while the phase is closed.
+    /// the gate. `None` while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's
+    /// latest survey (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
+    /// before it, so [`ZoneLoop::actuate`] refuses that survey `Superseded` whether or not the rebuild changed the
+    /// loop's reading of the moves. A rebuild that fails changes no row or move of the gate and leaves the identity
+    /// as it stands.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,
@@ -294,7 +305,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        Some(deploy.gate.rebuild(log, moves, now_us))
+        let rebuilt = deploy.gate.rebuild(log, moves, now_us);
+        if rebuilt.is_ok() {
+            self.survey.revoke();
+        }
+        Some(rebuilt)
     }
 
     /// # Errors
