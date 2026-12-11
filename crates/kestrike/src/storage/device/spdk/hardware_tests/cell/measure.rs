@@ -289,6 +289,12 @@ pub(crate) trait Steps: Reads {
 /// The time a release's caller has left for the release's wait behind its own kernel-driver bind. The release reads it when that wait opens, and a kind whose release reads no identity behind its own bind never calls it.
 pub(crate) type Left<'l> = &'l dyn Fn() -> Duration;
 
+/// `Ahead` returns true while the caller's clock is before its deadline. A release checks `Ahead` before its first driver control write and again before restoring the saved override after binding.
+pub(crate) type Ahead<'a> = &'a dyn Fn() -> bool;
+
+/// `NO_END` permits release writes regardless of the caller's clock.
+pub(crate) const NO_END: Ahead<'static> = &|| true;
+
 /// The time ahead of `limit_us` that a release leaves for the read of the block node behind it: two polls of that read.
 const NODE_RESERVE: Duration = Duration::from_millis(100);
 

@@ -14,7 +14,8 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Left, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_attribute, shown_directory,
+    Ahead, Left, NO_END, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_attribute,
+    shown_directory,
 };
 use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
@@ -468,14 +469,15 @@ impl Owner for Local {
         Ok(recorded.map(|nvme| nvme.serial().to_owned()))
     }
 
-    fn release_under(
+    fn release_within(
         &self,
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
         left: Left<'_>,
+        ahead: Ahead<'_>,
     ) -> Result<Recorded, String> {
-        self.released_through(lock, serial, whole, (SysfsKernel, left))
+        self.released_within(lock, serial, whole, (SysfsKernel, left, ahead))
     }
 
     fn parts_by_read(&self) -> bool {
@@ -504,6 +506,16 @@ impl Local {
         whole: Option<&Recorded>,
         (kernel, left): (impl Kernel, Left<'_>),
     ) -> Result<Recorded, String> {
+        self.released_within(lock, serial, whole, (kernel, left, NO_END))
+    }
+
+    fn released_within(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+        (kernel, left, ahead): (impl Kernel, Left<'_>, Ahead<'_>),
+    ) -> Result<Recorded, String> {
         let state = lock.0.state_dir();
         if !fs::canonicalize(self.state_dir()).is_ok_and(|own| own == state) {
             return Err("release: the owner lock is of another state directory".to_owned());
@@ -525,7 +537,7 @@ impl Local {
         let dir = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);
-        let restoring = Restoring::of(self, &admitted, kernel, left);
+        let restoring = Restoring::of(self, &admitted, kernel, left).ending(ahead);
         let released = self.binder.product_at(dir.clone(), restoring).release(&[]);
         let gone = matches!(fs::symlink_metadata(&copy), Err(error) if error.kind() == io::ErrorKind::NotFound);
         let unlinked = matches!(
@@ -566,9 +578,11 @@ struct Restoring<'r, K> {
     record: &'r Recorded,
     kernel: K,
     left: Left<'r>,
+    ahead: Ahead<'r>,
     window: Cell<Option<(Instant, Duration)>>,
     bound: Cell<bool>,
     unbound: Cell<bool>,
+    began: Cell<bool>,
 }
 
 impl<'r, K: Kernel> Restoring<'r, K> {
@@ -578,10 +592,16 @@ impl<'r, K: Kernel> Restoring<'r, K> {
             record,
             kernel,
             left,
+            ahead: NO_END,
             window: Cell::new(None),
             bound: Cell::new(false),
             unbound: Cell::new(false),
+            began: Cell::new(false),
         }
+    }
+
+    fn ending(self, ahead: Ahead<'r>) -> Self {
+        Self { ahead, ..self }
     }
 
     /// The wait's one window: the kernel seam's reading at the first poll behind `self`'s own bind, and the time the caller had left at that reading. Every later wait of the release counts on the same window.
@@ -601,6 +621,8 @@ const UNLINKED: &str =
     "the driver link of the recorded address shows no kernel driver behind the identity's read";
 const UNTAKEN: &str =
     "the kernel driver's bind behind the guard's unbind does not show on the driver link";
+const ENDED: &str = "the caller's end has passed ahead of the release's first write";
+const ENDED_BOUND: &str = "the caller's end has passed behind the release's own bind";
 
 impl<K: Kernel> Restoring<'_, K> {
     /// `shown` returns `Ok` when one read resolves the stated serial to the recorded address, namespace and geometry and a read of the driver link behind it still shows the kernel driver. The kernel driver lists a controller and its namespace after the bind's write returns, so behind `self`'s own bind `shown` reads again while the answer is one of a listing in progress, and sleeps `NODE_POLL` of the kernel seam's clock, or what `window` leaves, between two reads. Its last read starts when the window has passed. For a function that `self` found on the kernel driver, `shown` reads once.
@@ -641,6 +663,13 @@ impl<K: Kernel> Restoring<'_, K> {
         self.kernel.write(path, value).map_err(failed)
     }
 
+    fn unended(&self) -> Result<(), String> {
+        match !self.bound.get() || (self.ahead)() {
+            true => Ok(()),
+            false => Err(ENDED_BOUND.to_owned()),
+        }
+    }
+
     /// `unfit` runs the admitted record's restore behind a refused override and returns the refusal's words. When `self` bound the function and the link shows the kernel driver, it writes the saved override once `shown` returns `Ok`. When `self` forwarded the `vfio-pci` unbind, has yet to bind the function and the link shows an unbound function, it writes `KERNEL_DRIVER` as the override and the recorded address to `bind`, and the saved override once a fresh read of the link shows the kernel driver and `shown` returns `Ok`. In every other state it writes nothing. The words name the first step of the restore that did not hold, and that the saved override stays unwritten.
     fn unfit(
         &self,
@@ -653,6 +682,7 @@ impl<K: Kernel> Restoring<'_, K> {
         let restore = || {
             if on_kernel && self.bound.get() {
                 self.shown()?;
+                self.unended()?;
                 self.restored("the saved override", path, saved)?;
             } else if *link == Some(None) && self.unbound.get() && !self.bound.get() {
                 self.restored(
@@ -670,6 +700,7 @@ impl<K: Kernel> Restoring<'_, K> {
                     return Err(UNTAKEN.to_owned());
                 }
                 self.shown()?;
+                self.unended()?;
                 self.restored("the saved override", path, saved)?;
             }
             Ok(())
@@ -710,10 +741,15 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
             let why = self.unfit((path, saved), &link, &controls[1]);
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
+        if !(self.began.get() || (self.ahead)()) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, ENDED));
+        }
         if overrides && on_kernel {
             let unshown = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
             self.shown().map_err(unshown)?;
+            self.unended().map_err(unshown)?;
         }
+        self.began.set(true);
         self.kernel.write(path, value)?;
         if path == host.0.bind_file(KERNEL_DRIVER) && value == bdf {
             self.bound.set(true);
@@ -816,11 +852,15 @@ variables.
 Under these two kinds the owner's release of the device behind its stop, and its wait for the read of the
 returned block node, end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's
 first reading of the stop request while it serves. Where that end has passed or is unread, or the stop was
-requested before the owner serves, the owner makes no device step, keeps the record for stop's release and
-exits 1. Behind its release the owner also exits 1 where the read of the returned block node gives no answer
-by that end, returns fewer than 4096 bytes or fails. A read with no answer by that end stays in the kernel on
-a thread of its own: the owner writes its end record, and its process, and so the unit, lasts until the kernel
-returns that read, which can be past the unit's stop timeout.";
+requested before the owner serves, the owner makes no device step, keeps the record for this entry's stop case,
+storage::device::spdk::hardware_tests::cell::binding::kinds::stop, and exits 1. Behind its release the owner
+also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096
+bytes or fails. A read with no answer by that end stays in the kernel on a thread of its own: the owner writes
+its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past
+the unit's stop timeout.
+An owner that fails ahead of its serve hands the device back with seven sixteenths of the limit for its
+release's wait, or with none where the unit's stop is already requested, and reads the block node back inside
+one whole limit.";
 
 fn told(line: std::fmt::Arguments<'_>) {
     let mut err = io::stderr().lock();

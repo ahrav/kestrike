@@ -9502,12 +9502,13 @@ fn the_tenure_hands_back_through_its_hand_with_the_admitted_record() {
     let releases = [
         "(self.binder).release_under(lock,self.serial,whole,&span)",
         "self.back(lock,Some(binding),false)",
-        "(self.binder).release_under(lock,self.serial,Some(binding),&left)",
+        "(self.binder).release_within(lock,self.serial,Some(binding),&left,&unended)",
     ];
     for release in releases {
         assert_eq!(hand.matches(release).count(), 1, "{release}");
     }
-    assert_eq!(hand.matches("release_under").count(), 2, "{hand}");
+    assert_eq!(hand.matches("release_under").count(), 1, "{hand}");
+    assert_eq!(hand.matches("release_within").count(), 1, "{hand}");
 }
 
 #[test]
@@ -11457,15 +11458,16 @@ impl super::commands::Owner for Told<'_> {
         self.1.clone()
     }
 
-    fn release_under(
+    fn release_within(
         &self,
         lock: OwnerLock,
         serial: &str,
         whole: Option<&super::binding::Recorded>,
         left: super::measure::Left<'_>,
+        ahead: super::measure::Ahead<'_>,
     ) -> Result<super::binding::Recorded, String> {
         self.2.borrow_mut().push("release_under");
-        super::commands::Owner::release_under(&self.0, lock, serial, whole, left)
+        super::commands::Owner::release_within(&self.0, lock, serial, whole, left, ahead)
     }
 
     fn parts_by_read(&self) -> bool {

@@ -20,10 +20,10 @@ use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
 };
 use super::measure::{
-    Admitted, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NODE_POLL, NodeRead, Reads, Standing, Steps,
-    Stopped, Untenured, WHOLE_READ, bind, clock_us, collides, custody_begun, custody_ended,
-    handed_back, handed_serial, held_to, inside, kernel_node, kernel_read, left_of, mark_written,
-    marked, placed, read_within, released_then, state_rule, tagged, unrecorded_read,
+    Admitted, Ahead, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NO_END, NODE_POLL, NodeRead, Reads,
+    Standing, Steps, Stopped, Untenured, WHOLE_READ, bind, clock_us, collides, custody_begun,
+    custody_ended, handed_back, handed_serial, held_to, inside, kernel_node, kernel_read, left_of,
+    mark_written, marked, placed, read_within, released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -227,6 +227,17 @@ pub(crate) trait Owner: Steps {
         serial: &str,
         whole: Option<&Recorded>,
         left: Left<'_>,
+    ) -> Result<Recorded, String> {
+        self.release_within(lock, serial, whole, left, NO_END)
+    }
+
+    fn release_within(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+        ahead: Ahead<'_>,
     ) -> Result<Recorded, String>;
 
     /// Whether the owner's parting hand reads the block node of the released record back, ahead of a clean end: `true`
@@ -264,12 +275,13 @@ impl Owner for Binder {
         super::binding::recorded_serial(Binder::state_dir(self))
     }
 
-    fn release_under(
+    fn release_within(
         &self,
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
         _: Left<'_>,
+        _: Ahead<'_>,
     ) -> Result<Recorded, String> {
         Binder::release_under(self, lock, serial, whole)
     }
@@ -976,7 +988,9 @@ impl Hand<'_> {
         let until_us = until.unwrap_or(0);
         let freed = |lock: OwnerLock| {
             let left = || left_of((self.clock)(), until_us);
-            let release = || (self.binder).release_under(lock, self.serial, Some(binding), &left);
+            let unended = || inside((self.clock)(), until_us);
+            let release =
+                || (self.binder).release_within(lock, self.serial, Some(binding), &left, &unended);
             let ahead = |late: &str| match inside((self.clock)(), until_us) {
                 true => Ok(()),
                 false => Err(late.to_owned()),
