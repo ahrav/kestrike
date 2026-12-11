@@ -12863,6 +12863,58 @@ fn a_refused_announcement_stops_the_driver_and_reaches_its_hand_back_ahead_of_a_
     assert!(marking < yielded.find(held).unwrap(), "{yielded}");
 }
 
+#[test]
+fn a_stop_mark_s_hold_under_no_scope_writes_the_mark_ahead_of_a_stalled_diagnostic() {
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_MARK";
+    const MARK: &str = "cell-unstopped";
+    if let Some(root) = stalled_child_root(ROOT) {
+        let state = root.join("state");
+        super::owner_tests::private(&state);
+        let marker = state.join(MARK);
+        std::fs::create_dir(&marker).unwrap();
+        let pauses = std::cell::Cell::new(0);
+        let pause = || {
+            pauses.set(pauses.get() + 1);
+            if pauses.get() == 2 {
+                std::fs::remove_dir(&marker).unwrap();
+            }
+        };
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        super::measure::mark_written(&state, || Some(BOOT.to_owned()), pause);
+        let paused = pauses.get().to_string();
+        super::owner_tests::put(&root.join("ended"), paused.as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_stop_mark_s_hold_under_no_scope_writes_the_mark_ahead_of_a_stalled_diagnostic",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (text, ended) = stalled(case, (ROOT, root), || {
+        match std::fs::read(root.join("state").join(MARK))? {
+            mark if mark == BOOT.as_bytes() => Ok(()),
+            mark => Err(std::io::Error::other(format!("the mark reads {mark:?}"))),
+        }
+    });
+    let held =
+        "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
+    assert_eq!(text, format!("{MARK}: AlreadyExists: {held}\n"));
+    assert!(ended.success(), "{ended}");
+    let paused = std::fs::read_to_string(root.join("ended")).ok();
+    assert_eq!(
+        paused.as_deref(),
+        Some("2"),
+        "a pause behind each failed write"
+    );
+    let source = include_str!("measure.rs");
+    let written = &source[source.find("\npub(crate) fn mark_written(").unwrap()..];
+    let written = &written[..written.find("\n}\n").unwrap()];
+    let entry = ") {\n    let _said = super::said::Deferred::begin();\n";
+    assert_eq!(written.matches(entry).count(), 1, "{written}");
+    assert_eq!(written.matches("_said").count(), 1, "{written}");
+}
+
 /// `linked` names the unnamed file through the calling thread's own descriptor table. On a thread whose table is
 /// private, the leader's table holds another file at the same descriptor number, and the linked name holds the
 /// thread's file.

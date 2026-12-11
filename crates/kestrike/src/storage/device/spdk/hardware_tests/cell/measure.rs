@@ -842,6 +842,7 @@ pub(crate) fn mark_written(
     mut boot: impl FnMut() -> Option<String>,
     mut pause: impl FnMut(),
 ) {
+    let _said = super::said::Deferred::begin();
     let (mut printed, mut foreign) = (false, false);
     loop {
         let written = match boot() {
