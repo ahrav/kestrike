@@ -65,16 +65,15 @@ while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EV
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
-# The bound on the peak resident memory of each process that runs the library's unit tests in the workspace lane,
-# the library's own test process, `net_unit`'s and `failover_unit`'s, in MiB, on four test threads. With every unit test in the
+# With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
+# `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
 # x86-64 build runner; with the tests of `net` in `net_unit`, the library's peaks at 1.5 GiB and `net_unit`'s at
 # 2.2 GiB on aarch64. The bound fails the lane well below a build runner's memory.
 LIBRARY_PEAK_MIB=4096
-# The processes that run the library's unit tests in the workspace lane, each as the pattern of its test binary's
-# file name: the library's own test process, `net_unit`'s and `failover_unit`'s. The lane and the credit of its
-# receipt hold each of them to the bound, so a record that lacks the row of one is no evidence of another's peak.
-UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+')
+# The workspace lane requires a separate receipt row for each matched process to verify its peak resident memory
+# against `LIBRARY_PEAK_MIB`.
+UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
 # compiler of a test target that holds Kestrike's whole module tree, and a build runner's service ends the
@@ -777,7 +776,7 @@ workspace() {
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
   # deadlines of `check` and `clippy` hold above four times theirs. The lane's
   # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 204.5 minutes, leaving 7.5 minutes in the workflow's 212-minute step.
+  # to 215.5 minutes, leaving 7.5 minutes in the workflow's 223-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -791,15 +790,16 @@ workspace() {
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
-    "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
+    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 22m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \
     --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute
   step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build-failover build-library build
+  compiler_bound build-worker build-net build-failover build-storage build-library build
   record=$(python3 -c 'import json, sys
 from pathlib import Path
 found = []
@@ -964,15 +964,13 @@ ASAN_BUILD_JOBS=2
 # `build-failover`, has no constant here: the lane reads that step's
 # deadline from the record, as `asan` states, four times the 312 s of a
 # second run that built `failover_unit` behind the other two steps, 21
-# minutes. The lane's self-test holds the workflow's step to five minutes
-# beyond the six deadlines, 270 in sum, so a step that runs out of time
-# ends at its own deadline.
+# minutes.
 ASAN_BUILD_MINUTES=63
 ASAN_LIST_MINUTES=2
 ASAN_RUN_MINUTES=119
 
 # The address-sanitized lane: the unit tests of spdk-sys and of kestrike,
-# the library's test target, `net_unit` and `failover_unit`, built
+# the library's test target, `net_unit`, `failover_unit` and `storage_unit`, built
 # with the pinned nightly's -Zbuild-std against the sanitized install
 # SPDK_PKG_CONFIG_PATH names, judged under the asan cfg, with the qualified
 # envelope the receipt binds written to qualified.json. The install's own
@@ -981,7 +979,7 @@ ASAN_RUN_MINUTES=119
 # builds for ASAN_TARGET, and the sanitized install records are of x86-64
 # installs.
 asan() {
-  local sysroot runtime llvm symbolizer version envelope archive sanitized failover
+  local sysroot runtime llvm symbolizer version envelope archive sanitized failover storage
   [ "$(uname -m)" = x86_64 ] || fail "the ASan lane needs a native x86-64 host, not $(uname -m)"
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -1021,6 +1019,8 @@ asan() {
   # build: no other step's minutes stand in for a build nobody measured.
   failover=$(bash scripts/tool.sh qualified-envelope minutes asan build-failover) \
     || fail "the sanitized build of failover_unit has no measured deadline; verification/asan/measurement.json needs build_failover_seconds"
+  storage=$(bash scripts/tool.sh qualified-envelope minutes asan build-storage) \
+    || fail "the sanitized build of storage_unit has no measured deadline; verification/asan/measurement.json needs build_storage_seconds"
   envelope=$(bash scripts/tool.sh qualified-envelope asan --record "$NATIVE_RECORD" --bindings "$NATIVE_OUTPUT/bindings.rs" \
     --target "$ASAN_TARGET" \
     --rustflags="$RUSTFLAGS" --sanitizer address --compilers "$NATIVE_COMPILERS" --configure "$NATIVE_CONFIGURE" \
@@ -1037,9 +1037,10 @@ asan() {
   step build deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --lib --no-run
   step build-net deadline "${ASAN_BUILD_MINUTES}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test net_unit --no-run
   step build-failover deadline "${failover}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test failover_unit --no-run
-  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit)
+  step build-storage deadline "${storage}m" "${sanitized[@]}" --jobs "$ASAN_BUILD_JOBS" --test storage_unit --no-run
+  LIST=(deadline "${ASAN_LIST_MINUTES}m" "${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit)
   listings --cfg asan
-  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --no-fail-fast)
+  RUN=("${sanitized[@]}" --lib --test net_unit --test failover_unit --test storage_unit --no-fail-fast)
   printf 'CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only SPDK_PKG_CONFIG_PATH=%s RUSTFLAGS="%s" ASAN_OPTIONS=%s %s\n' \
     "$SPDK_PKG_CONFIG_PATH" "$RUSTFLAGS" "$ASAN_OPTIONS" "${RUN[*]}" > "$EVIDENCE/replay.txt"
   judge "${ASAN_RUN_MINUTES}m" --cfg asan
@@ -1054,6 +1055,7 @@ TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_gua
 # The production gate under the control's contention workload; its passing
 # line ties the control's report to the control's Relaxed take.
 TSAN_POSITIVE=storage::gate::tests::contending_takers_and_waiters_never_overlap_and_see_each_other
+TSAN_EXECUTABLES=(--lib --test storage_unit)
 TSAN_RACE="ThreadSanitizer: data race"
 TSAN_FRAME=storage::gate::tests::contend
 TSAN_ACCESS="^SUMMARY: $TSAN_RACE .*/storage/gate\.rs:[0-9]+:[0-9]+ "
@@ -1069,19 +1071,22 @@ TSAN_RUN_MINUTES=16
 TSAN_CONTROL_MINUTES=3
 
 # The thread-sanitized step of the AArch64 job: the kestrike library tests
-# built with the pinned nightly's -Zbuild-std under ThreadSanitizer, the
-# selection run with the control skipped and no report allowed, then the
-# control alone in the same executable, which must report its race. The
-# runtime writes each process's reports to log_path.PID. Any regular file
-# matching report.* under tsan-run/ fails the step, and one report.PID under
+# and `storage_unit` built with the pinned nightly's -Zbuild-std under
+# ThreadSanitizer, the selection run with the control skipped and no report
+# allowed, then the control alone in the library's executable, which must
+# report its race. The selection passes only where each executable of
+# TSAN_EXECUTABLES reports a passing result of at least one test. The runtime
+# writes each process's reports to log_path.PID. Any regular file matching
+# report.* under tsan-run/ fails the step, and one report.PID under
 # tsan-control/ must hold both TSAN_FRAME and a TSAN_ACCESS line. The step
 # clears both report directories and its record files before testing and
 # appends to the step summary.
 tsan() {
   local symbolizer version filter listed passed exe code found reports report run_reports control_reports
+  local verdict kind name rest results='' exes=()
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf -- "$run_reports" "$control_reports"
-  rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,list,run,exit,control,controls,failure}.txt
+  rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,list,run,exit,control,controls,failure}.txt
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
   case $EVIDENCE in *[[:space:],:%]*) fail "the evidence path $EVIDENCE holds a character TSAN_OPTIONS cannot carry in log_path" ;; esac
@@ -1103,12 +1108,14 @@ tsan() {
   local control_options="halt_on_error=1 allocator_may_return_null=1 log_path=$control_reports/report"
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS; TSAN_OPTIONS=$TSAN_OPTIONS" \
     "- llvm-symbolizer $symbolizer; $(printf '%s' "$version" | tr -s '[:space:]' ' ' | sed 's/ $//')" > "$EVIDENCE/pins.txt"
-  local build=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike --lib)
+  local sanitized=(cargo "+$NIGHTLY" test --locked -Zbuild-std --target "$TSAN_TARGET" -p kestrike)
+  local build=("${sanitized[@]}" "${TSAN_EXECUTABLES[@]}")
   local run=("${build[@]}" -- "${TSAN_FILTERS[@]}" --skip "$TSAN_CONTROL")
   { printf '%q ' env -u CARGO_ENCODED_RUSTFLAGS CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
       CARGO_TERM_COLOR=never CARGO_TERM_QUIET=false CARGO_TERM_VERBOSE=false \
       "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" "SPDK_PKG_CONFIG_PATH=$SPDK_PKG_CONFIG_PATH" "RUSTFLAGS=$RUSTFLAGS" \
       "TSAN_OPTIONS=$TSAN_OPTIONS" "${run[@]}"; printf '\n'; } > "$EVIDENCE/replay.txt"
+  step build deadline "${TSAN_BUILD_MINUTES}m" "${sanitized[@]}" --lib --no-run
   step list deadline "${TSAN_BUILD_MINUTES}m" "${build[@]}" -- --list
   for filter in "${TSAN_FILTERS[@]}"; do
     listed=$(grep -c -- "^${filter}.*: test$" "$EVIDENCE/list.txt" || true)
@@ -1125,20 +1132,20 @@ tsan() {
     || fail "the sanitized run reached its ${TSAN_RUN_MINUTES}-minute deadline${reports:+ after writing reports$reports}; see run.txt${reports:+ and tsan-run/}"
   [ -z "$reports" ] || fail "the sanitized run wrote reports$reports; see tsan-run/"
   [ "$code" -eq 0 ] || fail "the sanitized run exited $code; see run.txt"
-  grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$EVIDENCE/run.txt" \
-    || fail "the sanitized run reported no passing test result; see run.txt"
-  grep -qxF "test $TSAN_POSITIVE ... ok" "$EVIDENCE/run.txt" \
-    || fail "the sanitized run holds no passing line for $TSAN_POSITIVE"
-  ! grep -qF "$TSAN_CONTROL" "$EVIDENCE/run.txt" || fail "the sanitized run executed $TSAN_CONTROL"
-  for filter in "${TSAN_FILTERS[@]}"; do
-    passed=$(grep -c -- "^test ${filter}.* \.\.\. ok$" "$EVIDENCE/run.txt" || true)
-    [ "$passed" -gt 0 ] || fail "the sanitized run passed no test that starts with the filter $filter"
-    summary "- ThreadSanitizer filter $filter passed $passed tests"
-  done
-  exe=$(sed -n 's/^ *Running unittests src\/lib\.rs (\(.*\))$/\1/p' "$EVIDENCE/run.txt")
-  # Two Running lines make a two-line path, which -x refuses.
-  [ -n "$exe" ] && [ -x "$exe" ] || fail "the sanitized run names no one library-test executable"
-  summary "- ThreadSanitizer run: $(grep -m1 '^test result:' "$EVIDENCE/run.txt") No report."
+  verdict=$(bash scripts/tool.sh select-tests sections --output "$EVIDENCE/run.txt" \
+    "${TSAN_EXECUTABLES[@]}" --positive "$TSAN_POSITIVE" --skipped "$TSAN_CONTROL" \
+    "${TSAN_FILTERS[@]/#/--filter=}" 2>&1) \
+    || fail "the scan refused the sanitized run: $verdict; see run.txt"
+  while read -r kind name rest; do
+    case $kind in
+      result) results+="$name $rest; " ;;
+      library) exes+=("$name${rest:+ $rest}") ;;
+      filter) summary "- ThreadSanitizer filter $name passed $rest tests" ;;
+    esac
+  done <<< "$verdict"
+  [ "${#exes[@]}" -eq 1 ] && [ -x "${exes[0]}" ] || fail "the sanitized run names no one library-test executable"
+  exe=${exes[0]}
+  summary "- ThreadSanitizer run: ${results}no report."
   local control=("$exe" --exact "$TSAN_CONTROL")
   { printf '%q ' env "TSAN_OPTIONS=$control_options" "${control[@]}"; printf '\n'; } >> "$EVIDENCE/replay.txt"
   code=0
