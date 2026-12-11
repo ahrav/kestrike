@@ -224,8 +224,9 @@ impl Archive {
         }
         let directory = self.view.status().map_err(Invalid::store)?;
         let root = self.view.root();
-        let [record, worker, lock, library_directory] = [RECORD, WORKER, LOCK, LIBRARIES]
-            .map(|entry| present(self.view.identity(root, &name(entry)), entry));
+        let identity = |entry: &str| present(self.view.identity(root, &name(entry)), entry);
+        let (record, worker, lock) = (identity(RECORD)?, identity(WORKER)?, identity(LOCK)?);
+        let library_directory = identity(LIBRARIES)?;
         let libraries = self.library_dir()?;
         let libraries = (self.libraries.iter())
             .map(|(library, _)| present(self.view.identity(&libraries, library), library.as_str()))
@@ -236,10 +237,10 @@ impl Archive {
         };
         Ok(Identities {
             directory,
-            record: record?,
-            worker: worker?,
-            lock: lock?,
-            library_directory: library_directory?,
+            record,
+            worker,
+            lock,
+            library_directory,
             libraries,
             interpreter,
         })

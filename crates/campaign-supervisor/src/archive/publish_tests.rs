@@ -439,6 +439,41 @@ fn a_change_during_verification_is_refused() {
     assert!(matches!(refused, Err(Invalid::Changed)), "{refused:?}");
 }
 
+/// Verification reports the first failed identity lookup. The worker's
+/// lookup precedes the library directory's: with the directory removed
+/// and an `EIO` at the worker's lookup, verification returns
+/// `Invalid::Unreadable` for the worker, with exit status `Sim::Incomplete`.
+#[test]
+fn a_failed_identity_lookup_is_reported_ahead_of_a_later_missing_entry() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = published(&case);
+    let mut archive = Archive::load(&output).expect("it loads");
+    let (first, reached) = traced(|| archive.verify().map(drop));
+    first.expect("it verifies");
+    let opens = reached.iter().enumerate();
+    let mut opens = opens.filter_map(|(index, &step)| (step == Step::Open).then_some(index));
+    let worker = opens.nth(1).expect("the reading looks the worker up");
+    fs::remove_dir_all(output.join("lib")).expect("the library directory is removed");
+    let missing = archive.verify().map(drop).expect_err("an entry is missing");
+    assert!(
+        matches!(&missing, Invalid::Missing(entry) if entry == "lib"),
+        "premise: {missing:?}"
+    );
+    assert_eq!(missing.exit(false), crate::exit::Sim::Rejected);
+    let (refused, _) = scripted([(worker, Outcome::Errno(libc::EIO))], || {
+        archive.verify().map(drop)
+    });
+    let refused = refused
+        .expect("the script returns")
+        .expect_err("the lookup fails");
+    assert!(
+        matches!(&refused, Invalid::Unreadable(entry, Unreadable::Io(_)) if entry == "worker"),
+        "{refused:?}"
+    );
+    assert_eq!(refused.exit(false), crate::exit::Sim::Incomplete);
+}
+
 /// A kill or an `EIO` at every boundary of a publication leaves either no
 /// build record or an archive that verifies in full, never a record beside
 /// a missing or partial file; a kill after the executable's copy and
