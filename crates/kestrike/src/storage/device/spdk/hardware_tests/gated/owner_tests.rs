@@ -236,8 +236,16 @@ fn tenure_of(rig: &mut Sim<'_>, doubled: &mut Doubled, setup: &Setup, ordinal: u
 }
 
 fn record(setup: &Setup, name: &str) -> serde_json::Value {
-    let text = std::fs::read_to_string(setup.state.join(name)).unwrap();
+    let text = state::read(&setup.state, name).unwrap().expect(name);
     serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap()
+}
+
+fn absent(path: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => false,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
 }
 
 fn store_records(setup: &Setup) -> BTreeMap<String, Vec<u8>> {
@@ -246,13 +254,21 @@ fn store_records(setup: &Setup) -> BTreeMap<String, Vec<u8>> {
 
 fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
     let store = state.join(crate::soak::STORE_DIR);
-    let Ok(entries) = std::fs::read_dir(&store) else {
-        return BTreeMap::new();
+    let entries = match std::fs::read_dir(&store) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return BTreeMap::new(),
+        entries => entries.unwrap(),
     };
+    let limit = crate::storage::store::ITEM_LIMIT * 4;
     (entries.map(Result::unwrap))
         .map(|entry| entry.file_name().into_string().unwrap())
         .filter(|name| name != "watermark")
-        .map(|name| (name.clone(), std::fs::read(store.join(&name)).unwrap()))
+        .map(|name| {
+            let bytes = state::read_bounded(&store, &name, limit)
+                .unwrap()
+                .expect("a listed entry");
+            assert!(bytes.len() <= limit, "{name} is longer than {limit} bytes");
+            (name, bytes)
+        })
         .collect()
 }
 
@@ -427,7 +443,7 @@ fn refused_with_no_driver(setup: &Setup, run: Run<'_>, code: &str) -> Tenured {
     );
     let start = format!("cell-gated.{ordinal}");
     match AHEAD_OF_THE_STORE.contains(&code) {
-        true => assert!(!setup.state.join(start).exists(), "{code}"),
+        true => assert!(absent(&setup.state.join(start)), "{code}"),
         false => assert_eq!(record(setup, &start)["seeded"], serde_json::json!([])),
     }
     tenured
@@ -955,7 +971,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         );
         assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
         let name = format!("cell-open.{ordinal}");
-        assert!(held.0.state_dir().join(&name).is_file() && !setup.state.join(&name).exists());
+        assert!(held.0.state_dir().join(&name).is_file() && absent(&setup.state.join(&name)));
     }
 
     let mut rig = device(&held, &env, &arena, own());
@@ -1284,7 +1300,7 @@ fn an_open_record_that_fails_behind_its_rename_leaves_no_accepted_record_beside_
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, "Exit::Fault")
     );
-    assert!(!setup.state.join("cell-open.1").exists(), "{tenured:?}");
+    assert!(absent(&setup.state.join("cell-open.1")), "{tenured:?}");
     assert!(tenured.ended.is_some() && opens.load(Ordering::Acquire) >= 3);
 }
 
@@ -1389,7 +1405,7 @@ fn the_start_and_open_records_stand_in_the_owner_lock_s_directory_and_in_no_othe
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     for name in ["cell-gated.1", "cell-open.1"] {
         assert!(other.lock.state_dir().join(name).is_file(), "{name}");
-        assert!(!setup.state.join(name).exists(), "{name}");
+        assert!(absent(&setup.state.join(name)), "{name}");
     }
 }
 
@@ -1580,7 +1596,7 @@ fn limits_the_rig_s_arena_or_table_cannot_carry_are_refused_bounds_ahead_of_ever
             "{names}: {tenured:?}"
         );
         assert!(store_records(&setup).is_empty(), "{names}");
-        assert!(!setup.state.join("cell-gated.1").exists(), "{names}");
+        assert!(absent(&setup.state.join("cell-gated.1")), "{names}");
         assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
         let (mut rig, _) = self::rig(&arena);
         let corrected = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
@@ -1704,7 +1720,7 @@ fn a_preempt_timeout_past_the_window_is_refused_bounds_ahead_of_every_store_writ
             "{tenured:?}"
         );
         assert!(store_records(&setup).is_empty());
-        assert!(!setup.state.join("cell-gated.1").exists());
+        assert!(absent(&setup.state.join("cell-gated.1")));
         assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
     }
     let setup = owner_setup();
@@ -1736,7 +1752,7 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
     assert!(stop.load(Ordering::Acquire));
     assert!(store_records(&setup).is_empty());
-    assert!(!setup.state.join("cell-gated.1").exists());
+    assert!(absent(&setup.state.join("cell-gated.1")));
     assert_eq!(record(&setup, "cell-open.1")["reason_code"], "clock");
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 
@@ -1914,7 +1930,7 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
                 );
             }
             false => {
-                assert!(!setup.state.join("cell-open.1").exists());
+                assert!(absent(&setup.state.join("cell-open.1")));
                 assert_eq!(
                     (tenured.record, tenured.start_unsettled),
                     (Recorded::Removed, false)
@@ -2152,4 +2168,14 @@ fn a_failed_record_write_keeps_its_reason_beside_another_serving_exit_and_beside
         Some("Exit::Fault; open record Other")
     );
     assert_eq!(record(&setup, "cell-open.1")["reason_code"], "clock");
+}
+
+#[test]
+fn the_store_s_snapshot_reads_an_absent_store_empty_and_fails_on_any_other_entry() {
+    let setup = owner_setup();
+    assert!(store_records(&setup).is_empty());
+    drop(std::fs::File::create_new(setup.state.join(crate::soak::STORE_DIR)).unwrap());
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store_records(&setup)));
+    assert!(read.is_err(), "a file at the store's name read as {read:?}");
+    std::fs::remove_file(setup.state.join(crate::soak::STORE_DIR)).unwrap();
 }
