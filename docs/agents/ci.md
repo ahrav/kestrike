@@ -2648,12 +2648,21 @@ process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
 its whole path. The credit is a read of syntax. The spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
-holds none: the scan credits a call written
+holds none: the scan credits a call expression written
 `crate::exact_child::ExactChild::spawn`,
-`crate::exact_child::ExactChild::spawn_under` or `crate::exact_child::run`
-where no spawn guard is held in the calling function or in a body around it,
-and fails under a held guard on a call that names the spawner's type with
-either method or whose path ends in `exact_child::run`. The cases read
+`crate::exact_child::ExactChild::spawn_under` or `crate::exact_child::run`,
+with no outer attribute on an argument, where it reads no spawn guard as held
+in the calling function or in a body around it. It fails under a held guard on
+a call that names the spawner's type with either method or whose path ends in
+`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
+that imports `run` from `exact_child`, renames that module or imports its
+every name. A pass is no proof that a caller holds no guard. The scan reads a
+guard where a path that ends in `spawn_quiet` is called, so a guard taken
+through a function of another name is unread; it reads a closure where the
+closure is defined, whatever is held where it is called; it reads an alias of
+the spawner's type in the file that declares it alone; and it leaves unread an
+import of `run` in a `use` item the parser keeps unparsed or among a macro's
+tokens. The cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs

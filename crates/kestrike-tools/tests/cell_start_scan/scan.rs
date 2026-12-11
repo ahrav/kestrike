@@ -339,9 +339,7 @@ impl Scan {
     /// `spawner` holds for a qualified self type whose path ends in the spawner's type or in an
     /// alias of it, so `<crate::exact_child::ExactChild>::spawn` reads as a call of the spawner.
     fn spawner(&self, mut own: &syn::Type) -> bool {
-        while let syn::Type::Paren(syn::TypeParen { elem, .. })
-        | syn::Type::Group(syn::TypeGroup { elem, .. }) = own
-        {
+        while let syn::Type::Paren(syn::TypeParen { elem, .. }) = own {
             own = elem;
         }
         let syn::Type::Path(own) = own else {
@@ -349,6 +347,25 @@ impl Scan {
         };
         let last = own.path.segments.last().map(|step| name(&step.ident));
         last.is_some_and(|last| last == SPAWNER[2] || self.aliases.contains(&last))
+    }
+
+    fn entries(&mut self, module: &Ident, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Name(syn::UseName { ident })
+            | syn::UseTree::Rename(syn::UseRename { ident, .. }) => {
+                if name(ident) == ENTRY {
+                    self.record(ident, ENTRY.to_owned(), false);
+                } else if name(ident) == "self" && matches!(tree, syn::UseTree::Rename(_)) {
+                    self.record(ident, format!("{} as", SPAWNER[1]), false);
+                }
+            }
+            syn::UseTree::Glob(_) => self.record(module, format!("{}::*", SPAWNER[1]), false),
+            syn::UseTree::Group(group) => {
+                let items = group.items.iter();
+                items.for_each(|item| self.entries(module, item));
+            }
+            syn::UseTree::Path(_) => {}
+        }
     }
 
     fn marked(&self, call: &syn::ExprCall) -> Option<LineColumn> {
@@ -474,6 +491,7 @@ impl<'ast> Visit<'ast> for Scan {
             return visit::visit_expr_call(self, call);
         };
         let plain = !self.attributed(&call.paren_token);
+        let mut read = false;
         if let Some(last) = path.path.segments.last() {
             let named = name(&last.ident);
             let [root, module, spawner] = SPAWNER;
@@ -482,18 +500,24 @@ impl<'ast> Visit<'ast> for Scan {
             }
             let held =
                 |body: &(String, Guards, bool, bool)| body.3 || body.1.iter().any(|guard| guard.2);
-            let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(held));
+            let spawns = listed(SPAWNS, &named);
             let whole = if spawns {
                 ends(path, &[root, module, spawner, &named], true)
             } else {
                 ends(path, &[root, module, ENTRY], true)
             };
-            let spawned = plain && !held && whole;
             let typed = |typed: &str| ends(path, &[typed, &named], false);
             let typed = typed(spawner) || self.aliases.iter().any(|alias| typed(alias));
             let own = path.qself.as_ref().is_some_and(|own| self.spawner(&own.ty));
             let entry = ends(path, &[module, ENTRY], false);
-            let waits = (held || !plain) && (spawns && (typed || own) || entry);
+            let reports = spawns && (typed || own) || entry;
+            read = whole || reports;
+            if read {
+                call.args.iter().for_each(|arg| self.visit_expr(arg));
+            }
+            let held = self.bodies.iter().any(held);
+            let spawned = plain && !held && whole;
+            let waits = (held || !plain) && reports;
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
             let exact = plain && !self.globbed && ends(path, &["libc", "syscall"], true);
             let mark = exact.then(|| self.marked(call)).flatten();
@@ -508,7 +532,9 @@ impl<'ast> Visit<'ast> for Scan {
             mark.and_then(|mark| self.places.remove(&mark));
         }
         visit::visit_expr_path(self, path);
-        call.args.iter().for_each(|arg| self.visit_expr(arg));
+        if !read {
+            call.args.iter().for_each(|arg| self.visit_expr(arg));
+        }
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
@@ -552,6 +578,20 @@ impl<'ast> Visit<'ast> for Scan {
         visit::visit_use_name(self, leaf);
     }
 
+    fn visit_use_path(&mut self, path: &'ast syn::UsePath) {
+        if name(&path.ident) == SPAWNER[1] {
+            self.entries(&path.ident, &path.tree);
+        }
+        visit::visit_use_path(self, path);
+    }
+
+    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
+        if name(&leaf.ident) == SPAWNER[1] {
+            self.record(&leaf.ident, format!("{} as", SPAWNER[1]), false);
+        }
+        visit::visit_use_rename(self, leaf);
+    }
+
     fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
         if name(&param.ident) == "libc" {
             self.record(&param.ident, "libc".to_owned(), false);
@@ -561,17 +601,20 @@ impl<'ast> Visit<'ast> for Scan {
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
         use syn::Item::{ExternCrate, ForeignMod, Type, Use, Verbatim};
-        let used = |tree: TokenTree| matches!(tree, TokenTree::Ident(word) if word == "use");
+        let used = |tree: &TokenTree| matches!(tree, TokenTree::Ident(word) if *word == "use");
         if let Verbatim(tokens) = item
-            && tokens.clone().into_iter().any(used)
+            && tokens.clone().into_iter().any(|tree| used(&tree))
         {
             let mut found = Vec::new();
             idents(tokens.clone(), &mut found);
             let bound = found.iter().filter(|ident| name(ident) == "libc");
             bound.for_each(|ident| self.record(ident, "libc".to_owned(), false));
             // The item imports the helper where the helper's name is a leaf of its tree: the name
-            // occupies the source-name position and ends its group or precedes `,` or `;`.
-            for ident in found.iter().filter(|ident| name(ident) == HELPER) {
+            // occupies the source-name position and ends its group or precedes `,`.
+            let tree = tokens.clone().into_iter().skip_while(|tree| !used(tree));
+            let mut imported = Vec::new();
+            idents(tree.collect(), &mut imported);
+            for ident in imported.iter().filter(|ident| name(ident) == HELPER) {
                 let leaf = self
                     .places
                     .get(&at(ident))
@@ -579,7 +622,7 @@ impl<'ast> Visit<'ast> for Scan {
                         let words = &self.levels[*level].0;
                         let next = words.get(*place + 1).map(String::as_str);
                         let renames = *place > 0 && words[*place - 1] == "as";
-                        !renames && matches!(next, None | Some("," | ";"))
+                        !renames && matches!(next, None | Some(","))
                     });
                 if leaf {
                     self.places.remove(&at(ident));
