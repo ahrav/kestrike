@@ -148,7 +148,7 @@ fn open(zone_loop: &mut super::reconcile::Loop, hosts: u8, now: u64, deadline_us
     let deadline = NonZeroU32::new(deadline_us).expect("a nonzero deadline");
     let opened = zone_loop.open_deploy(&gate, bounds(hosts), deadline, STARTED_S);
     opened.expect("the deploy phase opens");
-    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), now);
+    let rebuilt = zone_loop.rebuild_deploy(Vec::new(), Vec::new(), now);
     assert_eq!(rebuilt, Some(Ok(())), "the empty action log rebuilds");
 }
 
