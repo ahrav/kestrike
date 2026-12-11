@@ -2472,6 +2472,66 @@ fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
     });
 }
 
+/// Two `statx` calls of a name bracket its open. If the second fails,
+/// the module must close the descriptor the open returned. Both calls
+/// match the `AT_SYMLINK_NOFOLLOW` filter, so a listener tells them
+/// apart by their order: it lets the first run and fails the second with
+/// `EPERM`. At the second call the listener requires a descriptor at the
+/// lowest number that was free at the first, the number the open took.
+#[test]
+fn a_refused_second_status_of_the_name_leaves_no_descriptor_open() {
+    let id =
+        "child::tests::descriptor::a_refused_second_status_of_the_name_leaves_no_descriptor_open";
+    run(id, DEADLINE, || {
+        let root = proc();
+        let before = held_numbers();
+        let unfollowed = u32::try_from(libc::AT_SYMLINK_NOFOLLOW).unwrap();
+        let mut of_names = comparison(
+            libc::SYS_statx,
+            2,
+            (libc::BPF_JEQ, unfollowed),
+            libc::SECCOMP_RET_USER_NOTIF,
+            libc::SECCOMP_RET_ALLOW,
+        );
+        let mut free = None;
+        let answer = move |_: &libc::seccomp_notif| match free.take() {
+            None => {
+                free = (0..).find(|number| closed(*number));
+                Ok(Some(continued()))
+            }
+            Some(taken) if closed(taken) => Err(format!(
+                "premise: an open took {taken} ahead of its name's second status"
+            )),
+            Some(_) => Ok(Some(failure(libc::EPERM))),
+        };
+        let refuser = answering(
+            id,
+            listener(&mut of_names),
+            libc::SYS_statx,
+            4 * ROUNDS,
+            answer,
+        );
+        for _ in 0..ROUNDS {
+            let read = record(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+                .expect_err("a record passes a refused second status of its name");
+            assert_eq!(read.kind(), io::ErrorKind::PermissionDenied, "{read}");
+            let checked = check_proc()
+                .expect_err("an open of `/proc` passes a refused second status of its name");
+            assert_eq!(checked.kind(), io::ErrorKind::PermissionDenied, "{checked}");
+            assert!(
+                checked.to_string().starts_with("check `/proc`: "),
+                "{checked}"
+            );
+        }
+        refuser.join().unwrap().unwrap();
+        assert_eq!(
+            held_numbers(),
+            before,
+            "{ROUNDS} refused second status calls of names left descriptors open"
+        );
+    });
+}
+
 #[test]
 fn an_unwritten_status_leaves_a_held_number_unowned() {
     let id = "child::tests::descriptor::an_unwritten_status_leaves_a_held_number_unowned";
