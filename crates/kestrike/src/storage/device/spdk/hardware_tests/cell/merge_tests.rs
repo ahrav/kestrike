@@ -2324,6 +2324,76 @@ fn the_merge_takes_64_units_and_refuses_65() {
     assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
 }
 
+/// `given` returns `Err("KESTRIKE_CELL_STATE")` for a run directory at, inside or holding the device directory, or at or inside a staging name beside it, and `Err("KESTRIKE_CELL_UNITS")` for a unit's directory so placed. `command` exits 2 for such a run directory and calls none of its effects. `given_by` returns `device-directory view <kind>` for a run directory placed `Overlap::DeviceUnread`, the variable's name for one placed `Overlap::StateUnread`, and `Err("KESTRIKE_CELL_UNITS")` for a unit placed `Overlap::Overlapping` or `Overlap::DeviceUnread`; a unit placed `Overlap::StateUnread` stays listed.
+#[test]
+fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_as_the_inputs_are_read()
+ {
+    use super::owner::Overlap;
+    use std::io::ErrorKind;
+    let device = Path::new(super::device::DEVICE_DIR);
+    let present = std::fs::symlink_metadata(device).is_ok();
+    let scratch = Scratch::new();
+    let (apart, unit) = (scratch.path().join("run"), scratch.path().join("unit"));
+    let variables = |state: &Path, unit: &Path| {
+        HashMap::from([
+            ("KESTRIKE_CELL_STATE", state.to_str().unwrap().to_owned()),
+            ("KESTRIKE_CELL_UNITS", unit.to_str().unwrap().to_owned()),
+        ])
+    };
+    let read = |state: &Path, unit: &Path| {
+        let variables = variables(state, unit);
+        let given = super::merge::given(&|name| variables.get(name).cloned().map(Into::into));
+        given.map(|given| (given.state, given.units))
+    };
+    assert_eq!(read(&apart, &unit), Ok((apart.clone(), vec![unit.clone()])));
+    let beside = device.parent().unwrap();
+    let staging = beside.join(".kestrike-cell.staging.1");
+    let rows = [
+        device.to_owned(),
+        device.join("run"),
+        beside.to_owned(),
+        staging.clone(),
+        staging.join("run"),
+    ];
+    for row in &rows {
+        let state = Err("KESTRIKE_CELL_STATE".to_owned());
+        assert_eq!(read(row, &unit), state, "{row:?}");
+        let units = Err("KESTRIKE_CELL_UNITS".to_owned());
+        assert_eq!(read(&apart, row), units, "{row:?}");
+    }
+
+    let inside = device.join("run");
+    let effects = Effects {
+        built: &|| unreachable!("the merge reads its executable"),
+        placed: &|dir| unreachable!("the merge reads the identity of {dir:?}"),
+        lock: &mut |dir| unreachable!("the merge locks {dir:?}"),
+        publish: &mut |dir, name, _| unreachable!("the merge publishes {name} in {dir:?}"),
+        remove: &mut |dir, name| unreachable!("the merge removes {name} in {dir:?}"),
+        told: &mut |note| unreachable!("the merge notes {note}"),
+    };
+    let refused = merging_with(&inside, &[&unit], None, effects);
+    assert_eq!(refused, (2, Value::Null));
+    assert_eq!(std::fs::symlink_metadata(device).is_ok(), present);
+    assert!(!apart.exists() && !unit.exists());
+
+    let by = |placed: &dyn Fn(&Path) -> Overlap| {
+        let variables = variables(&apart, &unit);
+        let var = |name: &str| variables.get(name).cloned().map(Into::into);
+        super::merge::given_by(&var, placed).map(|given| (given.state, given.units))
+    };
+    let denied = ErrorKind::PermissionDenied;
+    let view = Err("device-directory view PermissionDenied".to_owned());
+    assert_eq!(by(&|_| Overlap::DeviceUnread(denied)), view);
+    let state = Err("KESTRIKE_CELL_STATE".to_owned());
+    assert_eq!(by(&|_| Overlap::StateUnread(denied)), state);
+    let of_unit = |kind: Overlap| by(&|dir| if dir == unit { kind } else { Overlap::Apart });
+    let units = Err("KESTRIKE_CELL_UNITS".to_owned());
+    assert_eq!(of_unit(Overlap::DeviceUnread(denied)), units);
+    assert_eq!(of_unit(Overlap::Overlapping), units);
+    let listed = Ok((apart.clone(), vec![unit.clone()]));
+    assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
+}
+
 const RECORD_KEYS: [&str; 36] = [
     "form",
     "run",

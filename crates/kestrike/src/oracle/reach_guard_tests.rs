@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::guard_tests::{KEYWORDS, tokens};
+use super::guard_tests::{ends_in_name, tokens};
 
 const FAMILIES: [&str; 3] = ["storage", "net", "failover"];
 
@@ -231,21 +231,16 @@ fn sets_path(attribute: &[&str]) -> bool {
     })
 }
 
-/// True when `token` is an identifier that is no keyword: the token
-/// before the `!` of a macro call. A `!` after any other token negates.
-fn names(token: &str) -> bool {
-    !KEYWORDS.contains(&token) && token.chars().all(|c| c.is_alphanumeric() || c == '_')
-}
-
-/// True when `rest`, the tokens after an attribute, start a field: an
-/// optional visibility, then a name before `:` or `,`.
+/// True when the tokens after an attribute start a field with optional
+/// visibility, followed by a field name, shorthand, or tuple field index.
 fn fielded(rest: &[&str]) -> bool {
     let rest = match rest {
         ["pub", "(", ..] => &rest[closing(rest, 1)..],
         ["pub", rest @ ..] => rest,
         rest => rest,
     };
-    matches!(rest, [name, ":" | ",", ..] if names(name))
+    matches!(rest, [name, ":" | ",", ..] if ends_in_name(&[name]))
+        || matches!(rest, [index, ":", ..] if !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()))
 }
 
 struct Listed {
@@ -405,7 +400,7 @@ impl Scan<'_> {
                     }
                     i = end;
                 }
-                "!" if matches!(next, Some("{" | "(" | "[")) && i > 0 && names(tokens[i - 1]) => {
+                "!" if matches!(next, Some("{" | "(" | "[")) && ends_in_name(&tokens[..i]) => {
                     i = closing(tokens, i + 1);
                     attributes.clear();
                 }
@@ -1701,6 +1696,7 @@ fn a_row_whose_fields_differ_from_the_set_of_its_state_fails() {
 fn a_macro_body_is_skipped_and_a_second_row_fails() {
     for skipped in [
         "some_macro! {\n    pub enum ProbeError { A }\n}\n",
+        "a\u{301}! {\n    pub enum ProbeError { A }\n}\n",
         "macro_rules! probe {\n    () => { pub enum ProbeError { A } };\n}\n",
         "macro_rules! probe (\n    () => { mod hidden; }\n);\n",
     ] {
@@ -1902,6 +1898,22 @@ fn an_enum_declared_inside_an_expression_group_is_listed() {
         (
             "fn hold(a: u8) -> S { S { #[cfg(test)] a, b: consume({ enum ShortError { Lost } }) } }\n",
             "ShortError",
+        ),
+        (
+            "fn hold() -> S { S { #[cfg(test)] 0: 0, 1: consume({ enum IndexError { Lost } }) } }\n",
+            "IndexError",
+        ),
+        (
+            "fn hold() { 'a\u{301}: loop { break 'a\u{301} !{ enum LabelError { Lost } true }; } }\n",
+            "LabelError",
+        ),
+        (
+            "fn hold() { 'a: loop { break 'a !{ enum AsciiError { Lost } true }; } }\n",
+            "AsciiError",
+        ),
+        (
+            "fn hold() { 'á: loop { break 'á !{ enum PrecomposedError { Lost } true }; } }\n",
+            "PrecomposedError",
         ),
         (
             "struct S { #[cfg(test)] pub(crate) a: u8, b: [u8; { enum DeclaredError { Lost } 1 }] }\n",
