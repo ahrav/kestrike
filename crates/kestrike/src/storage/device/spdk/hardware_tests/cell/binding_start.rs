@@ -1005,6 +1005,34 @@ pub(crate) fn detached(mut disk: SpdkDisk<'_>, undone: &crate::native::Unregiste
     disk.detach(undone)
 }
 
+/// `filtered` installs `filter` on the calling thread, which keeps it for the rest of its life.
+pub(crate) fn filtered(filter: &[libc::sock_filter]) {
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("a filter's statements fit a u16 count"),
+        filter: filter.as_ptr().cast_mut(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `prctl` reads its four operands after the option as `unsigned long` values, the `c_ulong` type of each operand here, and `PR_SET_NO_NEW_PRIVS` reads them as integers alone.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(
+        unprivileged,
+        0,
+        "premise: this thread sets no_new_privs: {}",
+        io::Error::last_os_error()
+    );
+    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
+    let address = (&raw const program).expose_provenance() as libc::c_ulong;
+    // SAFETY: `prctl` reads its four operands after the option as `c_ulong` values. The second is the address of `program`, which points at the statements of `filter`; both live through the call, during which the kernel reads and copies them.
+    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, address, unused, unused) };
+    assert_eq!(
+        installed,
+        0,
+        "premise: this thread installs its filter: {}",
+        io::Error::last_os_error()
+    );
+}
+
 pub(crate) enum Reach {}
 
 pub(crate) enum Records {}
