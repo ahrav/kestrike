@@ -265,12 +265,12 @@ fn shard_record(setup: &Setup) -> ShardRecord {
 }
 
 fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
-    seeded_with(setup, change, (true, volume));
+    seeded_with(setup, |shard, _| change(shard), (true, volume));
 }
 
 fn seeded_with(
     setup: &Setup,
-    change: impl FnOnce(&mut ShardRecord),
+    change: impl FnOnce(&mut ShardRecord, &mut VolumeRecord),
     (shard_too, volume): (bool, bool),
 ) {
     let (mut client, (shard, host, namespace)) = crate::soak::gated_client(&setup.lock).unwrap();
@@ -283,9 +283,9 @@ fn seeded_with(
         instance: InstanceId::new(&binding.instance).unwrap(),
     };
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    let (mut shard_record, volume_record): (ShardRecord, VolumeRecord) =
+    let (mut shard_record, mut volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
-    change(&mut shard_record);
+    change(&mut shard_record, &mut volume_record);
     if shard_too {
         client.create_shard(shard_record).unwrap();
     }
@@ -340,6 +340,8 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
     });
     assert_eq!(start, expected);
+    let turn = start["first_publish"]["turn_us"].as_u64();
+    assert!(turn.is_some_and(|turn| turn > 0), "{start}");
     let shard = shard_record(&setup);
     let named = shard.checkpoint.expect("a named checkpoint");
     assert_eq!(open.as_object().unwrap().len(), 13);
@@ -1254,8 +1256,8 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
 }
 
 fn names_a_publish(name: &str, bytes: &[u8]) -> bool {
-    name.starts_with("cell-gated.")
-        && !String::from_utf8_lossy(bytes).contains("\"first_publish\":null")
+    let turn = |start: serde_json::Value| start["first_publish"]["turn_us"].is_u64();
+    name.starts_with("cell-gated.") && serde_json::from_slice(bytes).is_ok_and(turn)
 }
 
 #[test]
@@ -1309,7 +1311,12 @@ fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_sta
     );
     let named = shard_record(&setup).checkpoint.expect("a named checkpoint");
     let start = record(&setup, "cell-gated.1");
-    assert!(start["first_publish"].is_object(), "{start}");
+    let first = &start["first_publish"];
+    assert_eq!(first["cause"], "time-ceiling", "{start}");
+    assert!(
+        first["turn_us"].as_u64().is_some_and(|turn| turn > 0),
+        "{start}"
+    );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
     assert!(named.session > 0);
 }
@@ -1538,9 +1545,11 @@ fn a_failed_accepted_open_keeps_the_start_record_s_first_observed_turn() {
     assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
     let firsts = firsts.into_inner().unwrap();
     assert_eq!(firsts.len(), 2, "{firsts:?}");
-    assert_eq!(firsts[0], firsts[1]);
+    let observed = firsts[0].as_u64().expect("a numeric first-observed turn");
+    assert!(observed > 0, "{firsts:?}");
+    assert_eq!(firsts[1].as_u64(), Some(observed));
     let start = record(&setup, "cell-gated.1");
-    assert_eq!(start["first_publish"]["turn_us"], firsts[0]);
+    assert_eq!(start["first_publish"]["turn_us"].as_u64(), Some(observed));
 }
 
 #[test]
@@ -1801,7 +1810,7 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
 #[test]
 fn a_store_with_the_bound_volume_s_record_and_no_shard_record_is_refused_store_unchanged() {
     let setup = owner_setup();
-    seeded_with(&setup, |_| {}, (false, true));
+    seeded_with(&setup, |_, _| {}, (false, true));
     let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
     assert!(
         (tenured.reason.as_deref()).is_some_and(|why| why.contains("no shard record")),
@@ -1810,7 +1819,7 @@ fn a_store_with_the_bound_volume_s_record_and_no_shard_record_is_refused_store_u
     refused_with_no_driver(&setup, Run::of(2), "store");
 
     let setup = owner_setup();
-    seeded_with(&setup, |_| {}, (false, true));
+    seeded_with(&setup, |_, _| {}, (false, true));
     let store = setup.state.join(crate::soak::STORE_DIR);
     let volume = (store_records(&setup).into_keys())
         .find(|name| name.starts_with("volume-"))
@@ -2080,4 +2089,15 @@ fn a_stored_page_past_its_cap_or_another_page_count_is_refused_sizing_pages_with
         (tenured.reason.as_deref()).is_some_and(|why| why.contains("2 pages")),
         "{tenured:?}"
     );
+}
+
+#[test]
+fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizing() {
+    let setup = owner_setup();
+    let retired = |shard: &mut ShardRecord, volume: &mut VolumeRecord| {
+        shard.page_cap = std::num::NonZeroU32::new(64).unwrap();
+        volume.state = crate::failover::records::VolumeState::Retired;
+    };
+    seeded_with(&setup, retired, (true, true));
+    refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 }

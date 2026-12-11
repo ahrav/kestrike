@@ -655,7 +655,7 @@ fn prepared(
     };
     let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
         .map_err(|error| Ending::clean(store_code(&error)))?;
-    let ours = record.active == holder.volume && record.owner == holder.host;
+    let ours = matches!(role, Role::Fresh | Role::Restart);
     if ours {
         sizing::carried(&recorded.layout, &sized.layout)
             .map_err(Ending::named("sizing-carried"))?;
