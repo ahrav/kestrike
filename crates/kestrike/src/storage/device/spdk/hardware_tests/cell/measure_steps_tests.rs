@@ -1891,6 +1891,16 @@ fn a_launch_s_admission_claims_its_identity_in_the_directory_its_start_holds() {
     );
     let at_path = std::fs::read_dir(&path).unwrap().count();
     assert_eq!(at_path, 0, "the directory at the path receives no entry");
+
+    // The probe of a launch reads the stop mark in the held directory too: a mark there refuses the probe
+    // while the directory at the path holds none.
+    let boot = super::binding::BOOT;
+    let host = made_host(&scratch.path().join("host"), "i-0123456789abcdef0", boot);
+    let unmarked = probed(&base, &host, &lock);
+    mark(&aside, boot).unwrap();
+    let refused = probed(&base, &host, &lock).unwrap_err();
+    assert!(refused.contains("unproven in this boot"), "{refused}");
+    assert_ne!(unmarked, Err(refused), "the mark alone refuses the probe");
     drop(lock);
 }
 

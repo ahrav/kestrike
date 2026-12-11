@@ -5967,7 +5967,7 @@ fn a_settlement_cut_at_any_sync_is_ended_by_the_next_recovery_which_never_instal
         b"the kept store".to_vec(),
         b"the store drawn since".to_vec(),
     );
-    let mut cuts = 0;
+    let (mut cuts, mut recut) = (0, 0);
     for (passed, present) in (0..8).flat_map(|passed| [(passed, true), (passed, false)]) {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -5990,7 +5990,22 @@ fn a_settlement_cut_at_any_sync_is_ended_by_the_next_recovery_which_never_instal
             assert!(refused.what.starts_with(named), "{refused:?}");
             assert_eq!(standing(dir), before, "{at}");
         }
-        assert_eq!(owner::recover_store(dir), Ok(()), "{at}");
+        // The recovery is cut at each of its own directory syncs in turn, by the cut's index over the rows, and
+        // a recovery behind it ends the retirement; at no step of either does the kept store stand at the live
+        // name.
+        let recover = || owner::recover_store(dir);
+        let (recovered, steps) = store_cut_behind(dir, Some(passed % 4), recover);
+        recut += usize::from(cut_step(&steps).is_some());
+        for (_, _, view) in &steps {
+            assert_ne!(view.live.as_ref(), Some(&kept), "{at}: {view:?}");
+        }
+        if recovered.is_err() {
+            assert_eq!(
+                owner::recover_store(dir),
+                Ok(()),
+                "{at}: behind a cut recovery"
+            );
+        }
         let ended = Stores {
             live: present.then(|| drawn.clone()),
             staged: None,
@@ -6003,6 +6018,7 @@ fn a_settlement_cut_at_any_sync_is_ended_by_the_next_recovery_which_never_instal
         assert_eq!(entries, usize::from(present), "{at}");
     }
     assert!(cuts >= 10, "{cuts} syncs of a settlement were cut");
+    assert!(recut >= 6, "{recut} syncs of a recovery were cut");
 }
 
 /// A recovery that finds a superseded kept store beside a retirement marker that names the live store leaves every entry as it stands and returns `Ok`, so a tenure begins and its zeroing ends the live store's removal. The recovery behind that removal retires the superseded store and removes the keep marker.

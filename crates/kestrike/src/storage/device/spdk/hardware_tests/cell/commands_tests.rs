@@ -1479,7 +1479,7 @@ fn a_clean_end_takes_no_other_writer_s_file_at_the_end_name_as_its_confirmation(
     }
 }
 
-/// A failed tenure installs its failed end line by a link, and a clean end whose pending line is refused installs it the same way: an entry that another writer put at the end name, ahead of the end or during the refused publication, stays by its inode and its bytes, the owner publishes no line over it and unlinks nothing, and its end reads 1. Where the name is absent the failed line is installed.
+/// A failed tenure installs its failed end line by a link, and a clean end whose pending line is refused installs it the same way: an entry that another writer put at the end name, ahead of the end or during the refused publication, stays by its inode and its bytes, a link there stays a link, the owner publishes no line over the entry and unlinks nothing, and its end reads 1. Where the name is absent the failed line is installed, and where that install fails too the name stays absent.
 #[test]
 fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_the_end_name() {
     use std::os::unix::fs::MetadataExt;
@@ -1487,8 +1487,9 @@ fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_th
     enum Row {
         FailedOverAnother,
         FailedOverNone,
+        FailedOverLink,
         PendingOverAnother,
-        PendingRefusedTwice,
+        PendingRefusedAndUnlodged,
         PendingRefusedOverNone,
         CleanOverAnother,
     }
@@ -1499,8 +1500,9 @@ fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_th
     for row in [
         Row::FailedOverAnother,
         Row::FailedOverNone,
+        Row::FailedOverLink,
         Row::PendingOverAnother,
-        Row::PendingRefusedTwice,
+        Row::PendingRefusedAndUnlodged,
         Row::PendingRefusedOverNone,
         Row::CleanOverAnother,
     ] {
@@ -1514,31 +1516,70 @@ fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_th
         };
         let ahead = matches!(row, Row::FailedOverAnother | Row::CleanOverAnother);
         let planted = std::cell::Cell::new(ahead.then(|| plant(dir)));
+        if row == Row::FailedOverLink {
+            std::os::unix::fs::symlink("cell-tenure.1", dir.join(&name)).unwrap();
+        }
         let mut calls = 0;
         let mut refusing = |dir: &Path, name: &str, bytes: &[u8]| {
             calls += 1;
             match (row, calls) {
-                (Row::PendingOverAnother | Row::PendingRefusedTwice, 1) => {
+                (Row::PendingOverAnother, 1) => {
                     planted.set(Some(plant(dir)));
                     Err(std::io::Error::other("the pending line"))
                 }
+                (Row::PendingRefusedAndUnlodged, 1) => {
+                    // The failed line's own install fails too, ahead of its link.
+                    state::REFUSED.set(Some(libc::EIO));
+                    Err(std::io::Error::other("the pending line"))
+                }
                 (Row::PendingRefusedOverNone, 1) => Err(std::io::Error::other("the pending line")),
-                (Row::PendingRefusedTwice, _) => Err(std::io::Error::other("the spare")),
                 _ => state::publish(dir, name, bytes),
             }
         };
         let ended = match row {
-            Row::FailedOverAnother | Row::FailedOverNone => Ended::Failed,
+            Row::FailedOverAnother | Row::FailedOverNone | Row::FailedOverLink => Ended::Failed,
             _ => Ended::Clean,
         };
         let exit = end_published_by(&base, 1, ended, &mut refusing);
         assert_eq!(exit, 1, "{row:?}");
+        assert_eq!(
+            state::REFUSED.take(),
+            None,
+            "{row:?}: the install's fault fired"
+        );
+        if row == Row::FailedOverLink {
+            let link = std::fs::symlink_metadata(dir.join(&name)).unwrap();
+            assert!(link.file_type().is_symlink(), "the link stays");
+            let target = std::fs::read_link(dir.join(&name)).unwrap();
+            assert_eq!(target, Path::new("cell-tenure.1"));
+            assert!(
+                end_status(dir, 1, &base).is_err(),
+                "a link is no end record"
+            );
+            assert_eq!(calls, 0, "{row:?}: no publication over the name");
+            continue;
+        }
+        if row == Row::PendingRefusedAndUnlodged {
+            let absent = std::fs::symlink_metadata(dir.join(&name)).is_err();
+            assert!(
+                absent,
+                "no entry: the owner unlinks nothing and installs nothing"
+            );
+            assert_eq!(end_status(dir, 1, &base), Ok(None));
+            assert_eq!(
+                calls, 1,
+                "{row:?}: no publication behind the refused pending line"
+            );
+            continue;
+        }
         let held = state::read(dir, &name).unwrap();
         match planted.get() {
             Some(another) => {
                 assert_eq!(held.as_deref(), Some("1\n"), "{row:?}: the other entry");
                 let stands = identity(&dir.join(&name));
                 assert_eq!(stands, another, "{row:?}: by its inode");
+                let other = format!("{name} is no record of this run, cycle and ordinal");
+                assert_eq!(end_status(dir, 1, &base), Err(other), "{row:?}");
             }
             None => {
                 let failed = end_record(&base, 1, Ended::Failed);

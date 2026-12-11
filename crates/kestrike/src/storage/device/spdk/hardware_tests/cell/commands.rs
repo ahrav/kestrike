@@ -1079,8 +1079,10 @@ pub(crate) fn published(
     Err(error)
 }
 
-/// `open_published` publishes the open record and prints its diagnostics at once. Its callers run with no
-/// driver attached; the announcement, which runs beside a driver, calls [`open_noted`].
+/// `open_published` publishes the open record and prints its diagnostics at once. Its callers run ahead of the
+/// driver's attach; three of them, `held_last` and `tenure`'s custody and arena refusals, print ahead of the
+/// teardown of the driver environment they bound. The announcement, which runs beside a driver, calls
+/// [`open_noted`].
 pub(crate) fn open_published(
     base: &Base,
     ordinal: u64,
@@ -1357,7 +1359,9 @@ fn served(
 /// refused pending or clean line, is installed by `state::lodged`, a link that keeps an entry at the name: the
 /// owner's pending line, which reads as status 1, and another writer's entry alike. Behind a refused clean line an
 /// entry that holds the clean line's bytes stays too and confirms nothing, so a reader of the name reads status 0
-/// beside the owner's exit 1. The check for an entry ahead of the pending line and that line's rename are two steps.
+/// beside the owner's exit 1. The check for an entry ahead of the pending line and that line's rename are two
+/// steps, and the clean line replaces the pending line by a rename: an entry that another writer puts at the name
+/// between a check and its rename is replaced, and the publication then succeeds over it.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }

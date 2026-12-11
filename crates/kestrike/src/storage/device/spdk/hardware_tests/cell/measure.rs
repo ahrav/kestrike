@@ -390,7 +390,12 @@ pub(crate) fn device(inputs: &Base, kind: &dyn Reads, lock: &OwnerLock) -> Resul
         .ok_or("the device's name")?
         .to_owned();
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
-    marked(lock.0.state_dir(), &boot)?;
+    // A launch's base spells the directory its start holds, so the stop mark is read in that directory.
+    let state = match inputs.launch {
+        Some(_) => inputs.state.as_path(),
+        None => lock.0.state_dir(),
+    };
+    marked(state, &boot)?;
     let held = kind.held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
