@@ -18,9 +18,9 @@ use serde_json::{Map, Value, json};
 use super::super::TICK;
 use super::binding::{KIND, OwnerLock, serial_admitted, serial_normal};
 use super::device::limits;
-use super::inputs::{CLASSES, MAX_RECORD, Reader, SEED_LIMIT, node_name};
+use super::inputs::{CLASSES, MAX_RECORD, Placed, Reader, SEED_LIMIT, node_name, placed};
 use super::measure::{PATTERN_BYTES, settled, share_ppm, state_rule, tagged};
-use super::owner::FORM;
+use super::owner::{FORM, Overlap};
 use super::phases::WORDS;
 use super::record::{IDENTITY, RECORD, SAMPLES};
 use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
@@ -43,10 +43,23 @@ Required variables:
                                or without a trailing / or /.: mode 0700, owned by the command's user,
                                outside /run, none of the units' directories by device and inode, holding
                                no cell-identity, which every unit's directory holds, and no cell-record
-                               but a merge's; each missing level is made with mode 0700
+                               but a merge's; each missing level is made with mode 0700.
+                               A state directory at, inside or holding the device directory
+                               /var/lib/kestrike-cell is refused, by its spelling or by its resolved path,
+                               or by its device and inode where a bind mount gives one directory two names,
+                               as is one at or inside a staging name /var/lib/.kestrike-cell.staging.<pid>,
+                               and the merge refuses such a KESTRIKE_CELL_STATE ahead of any act. These
+                               checks read the two directories and their ancestors alone: a mount of the
+                               device directory below the state directory is read by none of them, and the
+                               host's layout must not make one. Where a check cannot read the device
+                               directory or /var/lib, for a cause other than an absent entry, the merge
+                               exits 2 (`device-directory view <kind>`).
   KESTRIKE_CELL_UNITS          the units' state directories, 1 to 64 absolute paths joined by ':', each once,
                                no two of them one directory by device and inode, and each with a last name
-                               that is no symbolic link, with or without a trailing / or /.
+                               that is no symbolic link, with or without a trailing / or /.; a unit's
+                               directory at, inside or holding the device directory, or at or inside such a
+                               staging name, is refused by the same checks ahead of any act, and a unit's
+                               path that these checks cannot read goes on to the unit's own rules below
 Optional:
   KESTRIKE_CELL_GENERATOR_PPM  the bound on each unit's generator share in parts per million, 1 to 1000000;
                                250000 where unset
@@ -170,10 +183,22 @@ pub(crate) struct Given {
     pub(crate) bound_ppm: u64,
 }
 
+/// `given` reads the merge's variables and places each directory against the cell's device directory through `inputs::placed`.
 pub(crate) fn given(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Given, String> {
+    given_by(var, &placed)
+}
+
+/// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns `Err("KESTRIKE_CELL_STATE")`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns `Err("KESTRIKE_CELL_UNITS")`. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
+pub(crate) fn given_by(
+    var: &dyn Fn(&str) -> Option<OsString>,
+    placed: Placed<'_>,
+) -> Result<Given, String> {
     let reader = Reader(var);
     let plain = |path: &PathBuf| !path.components().any(|part| part == Component::ParentDir);
-    let state = reader.path("STATE")?;
+    let state = match reader.state(placed)? {
+        (state, None) => state,
+        (_, Some(kind)) => return Err(format!("device-directory view {kind:?}")),
+    };
     Reader::held("STATE", plain(&state))?;
     let units: Vec<PathBuf> = reader
         .text("UNITS")?
@@ -181,7 +206,10 @@ pub(crate) fn given(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Given, Str
         .map(PathBuf::from)
         .collect();
     let mut seen = HashSet::new();
-    let once = |unit: &PathBuf| unit.is_absolute() && plain(unit) && seen.insert(unit.clone());
+    let apart = |unit: &PathBuf| matches!(placed(unit), Overlap::Apart | Overlap::StateUnread(_));
+    let once = |unit: &PathBuf| {
+        unit.is_absolute() && plain(unit) && seen.insert(unit.clone()) && apart(unit)
+    };
     let listed = (1..=UNITS_MAX).contains(&units.len()) && units.iter().all(once);
     Reader::held("UNITS", listed)?;
     let bound_ppm = match reader.set("GENERATOR_PPM")? {
