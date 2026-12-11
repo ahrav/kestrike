@@ -29,7 +29,8 @@
 //!   `failover::records`). A row states a layout when its `tagSet` holds
 //!   exactly one item under the key `LAYOUT_TAG` and that item's value is
 //!   the text `VolumeActions` writes for a layout; a row with no such
-//!   item, with several, or with another value states none. A volume the
+//!   item, with several, with another value, or with an item whose key is
+//!   absent, repeated or nested states none. A volume the
 //!   status listing leaves out reads `insufficient-data`, which the loop's
 //!   volume memory treats as no value, and the status of a volume the volume
 //!   listing leaves out is dropped. A volume row repeated with the same
@@ -237,16 +238,21 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
     Ok((u64::from(gib) << 30) / IO_UNIT as u64)
 }
 
-/// The layout the volume's `LAYOUT_TAG` tag states: `Some` when its
-/// `tagSet` holds exactly one item under that key and the item's value is
-/// a layout's tag text, `None` for a volume with no `tagSet`, with no such
-/// item, with several, or with another value. A `tagSet` that is no set of
-/// items is `Unlisted`.
+/// The layout the volume's `LAYOUT_TAG` tag states: `Some` when every item
+/// of its `tagSet` holds one key as text, exactly one item holds that key,
+/// and that item's value is a layout's tag text. `None` for a volume with
+/// no `tagSet`, with no such item, with several, with another value, or
+/// with an item whose key is absent, repeated or nested: such an item can
+/// hide a second layout tag. A `tagSet` that is no set of items is
+/// `Unlisted`.
 fn stated_layout(volume: &Element) -> Result<Option<Layout>, Unlisted> {
     if !volume.children.iter().any(|child| child.name == "tagSet") {
         return Ok(None);
     }
     let tags = volume.items("tagSet").ok_or(Unlisted)?;
+    if tags.iter().any(|tag| tag.text_of("key").is_none()) {
+        return Ok(None);
+    }
     let mut stated = tags
         .iter()
         .filter(|tag| tag.text_of("key") == Some(LAYOUT_TAG));

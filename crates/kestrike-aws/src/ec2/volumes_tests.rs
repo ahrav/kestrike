@@ -1617,14 +1617,15 @@ fn tag(key: &str, value: &str) -> String {
 }
 
 /// `ListedVolume::units` counts 4 KiB units, 262,144 for each GiB of
-/// `size`, at the least and the greatest `io2` size and at the widest
-/// number the read takes. `ListedVolume::layout` is the layout the row's
+/// `size`, at 1 GiB, the least size the read takes, at the least and the
+/// greatest `io2` size and at the widest number the read takes. `ListedVolume::layout` is the layout the row's
 /// one `kestrike:layout` tag holds in the text a create writes, read
 /// beside the row's other tags.
 #[test]
 fn a_row_lists_its_capacity_in_units_and_the_layout_its_tag_states() {
     let gib = 1_u64 << 18;
     for (size, units) in [
+        ("1", gib),
         ("4", 4 * gib),
         ("500", 500 * gib),
         ("65536", 65_536 * gib),
@@ -1756,4 +1757,49 @@ fn a_repeated_row_with_another_capacity_or_stated_layout_is_unlisted() {
         assert_eq!(replay.sent().len(), 3);
     }
     assert_eq!(zone(with_third_page_row(&row), 3).0.unwrap().len(), 7);
+    let tagged = |layout: &str| {
+        let tags = format!("<tagSet>{}</tagSet>", tag(LAYOUT_TAG, layout));
+        let row = volume_row("vol-00000000000000d01", "in-use", &[]);
+        row.replacen("<size>500</size>", &format!("<size>500</size>{tags}"), 1)
+    };
+    let paged = |second: &str| {
+        let first = tagged("64/3/2/1");
+        let volumes = ok(&format!(
+            "<DescribeVolumesResponse><volumeSet>{first}{second}</volumeSet></DescribeVolumesResponse>"
+        ));
+        let statuses =
+            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+        zone(vec![volumes, statuses], 1).0
+    };
+    assert_eq!(paged(&tagged("64/3/2/2")), Err(Unlisted), "the entry cap");
+    let same = paged(&tagged("64/3/2/1")).unwrap();
+    assert_eq!((same.len(), same[0].layout), (2, same[1].layout));
+    assert!(same[0].layout.is_some());
+}
+
+/// An item whose key is repeated or nested can hide a second layout tag,
+/// so a row that holds one beside a well-formed `kestrike:layout` item
+/// lists with its capacity and the stated layout `None`. The same layout
+/// item beside items with one readable key each states its layout.
+#[test]
+fn an_item_with_an_unreadable_key_leaves_the_row_s_layout_unstated() {
+    let stated = tag(LAYOUT_TAG, "64/3/2/1");
+    let hidden = [
+        format!("<item><key>Name</key><key>{LAYOUT_TAG}</key><value>65/3/2/1</value></item>"),
+        format!("<item><key>{LAYOUT_TAG}</key><key>Name</key><value>65/3/2/1</value></item>"),
+        format!("<item><key><k>{LAYOUT_TAG}</k></key><value>65/3/2/1</value></item>"),
+        "<item><value>65/3/2/1</value></item>".to_owned(),
+    ];
+    for item in &hidden {
+        for tags in [format!("{stated}{item}"), format!("{item}{stated}")] {
+            let view = shaped("<size>500</size>", &format!("<tagSet>{tags}</tagSet>")).unwrap();
+            assert_eq!((view[0].units, view[0].layout), (GIB_500, None), "{tags}");
+        }
+    }
+    let readable = tag("Name", "65/3/2/1") + &stated;
+    let view = shaped("<size>500</size>", &format!("<tagSet>{readable}</tagSet>")).unwrap();
+    assert!(
+        view[0].layout.is_some(),
+        "the control row states its layout"
+    );
 }
