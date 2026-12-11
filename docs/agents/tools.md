@@ -772,17 +772,23 @@ Each limited start of the judges' replays runs under a limit moved by the size o
 The rule covers the rows of
 `crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json`, the planted-sources
 row of `judges_hasher_rows.json` and the 23 panel cases. The validator's limited starts
-(`contract_child.rs`) and the stream limits run under their limits as recorded. The moved limit is
-the row's limit, plus the image's mapped size, less `base_kib` of that file's `tool_room`. The
-mapped size is what the image keeps mapped behind `execve`: the pages of its `LOAD` segments at the
-host's page size, a page two segments share counted once and the pages between segments left out.
-`base_kib` is the size the limits are counted from. It stands at 24,156 KiB, the mapped size of the
-image the rows were checked against: Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace`
-lane's profile values. A binary that gains a tool, or a build under another profile, keeps the room
-above its image that each row had on that image; an image of another size is no reason to change
-`base_kib`. The witness case
+(`contract_child.rs`) and the stream limits run under their limits as recorded. An address space
+limit applies to two extents of the image. At `execve` the kernel maps the first segment of a
+position-independent image over the span from the first segment's page to the end of the furthest
+segment's page, and then unmaps what lies past that segment. After `execve` the image keeps the
+pages of its `LOAD` segments at the host's page size: a page two segments share counts once, the
+pages between segments count as none, and a segment of no memory size covers no page. That file's
+`tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
+counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
+on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
+limit is the row's limit plus the larger of two differences: the image's kept pages less
+`base_kept_kib`, and its span less `base_span_kib`. A binary that gains a tool, or a build under
+another profile, then has at least the room above each extent that each row had on that image, and
+exactly that room above the extent that grew more; an image of another size is no reason to change
+a base. Where the span grows more than the kept pages, a start has that difference more above its
+kept pages than its row had. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
-prints both sizes as its first line under `--nocapture`.
+prints the image's two extents and both bases as its first line under `--nocapture`.
 
 `tool_room` also names `headroom_kib`. The case
 `the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
@@ -793,12 +799,12 @@ more address space above its image than the rows leave to spare. The failure alo
 cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
 judge's own among them, or a host whose loader, C library or page size differs from the measured
 one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
-Where the gain stays, a lower `base_kib` gives every start that room, the loader starts among them:
-the start recorded at 21,500 KiB must stay under the image's segment sum and those at 25,000 KiB
-short of mapping a shared library. Run
+Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
+start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
+image's segment sum and those at 25,000 KiB short of mapping a shared library. Run
 `cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
-record the change of `base_kib`, its size and its reason in `docs/DECISIONS.md`: from then on
-`base_kib` differs from the measured size by what was granted.
+record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
+bases differ from the measured extents by what was granted.
 
 ## The Kani judge
 
