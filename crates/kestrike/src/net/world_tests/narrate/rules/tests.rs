@@ -6,6 +6,8 @@
 //! Lookup selects a text by its full hash, then checks the recorded
 //! length and prefix.
 
+mod syntax;
+
 use litrs::StringLit;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -1784,6 +1786,52 @@ fn every_violation_rule_producer_is_cataloged() {
         "an upload collected as published without its result",
     ] {
         assert!(scan.rules.contains(rule), "{rule}");
+    }
+}
+
+#[test]
+fn syntax_scan_matches_the_catalog() {
+    let corpus = syntax::Corpus::new(&syntax::read(), true);
+    let ast = corpus.scan();
+    let legacy = scan(sources());
+    assert_eq!(ast.failures, legacy.failures);
+    assert_eq!(ast.rules, legacy.rules);
+    assert_eq!(ast.forwarded, legacy.forwarded);
+    assert_eq!(ast.helpers, legacy.helpers);
+    let constants = corpus
+        .catalog_constants("net/world_tests/narrate/rules.rs")
+        .unwrap();
+    assert_eq!(constants, catalog_constants());
+    let known: Vec<_> = texts().collect();
+    let written: Vec<_> = texts()
+        .filter(|text| {
+            corpus.writes(
+                |path| path.starts_with("net/world_tests/histories"),
+                text,
+                &constants,
+            )
+        })
+        .collect();
+    assert_eq!(written, history_written(sources(), &known, &constants));
+}
+
+#[test]
+fn opaque_constant_headers_block_remote_rule_credit() {
+    for prefix in ["Kind,", "<", "[tag]"] {
+        let parent = format!(
+            "wrap! {{ {prefix} const RULE_TEXT: &str = \"hidden\"; }}\nfn raise() {{ Failure::Violation(0, RULE_TEXT); }}"
+        );
+        let remote = "const RULE_TEXT: &str = \"remote\";";
+        let input = [
+            ("fixture.rs".into(), parent),
+            ("remote.rs".into(), remote.into()),
+        ];
+        let report = syntax::Corpus::new(&input, false).scan();
+        assert!(report.rules.is_empty(), "{prefix}: {report:?}");
+        assert_eq!(
+            report.failures,
+            ["fixture.rs:1:1: opaque wrap can declare rule constant RULE_TEXT"]
+        );
     }
 }
 
