@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -429,7 +429,10 @@ generations only rise across it.
   `ZoneLoop::rebuild_deploy` until it succeeds), and only then sends a command or moves a host outside the
   gate. A controller that restarts and finds the loop's phase still open does not open it again: an open
   replaces the gate and its latched halt, which a rebuild does not restore; it keeps the live gate and
-  reconciles its own log with it. A loop whose configuration names the controller gives no host a new role and flips no replacement
+  reconciles its own log with it. The controller reads whether the phase is open from the loop and from no
+  published status, opens no phase on a successor of a gate that its record reads `Halted` or whose last state
+  its record does not hold, and rebuilds an open phase whose gate has not rebuilt before any command or move,
+  each as [RB-wave](RB-wave.md) step 3 states. A loop whose configuration names the controller gives no host a new role and flips no replacement
   from its own start until that rebuild has succeeded, and a loop whose configuration names no controller
   refuses the open `Unserved`: the controller serves no such loop and moves no host of its zone outside the
   gate. From that refusal the loop gives no host a new role and flips no replacement for the rest of its

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record or cannot read one of its two lists, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or its list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the target's declared recovery block read range, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave of the release already installed stopped by [RB-emergency-stop](RB-emergency-stop.md). |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -109,7 +109,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   closed while no `ZoneLoop::open_deploy` reaches it. It refuses that open with `Unserved`, and from the
   refusal it reads every host as under a move for the rest of its process: it gives no host a new role and
   flips no replacement, and its shards read as those of a loop that waits for its controller. The refusal
-  takes back no role the loop gave ahead of it. `Gate::host_moves` lists each standing move with its host, its identity and the time of
+  takes back no role the loop gave ahead of it. A write the loop sent ahead of the refusal whose store call
+  returned unknown can commit behind it. `Gate::host_moves` lists each standing move with its host, its identity and the time of
   the last tick that read the zone's store whole, with that inventory, and no shard record naming the host
   owner. A gate that has not rebuilt stamps no move and lists each with no time. A move stands until its `HostMoved`. A tick that reads a record naming the host owner and a tick
   whose view does not list the host each lapse the move, and a rebuild that restores an unreleased row or
@@ -120,7 +121,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   reads the record. An abandoned transfer whose request is still in transit shows on no report and refuses no
   `HostMove`; its accounts are those of [RB-emergency-stop](RB-emergency-stop.md) step 4. A new gate, of a
   reopened phase or of a successor, takes the controller's standing moves with its action log (`Gate::rebuild`,
-  `ZoneLoop::rebuild_deploy`). Ahead of its rebuild it answers a `Handoff`, a `HostMove` and the `HostMoved` of a move it does not hold `rebuilding`; the answer says nothing of what an earlier gate decided. Behind a successful rebuild the controller reconciles each such command with its own log: it sends no copy of an ended move's command and no handoff it completed or abandoned, and it sends any other again only after the command's own runbook checks ([RB-handoff](RB-handoff.md) step 1 for a `Handoff`). A restored move
+  `ZoneLoop::rebuild_deploy`). It holds no halt of an earlier gate, and a rebuild restores none: step 3 states
+  what the controller does about a halt that a lost gate held. Ahead of its rebuild it answers a `Handoff`, a `HostMove` and the `HostMoved` of a move it does not hold `rebuilding`; the answer says nothing of what an earlier gate decided. Behind a successful rebuild the controller reconciles each such command with its own log: it sends no copy of an ended move's command and no handoff it completed or abandoned, and it sends any other again only after the command's own runbook checks ([RB-handoff](RB-handoff.md) step 1 for a `Handoff`). A restored move
   stands lapsed. A list that names a host under two identities, in either order of its rows, or under another
   identity than its standing move, refuses the rebuild, as does a list that takes the gate past 4,096 hosts with
   a move or an ended identity. The two commands and the read of the list go through the controller's command path (Required access).
@@ -424,19 +426,33 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   The order at the controller's start: a controller that finds the loop it serves with no open phase, a loop in
   a new process or one never opened, first opens the deploy phase and rebuilds it from its action log and its
   standing moves (`ZoneLoop::open_deploy`, then `ZoneLoop::rebuild_deploy` until it succeeds), and only then
-  sends a command or moves a host outside the gate. A controller that restarts and finds the loop's phase still
+  sends a command or moves a host outside the gate. The controller makes that choice from a read of the loop
+  and from no published status: a status published ahead of an open still reads no `gate`, and one an earlier
+  process published still reads that process's gate. `ZoneLoop::rebuild_deploy` answers `None` for a loop with
+  no open phase and replaces no gate; the controller's use of that read is `TBD - BLOCKS EXECUTION`, since no
+  deployed controller calls the loop. A loop in a new process holds no halt of the gate its predecessor lost:
+  the new gate starts with none, a rebuild restores the unreleased actions without it, and the loop sends a
+  restored action again where its delivery checks pass. Where the controller's record reads the lost gate
+  `Halted`, or holds no reading of the lost gate's last state, the controller opens no phase on the successor
+  until step 5's cause is repaired and `{approver}` agrees as for step 6: record the lost halt and escalate to
+  `{escalation_owner}`. Until that open the successor gives no host a new role and sends no request.
+  A controller that restarts and finds the loop's phase still
   open does not open it again: an open replaces the gate, and the new gate holds no halt, wave or verification
   of the earlier one, which a rebuild does not restore. It reads `gate.state` and `gate.reason`, keeps the live
-  gate and reconciles its own log with it, and a latched halt stays latched for step 5 and step 6. The loop holds its side of that order by itself: a loop
+  gate and reconciles its own log with it, and a latched halt stays latched for step 5 and step 6. Where the
+  open phase's gate has not rebuilt, so that it answers a command `rebuilding`, the controller rebuilds it from
+  its action log and its standing moves, opens no second phase, and sends no command and moves no host outside
+  the gate until that rebuild succeeds. The loop holds its side of that order by itself: a loop
   whose configuration names the controller gives no host a new role and flips no replacement from its own
   start until that rebuild has succeeded (What the code does), so a host under a standing move gains no shard
   from a loop that has yet to take the move. A loop whose configuration names no controller refuses the open
   `Unserved`; the controller serves no such loop and moves no host of its zone outside the gate. From that
-  refusal the loop gives no host a new role and flips no replacement for the rest of its process. The process
+  refusal the loop gives no host a new role and flips no replacement for the rest of its process. A write the
+  loop sent ahead of the refusal whose store call returned unknown can still commit behind it. The process
   alone holds that state: a loop that starts again under a configuration that names no controller reads no
-  host as under a move until the controller's next call reaches it, so the remedy is a start of the loop
+  host as under a move until the controller's next `open_deploy` reaches it, so the remedy is a start of the loop
   under a configuration that names the controller. Record the refusal and refer the loop's configuration to
-  `{escalation_owner}`. The refusal guards nothing ahead of the controller's first call, so a zone leaves the
+  `{escalation_owner}`. The refusal guards nothing ahead of the open it answers, so a zone leaves the
   configuration that names the controller only while the controller's record holds no standing move: the
   controller ends each move of the zone's hosts with its `HostMoved` and starts no further one before a loop
   of the zone starts under a configuration that names no controller. The evidence

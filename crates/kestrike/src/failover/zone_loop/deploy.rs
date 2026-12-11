@@ -80,9 +80,9 @@
 //!   loop under [`Controller::Absent`] reads the known empty set of moves until an `open_deploy` reaches it. That
 //!   open is refused `Unserved` and latches the loop: its phase stays closed, and it reads `Moves::Unknown` for the
 //!   rest of its life, so a loop a controller has reached gives no host a new role and flips no replacement
-//!   whatever its configuration names. The latch starts at the controller's first call: the roles a loop under
-//!   [`Controller::Absent`] gave ahead of that call stand, and a successor in a new process under the same
-//!   configuration reads the known empty set until a call reaches it. A zone therefore leaves
+//!   whatever its configuration names. The latch starts at the open the loop refuses: the roles a loop under
+//!   [`Controller::Absent`] gave ahead of that open stand, and a successor in a new process under the same
+//!   configuration reads the known empty set until an `open_deploy` reaches it. A zone therefore leaves
 //!   [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.

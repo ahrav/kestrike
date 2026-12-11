@@ -1781,6 +1781,15 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
     for bounds in [gate_bounds(), short] {
         let mut cell = Actuated::new(6, 1);
         let start_us = cell.now_us;
+        let ended = || Command::HostMoved {
+            host: host(1),
+            id: MoveId::new([7; 16]),
+        };
+        assert_eq!(cell.zone.command(ended()), Err(CommandRefusal::Closed));
+        let unopened = cell
+            .zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+        assert_eq!(unopened, None);
         let enrolling = cell.planned(|step| matches!(step, Step::Reserve { .. }));
         assert!(reserved(&enrolling).is_some());
         assert_eq!(enrolling.status.gate, None);
@@ -1789,11 +1798,7 @@ fn a_loop_no_controller_serves_refuses_the_open_and_gives_no_host_a_role_from_th
         let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
         assert_eq!(opened, Err(OpenRefusal::Unserved));
         assert!(cell.zone.gate().is_none());
-        let ended = Command::HostMoved {
-            host: host(1),
-            id: MoveId::new([7; 16]),
-        };
-        assert_eq!(cell.zone.command(ended), Err(CommandRefusal::Closed));
+        assert_eq!(cell.zone.command(ended()), Err(CommandRefusal::Closed));
         let rebuilt = cell
             .zone
             .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
