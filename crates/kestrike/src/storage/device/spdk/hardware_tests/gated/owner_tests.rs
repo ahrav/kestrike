@@ -2101,3 +2101,55 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
     seeded_with(&setup, retired, (true, true));
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 }
+
+#[test]
+fn a_failed_record_write_keeps_its_reason_beside_another_serving_exit_and_beside_a_failed_clock() {
+    use crate::host::{Exit, Rerun};
+    let write = || Some(Err("open record Other".to_owned()));
+    let lost = super::owner::refusal(write(), &Exit::Rerun(Rerun::ControllerEvent));
+    let expected = "open record Other; Rerun(ControllerEvent)";
+    assert_eq!(lost, ("Exit::Fault".to_owned(), Some(expected.to_owned())));
+    let alone = (
+        "Exit::Fault".to_owned(),
+        Some("open record Other".to_owned()),
+    );
+    assert_eq!(super::owner::refusal(write(), &Exit::Stopped), alone);
+    let own = Exit::Fault("open record Other".to_owned());
+    assert_eq!(super::owner::refusal(write(), &own), alone);
+    let served = super::owner::refusal(Some(Ok(())), &Exit::Retired);
+    assert_eq!(served, ("Exit::Retired".to_owned(), None));
+
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let failing = AtomicBool::new(false);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        let refused = String::from_utf8_lossy(bytes).contains("\"refused\"");
+        if name.starts_with("cell-open.") && !refused {
+            failing.store(true, Ordering::Release);
+            return Err(io::Error::other("ahead of the rename"));
+        }
+        state::publish(dir, name, bytes)
+    };
+    let ticks = || {
+        (!failing.load(Ordering::Acquire))
+            .then(boot_ticks)
+            .flatten()
+    };
+    let run = Run {
+        ticks_ns: &ticks,
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "clock"),
+        "{tenured:?}"
+    );
+    assert_eq!(
+        tenured.reason.as_deref(),
+        Some("Exit::Fault; open record Other")
+    );
+    assert_eq!(record(&setup, "cell-open.1")["reason_code"], "clock");
+}

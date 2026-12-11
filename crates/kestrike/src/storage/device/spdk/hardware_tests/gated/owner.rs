@@ -578,6 +578,23 @@ where
     tenured
 }
 
+pub(super) fn refusal(
+    written: Option<Result<(), String>>,
+    exit: &Exit,
+) -> (String, Option<String>) {
+    match written {
+        Some(Err(why)) => {
+            let beside = match exit {
+                Exit::Stopped => None,
+                Exit::Fault(text) if *text == why => None,
+                exit => Some(format!("{exit:?}")),
+            };
+            ("Exit::Fault".to_owned(), joined(Some(why), beside))
+        }
+        _ => (exit_code(exit), exit_reason(exit)),
+    }
+}
+
 fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
     match (first, then) {
         (Some(first), Some(then)) => Some(format!("{first}; {then}")),
@@ -876,7 +893,7 @@ where
     );
     let clocked = |ending: Ending| match turns.failed() {
         true => Ending {
-            reason: Some(ending.code),
+            reason: joined(Some(ending.code), ending.reason),
             code: "clock".to_owned(),
             ..ending
         },
@@ -1165,7 +1182,7 @@ where
                             let faulted = done.as_ref().err().cloned();
                             write = Write::Done(done);
                             if let Some(why) = faulted {
-                                return Some(Exit::Fault(why));
+                                return exit.or(Some(Exit::Fault(why)));
                             }
                             (gated.opened)();
                         }
@@ -1217,14 +1234,7 @@ where
             Ok(false) => None,
             Err(why) => Some(why),
         };
-        let code = match written {
-            Some(Err(_)) => "Exit::Fault".to_owned(),
-            _ => exit_code(&exit),
-        };
-        let reason = match written {
-            Some(Err(why)) => Some(why),
-            _ => exit_reason(&exit),
-        };
+        let (code, reason) = refusal(written, &exit);
         return Err(clocked(Ending {
             reason,
             record,
