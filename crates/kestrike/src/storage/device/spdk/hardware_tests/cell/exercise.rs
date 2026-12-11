@@ -183,6 +183,7 @@ lock. Each exits 2, with no ledger and no pattern record added, while a start, a
 the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
 opened or locked for another reason, an open that would block included. check reads the ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.

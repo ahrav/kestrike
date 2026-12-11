@@ -13092,6 +13092,10 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
         assert_eq!((ended, out.as_str()), (exit, ""), "{row}: check's exit");
         assert_eq!(mem.asked, 0, "{row}: check sent no request");
     }
+    let usage = super::exercise::USAGE.split_whitespace();
+    let usage = usage.collect::<Vec<_>>().join(" ");
+    let ahead = "Where check's creation fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which may stand.";
+    assert_eq!(usage.matches(ahead).count(), 1, "{ahead}");
 }
 
 /// A stop of kind `ebs` exits 2 and stops no unit over a mappings file that reads whole and records a device of
