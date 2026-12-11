@@ -1117,3 +1117,86 @@ fn a_run_whose_sink_withheld_a_request_reads_planted() {
         assert!(dropped.waves.handed.is_empty(), "{name}");
     }
 }
+
+/// Every wave and planned-handoff configuration of the fleet, by name: its loops run under `Controller::Serves`.
+fn served_configs() -> Vec<(String, Config)> {
+    let cases = [
+        WaveCase::Apart,
+        WaveCase::Unenrolled,
+        WaveCase::Refused,
+        WaveCase::Retried,
+    ];
+    let mut served = vec![
+        ("wave".to_string(), Config::wave(1)),
+        ("wave-wide".to_string(), Config::wave_wide(1)),
+        ("planned-handoff".to_string(), Config::planned_handoff(1)),
+        (
+            "planned-handoff-ended".to_string(),
+            Config::planned_handoff_ended(1),
+        ),
+    ];
+    served.extend(cases.map(|case| (format!("{case:?}"), Config::wave_case(1, case))));
+    let faults = super::handoff_faults::HandoffFault::all();
+    served.extend(
+        (faults.into_iter()).map(|fault| (format!("{fault:?}"), Config::handoff_fault(1, fault))),
+    );
+    served
+}
+
+/// Preflight: the fleet's controller opens and rebuilds the deploy phase of one loop a zone, and every loop of a wave
+/// or a planned handoff is served. Each such configuration is admitted with its one reconciler a zone, and with two
+/// it is refused by its reconciler count before any draw, so no run holds a served loop the controller does not
+/// open.
+#[test]
+fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw() {
+    use super::bounds::Refused;
+    let served = served_configs();
+    assert_eq!(
+        served.len(),
+        8 + super::handoff_faults::HandoffFault::all().len()
+    );
+    for (name, config) in served {
+        assert!(config.scenario.plans(), "{name}");
+        assert_eq!(config.shape.reconcilers, 1, "{name}");
+        assert_eq!(config.scenario.admits(&config.shape), Ok(()), "{name}");
+        let mut two = config;
+        two.shape.reconcilers = 2;
+        let refused = play(&two, || panic!("a draw preceded the refusal"));
+        let refusal = Stopped::Shape(Refused::Reconcilers(2));
+        assert_eq!(refused.err(), Some(refusal), "{name}");
+    }
+    let mut unserved = Config::settle(1);
+    unserved.shape.reconcilers = 2;
+    assert_eq!(unserved.scenario.admits(&unserved.shape), Ok(()));
+}
+
+/// A served zone holds one loop for the whole run. The controller's turn at a loop's start opens the zone's phase
+/// on the first loop, and a successor behind a dropped loop stops the run by name ahead of its first survey: the
+/// fleet's controller keeps no action log to rebuild it from. A zone no controller serves starts its successor.
+#[test]
+fn a_successor_loop_of_a_served_zone_stops_the_run_by_name_at_its_start() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let successor = |config: &Config| {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        fleet.start_hosts();
+        fleet.survey_turn(0);
+        let first = fleet.reconcilers[0].zone_loop.as_ref();
+        let opened = first.is_some_and(|zone_loop| zone_loop.gate().is_some());
+        fleet.drop_loop(0);
+        fleet.round += 1;
+        let started = catch_unwind(AssertUnwindSafe(|| {
+            fleet.survey_turn(0);
+        }));
+        let stopped = started.err().map(|panic| {
+            let text = panic.downcast::<String>().expect("a formatted panic");
+            *text
+        });
+        (opened, stopped)
+    };
+    let named = "a later loop of served zone 1: the fleet's controller keeps no action log to rebuild it from";
+    for config in [Config::wave(1), Config::planned_handoff(1)] {
+        assert_eq!(successor(&config), (true, Some(named.to_string())));
+    }
+    assert_eq!(successor(&Config::settle(1)), (false, None));
+}

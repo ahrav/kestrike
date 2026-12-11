@@ -653,8 +653,14 @@ impl<'c> Fleet<'c> {
     /// planned-handoff scenario: it opens the zone's deploy phase once and rebuilds the gate from an empty action log
     /// with no standing move, so the loop's first survey reads the known empty set of moves (SERVED in
     /// `failover::zone_loop::deploy`). A planned handoff's phase caps one host in flight, and its deadline fault cell
-    /// gives each request a deadline of 1 us. The fleet's controller keeps no action log, so a later loop of the
-    /// zone takes no open from it and reads every host as under a move.
+    /// gives each request a deadline of 1 us.
+    ///
+    /// # Panics
+    ///
+    /// When the zone's phase was opened on an earlier loop: the fleet's controller keeps no action log to rebuild a
+    /// later loop from, and a served loop it does not open reads every host as under a move for the rest of the
+    /// run. `Scenario::admits` gives a served zone one reconciler, so the later loop is a successor behind a
+    /// dropped loop.
     pub(super) fn control_open(&mut self, r: usize) {
         let scenario = self.config.scenario;
         let (hosts, deadline_us) = match (scenario.hands_off(), scenario.wave()) {
@@ -671,9 +677,11 @@ impl<'c> Fleet<'c> {
         let zone = self.reconcilers[r].zone;
         let now = loop_now(self.round);
         let controller = self.waves.controllers.entry(zone.0).or_default();
-        if controller.opened {
-            return;
-        }
+        assert!(
+            !controller.opened,
+            "a later loop of served zone {}: the fleet's controller keeps no action log to rebuild it from",
+            zone.0
+        );
         let zone_loop = self.reconcilers[r]
             .zone_loop
             .as_mut()
