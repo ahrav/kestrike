@@ -1294,7 +1294,22 @@ fn behind_creation(steps: &[Step]) -> usize {
 /// directory.
 #[test]
 fn a_publication_writes_into_no_directory_that_takes_the_output_s_path_behind_its_creation() {
+    a_substitute_at_the_output_s_path_is_replaced(0o700, false);
+}
+
+#[test]
+fn a_publication_leaves_a_substitute_of_another_mode_in_place() {
+    a_substitute_at_the_output_s_path_is_replaced(0o755, false);
+}
+
+#[test]
+fn a_publication_leaves_a_substitute_whose_lock_is_held_in_place() {
+    a_substitute_at_the_output_s_path_is_replaced(0o700, true);
+}
+
+fn a_substitute_at_the_output_s_path_is_replaced(mode: u32, locked: bool) {
     let _processes = processes();
+    let leg = format!("a substitute of mode {mode:o}, lock held: {locked}");
     let case = Case::new();
     let output = case.root.join("archive");
     let built = built();
@@ -1307,8 +1322,14 @@ fn a_publication_writes_into_no_directory_that_takes_the_output_s_path_behind_it
     let behind = behind_creation(&steps);
     let substitute = case.root.join("substitute");
     fs::create_dir(&substitute).expect("the substitute is made");
-    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(mode))
         .expect("the substitute takes its mode");
+    let held = locked.then(|| {
+        let held = File::open(&substitute).expect("the substitute opens");
+        held.try_lock()
+            .expect("premise: the test locks the substitute");
+        held
+    });
     let mut reached = 0_usize;
     let (from, onto) = (substitute, output.clone());
     let result = observed(
@@ -1321,13 +1342,18 @@ fn a_publication_writes_into_no_directory_that_takes_the_output_s_path_behind_it
         || publish(&output, &built).map(drop),
     );
     assert!(
-        crate::store::fixture::snapshot(&output).is_empty(),
-        "the publication wrote into a directory it did not make"
+        matches!(&result, Err(Error::Store(crate::store::Error::Replaced))),
+        "{leg}: {result:?}"
     );
     assert!(
-        matches!(&result, Err(Error::Store(crate::store::Error::Replaced))),
-        "{result:?}"
+        output.is_dir(),
+        "{leg}: the publication removed the substitute"
     );
+    assert!(
+        crate::store::fixture::snapshot(&output).is_empty(),
+        "{leg}: the publication wrote into a directory it did not make"
+    );
+    drop(held);
 }
 
 #[test]

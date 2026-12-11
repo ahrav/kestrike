@@ -571,9 +571,24 @@ fn a_symlink_in_the_given_artifact_prefix_is_refused() {
 /// ends incomplete and leaves that directory in place and empty.
 #[test]
 fn an_artifact_store_opens_no_directory_that_takes_its_path_behind_the_creation() {
+    a_substitute_behind_the_creation_stays_in_place(0o700, false);
+}
+
+#[test]
+fn an_artifact_store_leaves_a_substitute_of_another_mode_in_place() {
+    a_substitute_behind_the_creation_stays_in_place(0o755, false);
+}
+
+#[test]
+fn an_artifact_store_leaves_a_substitute_whose_lock_is_held_in_place() {
+    a_substitute_behind_the_creation_stays_in_place(0o700, true);
+}
+
+fn a_substitute_behind_the_creation_stays_in_place(mode: u32, locked: bool) {
     use crate::step::Step;
     use crate::store::fixture::{Case, observed, scripted, snapshot};
     use std::os::unix::fs::PermissionsExt;
+    let leg = format!("a substitute of mode {mode:o}, lock held: {locked}");
     let case = Case::new();
     let artifacts = case.root.join("artifacts");
     std::fs::create_dir(&artifacts).expect("the artifacts directory");
@@ -599,8 +614,14 @@ fn an_artifact_store_opens_no_directory_that_takes_its_path_behind_the_creation(
     let behind = made + last + 1;
     let substitute = case.root.join("substitute");
     std::fs::create_dir(&substitute).expect("the substitute is made");
-    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700))
+    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(mode))
         .expect("the substitute takes its mode");
+    let held = locked.then(|| {
+        let held = std::fs::File::open(&substitute).expect("the substitute opens");
+        held.try_lock()
+            .expect("premise: the test locks the substitute");
+        held
+    });
     let mut reached = 0_usize;
     let (from, onto) = (substitute, directory.clone());
     let result = observed(
@@ -613,12 +634,16 @@ fn an_artifact_store_opens_no_directory_that_takes_its_path_behind_the_creation(
         || open(&options).map(drop),
     );
     let Stop(class, reason) = result.expect_err("a store opens over the substitute");
-    assert_eq!(class, Sim::Incomplete, "{reason}");
-    assert!(directory.is_dir(), "the command removed the substitute");
+    assert_eq!(class, Sim::Incomplete, "{leg}: {reason}");
+    assert!(
+        directory.is_dir(),
+        "{leg}: the command removed the substitute"
+    );
     assert!(
         snapshot(&directory).is_empty(),
-        "the command wrote into a directory it did not make"
+        "{leg}: the command wrote into a directory it did not make"
     );
+    drop(held);
 }
 
 fn partial_command(bytes: usize) -> (crate::store::fixture::Case, Command) {
