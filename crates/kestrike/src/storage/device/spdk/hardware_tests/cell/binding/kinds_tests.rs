@@ -2257,7 +2257,7 @@ fn a_release_waits_out_an_attribute_that_a_controller_still_listing_has_yet_to_s
     }
 }
 
-/// An answer that states what the listing holds, and that is not the recorded device, ends the wait behind the release's own bind at the read that gives it, with that answer in the refusal and no limit named. The rows: a second controller of the stated serial; a controller listing that cannot be read; a second namespace; a namespace ID, a size, a block size, a serial, a model and a PCI pair that their entries hold and that are malformed; a controller with no function link; a model and a PCI pair read as another kind's; a malformed namespace ID beside a controller at another address whose namespace has none yet; and the stated serial at another address than the record's.
+/// An answer that states what the listing holds, and that is not the recorded device, ends the wait behind the release's own bind at the read that gives it, with that answer in the refusal and no limit named. The rows: a second controller of the stated serial; a controller listing that cannot be read; a second namespace; a namespace ID, a size, a block size, a serial, a model and a PCI pair that their entries hold and that are malformed; a controller with no function link; a model and a PCI pair read as another kind's; a malformed namespace ID beside a controller at another address whose namespace has none yet; a serial outside UTF-8 beside a controller that has yet to list its own; and the stated serial at another address than the record's.
 #[test]
 fn a_release_ends_its_wait_at_an_answer_that_states_another_device_than_the_recorded_one() {
     let _quiet = spawn_quiet();
@@ -2319,6 +2319,12 @@ fn a_release_ends_its_wait_at_an_answer_that_states_another_device_than_the_reco
             std::fs::write(class(handed).join("nvme1n1/nsid"), "one\n").unwrap();
             elsewhere(handed, OTHER_SERIAL);
             let unlisted = handed.cell.host.sys().join("class/nvme/nvme3/nvme3n1/nsid");
+            std::fs::remove_file(unlisted).unwrap();
+        }),
+        ("Attribute(\"serial\")", true, |handed| {
+            std::fs::write(class(handed).join("serial"), [0xff, b'\n']).unwrap();
+            elsewhere(handed, OTHER_SERIAL);
+            let unlisted = handed.cell.host.sys().join("class/nvme/nvme3/serial");
             std::fs::remove_file(unlisted).unwrap();
         }),
         ("another address", false, |handed| {

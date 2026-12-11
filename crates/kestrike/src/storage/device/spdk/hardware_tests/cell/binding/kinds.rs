@@ -14,7 +14,7 @@ use super::super::device::started;
 use super::super::exercise::{USAGE, identity_serial};
 use super::super::inputs::Reader;
 use super::super::measure::{
-    Left, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_directory,
+    Left, NODE_POLL, Reads, Steps, Untenured, command, marked, shown_attribute, shown_directory,
 };
 use super::super::owner::{Cpus, Refused};
 use super::super::tools::{children_awaited, limits_as_errors};
@@ -219,13 +219,13 @@ impl Local {
         }
     }
 
-    /// `sighted` resolves the stated serial and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a later read can answer otherwise while the kernel driver lists the recorded function's controller. Such a listing gives these answers: no controller of the serial, a controller with no namespace, another namespace or geometry at the recorded address, and an answer that left an attribute unread (`unread`) while the listing holds an entry without it (`unlisted`). Every other answer states what the listing holds and stays as it is at a later read: a model or a PCI pair read as another kind's, more than one namespace, a second controller of the serial, another address, a listing that cannot be read whole, and an attribute that stays unread where every entry holds it. For that last answer `sighted` resolves the serial a second time behind `unlisted`, since an entry can gain the attribute between the resolver's read and that look: the same answer again stays, and any other answer is the read's.
+    /// `sighted` resolves the stated serial and returns `Ok` when the controller is the stated one and sits at the address, namespace and geometry of `record`. An `Err` holds the read's answer and whether a later read can answer otherwise while the kernel driver lists the recorded function's controller. Such a listing gives these answers: no controller of the serial, a controller with no namespace, another namespace or geometry at the recorded address, and an answer that left an attribute unread (`unread`) while the listing holds an entry without it (`unlisted`). Every other answer states what the listing holds and stays as it is at a later read: a model or a PCI pair read as another kind's, more than one namespace, a second controller of the serial, another address, a listing that cannot be read whole, and an attribute that stays unread where every entry holds it. For that last answer `sighted` resolves the serial a second time behind `unlisted`, since an entry can gain the attribute between the resolver's read and that look: the same answer again, with every entry still holding the attribute at a second look, stays, and any other answer is the read's.
     fn sighted(&self, record: &Recorded) -> Result<(), (String, bool)> {
         let located = || self.located(record.serial());
         sighted_by(record, located, |name| self.unlisted(name, record.bdf()))
     }
 
-    /// Whether the listing holds an entry without what an answer left unread, by the name `unread` gives it: a controller without its `serial`, the controller at `bdf` without its `model`, a namespace of that controller without its `nsid`, `size` or `queue/logical_block_size`, or the function at `bdf` without its `vendor` or `device`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed where it stands, and so is a controller's function link or its own listing, which stand with its entry. An entry counts as one without the attribute only where its directory is on the mount of the host's sysfs root; an entry whose own read fails counts as one that holds it.
+    /// Whether the listing holds an entry without what an answer left unread, by the name `unread` gives it: a controller without its `serial` while no controller holds a serial that cannot be read, the controller at `bdf` without its `model`, a namespace of that controller without its `nsid`, `size` or `queue/logical_block_size`, or the function at `bdf` without its `vendor` or `device`. The kernel driver adds an entry ahead of its attributes, so such an answer changes at a later read. An attribute that every such entry holds is unreadable or malformed where it stands, and so is a controller's function link or its own listing, which stand with its entry. An entry counts as one without the attribute only where its directory is on the mount of the host's sysfs root; an entry whose own read fails counts as one that holds it.
     fn unlisted(&self, name: &str, bdf: &str) -> bool {
         let sys = self.host().sys();
         let without = |entry: &Path, attribute: &str| {
@@ -253,9 +253,16 @@ impl Local {
             };
             listed(&controller).into_iter().filter(named)
         };
-        let mut controllers = listed(&sys.join("class/nvme")).into_iter();
+        let controllers = listed(&sys.join("class/nvme")).into_iter();
         match name {
-            "serial" => controllers.any(|entry| without(&entry, name)),
+            "serial" => {
+                let controllers: Vec<PathBuf> = controllers.collect();
+                let unreadable = |entry: &PathBuf| {
+                    !without(entry, name) && shown_attribute(sys, &entry.join(name)).is_none()
+                };
+                controllers.iter().any(|entry| without(entry, name))
+                    && !controllers.iter().any(unreadable)
+            }
             MODEL => controllers
                 .filter(at_record)
                 .any(|entry| without(&entry, name)),
@@ -327,7 +334,8 @@ fn sighted_by(
         && unread(error).is_some_and(|name| !unlisted(name))
     {
         let again = located();
-        held = matches!(&again, Err(Unlocated::Identity(same)) if same == error);
+        let same = matches!(&again, Err(Unlocated::Identity(same)) if same == error);
+        held = same && unread(error).is_some_and(|name| !unlisted(name));
         read = again;
     }
     let listing = |error: &IdentityError| match error {

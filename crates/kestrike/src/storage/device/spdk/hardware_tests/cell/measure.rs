@@ -5,6 +5,8 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -1236,7 +1238,7 @@ pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> O
 ///
 /// # Errors
 ///
-/// The words name each of four ends: no time left ahead of the start, with no thread started; a thread that did not start; a read that ended with no answer; and a read with no answer when the wait ended, with the time `left` gave ahead of the start. That last read stays on its thread, which nothing joins, until the kernel returns it. A read that ran and found no node is no error: it answers `Ok(None)`.
+/// The words name each of four ends: no time left ahead of the start, with no thread started; a thread that did not start; a read that ended with no answer; and a read with no answer when the wait ended, with the time `left` gave ahead of the start. That last read stays on its thread, which nothing joins, until the kernel returns it; a thread that first runs behind the wait's end starts no read. A read that ran and found no node is no error: it answers `Ok(None)`.
 pub(crate) fn read_within(
     read: NodeRead,
     left: &dyn Fn() -> Duration,
@@ -1255,10 +1257,18 @@ pub(crate) fn read_started(
         return Err("the block node's read has no time left and is not started".to_owned());
     }
     let (answers, answer) = mpsc::sync_channel(1);
-    let reading = move || drop(answers.send(read()));
+    let over = Arc::new(AtomicBool::new(false));
+    let passed = over.clone();
+    let reading = move || {
+        if !passed.load(Ordering::Acquire) {
+            drop(answers.send(read()));
+        }
+    };
     start(Box::new(reading))
         .map_err(|error| format!("the block node's read: its thread: {:?}", error.kind()))?;
-    match answer.recv_timeout(left()) {
+    let answered = answer.recv_timeout(left());
+    over.store(true, Ordering::Release);
+    match answered {
         Ok(read) => Ok(read),
         Err(RecvTimeoutError::Timeout) => Err(format!(
             "the block node's read gave no answer inside the {} ms its caller had left",

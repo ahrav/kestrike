@@ -3214,7 +3214,7 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     }
 }
 
-/// `read_within` hands back each answer of a read that returns inside the time and runs the read on another thread than its caller's. With no time left, and behind a start that is refused, it runs no read. A read with no answer when the wait ends is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own. The wait behind the thread's start takes what the caller has left then: a start that spends the caller's time leaves the wait none, or the rest.
+/// `read_within` hands back each answer of a read that returns inside the time and runs the read on another thread than its caller's. With no time left, behind a start that is refused, and on a thread that first runs behind the wait's end, it runs no read. A read with no answer when the wait ends is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own. The wait behind the thread's start takes what the caller has left then: a start that spends the caller's time leaves the wait none, or the rest.
 #[test]
 fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end() {
     use super::measure::read_started;
@@ -3249,6 +3249,24 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
     let no_thread = "the block node's read: its thread: WouldBlock";
     assert_eq!(refused, Err(no_thread.to_owned()));
     assert!(unrun.recv().is_err(), "a read behind a refused start ran");
+
+    let (ran, unrun) = mpsc::channel::<()>();
+    let read = move || ran.send(()).ok().map(|()| String::new());
+    let kept = std::cell::RefCell::new(None);
+    let late_start = |reading: Reading| {
+        kept.replace(Some(reading));
+        Ok(())
+    };
+    let asked = Cell::new(0);
+    let spent = || match asked.replace(asked.get() + 1) {
+        0 => AMPLE,
+        _ => Duration::ZERO,
+    };
+    let unscheduled = read_started(Box::new(read), &spent, late_start);
+    let named = "the block node's read gave no answer inside the 10000 ms its caller had left";
+    assert_eq!(unscheduled, Err(named.to_owned()));
+    (kept.take().expect("the start was asked"))();
+    assert!(unrun.recv().is_err(), "a thread behind the wait's end read");
 
     let rows = [
         (
@@ -3290,10 +3308,12 @@ fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end()
             ended.try_recv().is_err(),
             "{row}: the read is still blocked"
         );
-        go.send(()).unwrap();
-        ended
-            .recv_timeout(AMPLE)
-            .expect("the read returns once let go");
+        // A thread that first runs behind a wait of no time starts no read, so that row's read may never run.
+        let ran = go.send(()).is_ok() && ended.recv_timeout(AMPLE).is_ok();
+        assert!(
+            ran || behind.is_zero(),
+            "{row}: the read returns once let go"
+        );
     }
 
     let ended = read_within(Box::new(|| std::panic::resume_unwind(Box::new(()))), &ample);
