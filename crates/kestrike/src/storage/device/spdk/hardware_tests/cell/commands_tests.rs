@@ -13802,9 +13802,126 @@ fn a_measure_command_s_failed_print_waits_behind_the_stop_mark_s_hold() {
     let finished = body("\npub(crate) fn finished(");
     assert_eq!(finished.matches("super::said::said(").count(), 1);
     assert_eq!(finished.matches("stderr").count(), 0, "{finished}");
-    let command = body("\npub(crate) fn command(");
+    let command = body("\nfn measured(");
     assert_eq!(command.matches(" finished(").count(), 0, "{command}");
     assert_eq!(command.matches(" finished_held(&sealed_in, ").count(), 1);
+}
+
+/// The measure command's scope spans its tenures. `command` runs `measured` under `queued`, and the child runs a
+/// tenure's end under `queued`: a failed step's line and a started driver's report, then `closed` behind an
+/// unproven stop, the end's print and the hold. The lines wait in the queue while the stop mark is written, and the
+/// parent reads the mark while the error pipe stays full. In the first row the tenure's close writes the mark. In
+/// the second the mark's name holds a directory at the close and standard output refuses the print, so the hold
+/// writes the mark, and the tenure's lines, the print's line and the hold's line leave the queue in that order.
+#[test]
+fn a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write() {
+    use super::measure::Stopped;
+    use crate::native::{DmaMode, DmaReport, IovaMode};
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_TENURE";
+    const MARK: &str = "cell-unstopped";
+    let report = DmaReport {
+        iova_mode: IovaMode::Va,
+        guest_iommu: true,
+        vfio_no_iommu: Some(false),
+        mode: DmaMode::Iommu,
+        extent: 4 << 21,
+        page_size: 2 << 20,
+        mappings: 1,
+        verified_pages: 4,
+        physical_pages: 0,
+        translated_bytes: 4 << 21,
+    };
+    let rows = [
+        ("the tenure's close writes the mark", false),
+        ("the hold writes the mark behind a refused print", true),
+    ];
+    if let Some(root) = stalled_child_root(ROOT) {
+        let row = state::read(&root, "row").unwrap().unwrap();
+        let (_, refused) = rows[row.parse::<usize>().unwrap()];
+        let state = root.join("state");
+        super::owner_tests::private(&state);
+        let marker = state.join(MARK);
+        if refused {
+            std::fs::create_dir(&marker).unwrap();
+        }
+        let inputs = super::measure_tests::inputs(&state);
+        let exit = super::measure::queued(|| {
+            let custody = OwnerLock::acquire(&state).unwrap();
+            super::owner_tests::put(&root.join("held"), b"").unwrap();
+            super::device::noted("unregister", &"a registration stays");
+            super::device::reported(&mut vec![report]);
+            let unproven = Stopped::Unproven("a driver's stop is unproven".to_owned());
+            let closed = super::measure::closed(&state, BOOT, false, (None, Ok(((), unproven))));
+            assert!(
+                matches!(closed, Ok(((), Stopped::Unproven(_)))),
+                "{closed:?}"
+            );
+            let ended = super::record::Ended {
+                exit: 0,
+                measures: vec!["MEASURE one".to_owned()],
+                record: serde_json::json!({ "exit": 0 }),
+            };
+            let (reader, mut out) = std::io::pipe().unwrap();
+            let _read = (!refused).then_some(reader);
+            let hold = || {
+                let pause = || std::fs::remove_dir(&marker).unwrap();
+                super::measure::mark_written(&state, || Some(BOOT.to_owned()), pause);
+            };
+            let exit = super::measure::finished_held(&inputs, ended, true, &mut out, hold);
+            super::measure::parted(Some(custody), true);
+            exit
+        });
+        super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_measure_command_s_tenure_lines_wait_behind_the_stop_mark_s_first_write",
+    );
+    let held =
+        "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
+    for (row, (what, refused)) in rows.iter().enumerate() {
+        let scratch = Scratch::new();
+        let root = scratch.path();
+        super::owner_tests::put(&root.join("row"), row.to_string().as_bytes()).unwrap();
+        let (text, ended) = stalled(case, (ROOT, root), || {
+            match std::fs::read(root.join("state").join(MARK))? {
+                mark if mark == BOOT.as_bytes() => Ok(()),
+                mark => Err(std::io::Error::other(format!("the mark reads {mark:?}"))),
+            }
+        });
+        let tenure = format!(
+            "measure: unregister: \"a registration stays\"\nmeasure: startup: {report:?}\n"
+        );
+        let (end, exit) = match refused {
+            true => (
+                format!("measure: standard output: BrokenPipe\n{MARK}: InvalidData: {held}\n"),
+                "1",
+            ),
+            false => (String::new(), "0"),
+        };
+        assert_eq!(text, format!("{tenure}{end}"), "{what}");
+        assert!(ended.success(), "{what}: {ended}");
+        let code = std::fs::read_to_string(root.join("ended")).ok();
+        assert_eq!(code.as_deref(), Some(exit), "{what}: the command's exit");
+    }
+    let source = include_str!("measure.rs");
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        &text[..text.find("\n}\n").unwrap()]
+    };
+    let command = body("\npub(crate) fn command(");
+    let whole = "kind: Kind<'_>) -> i32 {\n    queued(|| measured(var, kind))";
+    assert!(command.ends_with(whole), "{command}");
+    let queued = body("\npub(crate) fn queued<T>(");
+    let scoped = ") -> T {\n    let _said = super::said::Deferred::begin();\n    run()";
+    assert!(queued.ends_with(scoped), "{queued}");
+    assert_eq!(source.matches("measured(").count(), 2, "measure.rs");
+    assert_eq!(source.matches("\nfn measured(").count(), 1, "measure.rs");
+    assert_eq!(source.matches("stderr").count(), 0, "measure.rs");
+    let usage = body("\nfn usage(");
+    let sent = "super::said::said(format_args!(\"measure: {why}\\n{USAGE}\"));";
+    assert_eq!(usage.matches(sent).count(), 1, "{usage}");
 }
 
 /// `linked` names the unnamed file through the calling thread's own descriptor table. On a thread whose table is

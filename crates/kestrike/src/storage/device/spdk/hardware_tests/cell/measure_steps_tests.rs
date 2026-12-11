@@ -496,7 +496,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         .map(|tools| tools.sha256());
     assert_eq!(kept, held.as_ref().ok().map(|tools| tools.sha256()));
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let at = |call: &str| command.find(call).unwrap();
     let image = at("runnable(&tools, device.step)?");
     assert!(
@@ -1506,7 +1506,7 @@ fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting
     assert_eq!((end.unstopped, end.unproven), (false, false));
 
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let tail = concat!(
         "    let hold = || {\n",
@@ -3024,7 +3024,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
 #[test]
 fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_each_tool() {
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
     let head = "{
@@ -3735,7 +3735,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
             assert!(!tokens.contains(&name), "{place} names {name}");
         }
     }
-    let command = tokens(body("pub(crate) fn command("));
+    let command = tokens(body("fn measured("));
     let staged = ["let", "ran", "=", "staged", "("];
     let from = command.windows(staged.len()).position(|at| at == staged);
     let behind = &command[from.unwrap()..];
@@ -3786,7 +3786,7 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
 fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_write_of_state() {
     use crate::oracle::guard_tests::tokens;
     let source = include_str!("measure.rs");
-    let command = &source[source.find("pub(crate) fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = tokens(&command[..command.find("\n}\n").unwrap()]).concat();
     let at = |text: &str| {
         assert_eq!(command.matches(text).count(), 1, "{text}");

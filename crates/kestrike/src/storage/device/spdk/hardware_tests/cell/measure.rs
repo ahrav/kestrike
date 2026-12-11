@@ -155,8 +155,7 @@ pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<
 }
 
 fn usage(why: &str) -> i32 {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "measure: {why}\n{USAGE}").and_then(|()| err.flush());
+    super::said::said(format_args!("measure: {why}\n{USAGE}"));
     2
 }
 
@@ -1440,7 +1439,7 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
     }
 }
 
-/// `finished_held` prints the end through `finished` and then runs `hold`, under one `Deferred` scope: the line of a failed print waits in the queue while `hold` runs and is written at the return.
+/// `finished_held` prints the end through `finished` and then runs `hold`, under a `Deferred` scope: the line of a failed print waits in the queue while `hold` runs. Under a caller's scope the line stays in that scope's queue, and with no caller's scope it is written at the return.
 pub(crate) fn finished_held(
     inputs: &Inputs,
     ended: Ended,
@@ -1908,7 +1907,18 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+/// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
+pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
+    let _said = super::said::Deferred::begin();
+    run()
+}
+
+/// `command` runs the measure command under `queued`. A line sent during its checks, its tenures, the stop mark's hold or the end's print is written once the command has ended, so an error stream that takes no byte holds no write of the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
+    queued(|| measured(var, kind))
+}
+
+fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
