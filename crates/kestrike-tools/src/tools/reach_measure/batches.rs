@@ -1,5 +1,6 @@
-//! The judgment of a measured run's batches. Every root of every batch must be a complete run
-//! of the batch's scheduled profile, credited or not; the run's files are written only behind
+//! The judgment of a measured run's batches. Every root block that an `end:` line closes must
+//! be a complete run of the batch's scheduled profile, credited or not, and a `root:` line
+//! replaces a block that is still open. The run's files are written only behind
 //! the last batch, so a stopped measurement leaves none of them.
 
 use std::ffi::{OsStr, OsString};

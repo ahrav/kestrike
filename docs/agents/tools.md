@@ -2018,10 +2018,13 @@ exits 1 where a line is no JSON object or the messages name none or several. `re
 judges the run's batches. It first holds the archive's build record `BUILD` to the commit `COMMIT`, a
 clean tree and the flags `FLAGS`. For each profile of `PROFILES` and each batch of `WIDTH` roots up to
 `LAST`, it requires exactly one nonempty profile file `<profile>-<first>-<id>.profraw` under
-`SCRATCH/prof`, the batch's roots and no other in `SCRATCH/out/<profile>-<first>.out`, each of `code`,
-`terminal`, `counts` and `profile` once in a root's block, and each root a complete run of the batch's
+`SCRATCH/prof`, the batch's roots and no other among the blocks an `end:` line closes in
+`SCRATCH/out/<profile>-<first>.out`, each of `code`,
+`terminal`, `counts` and `profile` once in a root's block, and each closed block a complete run of the batch's
 profile, credited (`code: 0`, `counts: true`, a terminal that opens with `complete pass `) or not
-(`code: 1`, `counts: false`, a terminal that opens with `complete `). A batch that fails one of these
+(`code: 1`, `counts: false`, a terminal that opens with `complete `). A `root:` line replaces a block
+that is still open, which is then judged by none of these, as under the inline program; a block left
+open at the end of the output is refused. A batch that fails one of these
 ends the tool with exit 2 and `measure.sh: <reason>` on standard error, and no file written. Behind the
 last batch it writes `SCRATCH/run.json`, the run's record on one line, `SCRATCH/merge.list`, the profile
 files one a line, and `SCRATCH/violations.txt`, one line for each root whose terminal opens with
