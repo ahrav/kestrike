@@ -1987,7 +1987,8 @@ fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved(
 #[test]
 fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
     let arena = shape().arena(TestPlatform::heap(4096));
-    let named: [(&str, fn(&str, &[u8]) -> bool); 3] = [
+    type Named = fn(&str, &[u8]) -> bool;
+    let named: [(&str, Named); 3] = [
         ("each first Publish", names_a_publish),
         ("each open record", |name, _| name.starts_with("cell-open.")),
         ("each start record", |name, _| {

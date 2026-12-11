@@ -226,10 +226,15 @@ pub(crate) struct Tenured {
     pub(crate) start_unsettled: bool,
 }
 
+/// The state of `cell-open.<ordinal>` when the tenure returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Recorded {
+    /// The line that matches `Tenured::open` stands.
     Written,
+    /// The refused line's write failed and the entry's removal succeeded.
     Removed,
+    /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
+    /// `Opened::Refused`.
     Unresolved,
 }
 
