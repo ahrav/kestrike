@@ -11,11 +11,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kestrike_tools::environ::{Environ, set};
@@ -162,25 +161,7 @@ pub fn git_in(dir: &Path, env: &[(OsString, OsString)], args: &[&str]) -> String
     String::from_utf8(output.stdout).expect("Git's output is UTF-8")
 }
 
-/// `executable` writes `text` at `path` with mode 0755 through a child process, the one process that holds
-/// the file open for writing. `execve` refuses a file some process holds open for writing (`ETXTBSY`), and a
-/// child another test thread forks holds every descriptor of the test process until its own `execve`.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's input is piped")
-        .write_all(text.as_bytes())
-        .expect("the text reaches the writer");
-    let status = writer.wait().expect("the writer ends");
-    assert!(status.success(), "{} is written: {status}", path.display());
-}
+pub(crate) use crate::stand_in::executable;
 
 /// `write` writes `contents` to `path`, making its parent first.
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) {
