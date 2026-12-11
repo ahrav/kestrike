@@ -13,8 +13,9 @@ use super::measure::{
     admitted_by, advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared,
     closed, collides, concluded, custody_begun, custody_ended, device as probed, finished,
     handed_back, load_of, mark, mark_written, marked, node_entry, node_serial, outside_run,
-    persisted, persisted_by, pinned, placed, published, read_label, released_then, retired,
-    runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step, stopped,
+    persisted, persisted_by, pinned, placed, published, read_label, read_within, released_then,
+    retired, runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step,
+    stopped,
 };
 use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
@@ -3573,6 +3574,57 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     }
 }
 
+/// `read_within` hands back each answer of a read that returns inside the time, runs the read on another thread than its caller's, and starts no read with no time left. A read that is still running when the time passes is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own.
+#[test]
+fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    const AMPLE: Duration = Duration::from_secs(30);
+    let own = std::thread::current().id();
+    let (ran, reader) = mpsc::channel();
+    let read = move || {
+        ran.send(std::thread::current().id()).unwrap();
+        Some("Short 512".to_owned())
+    };
+    let answered = read_within(Box::new(read), AMPLE);
+    assert_eq!(answered, Ok(Some("Short 512".to_owned())));
+    assert_ne!(reader.recv().unwrap(), own, "the read ran on its caller");
+    assert_eq!(read_within(Box::new(|| None), AMPLE), Ok(None));
+
+    let unstarted = read_within(
+        Box::new(|| panic!("a read with no time left")),
+        Duration::ZERO,
+    );
+    let no_time = "the block node's read has no time left and is not started";
+    assert_eq!(unstarted, Err(no_time.to_owned()));
+
+    let (go, held) = mpsc::channel::<()>();
+    let (returned, ended) = mpsc::channel();
+    let blocked = move || {
+        let _ = held.recv_timeout(AMPLE);
+        let _ = returned.send(());
+        Some("ok".to_owned())
+    };
+    let opened = std::time::Instant::now();
+    let late = read_within(Box::new(blocked), Duration::from_millis(50));
+    let waited = opened.elapsed();
+    let named = "the block node's read gave no answer inside the 50 ms its caller had left";
+    assert_eq!(late, Err(named.to_owned()));
+    assert!(
+        waited >= Duration::from_millis(50) && waited < AMPLE / 2,
+        "{waited:?}"
+    );
+    assert!(ended.try_recv().is_err(), "the read is still blocked");
+    go.send(()).unwrap();
+    ended
+        .recv_timeout(AMPLE)
+        .expect("the read returns once let go");
+
+    let ended = read_within(Box::new(|| std::panic::resume_unwind(Box::new(()))), AMPLE);
+    let unanswered = "the block node's read ended with no answer";
+    assert_eq!(ended, Err(unanswered.to_owned()));
+}
+
 #[test]
 fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
     const WINDOW: u64 = 1_000_000;
@@ -3599,7 +3651,7 @@ fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
     let refused = released_then(
         || Err::<u8, _>("release: the owner lock: WouldBlock".to_owned()),
         || panic!("a deadline was armed behind a refused release"),
-        |_| panic!("a node was read behind a refused release"),
+        |_| -> Option<String> { panic!("a node was read behind a refused release") },
         &mut clock,
         || {},
     );
