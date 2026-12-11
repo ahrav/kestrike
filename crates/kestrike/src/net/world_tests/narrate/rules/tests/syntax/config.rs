@@ -57,6 +57,18 @@ fn truth(meta: &Meta) -> syn::Result<Option<bool>> {
     }
 }
 
+pub(super) fn cfg_attr(meta: &Meta) -> syn::Result<(Option<bool>, Punctuated<Meta, Token![,]>)> {
+    meta.require_list()?
+        .parse_args_with(|input: ParseStream<'_>| {
+            let value = truth(&predicate(input)?)?;
+            if input.is_empty() {
+                return Ok((value, Punctuated::new()));
+            }
+            input.parse::<Token![,]>()?;
+            Ok((value, Punctuated::parse_terminated(input)?))
+        })
+}
+
 fn path_value(meta: &Meta) -> syn::Result<String> {
     if let Expr::Lit(lit) = &meta.require_name_value()?.value
         && let Lit::Str(lit) = &lit.lit
@@ -95,8 +107,11 @@ impl Attributes {
     fn apply(&mut self, meta: &Meta, applied: bool) -> syn::Result<()> {
         let path = meta.path();
         if key(path, "cfg") {
-            let value = truth(&meta.require_list()?.parse_args_with(predicate)?)?;
-            self.active &= !applied || value != Some(false);
+            let terms = args(meta)?;
+            if terms.len() != 1 {
+                return Err(syn::Error::new_spanned(meta, "cfg takes one predicate"));
+            }
+            self.active &= !applied || truth(&terms[0])? != Some(false);
         } else if key(path, "test")
             || path.segments.len() == 4
                 && ["core", "prelude", "v1", "test"]
@@ -114,14 +129,9 @@ impl Attributes {
                 Err(syn::Error::new_spanned(meta, "conditional module path"))
             });
         } else if key(path, "cfg_attr") {
-            let terms = args(meta)?;
-            let mut terms = terms.iter();
-            let predicate = terms
-                .next()
-                .ok_or_else(|| syn::Error::new_spanned(meta, "cfg_attr requires a predicate"))?;
-            let value = truth(predicate)?;
+            let (value, attrs) = cfg_attr(meta)?;
             if value != Some(false) {
-                for attr in terms {
+                for attr in &attrs {
                     self.apply(attr, applied && value == Some(true))?;
                 }
             }

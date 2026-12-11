@@ -30,6 +30,9 @@ struct Names<'a, F> {
 
 impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, F> {
     fn visit_pat(&mut self, pat: &'ast Pat) {
+        if Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| !attrs.active) {
+            return;
+        }
         match pat {
             Pat::Ident(pat) => {
                 (self.bind)(pat, self.projection.as_deref());
@@ -38,8 +41,15 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                 }
             }
             Pat::Tuple(pat) if !pat.elems.iter().any(|part| matches!(part, Pat::Rest(_))) => {
-                let width = pat.elems.len();
-                for (index, pat) in pat.elems.iter().enumerate() {
+                let parts: Vec<_> = pat
+                    .elems
+                    .iter()
+                    .filter(|pat| {
+                        !Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| !attrs.active)
+                    })
+                    .collect();
+                let width = parts.len();
+                for (index, pat) in parts.into_iter().enumerate() {
                     if let Some(parts) = &mut self.projection {
                         parts.push((index, width));
                     }
@@ -150,6 +160,9 @@ impl Index {
                     if self.active(&arm.attrs) {
                         self.scopes.push(BTreeMap::new());
                         self.mask(&arm.pat);
+                        if let Some((_, guard)) = &arm.guard {
+                            self.mask_condition(guard);
+                        }
                         rules.push(self.value(&arm.body, indices));
                         self.scopes.pop();
                     }
@@ -159,6 +172,9 @@ impl Index {
                 } else {
                     Value::Branches(rules.into())
                 }
+            }
+            Expr::Block(expr) if expr.label.is_some() => {
+                Value::Unknown("unsupported labeled rule block")
             }
             Expr::Block(expr) => block_value(&expr.block)
                 .map_or(Value::Unknown("unsupported rule block"), |expr| {
@@ -172,10 +188,11 @@ impl Index {
             }
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
-                if tuple.elems.len() != width {
+                let elems = self.active_args(&tuple.elems);
+                if elems.len() != width {
                     return Value::Unknown("rule tuple has the wrong arity");
                 }
-                self.value(&tuple.elems[index], &indices[1..])
+                self.value(elems[index], &indices[1..])
             }
             _ if !indices.is_empty() => Value::Unknown("tuple pattern binds no rule"),
             Expr::Path(expr)
