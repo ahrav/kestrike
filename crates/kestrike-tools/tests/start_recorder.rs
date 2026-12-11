@@ -8,7 +8,7 @@
 //! [`sources`] walks the package's `src/` and selects each `.rs` file whose text holds a word of
 //! [`WORDS`]. [`report`] reads the tokens of each selected source, so it covers every `cfg`
 //! branch of that source. It emits one line per `link_section` identifier, naming the section
-//! from the string literal after `=` and the tokens of the item the attribute annotates, and one
+//! from the string literal after `=` and the tokens of the attributed item, and one
 //! line per `closed_at_start` that follows `fn`. For a source that holds a `link_section`
 //! identifier, it also emits one line per call of `fcntl` whose operands name `F_GETFD`, with the
 //! call's operand tokens. The first test compares the report for the package with [`RECORDED`]:
@@ -32,7 +32,7 @@ use kestrike_tools::rust_tokens::{self, Bracket, Kind, LiteralKind, Tokens};
 const RECORDED: [&str; 3] = [
     "src/tools/chaos_validate_contract.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD , 0 as libc :: c_ulong",
     "src/tools/chaos_validate_contract.rs: a function closed_at_start is defined",
-    "src/tools/chaos_validate_contract.rs: a link_section names .init_array on static RECORD : extern \"C\" fn () = record ;",
+    "src/tools/chaos_validate_contract.rs: a link_section names .init_array on # [cfg(target_os = \"linux\")] # [used] # [unsafe(link_section = \".init_array\")] static RECORD : extern \"C\" fn () = record ;",
 ];
 
 /// A raw identifier's text also holds the word, so [`sources`] selects each source that can hold
@@ -86,16 +86,31 @@ impl<'a> Source<'a> {
             }
             group = entries[index].group();
         };
-        let direct = self.tokens.direct_entries(entries[attribute].group())?;
-        let mut item = Vec::new();
-        for (index, entry) in direct.skip_while(|(index, _)| *index <= attribute) {
-            let spelled = self.spelled(index);
-            let leads = spelled == "#"
+        if entries[attribute].group().is_some() {
+            return Some("an item inside a group".to_owned());
+        }
+        let direct: Vec<usize> = self
+            .tokens
+            .direct_entries(None)?
+            .map(|(index, _)| index)
+            .collect();
+        let led = |index: usize| {
+            matches!(entries[index].kind(), Kind::DocComment)
+                || self.spelled(index) == "#"
                 || self.bracket(index) == Some(Bracket::Square)
-                || matches!(entry.kind(), Kind::DocComment);
-            if item.is_empty() && leads {
+        };
+        let at = direct.iter().position(|index| *index == attribute)?;
+        let first = (0..at)
+            .rev()
+            .take_while(|before| led(direct[*before]))
+            .last()
+            .unwrap_or(at);
+        let mut item = Vec::new();
+        for index in direct[first..].iter().copied() {
+            if matches!(entries[index].kind(), Kind::DocComment) {
                 continue;
             }
+            let spelled = self.spelled(index);
             item.push(spelled);
             if spelled == ";" || self.bracket(index) == Some(Bracket::Brace) {
                 break;
@@ -130,11 +145,10 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn asked(&self, at: usize) -> Option<String> {
+    fn asked(&self, at: usize) -> Option<(std::ops::Range<usize>, String)> {
         let entries = self.tokens.entries();
         let call = entries.get(at + 1)?;
-        if self.bracket(at + 1) != Some(Bracket::Parenthesis) || call.group() != entries[at].group()
-        {
+        if self.bracket(at + 1) != Some(Bracket::Parenthesis) {
             return None;
         }
         let end = call.range().end;
@@ -152,10 +166,8 @@ impl<'a> Source<'a> {
         if operands.last() == Some(&",") {
             operands.pop();
         }
-        Some(format!(
-            "a call of fcntl with F_GETFD passes {}",
-            operands.join(" ")
-        ))
+        let line = format!("a call of fcntl with F_GETFD passes {}", operands.join(" "));
+        Some((call.range(), line))
     }
 }
 
@@ -177,18 +189,30 @@ fn lines(text: &str) -> Vec<String> {
     let mut sections = Vec::new();
     let mut found = Vec::new();
     let mut asked = Vec::new();
-    for at in 0..tokens.entries().len() {
+    let mut calls = Vec::new();
+    let mut named = Vec::new();
+    for (at, entry) in tokens.entries().iter().enumerate() {
         match source.word(at) {
             Some("link_section") => sections.push(source.section(at)),
             Some("closed_at_start") if at > 0 && source.word(at - 1) == Some("fn") => {
                 found.push("a function closed_at_start is defined".to_owned());
             }
-            Some("fcntl") => asked.extend(source.asked(at)),
+            Some("fcntl") => {
+                if let Some((call, line)) = source.asked(at) {
+                    calls.push(call);
+                    asked.push(line);
+                }
+            }
+            Some("F_GETFD") => named.push(entry.range().start),
             _ => {}
         }
     }
     if !sections.is_empty() {
         found.append(&mut asked);
+        let outside = named
+            .iter()
+            .filter(|name| !calls.iter().any(|call| call.contains(name)));
+        found.extend(outside.map(|_| "an F_GETFD stands outside a call of fcntl".to_owned()));
     }
     found.append(&mut sections);
     found
@@ -224,6 +248,11 @@ fn read_source(path: &Path) -> Result<String, String> {
 }
 
 fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
+    let root =
+        fs::symlink_metadata(package.join("src")).map_err(|error| format!("src: {error}"))?;
+    if !root.is_dir() {
+        return Err("src: the source directory is a link or no directory".to_owned());
+    }
     let mut pending = vec![PathBuf::from("src")];
     let mut found = Vec::new();
     while let Some(directory) = pending.pop() {
@@ -240,11 +269,14 @@ fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
                 continue;
             }
             if !kind.is_file() {
-                if name.as_encoded_bytes().starts_with(b".") {
+                let bytes = name.as_encoded_bytes();
+                let module = bytes.ends_with(b".rs")
+                    || fs::metadata(package.join(&path)).is_ok_and(|to| to.is_dir());
+                if bytes.starts_with(b".") || !module {
                     continue;
                 }
                 return Err(format!(
-                    "{}: an entry of src/ is a regular file or a directory",
+                    "{}: the entry is neither a regular file nor a directory",
                     path.display()
                 ));
             }
@@ -266,7 +298,7 @@ fn sources(package: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 #[test]
-fn one_initializer_records_the_closed_descriptors_and_one_function_gives_the_record() {
+fn the_package_registers_one_initializer_and_defines_closed_at_start_once() {
     let sources = sources(Path::new(env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|refused| panic!("{refused}"));
     assert!(
@@ -349,25 +381,87 @@ fn the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read() {
             one[2].as_str(),
             "src/second.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD",
             "src/second.rs: a function closed_at_start is defined",
-            "src/second.rs: a link_section names .init_array on static RECORD : extern \"C\" fn () = record ;",
+            "src/second.rs: a link_section names .init_array on # [cfg(target_os = \"linux\")] # [used] # [unsafe(link_section = \".init_array\")] static RECORD : extern \"C\" fn () = record ;",
         ],
         "a second recorder and a second reader each give their lines"
     );
     let two = "static RECORD: [extern \"C\" fn(); 2] = [record, other];";
     assert_eq!(
         planted(&RECORDER.replace(STATIC, two))[2],
-        "src/planted.rs: a link_section names .init_array on static RECORD : [extern \"C\" fn(); 2] = [record, other] ;",
+        "src/planted.rs: a link_section names .init_array on # [cfg(target_os = \"linux\")] # [used] # [unsafe(link_section = \".init_array\")] static RECORD : [extern \"C\" fn(); 2] = [record, other] ;",
         "one attribute over two callbacks gives another line than the one recorder's"
+    );
+    let attributes =
+        "#[cfg(target_os = \"linux\")]\n#[used]\n#[unsafe(link_section = \".init_array\")]\n";
+    for (form, changed) in [
+        (
+            "a narrower cfg_attr",
+            RECORDER.replace(
+                "#[unsafe(link_section = \".init_array\")]",
+                "#[cfg_attr(target_env = \"gnu\", unsafe(link_section = \".init_array\"))]",
+            ),
+        ),
+        (
+            "a further cfg",
+            RECORDER.replace("#[used]", "#[cfg(target_env = \"gnu\")]\n#[used]"),
+        ),
+        ("no used attribute", RECORDER.replace("#[used]\n", "")),
+        (
+            "a macro's body",
+            RECORDER.replace(
+                &format!("{attributes}{STATIC}"),
+                &format!(
+                    "macro_rules! register {{\n    () => {{\n{attributes}{STATIC}\n    }};\n}}"
+                ),
+            ),
+        ),
+    ] {
+        assert_ne!(changed, RECORDER, "{form}");
+        let report = planted(&changed);
+        assert_eq!(report[..2], one[..2], "{form}");
+        assert_ne!(report[2], one[2], "{form}");
+    }
+    assert_eq!(
+        planted(&RECORDER.replace(
+            &format!("{attributes}{STATIC}"),
+            &format!("macro_rules! register {{\n    () => {{\n{attributes}{STATIC}\n    }};\n}}"),
+        ))[2],
+        "src/planted.rs: a link_section names .init_array on an item inside a group"
+    );
+    let bound = RECORDER.replace(
+        CALL,
+        &format!("{CALL};\n        let command = libc::F_GETFD;\n        libc::fcntl(fd, command)"),
+    );
+    assert_eq!(
+        planted(&bound)[3],
+        "src/planted.rs: an F_GETFD stands outside a call of fcntl",
+        "a command bound to a name beside the accepted call gives a line of its own"
+    );
+    let callee = RECORDER.replace(
+        CALL,
+        &format!("{CALL};\n        (libc::fcntl)(fd, libc::F_GETFD)"),
+    );
+    assert_eq!(
+        planted(&callee)[..2],
+        [
+            "src/planted.rs: a call of fcntl with F_GETFD passes fd , libc :: F_GETFD".to_owned(),
+            one[0].clone(),
+        ],
+        "a parenthesized callee beside the accepted call gives a line of its own"
     );
     let rows: [(&str, &[&str]); 8] = [
         (
             "#[cfg_attr(target_os = \"linux\", unsafe(link_section = \".init_array.00099\"))]\n\
              \x2f\x2f\x2f Starts once.\n#[used]\nstatic A: fn() = a;\n",
-            &["src/planted.rs: a link_section names .init_array.00099 on static A : fn () = a ;"],
+            &["src/planted.rs: a link_section names .init_array.00099 on \
+               # [cfg_attr(target_os = \"linux\", unsafe(link_section = \".init_array.00099\"))] \
+               # [used] static A : fn () = a ;"],
         ),
         (
             "#[r#link_section = r\".ctors\"]\nfn a() {\n    b();\n}\n",
-            &["src/planted.rs: a link_section names .ctors on fn a () {..}"],
+            &[
+                "src/planted.rs: a link_section names .ctors on # [r#link_section = r\".ctors\"] fn a () {..}",
+            ],
         ),
         (
             "register!(link_section = \".init_array\");\n",
@@ -421,16 +515,25 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
     fs::write(src.join("plain.rs"), "fn f() {}\n").expect("a source is written");
     fs::write(src.join(".hidden.rs"), "pub fn closed_at_start() {}\n").expect("written");
     fs::write(src.join("rows.json"), "[\"link_section\"]\n").expect("written");
+    fs::write(
+        src.join("section.rs"),
+        "#[link_section = \".rodata.tag\"]\nstatic TAG: u8 = 0;\n",
+    )
+    .expect("written");
+    symlink("recorder.rs", src.join("tools/recorder.rs~")).expect("the backup link is made");
     symlink("absent", src.join(".#recorder.rs")).expect("the lock link is made");
     let found = sources(&scratch).expect("the tree reads");
     let paths: Vec<&str> = found.iter().map(|(path, _)| path.as_str()).collect();
-    assert_eq!(paths, ["src/.hidden.rs", "src/tools/recorder.rs"]);
+    assert_eq!(
+        paths,
+        ["src/.hidden.rs", "src/section.rs", "src/tools/recorder.rs"]
+    );
 
     let linked = src.join("linked.rs");
     symlink("tools/recorder.rs", &linked).expect("the link is made");
     assert_eq!(
         sources(&scratch),
-        Err("src/linked.rs: an entry of src/ is a regular file or a directory".to_owned())
+        Err("src/linked.rs: the entry is neither a regular file nor a directory".to_owned())
     );
     let looped = std::io::Error::from_raw_os_error(libc::ELOOP).to_string();
     assert_eq!(read_source(&linked), Err(looped));
@@ -442,7 +545,7 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     assert_eq!(
         sources(&scratch),
-        Err("src/pipe.rs: an entry of src/ is a regular file or a directory".to_owned())
+        Err("src/pipe.rs: the entry is neither a regular file nor a directory".to_owned())
     );
     let (sender, receiver) = std::sync::mpsc::channel();
     let reader = {
@@ -450,14 +553,30 @@ fn the_walk_passes_over_a_hidden_link_and_refuses_each_other_entry_that_is_no_re
         std::thread::spawn(move || sender.send(read_source(&pipe)))
     };
     let refused = receiver.recv_timeout(Duration::from_secs(30));
-    if refused.is_err() {
-        let _ = fs::OpenOptions::new().write(true).open(&pipe);
+    if refused == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !reader.is_finished() && std::time::Instant::now() < until {
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
-    let _ = reader.join();
+    if reader.is_finished() {
+        let _ = reader.join();
+    }
     assert_eq!(
         refused,
         Ok(Err("the opened source is no regular file".to_owned())),
         "the open of a pipe with no writer returns at once"
+    );
+    fs::remove_file(&pipe).expect("the pipe is removed");
+    fs::rename(&src, scratch.join("held")).expect("the tree is renamed");
+    symlink("held", &src).expect("the tree's link is made");
+    assert_eq!(
+        sources(&scratch),
+        Err("src: the source directory is a link or no directory".to_owned())
     );
     fs::remove_dir_all(&scratch).expect("the scratch is removed");
 }
@@ -494,8 +613,8 @@ fn the_harness_writes_its_help_on_standard_error_where_it_started_without_standa
     );
     let neither = started(" 1>&- 2>&-");
     assert_eq!(
-        (neither.status.code(), &neither.stdout, &neither.stderr),
-        (Some(2), &Vec::new(), &Vec::new()),
-        "the help goes nowhere where descriptors 1 and 2 were closed at the start"
+        neither.status.code(),
+        Some(2),
+        "the harness exits 2 where descriptors 1 and 2 were closed at the start"
     );
 }

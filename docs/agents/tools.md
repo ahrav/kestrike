@@ -729,18 +729,22 @@ processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_va
 on another target each standard descriptor reads as open, and a tool writes to the null device the
 Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
 the package's sources register, and the validator, the judges, the harness and the fence probe read it
-through `closed_at_start` of the same file. The cases of
-`cargo test -p kestrike-tools --test tools -- start_recorder::` hold the sources to that. They read the
-tokens of each `.rs` file under the package's `src/` whose text holds `link_section` or `closed_at_start`,
-and they compare source tokens alone: a pass covers the registrations spelled in those files and says
-nothing of an initializer that a dependency or the Rust runtime links in. The first case fails on a second
-`link_section`, whatever section it names, on a `link_section` whose item is other than
-`static RECORD: extern "C" fn() = record;`, on a second `fn closed_at_start`, and on a call of `fcntl`
-with `F_GETFD` in the recorder's file whose operand tokens differ from
-`fd, libc::F_GETFD, 0 as libc::c_ulong`. The walk fails on an entry of `src/` that is neither a regular
-file nor a directory, and passes over such an entry where its name begins with `.`, as an editor's lock
-link does. On Linux, a further case starts the built `chaos-run-scenario --help` with descriptor 1 closed
-and requires the help on standard error. `chaos-validate-contract` starts on
+through `closed_at_start` of the same file. The first case of
+`cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
+the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares source tokens
+alone: a pass covers the registrations spelled in those files. It says nothing of an initializer that a
+dependency or the Rust runtime links in, of which function a tool calls, or of a source compiled from
+another place or under another suffix. It fails on a second `link_section`, whatever section it names; on
+a `link_section` whose item, with its outer attributes, is other than
+`#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
+at the file's top level; on a second `fn closed_at_start`; on a call of `fcntl` in the recorder's file
+whose operands name `F_GETFD` and whose operand tokens differ from
+`fd, libc::F_GETFD, 0 as libc::c_ulong`; and on an identifier `F_GETFD` in that file outside such a
+call. Its walk fails where `src` is a link, and on a visible entry that is neither a regular file nor a
+directory and whose name ends in `.rs` or leads to a directory. It passes over every other entry of
+that kind, an editor's lock link and a backup link among them. A second case plants each of those forms.
+On Linux, a third case walks a planted tree, and a fourth starts the built `chaos-run-scenario --help`
+with descriptor 1 closed and requires the help on standard error. `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
 (`chaos_contract::locale::of_environment`). A judge's results under an address space limit rest on
