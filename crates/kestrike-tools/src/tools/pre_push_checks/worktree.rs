@@ -672,37 +672,54 @@ fn checks_in(
         };
         let code = code.map_err(|unwaited| ended(program, unwaited))?;
         if let Some(file) = output {
-            let report = match comparison::report(*check, file, code) {
-                Ok(report) => report,
-                Err(error) => {
-                    failures.push(format!("{command}: tip {}: {error}", short(tip)));
-                    continue;
+            let held = failures.len();
+            let read = comparison::text(file);
+            let report = read
+                .as_ref()
+                .map_err(String::clone)
+                .and_then(|text| comparison::report(*check, text, code));
+            match report {
+                Ok(report) => {
+                    for pair in plan.comparisons(tip, *check) {
+                        let source = if pair.new_ref {
+                            "new ref, origin/main merge base"
+                        } else {
+                            "remote base"
+                        };
+                        let Some(base) = &pair.base else {
+                            failures.push(format!(
+                                "{command}: {}: {source} unavailable",
+                                pair.reference
+                            ));
+                            continue;
+                        };
+                        let label =
+                            format!("{command}: {}: {source} {}", pair.reference, short(base));
+                        say(&format!("pre-push: {}: {label}", short(tip)))
+                            .map_err(Ended::Stream)?;
+                        let arms = Arms {
+                            tip_tree: tree,
+                            tip,
+                            base,
+                        };
+                        failures.extend(base_results(
+                            plan.environ(),
+                            top,
+                            &arms,
+                            *check,
+                            &report,
+                            &label,
+                        )?);
+                    }
                 }
-            };
-            for pair in plan.comparisons(tip, *check) {
-                let source = if pair.new_ref {
-                    "new ref, origin/main merge base"
-                } else {
-                    "remote base"
-                };
-                let Some(base) = &pair.base else {
-                    failures.push(format!(
-                        "{command}: {}: {source} unavailable",
-                        pair.reference
-                    ));
-                    continue;
-                };
-                let label = format!("{command}: {}: {source} {}", pair.reference, short(base));
-                say(&format!("pre-push: {}: {label}", short(tip))).map_err(Ended::Stream)?;
-                failures.extend(base_results(
-                    plan.environ(),
-                    top,
-                    tree,
-                    base,
-                    *check,
-                    &report,
-                    &label,
-                )?);
+                Err(error) => failures.push(format!("{command}: tip {}: {error}", short(tip))),
+            }
+            // When a row adds a failure and `read` succeeds, the hook replays the tip's output on
+            // standard output, where a row that inherits the stream prints it.
+            if failures.len() > held
+                && let Ok(text) = &read
+            {
+                super::said(io::stdout().as_fd(), text).map_err(Ended::Stream)?;
             }
         } else if code != Some(0) {
             failures.push(match advice(*check) {
@@ -733,22 +750,90 @@ fn private_build(top: &Path, tree: &Path, revision: &Text) -> Result<Result<(), 
 }
 
 /// The deeply nested chaos inputs fit the test threads' stacks in the workspace lane profile.
+/// `CARGO_TERM_QUIET=false` overrides Cargo's configured quiet setting, and `judge_profile`
+/// restores libtest's default output capture.
 fn judge_profile(cargo: &mut Command) {
     cargo
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")
-        .env("CARGO_PROFILE_DEV_DEBUG", "line-tables-only");
+        .env("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")
+        .env("CARGO_TERM_QUIET", "false")
+        .env_remove("RUST_TEST_NOCAPTURE");
+}
+
+/// One comparison's commits: `tip_tree` is the worktree for `tip`.
+struct Arms<'a> {
+    tip_tree: &'a Path,
+    tip: &'a Text,
+    base: &'a Text,
+}
+
+fn alone(check: Check) -> &'static str {
+    if check == Check::Contract {
+        "each finding at the tip counts as new"
+    } else {
+        "each failing case at the tip leaves the comparison incomplete"
+    }
+}
+
+fn holds(tree: &Path, marker: &str) -> io::Result<bool> {
+    match fs::symlink_metadata(tree.join(marker)) {
+        Ok(_) => Ok(true),
+        Err(error) if ignored(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn in_history(environ: &Environ, base: &Text, tip: &Text) -> Result<Result<bool, String>, Ended> {
+    let (base, tip) = (argument(base), argument(tip));
+    let args = [
+        OsStr::new("merge-base"),
+        "--is-ancestor".as_ref(),
+        &base,
+        &tip,
+    ];
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .process_group(0);
+        Ok(())
+    });
+    let mut child = started.map_err(|error| Ended::Fault(format!("git: {error}")))?;
+    let status = cancel::wait(&mut child, || true).map_err(|unwaited| ended("git", unwaited))?;
+    Ok(match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("{} ended with {status}", git::label(&args))),
+    })
 }
 
 fn base_results(
     environ: &Environ,
     top: &Path,
-    tip_tree: &Path,
-    base: &Text,
+    arms: &Arms<'_>,
     check: Check,
     tip: &comparison::Report,
     label: &str,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
+    let Arms {
+        tip_tree,
+        tip: head,
+        base,
+    } = *arms;
+    let skipped = |why: &str| -> Result<Vec<String>, Ended> {
+        say(&format!("pre-push: {label}: {why}, so {}", alone(check))).map_err(Ended::Stream)?;
+        Ok(tip
+            .refusals(&comparison::Report::empty(check))
+            .into_iter()
+            .map(|reason| format!("{label}: {reason}"))
+            .collect())
+    };
+    match in_history(environ, base, head)? {
+        Ok(true) => (),
+        Ok(false) => return skipped("the tip's history ends short of this commit"),
+        Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+    }
     let tree = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let run = || {
         match add(environ, &tree, base) {
@@ -756,6 +841,16 @@ fn base_results(
                 return Ok(vec![format!("{label}: checkout failed: {error}")]);
             }
             added => added?,
+        }
+        let marker = check
+            .row()
+            .held
+            .expect("each compared row names its marker file");
+        let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?));
+        match added {
+            Ok(false) => (),
+            Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
+            Err(error) => return Ok(vec![format!("{label}: {marker}: {error}")]),
         }
         if let Err(reason) = private_build(top, &tree, base)? {
             return Ok(vec![format!("{label}: {reason}")]);
@@ -779,7 +874,9 @@ fn base_results(
         });
         let mut child = started.map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
         let code = cancel::comparison(&mut child).map_err(|why| ended(label, why))?;
-        let failures = match comparison::report(check, file, Some(code)) {
+        let read =
+            comparison::text(file).and_then(|text| comparison::report(check, &text, Some(code)));
+        let failures = match read {
             Ok(report) => {
                 let kind = if check == Check::Contract {
                     "findings"

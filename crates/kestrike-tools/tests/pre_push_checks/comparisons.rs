@@ -2,7 +2,9 @@
 //! contract row runs on every host, so the cases that select it alone do too. The judges' row runs
 //! on Linux, with the cases that start it.
 
-use super::chaos_checks::{CONTROLS, JUDGES, contract};
+#[cfg(target_os = "linux")]
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN};
+use super::chaos_checks::{CONTROLS, JUDGES, contract, contract_command};
 use super::push::{Fixture, finished};
 #[cfg(target_os = "linux")]
 use super::push::{ROW_LOCK, ZERO};
@@ -82,7 +84,11 @@ fn a_contract_only_push_refuses_a_base_without_a_complete_report() {
             cut.as_str(),
             "incomplete validator output or unexpected exit Some(1)",
         ),
-        (missing, "remote base 0123456789ab: checkout failed"),
+        (
+            missing,
+            "remote base 0123456789ab: git merge-base --is-ancestor \
+             0123456789abcdef0123456789abcdef01234567",
+        ),
     ] {
         let run = fx.push(&[(&tip, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -108,11 +114,10 @@ fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let failures = run.failures();
     assert_eq!(failures.len(), 2, "{}", run.stderr);
-    assert!(
-        failures
-            .iter()
-            .all(|line| line.contains("remote base 0123456789ab: checkout failed"))
-    );
+    assert!(failures.iter().all(|line| {
+        line.contains("remote base 0123456789ab: git merge-base --is-ancestor")
+            && line.ends_with("ended with exit status: 128")
+    }));
     assert_eq!(fx.worktrees(), 1);
 }
 
@@ -122,6 +127,8 @@ fn a_new_ref_names_its_origin_main_merge_base() {
     let mut fx = Fixture::new();
     fx.set("CARGO_PROFILE_DEV_OPT_LEVEL", "0");
     fx.set("CARGO_PROFILE_DEV_DEBUG", "full");
+    fx.set("CARGO_TERM_QUIET", "true");
+    fx.set("RUST_TEST_NOCAPTURE", "1");
     contract(&fx);
     let base = validator(&fx, "r: rule: message\n");
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
@@ -135,7 +142,10 @@ fn a_new_ref_names_its_origin_main_merge_base() {
     let targets = fx.targets();
     assert_eq!(targets.len(), 2);
     assert_ne!(targets[0], targets[1]);
-    assert_eq!(fx.lines(".judge-profile"), ["1 line-tables-only"; 2]);
+    assert_eq!(
+        fx.lines(".judge-profile"),
+        ["1 line-tables-only false unset"; 2]
+    );
     assert_eq!(fx.worktrees(), 1);
 }
 
@@ -145,9 +155,11 @@ fn a_malformed_base_or_tip_and_a_base_build_failure_refuse_the_row() {
     let fx = Fixture::new();
     contract(&fx);
     let bad = validator(&fx, "no row or rule\n");
+    let broken = fx.commit(&[("scripts/tool.sh", "echo build-failed >&2; exit 127\n")]);
     let tip = fx.commit(&[
         ("findings", ""),
         ("validator-exit", "0"),
+        ("scripts/tool.sh", REPORT),
         (CONTROLS, "changed\n"),
     ]);
     for (head, base) in [(&tip, &bad), (&bad, &tip)] {
@@ -160,7 +172,6 @@ fn a_malformed_base_or_tip_and_a_base_build_failure_refuse_the_row() {
         );
         assert_eq!(fx.worktrees(), 1);
     }
-    let broken = fx.commit(&[("scripts/tool.sh", "echo build-failed >&2; exit 127\n")]);
     let run = fx.push(&[(&tip, &broken)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("build-failed") && run.stderr.contains("exit Some(127)"));
@@ -177,9 +188,103 @@ fn only_newly_failing_named_cases_refuse_the_judges_row() {
     let tip = fx.commit(&[(CONTROLS, "changed\n")]);
     let same = fx.push(&[(&tip, &red)]);
     assert_eq!(same.code, Some(0), "{}", same.stderr);
+    assert_eq!(same.stdout, "");
     let new = fx.push(&[(&tip, &green)]);
     assert_eq!(new.code, Some(1), "{}", new.stderr);
     assert!(new.failures()[0].ends_with("new: chaos_case"));
+    assert_eq!(new.stdout, failed, "a refused row replays its tip's output");
+}
+
+/// The hook starts a base's launcher only where the tip's history holds the base and the base's
+/// tree holds the ledger. For a base older than the ledger and for a base outside the tip's
+/// history, each finding at the tip is new, and a refused row replays the tip's output on
+/// standard output.
+#[test]
+fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher() {
+    const STARTED: &str = "echo started >> \"$STUB_LOG.base\"\n";
+    let fx = Fixture::new();
+    let early = fx.commit(&[("scripts/tool.sh", STARTED)]);
+    contract(&fx);
+    fx.git(&["rm", "-q", "--", JUDGES]);
+    let clean = validator(&fx, "");
+    let aside = fx.commit(&[("scripts/tool.sh", STARTED), (CONTROLS, "aside\n")]);
+    fx.git(&["checkout", "-q", "--detach", &clean]);
+    let finding = "row: stale-receipt: run: old\n";
+    let found = validator(&fx, finding);
+    for (base, why) in [
+        (
+            &early,
+            "the tip adds chaos/ledger.json to this commit's tree",
+        ),
+        (&aside, "the tip's history ends short of this commit"),
+    ] {
+        let label = format!(
+            "{}: refs/heads/x: remote base {}",
+            contract_command(),
+            &base[..12]
+        );
+        let skipped =
+            format!("pre-push: {label}: {why}, so each finding at the tip counts as new\n");
+        let run = fx.push(&[(&clean, base)]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert!(run.stderr.contains(&skipped), "{}", run.stderr);
+        assert_eq!(run.stdout, "");
+        let run = fx.push(&[(&found, base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert!(run.stderr.contains(&skipped), "{}", run.stderr);
+        assert_eq!(
+            run.failures(),
+            [format!(
+                "{label}: new: chaos/ledger.json: {}",
+                finding.trim_end()
+            )],
+            "{}",
+            run.stderr
+        );
+        assert_eq!(run.stdout, finding);
+        assert_eq!(fx.worktrees(), 1);
+    }
+    assert_eq!(fx.lines(".base"), [""; 0], "a base's launcher started");
+}
+
+/// When the base predates the judges' library, the hook runs cases only at the tip. Passing cases
+/// at the tip satisfy the judges' row, and each failing case leaves the comparison incomplete. The
+/// links check fails for both tips, independently of the judges' result.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_base_older_than_the_judges_library_starts_no_cases() {
+    let fx = Fixture::new();
+    let tip = contract(&fx);
+    let label = format!("{JUDGES_RUN}: refs/heads/x: remote base {}", &fx.base[..12]);
+    let skipped = format!(
+        "pre-push: {label}: the tip adds {JUDGES} to this commit's tree, so each failing case at \
+         the tip leaves the comparison incomplete\n"
+    );
+    let links = "bash scripts/tool.sh model-links check";
+    let run = fx.push(&[(&tip, &fx.base)]);
+    assert_eq!(run.failures(), [links], "{}", run.stderr);
+    assert!(run.stderr.contains(&skipped), "{}", run.stderr);
+    assert_eq!(run.stdout, "");
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    let failed = "running 1 test\ntest chaos_case ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let red = fx.commit(&[("case-results", failed), ("case-exit", "101")]);
+    fx.clear();
+    let run = fx.push(&[(&red, &fx.base)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        run.failures(),
+        [
+            links.to_owned(),
+            format!(
+                "{label}: incomplete comparison: the base ran no case chaos_case, which fails at the tip"
+            )
+        ],
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.stdout, failed);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(fx.worktrees(), 1);
 }
 
 #[cfg(target_os = "linux")]
@@ -267,11 +372,12 @@ fn a_truncated_base_case_report_refuses_the_row_and_leaves_no_worktree_or_held_l
     );
     let judges =
         "cargo test --locked --package kestrike-tools --lib -- chaos_: refs/heads/x: remote base";
-    let tip = fx.commit(&[
-        ("case-results", whole.as_str()),
-        ("case-exit", "0"),
-        (CONTROLS, "tip\n"),
-    ]);
+    fx.commit(&[("case-exit", "0")]);
+    let above = |base: &[(&str, &str)]| {
+        let base = fx.commit(base);
+        let tip = fx.commit(&[("case-results", whole.as_str()), (CONTROLS, "tip\n")]);
+        (base, tip)
+    };
     for (at, reason) in [
         (
             whole
@@ -291,7 +397,7 @@ fn a_truncated_base_case_report_refuses_the_row_and_leaves_no_worktree_or_held_l
         ),
         ("\nrunning 2 tests\n".len(), "expected one libtest target"),
     ] {
-        let base = fx.commit(&[("case-results", &whole[..at]), (CONTROLS, "base\n")]);
+        let (base, tip) = above(&[("case-results", &whole[..at]), (CONTROLS, "base\n")]);
         let run = fx.push(&[(&tip, &base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert_eq!(
@@ -319,7 +425,7 @@ fn a_truncated_base_case_report_refuses_the_row_and_leaves_no_worktree_or_held_l
         assert_eq!(taken, 0, "the row's lock is free once the push has ended");
         assert!(!run.stderr.contains("may still run"), "{}", run.stderr);
     }
-    let base = fx.commit(&[("case-results", whole.as_str()), (CONTROLS, "whole\n")]);
+    let (base, tip) = above(&[("case-results", whole.as_str()), (CONTROLS, "whole\n")]);
     let run = fx.push(&[(&tip, &base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
 }

@@ -304,7 +304,7 @@ elif [ -n "${STUB_HOLD-}" ]; then
   while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
 fi
 if [ "$line" = 'cargo test --locked --package kestrike-tools --lib -- chaos_' ]; then
-  printf '%s %s\n' "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" >> "$STUB_LOG.judge-profile"
+  printf '%s %s %s %s\n' "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_TERM_QUIET" "${RUST_TEST_NOCAPTURE-unset}" >> "$STUB_LOG.judge-profile"
   state=$(cut -d' ' -f3 "/proc/$(head -n 1 "$STUB_LOG.leaders")/stat" 2>/dev/null)
   printf '%s\n' "${state:-gone}" >> "$STUB_LOG.first"
   if [ -f case-results ]; then cat case-results; exit "$(cat case-exit)"; fi

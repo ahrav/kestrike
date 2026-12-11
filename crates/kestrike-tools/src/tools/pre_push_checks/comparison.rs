@@ -73,6 +73,15 @@ pub(super) enum Report {
 }
 
 impl Report {
+    /// When the hook skips `check` at the base, it compares the tip's report with this empty one.
+    pub(super) fn empty(check: Check) -> Self {
+        match check {
+            Check::Contract => Self::Findings(BTreeSet::new()),
+            Check::Judges => Self::Cases(BTreeMap::new()),
+            _ => unreachable!("only the two chaos rows compare outputs"),
+        }
+    }
+
     /// The count the hook prints for the arm: its findings, or its failing cases.
     pub(super) fn count(&self) -> usize {
         match self {
@@ -113,14 +122,13 @@ impl Report {
     }
 }
 
-/// `report` reads the whole output of `check` from `file` and judges it with the leader's exit
-/// `code`.
+/// `text` reads the whole output an arm wrote to `file`.
 ///
 /// # Errors
 ///
-/// The reason the output is no complete report: a failed read, text past [`READ_BYTES`] or outside
-/// UTF-8, and each refusal of the validator's or libtest's form.
-pub(super) fn report(check: Check, mut file: File, code: Option<i32>) -> Result<Report, String> {
+/// `text` returns an error if rewinding or reading fails, the output exceeds [`READ_BYTES`]
+/// bytes, or the output contains invalid UTF-8.
+pub(super) fn text(mut file: File) -> Result<String, String> {
     file.rewind().map_err(|e| e.to_string())?;
     let mut data = String::new();
     file.take(READ_BYTES + 1)
@@ -129,9 +137,20 @@ pub(super) fn report(check: Check, mut file: File, code: Option<i32>) -> Result<
     if data.len() as u64 > READ_BYTES {
         return Err("output exceeds the selector's byte limit".into());
     }
+    Ok(data)
+}
+
+/// `report` judges `data`, the whole output of `check` as [`text`] read it, with the leader's exit
+/// `code`.
+///
+/// # Errors
+///
+/// `report` propagates the errors of `findings` for `Check::Contract` and of `cases` for
+/// `Check::Judges`.
+pub(super) fn report(check: Check, data: &str, code: Option<i32>) -> Result<Report, String> {
     match check {
-        Check::Contract => findings(&data, code).map(Report::Findings),
-        Check::Judges => cases(&data, code).map(Report::Cases),
+        Check::Contract => findings(data, code).map(Report::Findings),
+        Check::Judges => cases(data, code).map(Report::Cases),
         _ => unreachable!("only the two chaos rows compare outputs"),
     }
 }
