@@ -160,9 +160,10 @@
 //!   step with no unit, as does an open receipt above `create_attempts_max`, whose step raises its alarm and calls
 //!   no provider; and the hold's start or latch takes none. A created receipt whose volume's row of the tick's
 //!   listing `Layout::check_listed` refuses (LAYOUT-LISTED in `failover::records`) holds no unit either: it keeps
-//!   its step, which raises the refusal, and its host is the one its record's attach event names or none, so it
-//!   charges no host's tally. A listing that failed or holds no row of the volume refuses nothing, and that
-//!   receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
+//!   its step, which raises the refusal, and that step names no host, so it charges no host's tally and the
+//!   deploy phase reads no designation from it; `ZoneLoop::replace` takes the attaching host of a recorded attach
+//!   from the replacement's record. A listing that failed or holds no row of the volume refuses nothing, and
+//!   that receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
 //!   the plan's reservations and earlier replacement hosts charged to the same tally. A host a pending replacement's
@@ -268,7 +269,9 @@ pub enum Step {
     },
     /// One effect of the replacement of the shard's lost active volume at `target`. `host` is `None` until the
     /// receipt records a created volume; from then on it is the host that volume's attach event names, else the
-    /// host the plan chose to attach it, else `None` when no host qualifies.
+    /// host the plan chose to attach it, else `None` when no host qualifies. It is `None` as well for a created
+    /// receipt whose volume's row of the listing refuses its layout (`listed_layout`), with or without an attach
+    /// event; a failed listing and one with no row of the volume refuse nothing and leave the host as above.
     Replace {
         shard: Shard,
         target: Target,
@@ -1603,7 +1606,7 @@ impl<'a> Zone<'a> {
     /// One `Replace` step per shard whose replacement advances on this tick, in shard order, under REPLACE and HOLDS.
     /// A receipt of a later generation that records an issued or created attempt holds one of the
     /// `replacements_inflight_max` units, except a created one that `listed_layout` refuses, which keeps its step
-    /// with no unit and no host beyond its attach event's; an open receipt over a loss that `complete_loss` admits, and a shard with no
+    /// with no unit and no host; an open receipt over a loss that `complete_loss` admits, and a shard with no
     /// receipt that provisions, take a free unit in shard order and wait with no step while none is free. A step whose
     /// one write is the hold takes no unit: the start of a held receipt, and the latch over a pending receipt of any
     /// phase that is neither held nor released beside another impaired volume. An open receipt above
@@ -1673,9 +1676,8 @@ impl<'a> Zone<'a> {
             }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
             let host = match receipt.is_some_and(stopped) {
-                true => attacher(records),
                 false if created => self.replacement_host(records, &mut picked),
-                false => None,
+                _ => None,
             };
             replaces.push(Step::Replace {
                 shard: shard.shard,

@@ -8,7 +8,7 @@ use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
-use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::records::{ERA, Host, Layout, ShardRecord, VolumeId};
 use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
@@ -1690,12 +1690,19 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
     for retag in [false, true] {
         let mut fixture = Fixture::new(2, 1);
         fixture.world.volume(volume(1), error());
+        fixture.world.volumes[0].layout = Some(layout());
         let mut other = fixture.world.volumes[0].clone();
         fixture.world.volumes.push(other.clone());
         let observation = fixture.observe(START);
         assert!(observation.complete.volumes, "retag {retag}");
+        let entries = layout().entries + 1;
         match retag {
-            true => other.layout = Some(layout()),
+            true => {
+                other.layout = Some(Layout {
+                    entries,
+                    ..layout()
+                })
+            }
             false => other.units += 1,
         }
         fixture.world.volumes[1] = other;

@@ -81,7 +81,7 @@ pub(crate) enum AttachFault {
 }
 
 /// The capacity a listing of the double gives a volume unless the test sets another: 16 TiB in units of
-/// `storage::IO_UNIT` bytes, which holds every layout `Layout::check_created` admits.
+/// `storage::IO_UNIT` bytes, which holds a prefix of up to `UNITS - storage::PAYLOAD_UNIT_MIN` units.
 pub(crate) const UNITS: u64 = 1 << 32;
 
 /// `World` shares zone state across host reports, instance listings, volume listings, and per-volume attachment

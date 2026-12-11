@@ -38,7 +38,11 @@
 //!   standby need's, and a detach that was never requested, or was requested earlier, runs ahead of a fresh need's
 //!   retry and of every standby need's attach. A detach goes out once per volume and instance per
 //!   `detach_settle_us`, so the detaches take a bounded share of the calls and a retrying attach cannot hold the
-//!   call budget against them. Outcomes keep plan order.
+//!   call budget against them. The `Replace` steps of unheld issued receipts are permuted among their own
+//!   positions as well, by this loop's last provider call for the receipt's request and attempt, a receipt it
+//!   has not called for first: a token whose create repeat or settling read is due on every tick takes its
+//!   turn behind a later shard's token. The plan lists the `Replace` steps together behind every other step of
+//!   the view's shards, so each shard's steps keep their order. Outcomes keep plan order.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
 //!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
@@ -77,7 +81,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::Provider;
+use crate::failover::loss::{Phase, Provider};
 use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -748,7 +752,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// The order in which `actuate` runs the plan's steps: plan order, with the `Attach` and `Detach` steps permuted
-    /// among their own positions by band, then last request time, then plan order (CALL-ROTATION). An attach's time
+    /// among their own positions by band, then last request time, then plan order, and the `Replace` steps of
+    /// issued receipts permuted among theirs by `issued_call`, then plan order (CALL-ROTATION). An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
     /// `actuate` drops `detach_settle_us` after its return, so a detach that is due again reads as never requested.
     fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
@@ -788,7 +793,29 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for (slot, at) in slots.into_iter().zip(calls) {
             order[slot] = at;
         }
+        let called = |at: usize| self.issued_call(view, &steps[at]);
+        let mut issued: Vec<usize> = (0..steps.len())
+            .filter(|&at| called(at).is_some())
+            .collect();
+        let slots = issued.clone();
+        issued.sort_by_key(|&at| (called(at), at));
+        for (slot, at) in slots.into_iter().zip(issued) {
+            order[slot] = at;
+        }
         order
+    }
+
+    /// For the `Replace` step of a shard whose pending, unheld receipt reads `Issued`: the rank of this loop's
+    /// last provider call for that receipt's request and attempt, 0 for a receipt it has not called for and one
+    /// above the call's time otherwise. `None` for every other step.
+    fn issued_call(&self, view: &ZoneView, step: &Step) -> Option<u64> {
+        let Step::Replace { shard, .. } = *step else {
+            return None;
+        };
+        let receipt = records(view, shard).and_then(pending)?;
+        let turn = !receipt.held && receipt.phase == Phase::Issued;
+        let last = (self.creates.get(&shard)).and_then(|last| last.made_for(receipt));
+        turn.then(|| last.map_or(0, |at| at.saturating_add(1)))
     }
 
     /// The live, unenrolled entries the plan treats as stuck at `now_us`. An entry with a request time is stuck once its

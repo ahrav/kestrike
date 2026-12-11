@@ -6520,7 +6520,7 @@ fn a_created_receipt_its_listing_refuses_takes_no_unit_and_no_host() {
     let at = bounds_with(|config| config.replacements_inflight_max = 1);
     let stored = receipt().layout;
     let other = Layout {
-        units: stored.units + 1,
+        entries: stored.entries + 1,
         ..stored
     };
     let floor = stored.units + crate::storage::PAYLOAD_UNIT_MIN;

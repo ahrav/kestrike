@@ -39,7 +39,10 @@
 //!   receipt stays issued. The read needs no admission by `plan::complete_loss`: a volume with no record beside
 //!   another shard's issued receipt leaves each such shard's view incomplete (`Lookup::unknown` in
 //!   `zone_loop::observe`), and the read that records the volume ends that state, so each issued token of a
-//!   refused layout settles whatever other issued receipts and unrecorded volumes stand.
+//!   refused layout settles whatever other issued receipts and unrecorded volumes stand. Such a step passes the
+//!   create step the count of other impaired volumes only while the shard's own loss reads confirmed, so it
+//!   latches no hold over a volume that reads recovered (CORRELATED-HOLD), and the `Replace` steps of issued
+//!   receipts take the tick's calls in turn (CALL-ROTATION in `zone_loop::actuate`).
 //! - LAYOUT-LISTED (`failover::records`): the attach record, the attach request, the spare naming and the flip of
 //!   a created replacement each follow, in the same step, `Layout::check_listed` of the receipt's layout on the
 //!   volume's row of the survey's zone listing: the row's capacity holds the layout, and its layout tag states
@@ -48,8 +51,10 @@
 //!   `Reason::Step` with `ReconcileError::Layout` on each tick, ahead of those four effects; a survey whose
 //!   listing holds no row of the volume waits `Reason::Unhealthy`. When the replacement holds an attach event, a
 //!   retiring attachment mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING). A receipt the
-//!   check refuses holds no unit of `replacements_inflight_max` and takes no host's attachment headroom (REPLACE
-//!   in `zone_loop::plan`), and its step runs on a tick whose budgets are spent.
+//!   check refuses holds no unit of `replacements_inflight_max`, and its step names no host, so it takes no
+//!   host's attachment headroom and reads as no designation to the deploy phase (REPLACE in `zone_loop::plan`);
+//!   this step reads the attaching host from the replacement's attach event. The step runs on a tick whose
+//!   budgets are spent.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
@@ -149,6 +154,12 @@ pub(crate) struct Create {
 }
 
 impl Create {
+    /// The time of this call when it was made for `receipt`'s request and attempt.
+    pub(super) fn made_for(&self, receipt: &Receipt) -> Option<u64> {
+        let same = (self.request, self.attempt) == (receipt.request, receipt.attempt);
+        same.then_some(self.last_us)
+    }
+
     /// The first survey after the call sets `returned_us` to the later of its survey time and `last_us`.
     pub(super) fn stamp(&mut self, now_us: u64) {
         self.returned_us.get_or_insert(now_us.max(self.last_us));
@@ -271,15 +282,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let volume = match receipt.phase {
             Phase::Created(volume) => volume,
             Phase::Open | Phase::Issued => {
-                let settles =
-                    receipt.phase == Phase::Issued && effects.admits(&receipt.layout).is_err();
-                if !admitted && !settles {
+                let issued = receipt.phase == Phase::Issued;
+                if !admitted && !(issued && effects.admits(&receipt.layout).is_err()) {
                     return (Verdict::Wait(Reason::Unconfirmed), None);
                 }
+                // CORRELATED-HOLD: the create step latches on the peers it is passed, so a step whose survey reads
+                // no loss of this shard's own volume passes none.
+                let beside = if admitted || lost { others } else { 0 };
                 return self.create(
                     gate,
                     (tick.now_us, tick.surveyed_us),
-                    (shard, &receipt, others),
+                    (shard, &receipt, beside),
                     (budget, admitted),
                     effects,
                 );
