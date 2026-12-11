@@ -12,7 +12,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use super::sigchld::waitable;
+use super::waitable;
 
 /// The longest pause between two looks at the child.
 const PAUSE: Duration = Duration::from_millis(10);
