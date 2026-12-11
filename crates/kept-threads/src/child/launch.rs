@@ -51,6 +51,10 @@ compile_error!(
 /// program or report its setup's error.
 const SETUP: Duration = Duration::from_secs(60);
 
+/// [`Launched::ended_by`] caps its sleep between two waits at `PACE`
+/// once a poll has reported the child's descriptor.
+const PACE: Duration = Duration::from_millis(10);
+
 /// The directories a search for a slashless program name tries when the
 /// child's environment holds no `PATH`, as glibc's `execvp` does.
 const DEFAULT_PATH: &str = "/bin:/usr/bin";
@@ -93,10 +97,20 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut ends = [UNWRITTEN; 2];
     // SAFETY: `ends` provides writable storage for two descriptor numbers
     // throughout the `pipe2` call.
-    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) };
-    if made != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let made = unsafe {
+        called(
+            libc::SYS_pipe2,
+            [
+                ends.as_mut_ptr() as usize as Word,
+                Word::from(libc::O_CLOEXEC),
+                0,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    zero("pipe2", made)?;
     let [read, write] = ends;
     if read < 0 || write < 0 || read == write {
         return Err(io::Error::new(
@@ -179,24 +193,23 @@ fn create(stage: &Stage<'_>) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_in
     };
     let saved = match masked(Signals::MAX) {
         Ok(saved) => saved,
-        Err(errno) => return (Err(signal_error(errno)), Ok(())),
+        Err(errno) => return (Err(call_error(errno)), Ok(())),
     };
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
     // a copy of this stack, in a copy of the caller's memory.
     let created = unsafe {
-        raw(
+        called(
             libc::SYS_clone3,
             [(&raw const creation) as usize as Word, size, 0, 0, 0, 0],
         )
     };
-    let failed = io::Error::last_os_error();
     // SAFETY: `in_child` is a live, initialized `c_int` of this frame. The
     // volatile read checks for a kernel write through the address that
     // `creation.child_tid` held as an integer.
     let in_child = unsafe { ptr::read_volatile(&raw const in_child) };
-    if created == 0 && in_child != 0 {
+    if created == Ok(0) && in_child != 0 {
         // SAFETY: for a `clone3` the kernel executed, a zero result and a
         // nonzero `in_child` identify the created child, whose one thread
         // runs `executes`; the kernel writes `in_child` in that child
@@ -212,10 +225,9 @@ fn create(stage: &Stage<'_>) -> (io::Result<(u32, RawFd)>, Result<(), libc::c_in
     // read checks for a kernel write through `creation.parent_tid`.
     let in_parent = unsafe { ptr::read_volatile(&raw const in_parent) };
     let words = (descriptor, in_parent, in_child);
-    let written = if created < 0 {
-        Err(failed)
-    } else {
-        written(created, words)
+    let written = match created {
+        Ok(created) => written(created, words),
+        Err(errno) => Err(call_error(errno)),
     };
     (written, restored)
 }
@@ -273,14 +285,39 @@ const UNREAD_SIGNALS: Signals = Signals::MAX;
 /// positive.
 const UNREAD: libc::c_int = -1;
 
-fn signal_error(errno: libc::c_int) -> io::Error {
-    if errno == UNREAD {
-        return io::Error::new(
+/// The kernel's highest error number. A call that fails returns the
+/// negated error number, a value in `-MAX_ERRNO..=-1`.
+const MAX_ERRNO: libc::c_int = 4095;
+
+/// [`called`] returns `Err(UNDECODED)` for a raw result below `-MAX_ERRNO`.
+const UNDECODED: libc::c_int = -2;
+
+fn call_error(errno: libc::c_int) -> io::Error {
+    let told = match errno {
+        UNREAD => "a signal call returned 0 and wrote no former mask or action",
+        UNDECODED => "a call returned a negative result outside the kernel's error numbers",
+        errno => return io::Error::from_raw_os_error(errno),
+    };
+    io::Error::new(io::ErrorKind::InvalidData, told)
+}
+
+/// `zero` accepts the result of call `name`, whose one success result is
+/// 0.
+///
+/// # Errors
+///
+/// `zero` returns [`call_error`] for an error number of [`called`], and
+/// `InvalidData` that names the call and its result for a positive
+/// result.
+fn zero(name: &str, result: Result<libc::c_long, libc::c_int>) -> io::Result<()> {
+    match result {
+        Ok(0) => Ok(()),
+        Ok(other) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "a signal call returned 0 and wrote no former mask or action",
-        );
+            format!("`{name}` returned {other}, and its one success result is 0"),
+        )),
+        Err(errno) => Err(call_error(errno)),
     }
-    io::Error::from_raw_os_error(errno)
 }
 
 /// `masked` sets the calling thread's signal mask to `set` and returns
@@ -289,15 +326,15 @@ fn signal_error(errno: libc::c_int) -> io::Error {
 ///
 /// # Errors
 ///
-/// The call's error number, and [`UNREAD`] where the call returned 0 and
-/// left the former mask at [`UNREAD_SIGNALS`].
+/// The call's error number as [`called`] gives it, and [`UNREAD`] where
+/// the call returned 0 and left the former mask at [`UNREAD_SIGNALS`].
 fn masked(set: Signals) -> Result<Signals, libc::c_int> {
     let mut former = UNREAD_SIGNALS;
     // SAFETY: `rt_sigprocmask` reads `set` and writes `former`, each
     // storage for one kernel signal set whose size the fourth word gives.
     // Both live through the call.
-    let done = unsafe {
-        raw(
+    unsafe {
+        called(
             libc::SYS_rt_sigprocmask,
             [
                 Word::from(libc::SIG_SETMASK),
@@ -308,10 +345,7 @@ fn masked(set: Signals) -> Result<Signals, libc::c_int> {
                 0,
             ],
         )
-    };
-    if done < 0 {
-        return Err(io::Error::last_os_error().raw_os_error().unwrap_or(0));
-    }
+    }?;
     // SAFETY: `former` is a live, initialized set of this frame. The
     // volatile read checks for a kernel write through the address the
     // call took as an integer.
@@ -348,8 +382,9 @@ fn action(handler: libc::sighandler_t) -> Action {
 ///
 /// # Errors
 ///
-/// The call's error number, and [`UNREAD`] where the call returned 0 and
-/// left every mask word of the former record at `usize::MAX`.
+/// The call's error number as [`called`] gives it, and [`UNREAD`] where
+/// the call returned 0 and left every mask word of the former record at
+/// `usize::MAX`.
 ///
 /// # Safety
 ///
@@ -363,8 +398,8 @@ unsafe fn acted(signal: libc::c_int, action: Option<&Action>) -> Result<Action, 
     // signal set, in that order. It reads one `sigaction` record through
     // a given `action` and writes one to `former`, and both live through
     // the call.
-    let done = unsafe {
-        raw(
+    unsafe {
+        called(
             libc::SYS_rt_sigaction,
             [
                 Word::from(signal),
@@ -375,10 +410,7 @@ unsafe fn acted(signal: libc::c_int, action: Option<&Action>) -> Result<Action, 
                 0,
             ],
         )
-    };
-    if done < 0 {
-        return Err(io::Error::last_os_error().raw_os_error().unwrap_or(0));
-    }
+    }?;
     // SAFETY: `former` is a live, initialized record of this frame. The
     // volatile read checks for a kernel write through the address the
     // call took as an integer.
@@ -395,7 +427,8 @@ unsafe fn acted(signal: libc::c_int, action: Option<&Action>) -> Result<Action, 
 /// action `SIG_IGN`, as glibc's
 /// `posix_spawn` gives them. The scan covers `1..=SIGNALS_COUNT`,
 /// skipping `SIGKILL` and `SIGSTOP`. `defaults` returns 0, or the error
-/// number of the first call that failed, [`UNREAD`] included.
+/// number of the first call that failed, [`UNREAD`] and [`UNDECODED`]
+/// included.
 ///
 /// # Safety
 ///
@@ -596,10 +629,19 @@ impl Launch {
     /// creation, which leave no child; `InvalidData` or `TimedOut` where
     /// the creation's child reported no thread ID, which leaves the
     /// creation's descriptor open and unowned; the error number of the
-    /// child's failed setup; and
-    /// `TimedOut` where the child executed nothing inside the bound,
-    /// behind which it kills and reaps the child, or keeps it in the
-    /// module's list where the kernel refuses the kill.
+    /// child's failed setup, after waiting for the child to exit or the
+    /// shared deadline to expire; `InvalidData` for a system call of the
+    /// launch or its child that returned a negative result outside
+    /// `-4095..=-1`; and `TimedOut` when the deadline expires before the
+    /// child executes the program.
+    ///
+    /// The launch sends `SIGKILL` to a child that executed no program by
+    /// the deadline and to a child that still runs at the deadline after
+    /// reporting its setup error. The launch waits for the exit record of
+    /// a child whose kill the kernel accepted. The module's list keeps a
+    /// child whose kill the kernel refused, a child that is still unreaped
+    /// after the kernel returns `ESRCH` for the kill, and a child whose
+    /// wait failed.
     ///
     /// Where the kernel or a seccomp policy refuses `PIDFD_GET_INFO`, the
     /// launch rests on the child's thread ID report alone.
@@ -644,7 +686,7 @@ impl Launch {
                 format!(
                     "{error}; the restore of the launcher's signal mask failed as well, and the \
                      calling thread keeps all blockable signals blocked: {}",
-                    signal_error(errno)
+                    call_error(errno)
                 ),
             ),
         };
@@ -660,7 +702,7 @@ impl Launch {
             pipes: Some((File::from(stdout), File::from(stderr))),
         };
         if let Err(errno) = restored {
-            let error = signal_error(errno);
+            let error = call_error(errno);
             return Err(launched.abandoned(io::Error::new(
                 error.kind(),
                 format!(
@@ -674,8 +716,8 @@ impl Launch {
         match filled(&mut report, &mut errno, until) {
             Ok(Some(0)) => Ok(launched),
             Ok(Some(count)) if count == errno.len() => {
-                launched.reaped();
-                Err(signal_error(libc::c_int::from_ne_bytes(errno)))
+                launched.ended_by(until);
+                Err(call_error(libc::c_int::from_ne_bytes(errno)))
             }
             Ok(Some(count)) => Err(launched.abandoned(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -691,22 +733,60 @@ impl Launch {
 }
 
 impl Launched {
-    /// `abandoned` ends the launch of a child whose setup report failed and
-    /// returns `error`. It sends the child `SIGKILL` and reaps it. Behind a
-    /// refused kill the module's list retains the child until a wait
-    /// returns its exit record.
     fn abandoned(self, error: io::Error) -> io::Error {
-        match self.kill() {
-            // The child may still run. The module's list retains it
-            // until a wait returns its exit record.
-            Err(refused) if refused.raw_os_error() != Some(libc::ESRCH) => self.kept(),
-            Ok(()) | Err(_) => self.reaped(),
-        }
+        self.killed(true);
         error
     }
 
-    fn reaped(mut self) {
-        if self.wait().is_err() {
+    /// `ended_by` waits up to `until` to reap the child. After a poll
+    /// that reported the descriptor, `ended_by` sleeps between waits for
+    /// the lesser of [`PACE`] and the time left. When `try_wait` returns
+    /// `Ok(None)` and the deadline has arrived, `ended_by` calls
+    /// [`Self::killed`], with `awaited` set only where every poll timed
+    /// out. `ended_by` calls [`Self::kept`] if `try_wait` or [`polled`]
+    /// returns an error.
+    fn ended_by(mut self, until: Instant) {
+        let mut reported = false;
+        loop {
+            match self.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => {}
+                Err(_) => return self.kept(),
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return self.killed(!reported);
+            }
+            if reported {
+                if paused(left.min(PACE)) {
+                    continue;
+                }
+                return self.killed(false);
+            }
+            // The kernel reports a process descriptor readable once its
+            // process has exited.
+            match polled(self.descriptor.as_raw_fd(), left) {
+                Ok(ready) => reported = ready,
+                Err(_) => return self.kept(),
+            }
+        }
+    }
+
+    /// `killed` sends the child `SIGKILL`. After a signal the kernel
+    /// accepted, `killed` makes a blocking wait when `awaited` is true
+    /// and calls [`Self::released`] otherwise. On `ESRCH`, `killed`
+    /// calls [`Self::released`]. The module's list retains the child
+    /// when the blocking wait fails or [`Self::released`] returns
+    /// `false`. After any other refusal, the module's list retains the
+    /// child because the child may still run.
+    fn killed(mut self, awaited: bool) {
+        let gone = match self.kill() {
+            Ok(()) if awaited => self.wait().is_ok(),
+            Ok(()) => self.released(),
+            Err(refused) if refused.raw_os_error() == Some(libc::ESRCH) => self.released(),
+            Err(_) => false,
+        };
+        if !gone {
             self.kept();
         }
     }
@@ -835,23 +915,7 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
         if left.is_zero() {
             return Ok(None);
         }
-        let mut readable = libc::pollfd {
-            fd: report.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
-        // SAFETY: `readable` provides storage for one `pollfd` throughout
-        // the `poll` call.
-        let polled = unsafe { libc::poll(&raw mut readable, 1, wait.max(1)) };
-        if polled < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(error);
-        }
-        if polled == 0 {
+        if !polled(report.as_raw_fd(), left)? {
             continue;
         }
         let room = words.get_mut(count..).unwrap_or_default();
@@ -865,6 +929,93 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
     Ok(Some(count))
 }
 
+/// `paused` sleeps for `time` on the monotonic clock and returns `true`
+/// when the sleep ends or a signal interrupts it.
+pub(super) fn paused(time: Duration) -> bool {
+    let wait = libc::timespec {
+        tv_sec: libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(time.subsec_nanos()),
+    };
+    // SAFETY: `clock_nanosleep` takes the clock and the flags by value,
+    // reads `wait`, which lives through the call, and takes a null
+    // pointer for the remaining time.
+    let slept = unsafe {
+        called(
+            libc::SYS_clock_nanosleep,
+            [
+                Word::from(libc::CLOCK_MONOTONIC),
+                0,
+                (&raw const wait) as usize as Word,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    matches!(slept, Ok(0) | Err(libc::EINTR))
+}
+
+/// `polled` makes `ppoll` on `descriptor` with `left` as the timeout, at
+/// a 1 ms minimum. A count of 0 yields `Ok(false)`. For a count of 1,
+/// `POLLERR` or `POLLNVAL` takes precedence and yields `InvalidData`;
+/// otherwise `POLLIN` or `POLLHUP` yields `Ok(true)`.
+///
+/// # Errors
+///
+/// `polled` maps `EINTR` to `Ok(false)` and returns [`call_error`] for
+/// any other error number of [`called`]. It returns `InvalidData` for a
+/// count above 1, for `POLLERR` or `POLLNVAL`, and for a count of 1
+/// beside an event word that holds neither `POLLIN` nor `POLLHUP`.
+fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
+    let mut readable = libc::pollfd {
+        fd: descriptor,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let left = left.max(Duration::from_millis(1));
+    let mut wait = libc::timespec {
+        tv_sec: libc::time_t::try_from(left.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(left.subsec_nanos()),
+    };
+    // SAFETY: `ppoll` reads and writes `readable`, storage for the one
+    // `pollfd` its count gives, and `wait`, and takes a null signal set.
+    // Both records live through the call.
+    let polled = unsafe {
+        called(
+            libc::SYS_ppoll,
+            [
+                (&raw mut readable) as usize as Word,
+                1,
+                (&raw mut wait) as usize as Word,
+                0,
+                SIGNALS_SIZE,
+                0,
+            ],
+        )
+    };
+    let count = match polled {
+        Ok(count) => count,
+        Err(libc::EINTR) => return Ok(false),
+        Err(errno) => return Err(call_error(errno)),
+    };
+    // SAFETY: `readable` is a live, initialized record of this frame. The
+    // volatile read reloads `revents` after `ppoll` received the address
+    // of `readable` as an integer.
+    let events = unsafe { ptr::read_volatile(&raw const readable.revents) };
+    let refused = events & (libc::POLLERR | libc::POLLNVAL) != 0;
+    let ready = events & (libc::POLLIN | libc::POLLHUP) != 0;
+    match count {
+        0 => Ok(false),
+        1 if ready && !refused => Ok(true),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "`ppoll` returned {count} for descriptor {descriptor} beside the events {events:#x}"
+            ),
+        )),
+    }
+}
+
 /// `confirmed` owns `descriptor` once the child of the creation that
 /// returned `pid` has written its own thread ID, which the kernel wrote
 /// in the child's memory at the creation, as the first word of `report`.
@@ -876,8 +1027,7 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
 ///
 /// `confirmed` returns `InvalidData` when the report ends before a whole
 /// thread ID or holds another ID, `TimedOut` when `until` passes first,
-/// and the error of a failed read. Each leaves `descriptor` open and
-/// unowned and sends no signal.
+/// and the error of a failed read.
 fn confirmed(
     report: &mut File,
     pid: u32,
@@ -894,6 +1044,13 @@ fn confirmed(
         )
     };
     let told = libc::pid_t::from_ne_bytes(thread);
+    let misnamed = || {
+        let (process, group) = named(descriptor).filter(|named| *named != (pid, pid))?;
+        Some(refused(
+            io::ErrorKind::InvalidData,
+            format!("which names process {process} of thread group {group}"),
+        ))
+    };
     match read {
         Ok(Some(count)) if count == thread.len() && u32::try_from(told) == Ok(pid) => {}
         Ok(Some(count)) if count == thread.len() => {
@@ -917,21 +1074,30 @@ fn confirmed(
             ));
         }
         Err(error) => {
-            return Err(refused(
+            if let Some(misnamed) = misnamed() {
+                return Err(misnamed);
+            }
+            let failed = refused(
                 error.kind(),
                 format!("and the read of its child's thread ID failed: {error}"),
-            ));
+            );
+            // SAFETY: `OwnedFd::from_raw_fd` requires exclusive ownership
+            // of the open descriptor. This conversion assumes that `clone3`
+            // gave this launch exclusive ownership of `descriptor`.
+            let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+            let unconfirmed = Launched {
+                pid,
+                descriptor,
+                status: None,
+                pipes: None,
+            };
+            return Err(unconfirmed.abandoned(failed));
         }
     }
     // Where the kernel or a seccomp policy refuses the request, `named`
     // returns `None` and the launch rests on the thread ID report alone.
-    if let Some((process, group)) = named(descriptor)
-        && (process, group) != (pid, pid)
-    {
-        return Err(refused(
-            io::ErrorKind::InvalidData,
-            format!("which names process {process} of thread group {group}"),
-        ));
+    if let Some(misnamed) = misnamed() {
+        return Err(misnamed);
     }
     // SAFETY: `OwnedFd::from_raw_fd` requires exclusive ownership of the
     // open descriptor. `create` read `descriptor` from the word that
@@ -986,7 +1152,7 @@ fn named(descriptor: RawFd) -> Option<(u32, u32)> {
     // SAFETY: the `ioctl` writes `named`, storage for the 64 bytes the
     // request's size field gives, which lives through the call.
     let done = unsafe {
-        raw(
+        called(
             libc::SYS_ioctl,
             [
                 Word::from(descriptor),
@@ -998,7 +1164,7 @@ fn named(descriptor: RawFd) -> Option<(u32, u32)> {
             ],
         )
     };
-    if done < 0 {
+    if done.is_err() {
         return None;
     }
     // SAFETY: `named` is a live, initialized record of this frame. The
@@ -1098,6 +1264,34 @@ pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long
     unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
 }
 
+/// `called` decodes the result of system call `number`. The kernel
+/// returns the negated error number of a failed call, and the C library's
+/// `syscall` returns -1 for each such value with the error number in
+/// `errno`.
+///
+/// # Errors
+///
+/// `called` returns `Err(errno)` for -1 with `errno` in `1..=MAX_ERRNO`,
+/// and `Err(UNDECODED)` for every other negative result.
+///
+/// # Safety
+///
+/// The caller must satisfy the argument requirements for system call
+/// `number`.
+unsafe fn called(number: libc::c_long, words: [Word; 6]) -> Result<libc::c_long, libc::c_int> {
+    // SAFETY: the caller's contract is the contract of `raw`.
+    let result = unsafe { raw(number, words) };
+    if result >= 0 {
+        return Ok(result);
+    }
+    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    if result == -1 && (1..=MAX_ERRNO).contains(&errno) {
+        Err(errno)
+    } else {
+        Err(UNDECODED)
+    }
+}
+
 /// `waits` asks through `descriptor` for the state of a process the caller
 /// may wait on: its child, or a process it traces. With `WNOHANG` and
 /// `WNOWAIT` the call returns at once and
@@ -1132,12 +1326,23 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     let mut state: libc::siginfo_t = unsafe { std::mem::zeroed() };
     state.si_signo = UNWRITTEN;
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
-    // value and writes `state`, storage for one `siginfo_t`. The kernel
-    // returns `EBADF` for an unassigned descriptor number.
-    let waited = unsafe { libc::waitid(libc::P_PIDFD, id, &raw mut state, options) };
-    if waited != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    // value, writes `state`, storage for one `siginfo_t`, and takes a null
+    // pointer for the resource record. The kernel returns `EBADF` for an
+    // unassigned descriptor number.
+    let waited = unsafe {
+        called(
+            libc::SYS_waitid,
+            [
+                Word::from(libc::P_PIDFD),
+                Word::from(id),
+                (&raw mut state) as usize as Word,
+                Word::from(options),
+                0,
+                0,
+            ],
+        )
+    };
+    zero("waitid", waited)?;
     if state.si_signo != 0 && state.si_signo != libc::SIGCHLD {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1207,13 +1412,10 @@ pub(super) fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
     // absent. The kernel validates the descriptor and answers `EBADF` for
     // a number that names no open file.
     let sent = unsafe {
-        raw(
+        called(
             libc::SYS_pidfd_send_signal,
             [Word::from(descriptor), Word::from(signal), 0, 0, 0, 0],
         )
     };
-    if sent < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    zero("pidfd_send_signal", sent)
 }
