@@ -45,17 +45,21 @@
 //! process must satisfy the owner check even when a capability grants it
 //! access to the lock entry.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use super::held_directory::HeldDirectory;
 use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf};
 
 pub(crate) const DEVICE_LOCKS: &str = "/run/kestrike-bind";
 
 const OVERFLOW_UID: &str = "/proc/sys/kernel/overflowuid";
+
+const LOCK_NAME: &str = "bind.lock";
 
 fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
     let file = OpenOptions::new()
@@ -65,6 +69,10 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
         .mode(mode)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    locked(file)
+}
+
+fn locked(file: File) -> io::Result<File> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -73,6 +81,8 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
 }
 
 /// `OwnerLock` holds one state directory's lock for the lifetime of its open file.
+///
+/// [`directory`](Self::directory) identifies the directory whose `bind.lock` entry this lock opened.
 ///
 /// The file lock excludes other processes. Within the process the lock stays on one thread: it is not `Sync`, so
 /// readers and the one records writer that borrow it shared, such as the fresh path's local records beside the driver
@@ -85,7 +95,9 @@ fn lock_file(path: &Path, mode: u32) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OwnerLock {
     _file: File,
+    directory: HeldDirectory,
     state_dir: PathBuf,
+    named: PathBuf,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
 
@@ -115,11 +127,25 @@ impl OwnerLock {
         } else {
             state_dir
         };
+        let named = std::path::absolute(state_dir)?;
         let state_dir = fs::canonicalize(state_dir)?;
-        let file = lock_file(&state_dir.join("bind.lock"), 0o666)?;
+        let directory = HeldDirectory::open_nofollow(&state_dir)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockFile");
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockLook");
+        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
+            return Err(io::Error::other(
+                "the lock entry was replaced while its lock was taken",
+            ));
+        }
         Ok(Self {
             _file: file,
+            directory,
             state_dir,
+            named,
             _one_thread: std::marker::PhantomData,
         })
     }
@@ -128,17 +154,29 @@ impl OwnerLock {
         &self.state_dir
     }
 
-    /// Reads the mappings file of the locked directory, so the binding a
-    /// driver attaches is the one this lock serializes.
+    pub(crate) fn named(&self) -> &Path {
+        &self.named
+    }
+
+    pub(crate) fn reached_by(mut self, named: &Path) -> io::Result<Self> {
+        self.named = std::path::absolute(named)?;
+        Ok(self)
+    }
+
+    pub(crate) fn directory(&self) -> &HeldDirectory {
+        &self.directory
+    }
+
+    /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that
+    /// directory, so the binding a driver attaches is the one this lock serializes. Each call reads the entry as
+    /// it then stands.
     ///
     /// # Errors
     ///
-    /// `Mappings::read_regular`'s errors: `Io` for an absent or unreadable
-    /// file, `ELOOP` for a final symbolic link, `InvalidData` for a
-    /// non-regular, oversized or non-UTF-8 file, then the parse errors of
-    /// [`Mappings::read`].
+    /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
+    /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        Mappings::read_regular(&self.state_dir.join(MAPPINGS_NAME))
+        Mappings::read_in(&self.directory, OsStr::new(MAPPINGS_NAME))
     }
 }
 
