@@ -20,10 +20,6 @@ pub const LEFT: &[(&str, &str)] = &[
         r#"          python3 - <<'PY'"#,
     ),
     (
-        "scripts/rust-lane.sh",
-        r#"  python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'"#,
-    ),
-    (
         "verification/genmc/provision.sh",
         r#"python3 - "$prefix" "$recipe" "$GENMC_COMMIT" "$toolchain" "$NIGHTLY" "$llvm_config" "$clang" "$cxx" <<'EOF'"#,
     ),
