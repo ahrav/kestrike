@@ -285,7 +285,9 @@ fn the_port_list_s_source_reads_as_its_rows() {
         String::new(),
         "pub const LEFT: &[(&str, &str)] = &[".to_owned(),
         format!("{opens}(\"a.sh\", \"python3\"),];"),
-        format!("{opens}(\"a.sh\", r#\"python3\"#)];"),
+        format!("{opens}(\"a.sh\", r#\"python3\"#) (\"b.sh\", r#\"python\"#),];"),
+        format!("{opens}(\"a.sh\", r#\"python3\"#)"),
+        format!("{opens}(\"a.sh\", r#\"python3\"#)]"),
         format!("{opens}(\"a.sh\", r#\"python3\"#),]; fn more() {{}}"),
         format!("{opens}(\"a.sh\", r#\"python3\"#, r#\"python\"#),];"),
         format!("{opens}(\"a\\\\.sh\", r#\"python3\"#),];"),
@@ -294,6 +296,31 @@ fn the_port_list_s_source_reads_as_its_rows() {
         format!("{opens}]; {opens}];"),
     ] {
         assert_eq!(listed(&source), None, "{source:?}");
+    }
+}
+
+#[test]
+fn the_port_list_reads_in_each_form_rustfmt_ends_it_behind_its_last_row() {
+    let opens = "pub const LEFT: &[(&str, &str)] = &[";
+    for (source, rows) in [
+        (
+            format!("{opens}(\"a.sh\", r#\"  python3 -c '\"#)];\n"),
+            vec![("a.sh", "  python3 -c '")],
+        ),
+        (
+            format!("{opens}(\n    \"b/c.yml\",\n    r#\"python -m x\"#,\n)];\n"),
+            vec![("b/c.yml", "python -m x")],
+        ),
+        (
+            format!("{opens}(\"a.sh\", r#\"python3\"#), (\"b.sh\", r#\"python3 -c\"#)];\n"),
+            vec![("a.sh", "python3"), ("b.sh", "python3 -c")],
+        ),
+    ] {
+        let rows: Vec<(String, String)> = rows
+            .into_iter()
+            .map(|(path, line)| (path.to_owned(), line.to_owned()))
+            .collect();
+        assert_eq!(listed(&source), Some(rows), "{source:?}");
     }
 }
 

@@ -1368,7 +1368,8 @@ and so is a row that no line of the tree takes, so a tree passes with exactly th
 change that ports a line removes its row in the same commit, and the list leaves with its last row.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
-[the review policy](../../REVIEW.md) has a reviewer report.
+[the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
+together with its row passes every entry, and that report is the one control on it.
 
 Each entry reads the list from the tree it judges, the file's text in the index or in the commit, so
 a tree is held to its own list whatever checkout built the tool: a change that stages a new line

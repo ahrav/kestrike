@@ -202,7 +202,12 @@ pub fn listed(source: &str) -> Option<Vec<(String, String)>> {
         let (line, behind) = rest.strip_prefix("r#\"")?.split_once("\"#")?;
         rest = behind.trim_start();
         rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
-        rest = rest.strip_prefix(')')?.trim_start().strip_prefix(',')?;
+        rest = rest.strip_prefix(')')?.trim_start();
+        rest = match rest.strip_prefix(',') {
+            Some(behind) => behind,
+            None if rest.starts_with("];") => rest,
+            None => return None,
+        };
         if path.contains(['\\', '\n']) || line.contains('\n') {
             return None;
         }
