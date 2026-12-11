@@ -781,7 +781,13 @@ fn copied(setup: &Setup) -> DeviceLock {
             std::fs::copy(entry.path(), dir.join(&name)).unwrap();
         }
     }
-    DeviceLock(crate::bind::OwnerLock::acquire(&dir).unwrap())
+    locked_new(&dir).unwrap()
+}
+
+fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
+    let entry = dir.join("bind.lock");
+    drop(std::fs::File::create_new(entry)?);
+    crate::bind::OwnerLock::acquire(dir).map(DeviceLock)
 }
 
 fn device<'a, 'l>(
@@ -1530,4 +1536,20 @@ fn limits_the_rig_s_arena_or_table_cannot_carry_are_refused_bounds_ahead_of_ever
     assert_eq!(store_records(&setup), before, "the store's records");
     assert_eq!(shard_record(&setup).attempts, 0);
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+#[test]
+fn a_copy_s_owner_lock_is_made_by_exclusive_create_and_a_standing_lock_entry_is_refused() {
+    let setup = owner_setup();
+    let taken = crate::scratch::own_dir(&setup.state, "taken", 0o700);
+    drop(std::fs::File::create_new(taken.join("bind.lock")).unwrap());
+    let refused = locked_new(&taken).map(drop);
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(io::ErrorKind::AlreadyExists)
+    );
+    let fresh = crate::scratch::own_dir(&setup.state, "fresh", 0o700);
+    let lock = locked_new(&fresh).unwrap();
+    assert!(fresh.join("bind.lock").is_file());
+    assert_eq!(lock.0.state_dir(), fresh.canonicalize().unwrap());
 }
