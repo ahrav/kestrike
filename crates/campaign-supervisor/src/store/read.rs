@@ -6,7 +6,7 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::MetadataExt;
 
 use super::dir::open_dir;
-use super::file::Opened;
+use super::file::{Identity, Opened};
 use super::{Dir, Error, Name, Store, Unreadable};
 use crate::step::{self, Step};
 use crate::sys;
@@ -30,6 +30,7 @@ use crate::sys;
 pub struct Read {
     bytes: Vec<u8>,
     modified_ms: Option<u64>,
+    identity: Identity,
     pub(super) file: File,
     pub(super) dir: Dir,
 }
@@ -49,6 +50,12 @@ impl Read {
     /// time before the Unix epoch.
     pub fn modified_ms(&self) -> Option<u64> {
         self.modified_ms
+    }
+
+    /// `Read` derives the identity from the opened file descriptor's
+    /// status, queried before the bytes are read.
+    pub fn identity(&self) -> Identity {
+        self.identity
     }
 }
 
@@ -218,6 +225,7 @@ fn bounded_with(
     Ok(Some(Read {
         bytes,
         modified_ms,
+        identity: Identity::from(&status),
         file,
         dir,
     }))

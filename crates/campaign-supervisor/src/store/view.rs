@@ -253,6 +253,24 @@ impl View {
         .inspect_err(|error| self.note_unreadable(error))
     }
 
+    /// `held` returns the identity of the directory referenced by `dir`'s
+    /// handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable::Io`] for a failed status query.
+    ///
+    /// # Panics
+    ///
+    /// When `dir` lies under another view.
+    pub fn held(&self, dir: &Dir) -> Result<Identity, Unreadable> {
+        self.owns(dir);
+        step::call(Step::Stat, || dir.file.metadata())
+            .map(|status| Identity::from(&status))
+            .map_err(Unreadable::from)
+            .inspect_err(|error| self.note_unreadable(error))
+    }
+
     /// Reads the regular file `name` beneath `dir`, as
     /// [`Store::read`](super::Store::read) does.
     ///

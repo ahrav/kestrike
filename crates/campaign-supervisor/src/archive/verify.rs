@@ -258,6 +258,9 @@ impl Archive {
         let root = self.view.root();
         let read = self.view.read(root, &name(RECORD), BOUND);
         let read = present(read, RECORD)?;
+        if read.identity() != before.record {
+            return Err(Invalid::Changed);
+        }
         if Digest::of(read.bytes()) != self.id {
             return Err(Invalid::Digest(RECORD.to_owned()));
         }
@@ -269,6 +272,11 @@ impl Archive {
         let worker = self.digested(root, &name(WORKER), executable)?;
         self.digested(root, &name(LOCK), (self.record.lock, before.lock))?;
         let directory = self.library_dir()?;
+        let held = self.view.held(&directory);
+        let held = held.map_err(|why| Invalid::Unreadable(LIBRARIES.to_owned(), why))?;
+        if held != before.library_directory {
+            return Err(Invalid::Changed);
+        }
         let listed = self
             .view
             .list(&directory, LIBRARY_BOUND)

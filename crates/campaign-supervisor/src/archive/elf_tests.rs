@@ -638,8 +638,24 @@ fn an_interpreter_replaced_behind_a_publication_s_digest_does_not_run() {
 /// opened as changed.
 #[test]
 fn a_file_of_the_same_bytes_at_the_worker_s_name_is_refused_at_its_open() {
-    use std::os::unix::fs::MetadataExt;
     let _processes = processes();
+    let refusals = refusals_with_a_stand_in(
+        "worker",
+        |reached| {
+            let last = reached.iter().rposition(|&step| step == Step::Read);
+            first_read(reached)..last.expect("it reads")
+        },
+        copied,
+    );
+    assert!(refusals > 0, "no pair of steps spanned the worker's open");
+}
+
+fn refusals_with_a_stand_in(
+    entry: &str,
+    steps: fn(&[Step]) -> std::ops::Range<usize>,
+    stand_in: fn(&Path, &Path),
+) -> usize {
+    use std::os::unix::fs::MetadataExt;
     let (mut index, mut refusals) = (0, 0);
     loop {
         let case = Case::new();
@@ -651,12 +667,12 @@ fn a_file_of_the_same_bytes_at_the_worker_s_name_is_refused_at_its_open() {
         let mut archive = Archive::load(&output).expect("it loads");
         let (first, reached) = stamped(STAMP, || traced(|| archive.verify().map(drop)));
         first.expect("it verifies");
-        let reads = |step: &Step| *step == Step::Read;
-        let first = reached.iter().position(reads).expect("it reads");
-        let last = reached.iter().rposition(reads).expect("it reads");
-        let steps: Vec<usize> = (first..last).collect();
-        let (archived, aside) = (output.join("worker"), case.root.join("aside"));
-        let inode = fs::metadata(&archived).expect("it exists").ino();
+        let steps: Vec<usize> = steps(&reached).collect();
+        let (archived, aside) = (output.join(entry), case.root.join("aside"));
+        let stood = case.root.join("stood");
+        let inode = fs::metadata(output.join("worker"))
+            .expect("it exists")
+            .ino();
         fs::write(&listed, "").expect("the listings start empty");
         let modified = fs::metadata(&output)
             .expect("it exists")
@@ -669,11 +685,12 @@ fn a_file_of_the_same_bytes_at_the_worker_s_name_is_refused_at_its_open() {
             STAMP,
             move |_| {
                 if step == at {
-                    fs::rename(&archived, &aside).expect("the worker moves aside");
-                    fs::copy(&aside, &archived).expect("a copy takes its name");
+                    fs::rename(&archived, &aside).expect("the entry moves aside");
+                    stand_in(&aside, &archived);
                     noted.set(1);
                 } else if step == at + 1 {
-                    fs::rename(&aside, &archived).expect("the worker moves back");
+                    fs::rename(&archived, &stood).expect("the stand-in moves away");
+                    fs::rename(&aside, &archived).expect("the entry moves back");
                     let held = fs::File::open(&directory).expect("the directory opens");
                     held.set_modified(modified).expect("its mtime is restored");
                     noted.set(2);
@@ -698,7 +715,50 @@ fn a_file_of_the_same_bytes_at_the_worker_s_name_is_refused_at_its_open() {
             break;
         }
     }
-    assert!(refusals > 0, "no pair of steps spanned the worker's open");
+    refusals
+}
+
+fn copied(aside: &Path, name: &Path) {
+    fs::copy(aside, name).expect("a copy takes the name");
+}
+
+fn first_read(reached: &[Step]) -> usize {
+    let reads = reached.iter().position(|&step| step == Step::Read);
+    reads.expect("it reads")
+}
+
+#[test]
+fn a_file_of_the_same_bytes_at_the_record_s_name_is_refused_at_its_read() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in(
+        "build",
+        |reached| {
+            let read = first_read(reached);
+            let opened = &reached[read - 2..read];
+            assert_eq!(opened, [Step::Open, Step::Stat], "the record's open");
+            read - 2..read
+        },
+        copied,
+    );
+    assert_eq!(refusals, 1, "the pair that spans the record's open");
+}
+
+#[test]
+fn a_directory_of_the_same_entries_at_the_library_directory_s_name_is_refused_at_its_open() {
+    let _processes = processes();
+    let refusals = refusals_with_a_stand_in(
+        "lib",
+        |reached| {
+            let listed = reached.iter().position(|&step| step == Step::List);
+            first_read(reached)..listed.expect("the library directory is listed")
+        },
+        |aside, name| {
+            let mode = fs::metadata(aside).expect("it exists").permissions();
+            fs::create_dir(name).expect("an empty directory takes the name");
+            fs::set_permissions(name, mode).expect("it is chmodded");
+        },
+    );
+    assert_eq!(refusals, 1, "the pair that spans the directory's open");
 }
 
 /// The executable's owner execute permission is read from its descriptor
