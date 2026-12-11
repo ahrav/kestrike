@@ -3,7 +3,9 @@
 #
 # docs/agents/simulation.md, "Measure the typed-outcome register", states
 # where to run it and what STATE and SCRATCH hold. Each batch of five roots
-# runs under a bound of BATCH_SECONDS (3600 by default).
+# runs under a bound of BATCH_SECONDS (3600 by default). Each start of the
+# tool `reach-measure`, the launcher's build of the tools included, runs
+# under a bound of TOOL_SECONDS (1800 by default).
 set -euo pipefail
 
 family=$1
@@ -12,6 +14,11 @@ scratch=$3
 batch_seconds=${BATCH_SECONDS:-3600}
 if [[ ! "$batch_seconds" =~ ^[1-9][0-9]*$ ]]; then
   echo "measure.sh: BATCH_SECONDS must be a positive integer" >&2
+  exit 2
+fi
+tool_seconds=${TOOL_SECONDS:-1800}
+if [[ ! "$tool_seconds" =~ ^[1-9][0-9]*$ ]]; then
+  echo "measure.sh: TOOL_SECONDS must be a positive integer" >&2
   exit 2
 fi
 workers=${BATCH_WORKERS:-28}
@@ -61,6 +68,13 @@ if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
   exit 2
 fi
 commit=$(git -C "$checkout" rev-parse HEAD)
+# `timeout` ends a launcher that waits on a build or on the build's lock. The
+# script propagates `timeout`'s status: 124 on expiry, or 137 if the launcher
+# requires SIGKILL after the 60-second grace period.
+measured() {
+  timeout --foreground --kill-after=60 "$tool_seconds" \
+    bash "$checkout/scripts/tool.sh" reach-measure "$@"
+}
 
 reach=(cargo run --locked --release --manifest-path "$checkout/verification/reach/tool/Cargo.toml" --)
 sites=$("${reach[@]}" sites "$family")
@@ -72,9 +86,11 @@ fi
 
 # The build uses the workspace lockfile the commit tracks and, under
 # `--locked`, ends with an error where the manifests ask for more than that
-# file holds. The archive records the lockfile it used.
-campaign=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics |
-  bash "$checkout/scripts/tool.sh" reach-measure campaign-executable)
+# file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
+# timer for `campaign-executable` starts after the `campaign-supervisor`
+# build finishes.
+messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
+campaign=$(measured campaign-executable <<< "$messages")
 
 mkdir -p "$(dirname "$state")" "$(dirname "$scratch")"
 mkdir -m 0700 "$state"
@@ -165,7 +181,7 @@ if ((status != 0)); then exit "$status"; fi
 pool=
 trap - EXIT HUP INT TERM
 
-bash "$checkout/scripts/tool.sh" reach-measure batches "$scratch" "$profiles" "$recovery" "$restarts" \
+measured batches "$scratch" "$profiles" "$recovery" "$restarts" \
   "$(IFS=,; echo "${long[*]}")" "$commit" "$flags" "$last" "$width" "$archive/build"
 cat "$scratch/violations.txt" >&2
 

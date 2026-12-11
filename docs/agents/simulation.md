@@ -1313,7 +1313,8 @@ finding. A drop of a `reached` row fails no sweep; the required-event table
 stays the sweep's gate. The 50 roots of each profile, the seven days,
 the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
-positive integer) are working values for the owner's adoption.
+positive integer) and of 1800 seconds for each start of the tool
+`reach-measure` (`TOOL_SECONDS`) are working values for the owner's adoption.
 
 The tool's own checks run in no lane. After a change under
 `verification/reach/tool/` or to `verification/reach/measure.sh`, run:

@@ -203,6 +203,7 @@ impl Host {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("BATCH_SECONDS")
+            .env_remove("TOOL_SECONDS")
             .env_remove("BATCH_WORKERS");
         if let Some(workers) = workers {
             command.env("BATCH_WORKERS", workers);
@@ -675,4 +676,41 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
     .expect("a run record");
     assert_eq!(run["counts"]["recovery-fixture"], "restarts=20");
     assert_eq!(run["roots"], "1-50");
+}
+
+/// A launcher that does not return ends the script at the bound of
+/// `TOOL_SECONDS`, ahead of the first directory the script makes.
+#[test]
+fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
+    let host = Host::new("launcher-bound");
+    let stalled = "#!/bin/sh\nexec sleep 120\n";
+    std::fs::write(host.root.join("repo/scripts/tool.sh"), stalled).expect("a launcher");
+    host.git(&[
+        "commit",
+        "--quiet",
+        "--all",
+        "--message",
+        "a stalled launcher",
+    ]);
+    let began = std::time::Instant::now();
+    let output = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "1")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(124), "{stderr}");
+    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
+    assert!(!host.root.join("state").exists());
+    let refused = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "0")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("TOOL_SECONDS must be a positive integer"),
+        "{stderr}"
+    );
 }
