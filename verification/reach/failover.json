@@ -105,6 +105,7 @@
 {"enum":"failover::loss::CreateError","variant":"Failed","sites":[["failover/reconcile.rs","Reconciler::create_replacement","path"]],"state":"unreached","count":0,"measured":"file-not-run","reason":"file-not-run:reconciler-writes"},
 {"enum":"failover::loss::SettleError","variant":"Unread","sites":[["failover/loss.rs","Provider::settle","path"]],"state":"unmeasured"},
 {"enum":"failover::loss::SettleError","variant":"Ambiguous","sites":[],"state":"unmeasured"},
+{"enum":"failover::loss::SettleError","variant":"Unconfirmed","sites":[["failover/zone_loop/replace.rs","Sent::settle","path"]],"state":"unmeasured"},
 {"enum":"failover::planned::machine::DeadlineError","variant":"Zero","sites":[["failover/planned/machine.rs","Deadline::new","eager"]],"state":"unmeasured"},
 {"enum":"failover::planned::machine::StartError","variant":"Tenure","sites":[["failover/planned/machine.rs","Planned::requested","path"]],"state":"unmeasured"},
 {"enum":"failover::planned::request::RequestError","variant":"Length","sites":[["failover/planned/request.rs","decode","path"]],"state":"unmeasured"},

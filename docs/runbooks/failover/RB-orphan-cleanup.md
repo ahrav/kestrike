@@ -36,15 +36,19 @@
   layout issued for a layout this one refuses gets no repeat of its create. The create step settles it by the
   adapter's read of the token's volumes (`settle`, one `DescribeVolumes` filtered by the tag
   `kestrike:create-token` and the token; SETTLE-AFTER-REFUSAL in `failover/loss.rs`). One volume under the
-  token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting and with the
-  receipt's layout in `kestrike:layout`, is recorded as a create's volume is, and the receipt reads `Created`. A
-  complete listing with no volume under the token moves the receipt to its next attempt at `Open`, as a create
-  refused for good does. Two or more volumes under the token, one volume that differs in a compared field, and a
-  read that fails leave the receipt `Issued`; on each tick that reads, the outcomes read
-  `Alarm(Step(Settle(Ambiguous)))` or `Alarm(Step(Settle(Unread)))` on the shard's replace step (`create` in
-  `failover/zone_loop/replace.rs`) and `zones.events.errors.create` in `status.json` rises by one, about once
-  per `create_settle_us`. The read compares tags and the volume's shape. It reads no audit record, so it does
-  not show which principal created the volume.
+  token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting, with the
+  receipt's layout in `kestrike:layout` and with no snapshot and no source volume, is recorded as a create's
+  volume is, and the receipt reads `Created`. The loop then leaves that volume unattached: the adapter refuses
+  its layout, so each replace step raises that refusal ahead of the attach record, the naming and the flip
+  (`replace` in `failover/zone_loop/replace.rs`). A complete listing with no volume under the token moves the
+  receipt to its next attempt at `Open`; the loop does so only on a second empty listing of the attempt,
+  `create_settle_us` or more after the first, while a direct `Reconciler::create_replacement` acts on the one
+  listing its provider returns. Two or more volumes under the token, one volume that differs in a compared
+  field, and a read that fails leave the receipt `Issued`, and the loop reads again about once per
+  `create_settle_us`. The step's result for such a read (`Settle(Ambiguous)` or `Settle(Unread)`) is an outcome
+  of the library: no field of `status.json` holds it, so the operator reads the receipt. The read compares
+  tags and the volume's shape. It reads no audit record, so it does not show which principal created the
+  volume, and a later create under the earlier token can still make a volume after an empty listing.
 - A create whose receipt write does not commit: the create step (`create_at` in `failover/reconcile.rs`, which
   `Reconciler::create_replacement` and `Reconciler::create_attempt` run) writes the volume's record after the
   provider's reply, `Provisioning` with no attachment event (`Reconciler::provision`), and only then records the
@@ -184,21 +188,26 @@
   - The receipt reads `Issued` at the candidate's token and records a layout the adapter refuses (What the code
     does): no retry of its create is sent, and the stop of the case above ends by the settlement. The create
     step makes it (`create_at`), for a pending receipt in the loop and for a superseded one through
-    `Reconciler::create_replacement`, whose command is `TBD - BLOCKS EXECUTION` as above; a held receipt is
-    settled after its release. Reread the receipt `replacement#<shard>` and go on by what it reads:
+    `Reconciler::create_replacement`, whose command is `TBD - BLOCKS EXECUTION` as above; a held receipt takes
+    no settling read until its release. On this tree no production path runs the loop's create step, so the
+    receipt stays `Issued` until one does. Reread the receipt `replacement#<shard>` and go on by what it reads:
     - `Created` with the candidate at the token's attempt: the read found the candidate alone under the token
       and the receipt recorded it. Take the volume from the top of this step under the receipt as it reads now.
+      Under a pending receipt the loop leaves the volume unattached and the shard gets no replacement from it:
+      escalate to `{escalation_owner}` with the receipt and the volume record. The acts that move the shard on,
+      the volume's retirement (`Reconciler::retire`) and the receipt's next attempt (`Reconciler::abandon`),
+      have no production command: `TBD - BLOCKS EXECUTION`.
     - `Open` at the attempt after the token's: the read listed no volume under the token, and the receipt moved
       past the candidate's token. A volume that lists under that token is an orphan or a volume left
       `Provisioning` by the tests of the Expected invariant.
-    - `Issued` at the token, with the shard's replace step at `Alarm(Step(Settle(Ambiguous)))`: two or more
-      volumes carry the token, or the one volume differs from the volume the adapter's create makes. The receipt
-      stays `Issued` on every tick and no step of this runbook chooses among the volumes. Stop for every volume
-      under the token and escalate to `{escalation_owner}` with step 1's listing under the token, the receipt
-      and the shard record.
-    - `Issued` at the token, with the step at `Alarm(Step(Settle(Unread)))`: the adapter's read failed or was
-      incomplete. The step reads again once `create_settle_us` has passed; stop meanwhile, and escalate to
-      `{escalation_owner}` where it stays so past `{replacement_wait}`.
+    - `Issued` at the token still: no settling read ran, its write did not commit, the read failed, or it
+      listed two or more volumes or one that differs from the volume the adapter's create makes. The receipt
+      does not say which. Stop for every volume under the token and escalate to `{escalation_owner}` with the
+      receipt, the shard record and a listing of the region's volumes under the token; no step of this runbook
+      chooses among the volumes. The act that ends this stop records the one volume that the provider's audit
+      record ties to the reconciler's `CreateVolume` under the token, through the create step's two writes: no
+      function takes an operator's choice of volume, and the audit read is blocked as in step 5:
+      `TBD - BLOCKS EXECUTION`.
   - A candidate with no volume record that any shard record or receipt names: it is no orphan; stop.
   - A tagged candidate whose record reads short of retired in another form than the `Provisioning` record
     `provision` wrote (an attachment event, a pair or a later state): it is none of this runbook's candidates; stop.

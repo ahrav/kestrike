@@ -54,6 +54,7 @@ fn an_issued_token_of_a_refused_layout_records_its_tagged_volume_and_sends_no_cr
     };
     assert_eq!(stored_receipt(&store), created);
     assert_eq!((provider.calls, provider.reads), (0, 1));
+    assert_eq!(provider.settles, [(issued.token(), issued.layout)]);
     let again = create(&store, &mut provider).unwrap();
     assert_eq!(again.value(), made.value());
     assert_eq!((provider.calls, provider.reads), (0, 1));

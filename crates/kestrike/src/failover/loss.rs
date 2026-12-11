@@ -57,8 +57,10 @@
 //!   the one volume that read verifies through the writes a create's volume takes: the conditional create of
 //!   its provisioned record, then the exact-version receipt write of [`Phase::Created`], which
 //!   [`Receipt::succeeds`] admits once for an attempt. A complete read that shows zero volumes under the token
-//!   raises the attempt. A volume that carries the earlier token afterwards stays outside every receipt, as a
-//!   stale attempt's volume does. A failed read, several volumes under the token, and one volume that differs
+//!   raises the attempt. The zone loop passes that answer on only after a second empty read of the attempt,
+//!   `create_settle_us` or more after the first. Two empty listings bound the delay of a listing; a create that
+//!   lands later still makes a volume. A volume that carries the earlier token afterwards stays outside every
+//!   receipt, as a stale attempt's volume does. A failed read, several volumes under the token, and one volume that differs
 //!   from the volume the token's create makes each return [`SettleError`] and leave the receipt issued.
 //! - SINGLE-REACH-LOSS: [`single_reach`] returns [`Decision::Provision`] for a record of `Instance` or `Attached`
 //!   reach only on [`Evidence`] of three forms: `OtherDevice` or `BlankDevice` read by the record's own
@@ -310,6 +312,10 @@ pub enum SettleError {
     /// A complete read showed several volumes that carry the token, or one that differs from the volume a create
     /// under the token for the receipt's layout makes.
     Ambiguous,
+    /// A complete read listed zero volumes under the token, and the caller holds no earlier such read of the
+    /// same attempt. The zone loop returns it for the first empty read and raises the attempt on a second one a
+    /// settle time later.
+    Unconfirmed,
 }
 
 /// The volume provider. A create under a token it has seen returns that token's volume, a volume that failed after

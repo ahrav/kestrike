@@ -977,30 +977,37 @@ fn settled(outcomes: &[Outcome]) -> Vec<(Verdict, Result<Option<VolumeId>, Settl
     outcomes.iter().filter_map(read).collect()
 }
 
-/// SETTLE-AFTER-REFUSAL in the loop. The provider holds one volume under the issued token and refuses the
-/// receipt's layout. The first read fails and raises the `Settle(Unread)` alarm; the second, `create_settle_us`
-/// later, returns the volume and advances. The loop then attaches, names and flips to that volume with zero
-/// creates sent and zero create events counted.
 #[test]
-fn the_loop_settles_an_issued_receipt_of_a_refused_layout_by_its_read_and_flips_to_its_volume() {
+fn the_loop_settles_an_issued_receipt_of_a_refused_layout_by_its_read_and_keeps_the_volume_unattached()
+ {
     let (mut cell, lost) = lost_zone();
     let held = cell.bounds.config().replacement;
-    let issued = issued_with(&mut cell, &lost, held);
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    let issued = issued_with(&mut cell, &lost, wide);
+    let attaches = cell.attach_calls().len();
     let tagged = VolumeId::new("vol-0c0").unwrap();
     let provider = &mut cell.fixture.world.provider;
-    provider.volume_units = Some(held.units + 1);
+    provider.volume_units = Some(held.units + 2);
+    assert_eq!(provider.admits(&held), Ok(()));
     provider.created.push((issued.token(), tagged));
     provider.unread = 1;
     let unread = Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Unread)));
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: wide.units,
+        max: held.units,
+    };
+    let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
     let mut reads = Vec::new();
+    let mut alarmed = 0;
     for _ in 0..80 {
         let (_, outcomes) = cell.tick();
         for read in settled(&outcomes) {
             reads.push((cell.now_us, read));
         }
-        if flipped(&cell, &lost) {
-            break;
-        }
+        alarmed += usize::from(replace_verdict(&outcomes) == Some(refused));
     }
     let answers: Vec<_> = reads.iter().map(|&(_, read)| read).collect();
     assert_eq!(
@@ -1013,9 +1020,24 @@ fn the_loop_settles_an_issued_receipt_of_a_refused_layout_by_its_read_and_flips_
     let settle_us = cell.bounds.config().create_settle_us;
     let gap = reads[1].0 - reads[0].0;
     assert!((settle_us..settle_us + 10 * S).contains(&gap), "{gap}");
-    assert_eq!(cell.shard(1).active, tagged);
-    assert_eq!(record_of(&cell, tagged).shard, Some(shard(1)));
-    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 2));
+    let created = Receipt {
+        phase: Phase::Created(tagged),
+        ..issued.clone()
+    };
+    assert_eq!(receipt(&cell, 1), Some(created));
+    assert!(alarmed > 3, "{alarmed}");
+    let record = record_of(&cell, tagged);
+    assert_eq!((record.shard, record.layout), (Some(shard(1)), wide));
+    assert!(record.events.is_empty(), "{:?}", record.events);
+    assert_eq!(cell.attach_calls().len(), attaches);
+    let now = cell.shard(1);
+    assert_eq!(
+        (now.generation, now.active, now.spare),
+        (lost.generation, lost.active, lost.spare)
+    );
+    let provider = &cell.fixture.world.provider;
+    assert_eq!((provider.calls, provider.reads), (0, 2));
+    assert_eq!(provider.settles, vec![(issued.token(), wide); 2]);
     let events = &cell.zone.telemetry.events;
     assert_eq!(events.creates, [0; CREATES.len()]);
     cell.clean();
@@ -1062,11 +1084,8 @@ fn an_ambiguous_settling_read_alarms_at_each_read_and_keeps_the_receipt_issued()
     cell.clean();
 }
 
-/// Zero volumes under the issued token: one settling read opens attempt 2 and waits `Settling`. Each later
-/// create step raises the provider's `Layout` refusal of the open attempt, with zero creates and zero further
-/// reads.
 #[test]
-fn a_settling_read_of_zero_volumes_opens_the_next_attempt_which_the_provider_refuses() {
+fn two_empty_settling_reads_a_settle_time_apart_open_the_next_attempt_which_the_provider_refuses() {
     let (mut cell, lost) = lost_zone();
     let held = cell.bounds.config().replacement;
     let issued = issued_with(&mut cell, &lost, held);
@@ -1074,12 +1093,34 @@ fn a_settling_read_of_zero_volumes_opens_the_next_attempt_which_the_provider_ref
     let reopened = Receipt {
         attempt: 2,
         phase: Phase::Open,
-        ..issued
+        ..issued.clone()
     };
-    let outcomes = cell.run_until(40, |cell| receipt(cell, 1).as_ref() == Some(&reopened));
+    let mut reads = Vec::new();
+    for _ in 0..80 {
+        let (_, outcomes) = cell.tick();
+        for read in settled(&outcomes) {
+            reads.push((cell.now_us, read, receipt(&cell, 1)));
+        }
+        if receipt(&cell, 1).as_ref() == Some(&reopened) {
+            break;
+        }
+    }
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    let seen: Vec<_> = reads
+        .iter()
+        .map(|(_, read, held)| (*read, held.clone()))
+        .collect();
     assert_eq!(
-        settled(&outcomes),
-        [(Verdict::Wait(Reason::Settling), Ok(None))]
+        seen,
+        [(waits, Some(issued)), (waits, Some(reopened.clone()))]
+    );
+    let settle_us = cell.bounds.config().create_settle_us;
+    assert!(reads[1].0 - reads[0].0 >= settle_us, "{reads:?}");
+    let events = &cell.zone.telemetry.events;
+    assert_eq!(events.creates, [0; CREATES.len()]);
+    assert_eq!(
+        events.errors,
+        [0; crate::failover::report::status::STEP_ERRORS.len()]
     );
     let clause = crate::failover::records::LayoutRefusal::TooWide {
         units: held.units,
@@ -1088,8 +1129,46 @@ fn a_settling_read_of_zero_volumes_opens_the_next_attempt_which_the_provider_ref
     let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
     assert!(alarms(&mut cell, alarm));
     assert_eq!(receipt(&cell, 1), Some(reopened));
-    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 1));
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 2));
     assert!(made(&cell).is_empty());
+    cell.clean();
+}
+
+#[test]
+fn a_volume_that_lists_after_an_empty_settling_read_is_recorded_at_the_issued_attempt() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    let issued = issued_with(&mut cell, &lost, wide);
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    let tagged = VolumeId::new("vol-0c0").unwrap();
+    let mut reads = Vec::new();
+    for _ in 0..80 {
+        let (_, outcomes) = cell.tick();
+        let read = settled(&outcomes);
+        if !read.is_empty() && reads.is_empty() {
+            assert_eq!(receipt(&cell, 1), Some(issued.clone()));
+            let provider = &mut cell.fixture.world.provider;
+            provider.created.push((issued.token(), tagged));
+        }
+        reads.extend(read);
+    }
+    assert_eq!(
+        reads,
+        [
+            (Verdict::Wait(Reason::Settling), Ok(None)),
+            (Verdict::Advance, Ok(Some(tagged)))
+        ]
+    );
+    let created = Receipt {
+        phase: Phase::Created(tagged),
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 1), Some(created));
+    assert_eq!((calls(&cell), settling_reads(&cell)), (0, 2));
     cell.clean();
 }
 

@@ -441,8 +441,8 @@ impl Attacher for World {
 /// creates, and `layouts` records the token and layout of every create, including those that return `Unknown`.
 ///
 /// When `volume_units` is `Some(units)`, `Layout::check_created_on(units)` determines which layouts the provider
-/// admits. `create` returns `Unknown` on admission refusal; only admitted creates contribute to `calls` and
-/// `layouts`. The next `unread` settling reads return `Unread`. After a readable query, `settle` returns the
+/// admits. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
+/// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. After a readable query, `settle` returns the
 /// sole volume in `created` matching the token, `None` for zero matches, or `Ambiguous` for two or more
 /// matches. `reads` counts the settling reads.
 #[derive(Default)]
@@ -456,19 +456,20 @@ pub(crate) struct Provisioner {
     pub(crate) volume_units: Option<u64>,
     pub(crate) unread: usize,
     pub(crate) reads: usize,
+    pub(crate) settles: Vec<(String, Layout)>,
 }
 
 impl Provider for Provisioner {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
-        if self.admits(&layout).is_err() {
-            return Err(CreateError::Unknown);
-        }
         self.calls += 1;
         assert!(
             self.layouts.iter().all(|(t, l)| t != token || *l == layout),
             "token {token} met another layout"
         );
         self.layouts.push((token.to_owned(), layout));
+        if self.admits(&layout).is_err() {
+            return Err(CreateError::Unknown);
+        }
         let kept = self.created.iter().find(|(t, _)| t == token);
         if self.unsent > 0 && kept.is_none() && !self.failed.iter().any(|t| t == token) {
             self.unsent -= 1;
@@ -493,8 +494,9 @@ impl Provider for Provisioner {
         outcome
     }
 
-    fn settle(&mut self, token: &str, _layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
         self.reads += 1;
+        self.settles.push((token.to_owned(), layout));
         if self.unread > 0 {
             self.unread -= 1;
             return Err(SettleError::Unread);

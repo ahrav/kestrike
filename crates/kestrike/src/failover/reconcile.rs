@@ -617,7 +617,9 @@ pub enum ReconcileError {
     /// The active volume is lost at the last generation a replacement can activate, so no replacement exists and an
     /// operator diagnoses the shard.
     Exhausted,
-    /// The provider's create returned no volume; a `Failed` attempt raised the receipt's attempt.
+    /// The provider's create returned no volume; a `Failed` attempt raised the receipt's attempt. `Failed` also
+    /// follows a [`Provider::settle`] that returned `Ok(None)` for an issued receipt of a refused layout: the
+    /// attempt is raised on that listing, and a volume can still appear under the earlier token afterwards.
     Create(CreateError),
     /// [`Provider::settle`] returned this error for an issued receipt whose layout [`Provider::admits`] refuses.
     /// The receipt keeps its issued token (SETTLE-AFTER-REFUSAL in `failover::loss`).

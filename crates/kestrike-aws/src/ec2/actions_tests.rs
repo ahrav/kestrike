@@ -490,7 +490,21 @@ fn a_settling_read_returns_the_one_volume_a_create_of_the_token_makes() {
             "another key",
             page.replace("EXAMPLE</kmsKeyId>", "OTHER</kmsKeyId>"),
         ),
+        ("no snapshot field", page.replace("<snapshotId/>", "")),
+        (
+            "an empty source volume",
+            page.replace("<snapshotId/>", "<snapshotId/><sourceVolumeId/>"),
+        ),
     ];
+    for needle in [
+        "</volumeSet>",
+        "<tagSet>",
+        "EXAMPLE</kmsKeyId>",
+        "<snapshotId/>",
+        ">available<",
+    ] {
+        assert!(page.contains(needle), "{needle}");
+    }
     for state in [
         "creating",
         "available",
@@ -617,6 +631,48 @@ fn a_settling_read_is_ambiguous_for_several_volumes_and_for_one_a_create_would_n
         ("a bad volume", page.replace(CREATED, "vol-XYZ")),
         ("no volume", page.replace(&id, "")),
         ("two volume names", page.replace(&id, &format!("{id}{id}"))),
+        (
+            "a volume restored from a snapshot",
+            page.replace(
+                "<snapshotId/>",
+                "<snapshotId>snap-0a1b2c3d4e5f60718</snapshotId>",
+            ),
+        ),
+        (
+            "two snapshot fields",
+            page.replace("<snapshotId/>", "<snapshotId/><snapshotId/>"),
+        ),
+        (
+            "a volume copied from another",
+            page.replace(
+                "<snapshotId/>",
+                &format!("<snapshotId/><sourceVolumeId>{VOLUME}</sourceVolumeId>"),
+            ),
+        ),
+        (
+            "a matching volume before one of another size",
+            page.replace(
+                volume,
+                &format!(
+                    "{volume}{}",
+                    volume
+                        .replace(CREATED, VOLUME)
+                        .replace("<size>500<", "<size>501<")
+                ),
+            ),
+        ),
+        (
+            "a matching volume behind one of another size",
+            page.replace(
+                volume,
+                &format!(
+                    "{}{volume}",
+                    volume
+                        .replace(CREATED, VOLUME)
+                        .replace("<size>500<", "<size>501<")
+                ),
+            ),
+        ),
     ];
     for (name, body) in cases {
         assert_ne!(body, page, "{name}");

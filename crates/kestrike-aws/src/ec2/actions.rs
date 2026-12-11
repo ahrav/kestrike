@@ -42,8 +42,10 @@
 //!   adapter's zone, is `io2` of the spec's size and IOPS, encrypted and
 //!   Multi-Attach enabled, and carries exactly one `TOKEN_TAG` tag, equal
 //!   to the token, and exactly one `LAYOUT_TAG` tag, equal to the
-//!   layout's. The comparison reads the volume in every state and under
-//!   every KMS key. Multiple listed volumes, or a single volume that fails
+//!   layout's, and holds an empty or absent `snapshotId` and
+//!   `sourceVolumeId`. The comparison reads the volume in every state and
+//!   under every KMS key: EC2 lists the key's ARN, which an alias or the
+//!   account default in the spec leaves undetermined. Multiple listed volumes, or a single volume that fails
 //!   the comparison, give `SettleError::Ambiguous`. Every other reply, a
 //!   call fault and a token outside that form give `SettleError::Unread`.
 //!   A tag shows what a volume carries; the provider's audit record shows
@@ -212,7 +214,16 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
             .all(|(name, value)| listed.text_of(name) == Some(value));
         let tagged =
             tag(TOKEN_TAG) == Some(token) && tag(LAYOUT_TAG) == Some(layout_tag(layout).as_str());
-        let id = listed.text_of("volumeId").filter(|_| shaped && tagged)?;
+        let unsourced = ["snapshotId", "sourceVolumeId"].iter().all(|name| {
+            let mut named = listed.children.iter().filter(|child| child.name == *name);
+            match (named.next(), named.next()) {
+                (None, _) => true,
+                (Some(origin), None) => origin.leaf_text() == Some(""),
+                (Some(_), Some(_)) => false,
+            }
+        });
+        let made = shaped && tagged && unsourced;
+        let id = listed.text_of("volumeId").filter(|_| made)?;
         VolumeId::new(id)
     }
 
