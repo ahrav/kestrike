@@ -752,12 +752,13 @@ file; it opens no entry it passes over. The case
 `the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
 report. On Linux, the case
 `the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
-form of the walk in a tree, and the case
-`the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` starts the
-built `chaos-run-scenario` through `restart::bounded`, which needs a kernel with `pidfd_open` and
-`waitid` with `P_PIDFD`: it requires the help on standard error where descriptor 1 started closed, and
-output that begins with the usage line on standard output, behind a refused argument, where descriptor 2
-started closed.
+form of the walk in a tree, and two cases start the built `chaos-run-scenario` through
+`restart::bounded`, which needs a kernel with `pidfd_open` and `waitid` with `P_PIDFD`. The case
+`the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` requires the
+help on standard error where descriptor 1 started closed. The case
+`the_harness_writes_its_usage_on_standard_output_where_it_started_without_standard_error` requires,
+behind a refused argument where descriptor 2 started closed, standard output that equals the usage
+block of the help byte for byte, the lines ahead of the help's first blank line.
 `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
