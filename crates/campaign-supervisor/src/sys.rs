@@ -1480,9 +1480,6 @@ pub(crate) mod tests {
         assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
     }
 
-    /// Makes `pidfd_open` return 0 on this thread from here on: a seccomp
-    /// filter answers the call with an error action whose error number is
-    /// 0 and allows every other call.
     /// A seccomp filter on this thread answers system call `call` with
     /// `verdict` and allows every other call.
     fn answers(call: libc::c_long, verdict: u32) {
