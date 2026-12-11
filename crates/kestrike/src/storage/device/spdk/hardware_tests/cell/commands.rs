@@ -1195,7 +1195,6 @@ fn tenure(
     shape: &Shape,
     binder: &dyn Owner,
 ) -> bool {
-    let _held = super::held_log::HeldLog::begin();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
     let hand = Hand {
@@ -1399,6 +1398,7 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
+    let _held = unsafe { super::binding::HeldLog::begin() };
     let serving = Serving::start(Duration::MAX);
     let exit = owned(&exercise.base, ordinal, |lock| {
         tenure(exercise, (ordinal, lock), loaded, shape, binder)

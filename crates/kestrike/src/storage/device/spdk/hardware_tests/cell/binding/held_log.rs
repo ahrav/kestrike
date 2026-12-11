@@ -1,14 +1,25 @@
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
+
+static LIVE: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct HeldLog(());
 
 impl HeldLog {
-    pub(crate) fn begin() -> Self {
-        // SAFETY: the call touches the shim's own state alone.
+    /// `begin` returns `None` while another `HeldLog` of the process is live or draining.
+    ///
+    /// # Safety
+    ///
+    /// The caller must keep other threads from logging through SPDK during the process's first `begin` call.
+    pub(crate) unsafe fn begin() -> Option<Self> {
+        if LIVE.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        // SAFETY: On the first call, the caller keeps other threads from logging through SPDK until `begin` returns.
         unsafe { sys::spdk_sys_log_hold() };
-        Self(())
+        Some(Self(()))
     }
 }
 
@@ -35,5 +46,6 @@ impl Drop for HeldLog {
             let _ = writeln!(err, "cell: SPDK's log buffer refused {refused} lines");
         }
         let _ = err.flush();
+        LIVE.store(false, Ordering::Release);
     }
 }

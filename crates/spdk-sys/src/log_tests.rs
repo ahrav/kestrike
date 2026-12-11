@@ -7,8 +7,8 @@ use std::string::String;
 use std::vec::Vec;
 
 use crate::{
-    spdk_nvme_transport_id, spdk_nvme_transport_id_parse, spdk_sys_log_hold, spdk_sys_log_release,
-    spdk_sys_log_take,
+    spdk_nvme_transport_id, spdk_nvme_transport_id_parse, spdk_sys_log_disable_syslog,
+    spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_take,
 };
 
 unsafe extern "C" {
@@ -50,7 +50,11 @@ fn refused_parse() {
 }
 
 fn said(level: c_int, text: &CStr) {
-    let (file, func, format) = (c"case.c", c"said", c"%s\n");
+    said_as(level, c"%s\n", text);
+}
+
+fn said_as(level: c_int, format: &CStr, text: &CStr) {
+    let (file, func) = (c"case.c", c"said");
     // SAFETY: each string is NUL-terminated and outlives the call, and the format's one `%s` reads `text`.
     unsafe {
         spdk_log(
@@ -93,6 +97,7 @@ fn a_log_child_holds_takes_and_releases_the_library_s_lines() {
     if std::env::var_os(MARKER).is_none() {
         return;
     }
+    unsafe { spdk_sys_log_disable_syslog() };
     refused_parse();
     hold();
     refused_parse();
@@ -109,29 +114,33 @@ fn a_log_child_holds_takes_and_releases_the_library_s_lines() {
     let cut = format!("{SAID}{}\n", "x".repeat(LINE - STAMP - SAID.len() - 1));
     assert_eq!((held.len(), &held[STAMP..], refused), (LINE, &*cut, 0));
 
+    for (body, last) in [
+        (LINE - STAMP - SAID.len(), 'z'),
+        (LINE - STAMP - SAID.len() + 1, '\n'),
+    ] {
+        said_as(ERROR, c"%s", &CString::new("z".repeat(body)).unwrap());
+        let (held, refused) = taken(HELD);
+        assert_eq!(
+            (held.len(), held.chars().last(), refused),
+            (LINE, Some(last), 0)
+        );
+    }
+
     // Each line is 1000 bytes, so 65 fit and 536 bytes stay free.
     let body = "y".repeat(1000 - STAMP - SAID.len() - 6);
     for line in 0..70 {
         said(ERROR, &CString::new(format!("{line:04} {body}")).unwrap());
     }
     said(ERROR, c"a line that fits the free bytes");
-    let (mut held, mut counted) = (String::new(), Vec::new());
-    loop {
+    for line in 0..65 {
         let (part, refused) = taken(1000);
-        counted.push(refused);
-        if part.is_empty() {
-            break;
-        }
-        held.push_str(&part);
+        let counted = if line == 64 { 6 } else { 0 };
+        assert_eq!(
+            (&part[STAMP..], refused),
+            (&*format!("{SAID}{line:04} {body}\n"), counted)
+        );
     }
-    let lines: Vec<&str> = held.split_inclusive('\n').collect();
-    assert_eq!((held.len(), lines.len()), (65_000, 65));
-    for (line, text) in lines.iter().enumerate() {
-        assert_eq!(&text[STAMP..], format!("{SAID}{line:04} {body}\n"));
-    }
-    let mut emptied = std::vec![0; 66];
-    emptied[64] = 6;
-    assert_eq!(counted, emptied, "the emptying take counts six lines");
+    assert_eq!(taken(1000), (String::new(), 0));
 
     said(ERROR, c"held behind an emptied buffer");
     let (held, refused) = taken(HELD);

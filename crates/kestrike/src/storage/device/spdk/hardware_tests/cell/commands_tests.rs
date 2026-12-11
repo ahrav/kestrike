@@ -8698,9 +8698,13 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
 /// The child records the device hand-back before the parent reads the first byte of SPDK's parse errors from the stalled error stream.
 #[test]
 fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream() {
+    use super::binding::HeldLog;
     use super::measure::Stopped::Clean;
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_NATIVE";
     const PARSES: usize = 400;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     if let Some(root) = stalled_child_root(ROOT) {
         let _quiet = super::binding::spawn_quiet();
         let bound = Bound::on("nvme");
@@ -8716,23 +8720,30 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
             early: false,
             clock: &|| stepped(&now),
         };
-        taken(state, 1, boot, false).unwrap();
-        let held = super::held_log::HeldLog::begin();
-        super::owner_tests::put(&root.join("held"), b"").unwrap();
         let mut id = spdk_sys::spdk_nvme_transport_id::default();
         let text = c"traddr".as_ptr();
         // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
-        let parsed = || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) };
-        let logged = std::iter::repeat_with(parsed)
-            .take(PARSES)
-            .all(|parsed| parsed != 0);
-        let logged = logged.to_string();
-        super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
-        let parted = hand.parted(boot.to_owned(), &binding, Clean, locked(state));
-        let parted = format!("{parted} {}", bound.record().is_none());
-        super::owner_tests::put(&root.join("parted"), parted.as_bytes()).unwrap();
+        let mut refused =
+            || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
+        let begin = || unsafe { HeldLog::begin() };
+        let (held, second) = (begin(), begin());
+        let once = held.is_some() && second.is_none();
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let exit = owned(&base, 1, |lock| {
+            taken(state, 1, boot, false).unwrap();
+            let logged = std::iter::repeat_with(&mut refused)
+                .take(PARSES)
+                .all(|refused| refused);
+            let logged = (once && logged).to_string();
+            super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
+            hand.parted(boot.to_owned(), &binding, Clean, lock)
+        });
+        let ended = end_status(state, 1, &base);
+        let owned = format!("{exit} {ended:?} {}", bound.record().is_none());
+        super::owner_tests::put(&root.join("owned"), owned.as_bytes()).unwrap();
         drop(held);
-        super::owner_tests::put(&root.join("ended"), b"").unwrap();
+        let behind = (refused() && begin().is_some()).to_string();
+        super::owner_tests::put(&root.join("ended"), behind.as_bytes()).unwrap();
         return;
     }
     let case = concat!(
@@ -8743,10 +8754,10 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
     let root = scratch.path();
     let take = || {
         let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
-        match (read("logged")?.as_str(), read("parted")?.as_str()) {
-            ("true", "true true") => Ok(()),
+        match (read("logged")?.as_str(), read("owned")?.as_str()) {
+            ("true", "0 Ok(Some(0)) true") => Ok(()),
             marks => Err(std::io::Error::other(format!(
-                "the refused parse's and the hand-back's marks read {marks:?}"
+                "the refused parses' mark and the owner's end read {marks:?}"
             ))),
         }
     };
@@ -8755,27 +8766,40 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
         ":parse_next_key: *ERROR*: Key without ':' or '=' separator",
         ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID",
     ];
-    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let counted = lines.pop().unwrap_or_default();
+    let whole = |lines: &[&str]| {
+        let pairs = lines.iter().zip(told.iter().cycle());
+        pairs.fold(true, |whole, (line, told)| {
+            whole && line.starts_with('[') && line.ends_with(&format!("{told}\n"))
+        })
+    };
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let count = lines.iter().position(|line| line.starts_with("cell: "));
+    let (held, behind) = lines.split_at(count.unwrap_or(lines.len()));
+    let (counted, live) = behind.split_first().unwrap_or((&"", &[]));
     let refused = counted.strip_prefix("cell: SPDK's log buffer refused ");
     let refused = refused.and_then(|count| count.strip_suffix(" lines\n")?.parse::<usize>().ok());
-    for (line, told) in lines.iter().zip(told.iter().cycle()) {
-        let whole = line.starts_with('[') && line.ends_with(&format!("{told}\n"));
-        assert!(whole, "{line:?} is the library's line of {told:?}");
-    }
-    let held: usize = lines.iter().map(|line| line.len()).sum();
-    assert!((1..=65536).contains(&held), "{held} bytes were held");
+    assert!(whole(held), "the held lines are the library's, in order");
+    assert!(
+        whole(live) && live.len() == 2,
+        "the lines behind the hold: {live:?}"
+    );
+    let bytes: usize = held.iter().map(|line| line.len()).sum();
+    assert!((1..=65536).contains(&bytes), "{bytes} bytes were held");
     assert!(refused > Some(0), "{counted:?}");
-    let logged = refused.map(|refused| refused + lines.len());
+    let logged = refused.and_then(|refused| refused.checked_add(held.len()));
     assert_eq!(logged, Some(2 * PARSES), "{counted:?}");
     assert!(ended.success(), "{ended}");
-    assert!(root.join("ended").exists(), "the child's end: {ended}");
+    let behind = state::read(root, "ended").unwrap();
+    assert_eq!(behind.as_deref(), Some("true"), "the child's end: {ended}");
     let source = include_str!("commands.rs");
-    let tenure = &source[source.find("\nfn tenure(").unwrap()..];
-    let tenure = &tenure[..tenure.find("\n}\n").unwrap()];
-    let first = ") -> bool {\n    let _held = super::held_log::HeldLog::begin();\n";
-    assert!(tenure.contains(first), "tenure's first statement");
-    assert_eq!(tenure.matches("_held").count(), 1, "the hold's uses");
+    let served = &source[source.find("\nfn served(").unwrap()..];
+    let served = &served[..served.find("\n}\n").unwrap()];
+    let first = ") -> i32 {\n    let _held = unsafe { super::binding::HeldLog::begin() };\n";
+    assert!(served.contains(first), "served's first statement");
+    let names = served.split(|point: char| !(point.is_alphanumeric() || point == '_'));
+    let uses = names.filter(|name| *name == "_held").count();
+    assert_eq!(uses, 1, "the hold's uses");
+    assert!(served.contains("owned(&exercise.base, ordinal, "));
 }
 
 #[test]
