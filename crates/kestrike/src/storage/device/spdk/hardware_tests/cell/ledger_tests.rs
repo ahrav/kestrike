@@ -1964,6 +1964,8 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
             planted(&target);
         });
         at.plant(hook);
+        let ahead_of_the_reread = at == At::FirstLookup && *longer;
+        FAULT.set(ahead_of_the_reread.then_some(Fault::Reread));
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
         assert!(
@@ -1971,6 +1973,11 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
             "{what}: the open ran the writer"
         );
         assert_eq!(refused, Err(MOVED.to_owned()), "{what}");
+        assert_eq!(
+            FAULT.take(),
+            ahead_of_the_reread.then_some(Fault::Reread),
+            "{what}: the first compare of the length ends the open ahead of its reread"
+        );
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         assert_eq!(modified, planted, "no write behind the writer's: {what}");
