@@ -2295,6 +2295,10 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     };
     let exit = stop_run(&base, &mut units, &mut clock, release, (Some(BOOT), false));
     assert_eq!((exit, released.len(), units.stopped.len()), (1, 1, 1));
+    let root = dir.to_owned();
+    drop(scratch);
+    let gone = std::fs::symlink_metadata(&root).map_err(|error| error.kind());
+    assert_eq!(gone.err(), Some(std::io::ErrorKind::NotFound), "{root:?}");
 }
 
 #[test]
@@ -2747,7 +2751,7 @@ fn answering_reads_a_listener_with_a_full_backlog_as_an_owner_while_its_queue_st
     drop(listener);
 }
 
-fn euid() -> u32 {
+pub(super) fn euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
 }
@@ -3424,6 +3428,17 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
     assert!(!scratch.path().join("missing").exists());
     assert!(!scratch.path().join("state").exists());
+
+    let (scratch, mut vars) = launchable();
+    let state = scratch.path().join("missing/../fresh");
+    let named = state.to_str().unwrap().to_owned();
+    vars.insert("KESTRIKE_CELL_STATE".to_owned(), named);
+    let read = Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from)).unwrap();
+    assert_eq!(read.base.state, state);
+    let refused = ruled_by(&read.base, euid()).unwrap_err();
+    assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
+    assert!(!scratch.path().join("missing").exists());
+    assert!(!scratch.path().join("fresh").exists());
 }
 
 #[test]
@@ -5043,7 +5058,7 @@ fn a_rerun_of_an_owner_whose_mark_was_cleared_leaves_a_later_mark_of_the_boot() 
     assert!(custody_held(dir, BOOT));
 }
 
-fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+pub(super) fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
     let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
         .collect();
@@ -9276,6 +9291,93 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
     );
 }
 
+/// When a symlink loop makes the device directory unreadable, `stop_as` calls `kind` and uses `Units` for a separate state path. If the state path traverses the sibling `.device.staging.7` symlink, `stop_as` exits 2 before calling either factory.
+#[test]
+fn stop_goes_on_behind_an_unread_device_directory_and_refuses_a_staging_name_beside_it() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, stop_as};
+    use super::inputs::Reader;
+    use super::owner::{Overlap, overlap};
+    struct Tallied<'c>(&'c std::cell::Cell<u32>);
+    impl Units for Tallied<'_> {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Vec::new())
+        }
+
+        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Stopped::Ended)
+        }
+    }
+    let scratch = private_scratch();
+    let root = scratch.path();
+    let device = root.join("device");
+    std::os::unix::fs::symlink(&device, &device).unwrap();
+    let looping = std::fs::metadata(&device).unwrap_err().kind();
+    let placed = |state: &Path| overlap(state, &device);
+    let leading = root.join(".device.staging.7");
+    std::os::unix::fs::symlink(root.join("elsewhere"), &leading).unwrap();
+    let (apart, staged) = (root.join("state"), leading.join("state"));
+    assert_eq!(placed(&apart), Overlap::DeviceUnread(looping), "premise");
+    let host = Host::system();
+    let stated = |state: &Path| {
+        let mut vars = vars(state);
+        vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+        vars
+    };
+    for state in [&apart, &root.join("elsewhere/state")] {
+        std::fs::create_dir_all(state).unwrap();
+        std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+        let vars = stated(state);
+        let reader = Reader(&|name| vars.get(name).map(std::ffi::OsString::from));
+        let held = reader.stop_base_by(&placed).unwrap();
+        if let Err(why) = ruled(&held, euid(), (0, &host)) {
+            eprintln!("skipped: a stop past its guard needs a caller the guard admits: {why}");
+            return;
+        }
+        let identity = super::record::identity(&held, SERIAL, "nvme1n1");
+        state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    }
+    let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (made, built, acts) = (
+        std::cell::Cell::new(0),
+        std::cell::Cell::new(0),
+        std::cell::Cell::new(0),
+    );
+    let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        made.set(made.get() + 1);
+        let told = Told(binder, Ok(None), steps.clone(), Seams::default());
+        Ok(Box::new(told))
+    };
+    let stop = |state: &Path| {
+        let vars = stated(state);
+        let units = |_: &super::inputs::Base| {
+            built.set(built.get() + 1);
+            Tallied(&acts)
+        };
+        let exit = stop_as(
+            &|name| vars.get(name).map(std::ffi::OsString::from),
+            &placed,
+            (euid(), (0, &host)),
+            &kind,
+            units,
+            &mut stepping(100_000),
+        );
+        (exit, made.take(), built.take(), acts.take() > 0)
+    };
+    assert_eq!(
+        stop(&apart),
+        (1, 1, 1, true),
+        "an unread device directory: the stop ends its units, and no node returns inside the settle's window"
+    );
+    assert_eq!(
+        stop(&staged),
+        (2, 0, 0, false),
+        "a linked staging name beside the unread device directory"
+    );
+}
+
 #[test]
 fn stop_settles_its_release_through_the_value_its_kind_s_factory_returns() {
     use super::binding::{Binder, Host};
@@ -10024,12 +10126,13 @@ fn confirmed_in_child_beside(
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
     let held = Held::of(&scratch);
-    let aside = (planted == Planted::DecoysBehindASubstitute).then(|| {
-        let aside = Scratch::new();
-        std::fs::rename(scratch.path(), aside.path().join("held")).unwrap();
-        super::owner_tests::private(scratch.path());
-        aside
-    });
+    use super::device_tests::Substituted;
+    let fixtures =
+        (planted == Planted::DecoysBehindASubstitute).then(|| (Scratch::new(), Scratch::new()));
+    let names = fixtures.as_ref();
+    let names = names.map(|(aside, other)| (aside.path().join("held"), other.path()));
+    let names = names.as_ref();
+    let substituted = names.map(|(moved, with)| Substituted::new(scratch.path(), moved, with));
     let mut created = std::fs::OpenOptions::new();
     let created = created.read(true).write(true).create_new(true);
     let err = created.open(held.at("err")).unwrap();
@@ -10050,7 +10153,7 @@ fn confirmed_in_child_beside(
         let stand = "the decoys stand in the held directory";
         assert_eq!(held.names(), ["ended", "err"], "{case}: {stand}");
     }
-    if aside.is_some() {
+    if substituted.is_some() {
         let substitute = std::fs::read_dir(scratch.path()).unwrap().count();
         assert_eq!(substitute, 0, "{case}: the substitute stays empty");
     }
