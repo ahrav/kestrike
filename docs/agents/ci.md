@@ -1358,8 +1358,9 @@ comment-policy, preflight and workspace succeeded. The workspace job runs
 the hardware lane's cases with the tools crate, so live devices run only a revision whose
 fault matrix passed. All three jobs are outside the gate. The workflow's `gate` job checks out the
 default branch and asks `bash scripts/tool.sh hardware-gate admission jobs.json` whether the completed
-run admits each device job, and each device job starts `bash gate-tool/scripts/tool.sh hardware-gate revision`,
-the launcher of a second checkout of the default branch, with its own name for the pins of the revision it checked out;
+run admits each device job, and each device job starts `bash ../gate/scripts/tool.sh hardware-gate revision`
+from its checkout of the revision in `revision`,
+the launcher of a second checkout of the default branch, in `gate` beside it, with its own name for the pins of the revision it checked out;
 [the tools guide](tools.md#the-hardware-workflows-steps) states both words. The hardware job runs
 `bash scripts/tool.sh hardware-lane sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs

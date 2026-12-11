@@ -84,18 +84,21 @@ jobs:
     runs-on: [self-hosted, linux, "${{ matrix.arch }}", kestrike-hardware]
     timeout-minutes: 260
     env:
-      EVIDENCE: ${{ github.workspace }}/evidence
+      EVIDENCE: ${{ github.workspace }}/revision/evidence
     steps:
+      # Cargo reads the configuration of each parent of the directory it starts in, and the workspace's top is
+      # the parent of both checkouts, so the job empties the workspace before it checks anything out.
+      - name: Empty workspace
+        run: find . -mindepth 1 -delete
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          path: revision
           persist-credentials: false
       # The default branch supplies `hardware-gate` so the workflow can inspect revisions that predate the tool.
-      # The default branch is checked out into `gate-tool` inside the revision's checkout, and the revision step
-      # removes that directory once the tool has run.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          path: gate-tool
+          path: gate
           persist-credentials: false
       # This workflow runs from the default branch; the pins come from the revision checked out, so a dispatched
       # branch that moves a pin builds the lane under that pin, as its workspace did. A revision whose
@@ -103,22 +106,25 @@ jobs:
       # for a revision that has adopted the split.
       - name: Pins and workflow shape of the checked-out revision
         id: revision
+        working-directory: revision
         env:
           NATIVE_SPDK: ${{ matrix.spdk }}
         # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain, and the tool reads the
         # revision in the working directory. The tool writes the revision's pins into GITHUB_ENV, where the later
         # assignment of a name wins, so the native install's SPDK_PKG_CONFIG_PATH replaces the portable one.
         run: |
-          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' gate-tool/.github/workflows/agent-checks.yml)" --profile minimal
-          bash gate-tool/scripts/tool.sh hardware-gate revision hardware
-          rm -rf gate-tool
+          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' ../gate/.github/workflows/agent-checks.yml)" --profile minimal
+          bash ../gate/scripts/tool.sh hardware-gate revision hardware
+          rm -rf ../gate
       - name: Pinned toolchains
         if: steps.revision.outputs.split == 'true'
+        working-directory: revision
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
       - name: Provisioned hardware roles by exact ID
         if: steps.revision.outputs.split == 'true'
+        working-directory: revision
         run: >-
           exec timeout --kill-after=420s 240m
           bash scripts/rust-lane.sh hardware
@@ -129,7 +135,7 @@ jobs:
           name: >-
             evidence-hardware-${{ matrix.arch }}-${{ github.run_id
             }}-${{ github.run_attempt }}
-          path: evidence
+          path: revision/evidence
           retention-days: ${{ job.status == 'success' && 14 || 90 }}
           if-no-files-found: error
 
@@ -154,29 +160,35 @@ jobs:
     # The toolchains step with its grace, the campaign step with its grace, the checkout and the upload fit the job.
     timeout-minutes: 265
     env:
-      EVIDENCE: ${{ github.workspace }}/evidence
+      EVIDENCE: ${{ github.workspace }}/revision/evidence
     steps:
+      # Clearing the workspace's top removes stale Cargo configuration that `gate` could inherit.
+      - name: Empty workspace
+        run: find . -mindepth 1 -delete
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          path: revision
           persist-credentials: false
-      # The default branch's checkout in `gate-tool` supplies `hardware-gate`, as in the hardware job.
+      # The default branch supplies `hardware-gate`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          path: gate-tool
+          path: gate
           persist-credentials: false
       # As for the hardware job: the pins come from the revision checked out. The campaign runs only for a
       # revision whose rust-lane.sh has the fis lane and whose agent-checks.yml no longer carries the FIS job;
       # a revision from before the lane has nothing to run, and one that still carries the job ran it there.
       - name: Pins and workflow shape of the checked-out revision
         id: revision
+        working-directory: revision
         # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain.
         run: |
-          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' gate-tool/.github/workflows/agent-checks.yml)" --profile minimal
-          bash gate-tool/scripts/tool.sh hardware-gate revision fis
-          rm -rf gate-tool
+          rustup toolchain install "$(sed -n 's/^  STABLE: "\([^"]*\)".*/\1/p' ../gate/.github/workflows/agent-checks.yml)" --profile minimal
+          bash ../gate/scripts/tool.sh hardware-gate revision fis
+          rm -rf ../gate
       - name: Pinned toolchains
         if: steps.revision.outputs.split == 'true'
+        working-directory: revision
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
@@ -187,6 +199,7 @@ jobs:
       # and the close-out that writes the quarantine marker and the receipt.
       - name: FIS qualification episodes
         if: steps.revision.outputs.split == 'true'
+        working-directory: revision
         run: >-
           exec timeout --kill-after=900s 225m
           bash scripts/rust-lane.sh fis
@@ -197,6 +210,6 @@ jobs:
           name: >-
             evidence-fis-${{ github.run_id
             }}-${{ github.run_attempt }}
-          path: evidence
+          path: revision/evidence
           retention-days: ${{ job.status == 'success' && 14 || 90 }}
           if-no-files-found: error

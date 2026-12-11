@@ -1971,11 +1971,25 @@ the run, as the program did.
 installs the stable toolchain that the default branch's `agent-checks.yml` pins, by one `rustup toolchain
 install` line that reads the pin with `sed`, since the launcher builds with that toolchain and installs
 none; the launcher reads the same line by its own rule ([The launcher](#the-launcher)). The launcher
-of each step is the default branch's. The `gate` job checks that branch out. A device job checks out
-the revision it runs, then the default branch into `gate-tool` inside that checkout, starts
-`bash gate-tool/scripts/tool.sh hardware-gate revision` from the revision's top and removes `gate-tool`
-behind the tool, so a revision from before the tool is read as one that holds it. The case
-`rust_lane_workflows::each_revision_step_reads_a_revision_that_holds_no_launcher` runs both steps.
+of each step is the default branch's. The `gate` job checks that branch out. A device job first empties
+its workspace with `find . -mindepth 1 -delete`, then checks out the revision it runs into `revision`
+and the default branch into `gate` beside it. Its revision step and its lane steps run in `revision`,
+where the job's `EVIDENCE` stays. The revision step starts
+`bash ../gate/scripts/tool.sh hardware-gate revision` and removes `../gate`
+behind the tool, so a revision from before the tool is read as one that holds it. Cargo reads the
+configuration of the directory it starts in and of each parent, and the launcher starts it in `gate`,
+whose parent is the workspace's top that the job emptied, so the tool's build reads no
+`.cargo/config.toml` of the revision. The cases
+`rust_lane_workflows::each_revision_step_reads_a_revision_that_holds_no_launcher`,
+`rust_lane_workflows::the_gate_s_build_reads_no_cargo_configuration_of_the_revision` and
+`rust_lane_workflows::each_revision_step_keeps_every_file_of_the_revision` run both steps over a
+revision and a gate checkout placed as the workflow's `path` values place them. In the second, the
+gate's stand-in launcher starts Cargo in the gate checkout's top with an alias that the revision's
+configuration defines; the launcher's own build of the tools runs in this checkout.
+`rust_lane_workflows::each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side`
+reads the checkout steps' order and keys, and
+`rust_lane_workflows::each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first
+step's line.
 
 `hardware-gate admission JOBS` reads the jobs of a completed `agent-checks` run from the JSON file
 `JOBS`, as the REST API lists them, and the attempt from `RUN_ATTEMPT`. It prints `true` or `false` for

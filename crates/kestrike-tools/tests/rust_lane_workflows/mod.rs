@@ -237,17 +237,85 @@ fn native_install_replaces_the_pinned_path() {
 /// checkout pins, which the launcher builds the step's tool with.
 pub(crate) const REVISION_TOOLCHAIN: &str = "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' .github/workflows/agent-checks.yml)\" --profile minimal\n";
 
-/// The three lines of a device job's revision step for `job`: the install of the stable toolchain
-/// that the default branch's checkout in `gate-tool` pins, the start of that checkout's launcher,
-/// and the removal of the checkout.
 pub(crate) fn revision_lines(job: &str) -> String {
     format!(
-        "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' gate-tool/.github/workflows/agent-checks.yml)\" --profile minimal\n          bash gate-tool/scripts/tool.sh hardware-gate revision {job}\n          rm -rf gate-tool\n"
+        "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' ../gate/.github/workflows/agent-checks.yml)\" --profile minimal\n          bash ../gate/scripts/tool.sh hardware-gate revision {job}\n          rm -rf ../gate\n"
     )
 }
 
-/// The default branch's checkout of a device job: the second step, into `gate-tool`, with no `ref`.
-pub(crate) const GATE_CHECKOUT: &str = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          path: gate-tool\n          persist-credentials: false\n";
+/// The device job's step that checks out `actions/checkout`'s default `ref` into `gate`.
+pub(crate) const GATE_CHECKOUT: &str = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          path: gate\n          persist-credentials: false\n";
+
+const EMPTY_WORKSPACE: &str = "Empty workspace";
+const REVISION_STEP: &str = "Pins and workflow shape of the checked-out revision";
+
+/// `checkouts` returns the `with` mapping of each `actions/checkout` step of `job`, in the job's
+/// order.
+fn checkouts(job: &str) -> Vec<workflow::Keyed> {
+    let steps = workflow::steps(job).expect("the job's steps read");
+    let checkout = |step: &&workflow::Keyed| {
+        step.find("uses")
+            .is_some_and(|uses| uses.starts_with("actions/checkout@"))
+    };
+    steps
+        .iter()
+        .filter(checkout)
+        .map(|step| {
+            let members: Vec<&str> = step
+                .find("with")
+                .unwrap_or("")
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    line.strip_prefix("          ")
+                        .unwrap_or_else(|| panic!("{line:?} is no member of a with block"))
+                })
+                .collect();
+            workflow::workflow_keys(&members.join("\n")).expect("the with block reads")
+        })
+        .collect()
+}
+
+/// `checkout_paths` returns the two checkout paths in job order, using the empty string for a
+/// step without `path`.
+///
+/// # Panics
+///
+/// `checkout_paths` panics with `name` unless `job` has exactly two checkout steps.
+fn checkout_paths(name: &str, job: &str) -> (String, String) {
+    let placed = checkouts(job);
+    let [revision, gate] = placed.as_slice() else {
+        panic!("{name}: the job has {} checkout steps", placed.len());
+    };
+    let path = |with: &workflow::Keyed| with.find("path").unwrap_or("").to_owned();
+    (path(revision), path(gate))
+}
+
+/// `named_step` returns the `working-directory` of the step of `job` named `name`, the empty
+/// string for a step without one, and the lines of the step's `run` value.
+///
+/// # Panics
+///
+/// `named_step` panics with the name where `job` holds no such step.
+fn named_step(job: &str, name: &str) -> (String, String) {
+    let steps = workflow::steps(job).expect("the job's steps read");
+    let step = steps
+        .iter()
+        .find(|step| step.find("name") == Some(name))
+        .unwrap_or_else(|| panic!("the job has no step {name}"));
+    let run = step.find("run").expect("the step has a run value");
+    let script = match run.strip_prefix("|\n") {
+        Some(block) => block
+            .lines()
+            .map(|line| format!("{}\n", line.strip_prefix("          ").unwrap_or(line)))
+            .collect(),
+        None => format!("{run}\n"),
+    };
+    (
+        step.find("working-directory").unwrap_or("").to_owned(),
+        script,
+    )
+}
 
 /// A stand-in `rustup`: it records an install's words in the file `INSTALLS` names and gives every
 /// other command line to the `rustup` of `REAL_PATH`.
@@ -262,70 +330,272 @@ export PATH
 exec rustup "$@"
 "#;
 
+/// Cargo resolves this alias from the fixture revision's `.cargo/config.toml` when it starts in
+/// the revision's top or below it.
+#[cfg(target_os = "linux")]
+const REVISION_ALIAS: &str = "revision-configuration";
+
+/// `tracked` lists the paths [`revision_step`] wrote relative to `revision`, and `files` holds
+/// the step's `env`, `output`, `installs` and `cargo`.
+#[cfg(target_os = "linux")]
+struct Stepped {
+    revision: std::path::PathBuf,
+    gate: std::path::PathBuf,
+    tracked: Vec<std::path::PathBuf>,
+    files: std::path::PathBuf,
+    run: crate::pre_push_checks::push::Run,
+}
+
+#[cfg(target_os = "linux")]
+fn device_lane() -> crate::rust_lane::Lane {
+    let lane = crate::rust_lane::Lane::new();
+    crate::restart::executable(&lane.bin().join("rustup"), RECORDING_RUSTUP);
+    lane
+}
+
+#[cfg(target_os = "linux")]
+fn revision_step(lane: &crate::rust_lane::Lane, name: &str) -> Stepped {
+    use crate::pre_push_checks::push::{directory, top};
+    use crate::restart::shell_word;
+
+    let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
+    let job = jobs.get(name);
+    let (revision, gate) = checkout_paths(name, job);
+    let (at, script) = named_step(job, REVISION_STEP);
+    let workspace = lane.path(&format!("{name}-workspace"));
+    let files = lane.path(&format!("{name}-files"));
+    directory(&files, 0o700);
+    let (revision, gate) = (workspace.join(revision), workspace.join(gate));
+    for held in [&revision, &gate] {
+        directory(&held.join(".github/workflows"), 0o700);
+        directory(&held.join("scripts"), 0o700);
+    }
+    let named = gate.file_name().expect("the gate's checkout has a name");
+    let kept = std::path::Path::new(named).join("kept");
+    let tracked = [
+        (
+            WORKFLOW.into(),
+            "env:\n  STABLE: \"1.0.0\"\n\njobs:\n  workspace:\n".to_owned(),
+        ),
+        ("scripts/rust-lane.sh".into(), "  fis) run ;;\n".to_owned()),
+        (
+            ".cargo/config.toml".into(),
+            format!("[alias]\n{REVISION_ALIAS} = \"version\"\n"),
+        ),
+        (kept, String::new()),
+    ];
+    for (file, text) in &tracked {
+        let file: &std::path::PathBuf = file;
+        let path = revision.join(file);
+        directory(path.parent().expect("a file has a directory"), 0o700);
+        fs::write(&path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+    fs::copy(top().join(WORKFLOW), gate.join(WORKFLOW)).expect("the gate's workflow");
+    let launcher = format!(
+        "top=$(CDPATH='' cd -P -- \"${{0%/*}}/..\" && pwd -P) || exit 1\ncode=0\n(cd \"$top\" && \"$REAL_CARGO\" {REVISION_ALIAS} > /dev/null 2>&1) || code=$?\nprintf '%s\\n' \"$code\" > \"$GATE_CARGO\"\nexec bash {} \"$@\"\n",
+        shell_word(&top().join("scripts/tool.sh"))
+    );
+    fs::write(gate.join("scripts/tool.sh"), launcher).expect("the gate's launcher");
+    fs::write(files.join("step.sh"), script).expect("the step's script");
+    let mut shell = lane.command("bash");
+    shell
+        .args(["--noprofile", "--norc", "-eo", "pipefail"])
+        .arg(files.join("step.sh"))
+        .current_dir(workspace.join(at))
+        .envs(crate::rust_lane::tool::homes())
+        .env("GITHUB_WORKSPACE", &workspace)
+        .env("GITHUB_ENV", files.join("env"))
+        .env("GITHUB_OUTPUT", files.join("output"))
+        .env("NATIVE_SPDK", "")
+        .env("INSTALLS", files.join("installs"))
+        .env("REAL_PATH", crate::rust_lane::own_path())
+        .env("REAL_CARGO", own_cargo())
+        .env("GATE_CARGO", files.join("cargo"));
+    let run = lane.run(shell);
+    Stepped {
+        tracked: tracked.into_iter().map(|(file, _)| file).collect(),
+        revision,
+        gate,
+        files,
+        run,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn own_cargo() -> std::ffi::OsString {
+    std::env::var_os("CARGO").expect("Cargo names itself to the cases")
+}
+
 /// The revision step of each device job, run as the workflow's shell runs it in a revision that
 /// holds neither the launcher nor the tool: the revision's own pins and its split reach the job,
 /// the install names the pin of the default branch's checkout, and that checkout is gone.
 #[cfg(target_os = "linux")]
 #[test]
 fn each_revision_step_reads_a_revision_that_holds_no_launcher() {
-    use crate::pre_push_checks::push::{directory, top};
-    use crate::restart::{executable, shell_word};
-
-    let lane = crate::rust_lane::Lane::new();
-    executable(&lane.bin().join("rustup"), RECORDING_RUSTUP);
-    let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
-    let installs = lane.path("installs");
+    let lane = device_lane();
+    let pin = matched("(?m)^  STABLE: \"([^\"]+)\"", &read(WORKFLOW))[1].to_owned();
     for name in ["hardware", "fis"] {
-        let job = jobs.get(name);
-        let (_, step) = job
-            .split_once("\n      - name: Pins and workflow shape of the checked-out revision\n")
-            .expect("the job reads the revision");
-        let (_, block) = before(step, "\n      - ")
-            .split_once("\n        run: |\n")
-            .expect("the step has a literal run block");
-        let script: String = block
-            .lines()
-            .map(|line| format!("{}\n", line.strip_prefix("          ").unwrap_or(line)))
-            .collect();
-        let revision = lane.path(name);
-        let gate = revision.join("gate-tool");
-        for held in [&revision, &gate] {
-            directory(&held.join(".github/workflows"), 0o700);
-            directory(&held.join("scripts"), 0o700);
-        }
-        let pinned = "env:\n  STABLE: \"1.0.0\"\n\njobs:\n  workspace:\n";
-        fs::write(revision.join(WORKFLOW), pinned).expect("the revision's workflow");
-        fs::write(revision.join("scripts/rust-lane.sh"), "  fis) run ;;\n").expect("the lane");
-        fs::copy(top().join(WORKFLOW), gate.join(WORKFLOW)).expect("the gate's workflow");
-        let launcher = format!(
-            "exec bash {} \"$@\"\n",
-            shell_word(&top().join("scripts/tool.sh"))
-        );
-        fs::write(gate.join("scripts/tool.sh"), launcher).expect("the gate's launcher");
-        fs::write(revision.join("step.sh"), script).expect("the step's script");
-        let mut shell = lane.command("bash");
-        shell
-            .args(["--noprofile", "--norc", "-eo", "pipefail", "step.sh"])
-            .current_dir(&revision)
-            .envs(crate::rust_lane::tool::homes())
-            .env("GITHUB_ENV", revision.join("env"))
-            .env("GITHUB_OUTPUT", revision.join("output"))
-            .env("NATIVE_SPDK", "")
-            .env("INSTALLS", &installs)
-            .env("REAL_PATH", crate::rust_lane::own_path());
-        let run = lane.run(shell);
+        let stepped = revision_step(&lane, name);
+        let run = &stepped.run;
         assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
-        let read = |file: &str| fs::read_to_string(revision.join(file)).expect("the step's file");
+        let read =
+            |file: &str| fs::read_to_string(stepped.files.join(file)).expect("the step's file");
         assert_eq!(read("output"), "split=true\n", "{name}");
         assert_eq!(read("env"), "STABLE=1.0.0\n", "{name}");
-        assert!(!gate.exists(), "{name}: the gate's checkout stays");
+        assert!(!stepped.gate.exists(), "{name}: the gate's checkout stays");
+        assert_eq!(
+            read("installs"),
+            format!("toolchain install {pin} --profile minimal\n"),
+            "{name}"
+        );
     }
-    let pin = matched("(?m)^  STABLE: \"([^\"]+)\"", &read(WORKFLOW))[1].to_owned();
-    let install = format!("toolchain install {pin} --profile minimal\n");
+}
+
+#[test]
+fn each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side() {
+    use std::path::{Component, Path};
+
+    let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
+    let keys = |with: &workflow::Keyed| -> Vec<String> {
+        sorted(with.names())
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+    let gate_job = checkouts(jobs.get("gate"));
     assert_eq!(
-        fs::read_to_string(&installs).expect("the installs"),
-        install.repeat(2)
+        gate_job.iter().map(keys).collect::<Vec<_>>(),
+        [["persist-credentials"]],
+        "the gate job checks out the default branch alone, into the workspace's top"
     );
+    for name in ["hardware", "fis"] {
+        let placed = checkouts(jobs.get(name));
+        let [revision, gate] = placed.as_slice() else {
+            panic!("{name}: the job has {} checkout steps", placed.len());
+        };
+        assert_eq!(
+            keys(revision),
+            ["path", "persist-credentials", "ref"],
+            "{name}: the first checkout is the revision's"
+        );
+        assert_eq!(
+            revision.find("ref"),
+            Some("${{ github.event.workflow_run.head_sha }}"),
+            "{name}"
+        );
+        assert_eq!(
+            keys(gate),
+            ["path", "persist-credentials"],
+            "{name}: the second checkout takes the default branch of this repository"
+        );
+        let (revision, gate) = checkout_paths(name, jobs.get(name));
+        for path in [&revision, &gate] {
+            let mut parts = Path::new(path).components();
+            assert!(
+                matches!(
+                    (parts.next(), parts.next()),
+                    (Some(Component::Normal(_)), None)
+                ),
+                "{name}: the checkout path {path:?} is no directory of the workspace's top"
+            );
+        }
+        assert_ne!(revision, gate, "{name}: both checkouts share a directory");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_gate_s_build_reads_no_cargo_configuration_of_the_revision() {
+    let lane = device_lane();
+    for name in ["hardware", "fis"] {
+        let stepped = revision_step(&lane, name);
+        let run = &stepped.run;
+        assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
+        let mut aliased = lane.command(own_cargo());
+        aliased.arg(REVISION_ALIAS).current_dir(&stepped.revision);
+        let aliased = lane.run(aliased);
+        assert_eq!(
+            aliased.code,
+            Some(0),
+            "{name}: Cargo in the revision's top runs its alias: {}",
+            aliased.stderr
+        );
+        assert_eq!(
+            fs::read_to_string(stepped.files.join("cargo")).expect("the gate's Cargo exit"),
+            "101\n",
+            "{name}: Cargo in the gate checkout's top knows no alias of the revision"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_revision_step_keeps_every_file_of_the_revision() {
+    let lane = device_lane();
+    for name in ["hardware", "fis"] {
+        let stepped = revision_step(&lane, name);
+        let run = &stepped.run;
+        assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
+        assert!(!stepped.gate.exists(), "{name}: the gate's checkout stays");
+        for file in &stepped.tracked {
+            assert!(
+                stepped.revision.join(file).is_file(),
+                "{name}: the step removed the revision's {}",
+                file.display()
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
+    use crate::pre_push_checks::push::directory;
+
+    let lane = crate::rust_lane::Lane::new();
+    let jobs = workflow_jobs(&read(HARDWARE_WORKFLOW));
+    for name in ["hardware", "fis"] {
+        let job = jobs.get(name);
+        let steps = workflow::steps(job).expect("the job's steps read");
+        assert_eq!(steps[0].find("name"), Some(EMPTY_WORKSPACE), "{name}");
+        let (at, script) = named_step(job, EMPTY_WORKSPACE);
+        assert_eq!(at, "", "{name}: the step runs in the workspace's top");
+        let workspace = lane.path(&format!("{name}-workspace"));
+        let outside = lane.path(&format!("{name}-outside"));
+        for held in [
+            workspace.join(".cargo"),
+            workspace.join("revision/target"),
+            outside.clone(),
+        ] {
+            directory(&held, 0o700);
+        }
+        for file in [
+            workspace.join(".cargo/config.toml"),
+            workspace.join("revision/target/built"),
+            outside.join("kept"),
+        ] {
+            fs::write(&file, "").unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+        }
+        std::os::unix::fs::symlink(&outside, workspace.join("link")).expect("a link");
+        let step = lane.path(&format!("{name}-empty.sh"));
+        fs::write(&step, script).expect("the step's script");
+        let mut shell = lane.command("bash");
+        shell
+            .args(["--noprofile", "--norc", "-eo", "pipefail"])
+            .arg(&step)
+            .current_dir(&workspace);
+        let run = lane.run(shell);
+        assert_eq!(run.code, Some(0), "{name}: {}\n{}", run.stdout, run.stderr);
+        let left: Vec<_> = fs::read_dir(&workspace)
+            .expect("the workspace lists")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert!(left.is_empty(), "{name}: the workspace holds {left:?}");
+        assert!(
+            outside.join("kept").is_file(),
+            "{name}: the step removed a file outside the workspace"
+        );
+    }
 }
 
 /// The hardware workflow runs from the default branch, so a step of its job imports the `env` block of
@@ -342,11 +612,12 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
     let job = jobs.get("hardware");
     let steps = find_all("(?m)^      - (?:name|uses): (.+)$", job);
     assert_eq!(
-        first(&steps, 4),
+        first(&steps, 5),
         [
+            EMPTY_WORKSPACE,
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-            "Pins and workflow shape of the checked-out revision",
+            REVISION_STEP,
             "Pinned toolchains",
         ]
     );
@@ -382,7 +653,7 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
     // The step hands the leg's install to the tool, which writes it behind the revision's pins
     // and only where the leg names one.
     let revision = job
-        .find("\n          bash gate-tool/scripts/tool.sh hardware-gate revision hardware\n")
+        .find("\n          bash ../gate/scripts/tool.sh hardware-gate revision hardware\n")
         .expect("the job starts the tool");
     let handed = job
         .find("          NATIVE_SPDK: ${{ matrix.spdk }}\n")
