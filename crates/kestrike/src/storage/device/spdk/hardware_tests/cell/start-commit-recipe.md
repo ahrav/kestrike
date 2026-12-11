@@ -106,10 +106,11 @@ takes the driver by value and answers with a `Result`, and in `cell/binding_star
 mutable reference and answers with a `bool`, as the start commit's detach does.
 
 The binding file also holds the function `filtered`, which installs a seccomp filter on the calling thread and
-which one case of `cell/device_tests.rs` calls in a one-case child process, for a `statx` answer that writes no
-record: in `cell/binding.rs` it forwards to the crate's `seccomp::install`, and in `cell/binding_start.rs` it
-makes the two `prctl` calls itself, since the crate of the start commit holds no `seccomp` module. No command
-of the cell calls it, so a baseline and a run differ by no call of it.
+which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
+answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
+process or on a probe's own thread. In `cell/binding.rs` it forwards to the crate's `seccomp::install`, and in
+`cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the start commit holds no
+`seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call of it.
 
 The binding file also holds the function `exercise_serial`, the read of the mappings record that `cell/exercise.rs`
 makes ahead of `fill` and `check`. In `cell/binding.rs` it returns the serial of a format 4 record of kind `ebs`,

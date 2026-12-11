@@ -1508,7 +1508,7 @@ fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let tail = concat!(
-        "    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());\n",
+        "    let exit = finished(&sealed_in, ended, locked, &mut Printed);\n",
         "    if unproven {\n",
         "        let boot = || Some(device.boot.clone());\n",
         "        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));\n",

@@ -23,8 +23,8 @@ use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
-    Clock, MEASURES, Pinned, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors,
-    sha256_of, sha256_through, taped, until,
+    Clock, MEASURES, Pinned, Printed, TAPE, Tools, Unpinned, built, children_awaited, judged,
+    limits_as_errors, sha256_of, taped, until,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -1615,9 +1615,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         targets: targets.as_ref().map(Pinned::path),
         ..inputs
     };
-    let executable_sha256 = File::open("/proc/self/exe")
-        .and_then(|file| sha256_through(&file))
-        .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let executable_sha256 =
+        built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
@@ -1994,7 +1993,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
     );
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
-    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());
+    let exit = finished(&sealed_in, ended, locked, &mut Printed);
     if unproven {
         let boot = || Some(device.boot.clone());
         mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));

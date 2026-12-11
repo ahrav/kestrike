@@ -1438,7 +1438,7 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     let body = &body[..body.find("\n}\n").unwrap()];
     let read_at = body.find("let cpus = cpus()?;").unwrap();
     assert_eq!(body.matches("cpus()").count(), 1);
-    assert!(body.find("sha256_through(&file)").unwrap() < read_at);
+    assert!(body.find("built().map_err(").unwrap() < read_at);
     let tail: Vec<&str> = body[read_at..].lines().take(4).collect();
     let set = [
         "let cpus = cpus()?;",
