@@ -8838,8 +8838,12 @@ fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream()
     let source = include_str!("commands.rs");
     let served = &source[source.find("\nfn served(").unwrap()..];
     let served = &served[..served.find("\n}\n").unwrap()];
-    let first = ") -> i32 {\n    let _held = unsafe { super::binding::HeldLog::begin() };\n";
-    assert!(served.contains(first), "served's first statement");
+    let body = served.split_once(") -> i32 {\n").unwrap().1;
+    let first = body
+        .lines()
+        .find(|line| !line.trim_start().starts_with("//"));
+    let hold = "    let _held = unsafe { super::binding::HeldLog::begin() };";
+    assert_eq!(first, Some(hold), "served's first statement");
     let names = served.split(|point: char| !(point.is_alphanumeric() || point == '_'));
     let uses = names.filter(|name| *name == "_held").count();
     assert_eq!(uses, 1, "the hold's uses");

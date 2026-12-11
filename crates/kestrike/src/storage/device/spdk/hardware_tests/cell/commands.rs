@@ -1516,6 +1516,7 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
+    // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
     let _held = unsafe { super::binding::HeldLog::begin() };
     let serving = Serving::start(Duration::MAX);
     let exit = owned(&exercise.base, ordinal, |lock| {
