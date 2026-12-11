@@ -65,25 +65,20 @@ fn roots(first: i64, width: i64) -> Vec<String> {
         .collect()
 }
 
-/// The first root of each batch: 1, then each `width` further, up to `last`.
+/// The first root of each batch: 1, then each `width` further, up to `last`. The iterator makes
+/// each start as it is asked for.
 ///
 /// # Errors
 ///
 /// `firsts` refuses a width of zero.
-fn firsts(last: i64, width: i64) -> Result<Vec<i64>, Stop> {
+pub(super) fn firsts(last: i64, width: i64) -> Result<impl Iterator<Item = i64>, Stop> {
     if width == 0 {
         return Err(Stop::refused("a batch width of zero"));
     }
-    let mut firsts = Vec::new();
-    let mut first = 1i64;
-    while (width > 0 && first <= last) || (width < 0 && first > last.saturating_add(1)) {
-        firsts.push(first);
-        match first.checked_add(width) {
-            Some(next) => first = next,
-            None => break,
-        }
-    }
-    Ok(firsts)
+    let within = move |first: &i64| {
+        (width > 0 && *first <= last) || (width < 0 && *first > last.saturating_add(1))
+    };
+    Ok(std::iter::successors(Some(1i64), move |first| first.checked_add(width)).take_while(within))
 }
 
 /// One root's block of a batch's output: its lines by key in the order they stand, a later
