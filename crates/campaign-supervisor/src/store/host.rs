@@ -340,7 +340,7 @@ impl Vacant {
         let label = self.path.display().to_string();
         let (held, status) = make(&self.parent, &self.name, &label)?;
         Ok(NewDir {
-            _held: held,
+            held,
             identity: (status.dev(), status.ino()),
         })
     }
@@ -456,7 +456,7 @@ pub(crate) fn open_evidence(path: &Path) -> Result<(Opened, std::fs::File), supe
 /// lives, whatever entry holds its name.
 #[derive(Debug)]
 pub struct NewDir {
-    _held: fs::File,
+    held: fs::File,
     identity: (u64, u64),
 }
 
@@ -464,6 +464,18 @@ impl NewDir {
     /// Device and inode of the held directory.
     pub fn identity(&self) -> (u64, u64) {
         self.identity
+    }
+
+    pub fn create_dir(&self, name: &super::Name) -> io::Result<NewDir> {
+        let (held, status) = make(&self.held, name.as_c_str(), name.as_str())?;
+        Ok(NewDir {
+            held,
+            identity: (status.dev(), status.ino()),
+        })
+    }
+
+    pub fn named_by(&self, path: &Path) -> io::Result<bool> {
+        super::dir::names(path, self.identity)
     }
 }
 
@@ -508,7 +520,7 @@ pub fn create_dir(path: &Path) -> io::Result<NewDir> {
     let parent = step::call(Step::Open, || sys::open_dir_nofollow(&parent))?;
     let (held, status) = make(&parent, &name, &path.display().to_string())?;
     Ok(NewDir {
-        _held: held,
+        held,
         identity: (status.dev(), status.ino()),
     })
 }

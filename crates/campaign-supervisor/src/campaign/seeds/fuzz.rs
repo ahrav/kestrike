@@ -351,6 +351,7 @@ struct Session<'a> {
     /// The failed workers, and the next replacement's directory number.
     failed: AtomicU64,
     next: AtomicU64,
+    run: OnceLock<crate::store::NewDir>,
 }
 
 /// Accepts a root and an archive path whose bytes are all in
@@ -403,12 +404,18 @@ fn recovered(root: &Path) -> io::Result<()> {
 /// files are durable before a rename publishes them, and retains
 /// `corpus.old` until the sync of the root directory after both renames
 /// succeeds.
-fn swapped(root: &Path) -> io::Result<()> {
+fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let (corpus, old, new) = (
         root.join("corpus"),
         root.join("corpus.old"),
         root.join("corpus.new"),
     );
+    if !merged.named_by(&new)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "corpus.new names another directory than the one the run made for its merge",
+        ));
+    }
     crate::store::sync_filesystem_host(&new)?;
     rename_host(&corpus, &old)?;
     rename_host(&new, &corpus)?;
@@ -662,10 +669,19 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
         stop: OnceLock::new(),
         failed: AtomicU64::new(0),
         next: AtomicU64::new(plan.workers),
+        run: OnceLock::new(),
     })
 }
 
 impl Session<'_> {
+    fn made(&self, name: &str) -> Result<(), Error> {
+        let run = self.run.get();
+        let run = run.ok_or_else(|| Error::Held("the run has no directory".into()))?;
+        let entry = crate::store::Name::new(name)
+            .ok_or_else(|| Error::Held(format!("{name} is no file name")))?;
+        run.create_dir(&entry).map(drop).map_err(held)
+    }
+
     /// Files what a killed run left, with reruns in `pen` when one is
     /// given, then takes the run's number: stores the advanced number
     /// with this run and its build, creates the run's directory, prunes
@@ -689,11 +705,14 @@ impl Session<'_> {
         store(&self.plan.root, record).map_err(held)?;
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
-        crate::store::create_dirs(&runs)
-            .and_then(|()| crate::store::create_dir(&self.directory).map(drop))
-            .and_then(|()| pruned(&runs))
-            .and_then(|()| crate::store::create_dir(&seeds).map(drop))
+        let run = crate::store::create_dirs(&runs)
+            .and_then(|()| crate::store::create_dir(&self.directory))
             .map_err(held)?;
+        if self.run.set(run).is_err() {
+            return Err(Error::Held("the run already has its directory".into()));
+        }
+        pruned(&runs).map_err(held)?;
+        self.made("seeds")?;
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
         crate::sys::working_directory(&mut command, &self.directory);
@@ -1067,7 +1086,7 @@ impl Session<'_> {
                 break;
             }
             let artifacts = self.directory.join(format!("w{number}"));
-            crate::store::create_dir(&artifacts).map_err(held)?;
+            self.made(&format!("w{number}"))?;
             let libfuzzer = [
                 format!("-max_total_time={seconds}").into(),
                 self.plan.root.join("corpus").into(),
@@ -1140,10 +1159,10 @@ impl Session<'_> {
         let root = &self.plan.root;
         let new = root.join("corpus.new");
         let artifacts = self.directory.join("merge");
-        remove_tree(&new)
-            .and_then(|()| crate::store::create_dir(&new).map(drop))
-            .and_then(|()| crate::store::create_dir(&artifacts).map(drop))
+        let merged = remove_tree(&new)
+            .and_then(|()| crate::store::create_dir(&new))
             .map_err(held)?;
+        self.made("merge")?;
         let libfuzzer = [
             "-merge=1".into(),
             format!("-merge_control_file={}/merge.txt", self.directory.display()).into(),
@@ -1187,7 +1206,7 @@ impl Session<'_> {
             },
         };
         match cause {
-            None => swapped(root),
+            None => swapped(root, &merged),
             Some(_) => remove_tree(&new),
         }
         .map_err(held)?;

@@ -250,9 +250,40 @@ fn a_swap_replaces_the_corpus() {
         std::fs::create_dir_all(root.join(name)).unwrap();
         std::fs::write(root.join(name).join(file), file).unwrap();
     }
-    swapped(&root).unwrap();
+    swapped(&root, &merge_directory(&root)).unwrap();
     assert_eq!(names(&root), ["corpus"]);
     assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+}
+
+#[test]
+fn a_swap_adopts_no_directory_that_took_the_merged_corpus_s_name() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    std::fs::create_dir_all(root.join("corpus")).unwrap();
+    std::fs::write(root.join("corpus/old"), "old").unwrap();
+    let merged = crate::store::create_dir(&root.join("corpus.new")).unwrap();
+    std::fs::write(root.join("corpus.new/merged"), "merged").unwrap();
+    std::fs::rename(root.join("corpus.new"), root.join("aside")).unwrap();
+    std::fs::create_dir(root.join("corpus.new")).unwrap();
+    std::fs::write(root.join("corpus.new/theirs"), "theirs").unwrap();
+    let before = snapshot(&root);
+    let refused = swapped(&root, &merged).expect_err("a directory the run did not make is adopted");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(snapshot(&root), before);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+}
+
+/// The directory at `corpus.new` under `root`, held as the run holds the
+/// one it makes for its merge.
+fn merge_directory(root: &Path) -> crate::store::NewDir {
+    let merged = root.join("corpus.new");
+    let entries = snapshot(&merged);
+    std::fs::remove_dir_all(&merged).unwrap();
+    let held = crate::store::create_dir(&merged).unwrap();
+    for (name, bytes) in entries {
+        std::fs::write(merged.join(name), bytes.unwrap()).unwrap();
+    }
+    held
 }
 
 /// The single file `name` holding its name, as a snapshot of a corpus.
@@ -279,11 +310,13 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
             std::fs::create_dir_all(root.join(name)).unwrap();
             std::fs::write(root.join(name).join(file), file).unwrap();
         }
-        scripted(at.map(|at| (at, Outcome::Kill)), || swapped(&root))
+        let merged = merge_directory(&root);
+        scripted(at.map(|at| (at, Outcome::Kill)), || swapped(&root, &merged))
     };
     let (swap, reached) = cut(None);
     swap.unwrap().unwrap();
     let steps = [
+        Step::Check,
         Step::Open,
         Step::Sync,
         Step::Rename,
@@ -293,7 +326,9 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
         Step::Unlink,
     ];
     assert_eq!(reached, steps);
-    let kept = ["old", "old", "old", "old", "merged", "merged", "merged"];
+    let kept = [
+        "old", "old", "old", "old", "old", "merged", "merged", "merged",
+    ];
     for (at, kept) in kept.into_iter().enumerate() {
         for kill in 0.. {
             assert!(cut(Some(at)).0.is_none(), "the swap is cut at step {at}");
@@ -1762,4 +1797,45 @@ fn a_failed_listing_of_the_merge_output_holds_the_run() {
         .map(|ran| ran.merge.as_ref().map(|merged| &merged.cause));
     assert!(matches!(&ran, Err(Error::Held(_))), "{cause:?}");
     assert_eq!(names(&plan.root.join("corpus")), ["added"]);
+}
+
+#[test]
+fn a_start_makes_its_seeds_in_the_run_directory_it_made() {
+    let _processes = processes();
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker(&case, "worker.sh", PASSING, COPYING);
+    let _claimed = claim(&plan.root).unwrap();
+    std::fs::create_dir_all(plan.root.join("runs")).unwrap();
+    let session = opened(&plan, &worker, PEN).unwrap();
+    let (run, aside) = (session.directory.clone(), case.root.join("aside"));
+    let substitute = case.root.join("substitute");
+    std::fs::create_dir(&substitute).unwrap();
+    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (onto, away, from) = (run.clone(), aside.clone(), substitute);
+    let mut changes = None;
+    let mut swapped = false;
+    let started = crate::store::fixture::observed(
+        move |step| {
+            if changes == Some(2) && !swapped {
+                swapped = true;
+                std::fs::rename(&onto, &away).unwrap();
+                std::fs::rename(&from, &onto).unwrap();
+            }
+            match (changes, step) {
+                (None, Step::Mkdir) => changes = Some(0),
+                (Some(count), Step::Chmod) => changes = Some(count + 1),
+                _ => {}
+            }
+        },
+        || session.advance(None),
+    );
+    assert!(
+        names(&run).is_empty(),
+        "the start wrote into a directory that took its run directory's name: {started:?}"
+    );
+    assert!(
+        aside.join("seeds").is_dir(),
+        "the run directory the start made holds no seeds directory"
+    );
 }
