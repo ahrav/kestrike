@@ -1263,6 +1263,95 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
     });
 }
 
+#[test]
+fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_process() {
+    let id = "child::tests::a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_process";
+    run(id, DEADLINE, || {
+        let gone = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ESRCH).unwrap();
+        let kill = u32::try_from(libc::SIGKILL).unwrap();
+        answered_where(libc::SYS_pidfd_send_signal, 1, kill, gone);
+        let slack = Duration::from_secs(5);
+        let held_child = || {
+            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+                .unwrap_or_else(|error| panic!("a start fails behind the filter: {error}"));
+            let release = HELD.take().expect("the start made the child's pipe");
+            (child, release)
+        };
+        let stands = |pid: u32| {
+            assert!(
+                state_of(pid).is_some_and(|state| state != 'Z'),
+                "the child ended ahead of its release"
+            );
+        };
+        let esrch = io::Error::from_raw_os_error(libc::ESRCH);
+        let panicked = |killed: std::thread::Result<Outcome>| {
+            let payload = killed.err();
+            payload.and_then(|payload| payload.downcast_ref::<String>().cloned())
+        };
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        let probed = send(descriptor(&child).as_raw_fd(), libc::SIGKILL);
+        assert_eq!(
+            probed.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::ESRCH)),
+            "premise: the filter answers a `SIGKILL` through the descriptor with `ESRCH`"
+        );
+        let (sent, began) = (signals_sent(), Instant::now());
+        let outcome = child.finish(began);
+        let took = began.elapsed();
+        let told = format!("{outcome:?}");
+        assert!(
+            matches!(outcome, Outcome::Unreaped { .. }),
+            "{}",
+            told.lines().next().unwrap_or_default()
+        );
+        assert!(took >= GRACE && took < GRACE + DRAINS + slack, "{took:?}");
+        assert_eq!(signals_sent() - sent, 1);
+        stands(pid);
+        reaped_behind_its_release(pid, release);
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        let began = Instant::now();
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.kill()));
+        let took = began.elapsed();
+        assert_eq!(panicked(killed), Some(format!("kill child {pid}: {esrch}")));
+        assert!(took >= GRACE && took < GRACE + slack, "{took:?}");
+        stands(pid);
+        reaped_behind_its_release(pid, release);
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        let began = Instant::now();
+        drop(child);
+        let took = began.elapsed();
+        assert!(took >= GRACE && took < GRACE + slack, "{took:?}");
+        stands(pid);
+        reaped_behind_its_release(pid, release);
+
+        let (child, release) = held_child();
+        let pid = child.id();
+        drop(release);
+        exits(pid);
+        let (sent, began) = (signals_sent(), Instant::now());
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.kill()));
+        let took = began.elapsed();
+        assert_eq!(panicked(killed), Some(format!("kill child {pid}: {esrch}")));
+        assert!(took < GRACE, "{took:?}");
+        assert_eq!(
+            signals_sent() - sent,
+            1,
+            "the unwind signals a child that the kill's wait reaped"
+        );
+        assert_eq!(
+            (unreaped(), state_of(pid)),
+            (0, None),
+            "a kill answered with `ESRCH` leaves child {pid}, which has exited, unreaped"
+        );
+    });
+}
+
 fn prompted_child() -> (ExactChild, io::PipeWriter) {
     let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "prompted")])
         .unwrap_or_else(|error| panic!("a start of the prompted child fails: {error}"));
