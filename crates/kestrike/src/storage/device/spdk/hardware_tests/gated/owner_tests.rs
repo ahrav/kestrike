@@ -291,10 +291,14 @@ fn store_records(setup: &Setup) -> BTreeMap<String, Vec<u8>> {
 
 fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
     let store = state.join(crate::soak::STORE_DIR);
-    let entries = match std::fs::read_dir(&store) {
+    match std::fs::symlink_metadata(&store) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return BTreeMap::new(),
-        entries => entries.unwrap(),
-    };
+        entry => assert!(
+            entry.unwrap().file_type().is_dir(),
+            "the store is no directory"
+        ),
+    }
+    let entries = std::fs::read_dir(&store).unwrap();
     let limit = crate::storage::store::ITEM_LIMIT * 4;
     (entries.map(Result::unwrap))
         .map(|entry| entry.file_name().into_string().unwrap())
@@ -858,9 +862,14 @@ fn copied(setup: &Setup) -> DeviceLock {
 }
 
 fn locked_new(dir: &std::path::Path) -> io::Result<DeviceLock> {
-    let entry = dir.join("bind.lock");
-    drop(std::fs::File::create_new(entry)?);
-    crate::bind::OwnerLock::acquire(dir).map(DeviceLock)
+    let made = std::fs::File::create_new(dir.join("bind.lock"))?;
+    let lock = crate::bind::OwnerLock::acquire(dir)?;
+    match lock.directory().links("bind.lock".as_ref(), &made)? {
+        true => Ok(DeviceLock(lock)),
+        false => Err(io::Error::other(
+            "the lock entry is another file than the one made",
+        )),
+    }
 }
 
 fn device<'a, 'l>(
@@ -938,8 +947,14 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (Opened::Refused, "binding")
     );
     assert!(store_in(other.0.state_dir()).is_empty() && untouched(&rig));
-    let landed = std::fs::read_to_string(other.0.state_dir().join("cell-open.1")).unwrap();
-    assert!(landed.contains("\"reason_code\":\"binding\""), "{landed}");
+    let landed = state::read(other.0.state_dir(), "cell-open.1")
+        .unwrap()
+        .expect("the refused open record in the lock's directory");
+    let landed: serde_json::Value = serde_json::from_str(landed.trim_end()).unwrap();
+    assert_eq!(
+        (&landed["open"], &landed["reason_code"]),
+        (&"refused".into(), &"binding".into())
+    );
 
     let mut moved = crate::bind::mappings_tests::sample(None);
     moved.instance = "i-0fedcba9876543210".to_owned();
@@ -1417,6 +1432,11 @@ fn a_publish_the_store_names_at_the_end_of_a_refused_open_is_recorded_in_the_sta
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
     assert!(named.session > 0);
 
+    assert_eq!(
+        (tenured.record, tenured.start_unsettled),
+        (Recorded::Written, false),
+        "{tenured:?}"
+    );
     let next = tenure_of(&mut rig, &mut doubled, &setup, 2);
     assert_ne!(next.open, Opened::Refused, "{next:?}");
     assert_eq!(record(&setup, "cell-gated.2")["checkpoint_named"], true);
@@ -1977,11 +1997,16 @@ fn a_store_with_the_bound_volume_s_record_and_no_shard_record_is_refused_store_u
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, drivers) = rig(&arena);
     let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
-    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
-    assert!(
-        tenured.code.starts_with("StoreError::") && tenured.code != "StoreError::Absent",
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "StoreError::Unavailable"),
         "{tenured:?}"
     );
+    assert_eq!(
+        record(&setup, "cell-open.1")["reason_code"],
+        "StoreError::Unavailable"
+    );
+    assert!(absent(&setup.state.join("cell-gated.1")));
     assert_eq!(store_records(&setup), before);
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 }
@@ -2088,8 +2113,8 @@ fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() 
             true => "cell-gated.1",
             false => "cell-open.1",
         };
-        let staged = std::fs::read(setup.state.join(format!("{name}.tmp")));
-        assert_eq!(staged.ok().as_deref(), Some(FOREIGN), "{name} {how:?}");
+        let staged = state::read_bounded(&setup.state, &format!("{name}.tmp"), FOREIGN.len());
+        assert_eq!(staged.unwrap().as_deref(), Some(FOREIGN), "{name} {how:?}");
         assert_eq!(
             calls.load(Ordering::Acquire),
             1,
@@ -2208,19 +2233,35 @@ fn an_accepted_open_the_writer_s_cleanup_left_is_removed_behind_the_refused_line
 fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
     let arena = shape().arena(TestPlatform::heap(4096));
     type Named = fn(&str, &[u8]) -> bool;
-    let named: [(&str, Named); 3] = [
+    let named: [(&str, Named); 5] = [
         ("each first Publish", names_a_publish),
         ("each open record", |name, _| name.starts_with("cell-open.")),
         ("each start record", |name, _| {
             name.starts_with("cell-gated.")
         }),
+        ("the start record behind the seeding", |name, bytes| {
+            name.starts_with("cell-gated.")
+                && String::from_utf8_lossy(bytes).contains("\"seeded\":[\"page")
+                && !names_a_publish(name, bytes)
+        }),
+        ("the spare open record", |name, bytes| {
+            name.starts_with("cell-open.")
+                && String::from_utf8_lossy(bytes).contains("\"reason_code\":\"record\"")
+        }),
     ];
     for (which, panics) in named {
         let setup = owner_setup();
         let (mut rig, drivers) = rig(&arena);
+        let reached = AtomicU32::new(0);
         let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
             if panics(name, bytes) {
+                reached.fetch_add(1, Ordering::AcqRel);
                 panic!("the publisher fails at {which}");
+            }
+            let accepted = name.starts_with("cell-open.")
+                && !String::from_utf8_lossy(bytes).contains("\"refused\"");
+            if which == "the spare open record" && accepted {
+                return Err(io::Error::other("ahead of the rename"));
             }
             state::publish(dir, name, bytes)
         };
@@ -2230,9 +2271,11 @@ fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
         assert_eq!(tenured.open, Opened::Refused, "{which}: {tenured:?}");
+        assert!(reached.load(Ordering::Acquire) > 0, "{which} was written");
         let expected = match which {
             "each first Publish" => ("Exit::Fault", Recorded::Written, true, 1),
             "each open record" => ("Exit::Fault", Recorded::Removed, false, 1),
+            "the spare open record" => ("Exit::Fault", Recorded::Written, false, 1),
             _ => ("record", Recorded::Written, true, 0),
         };
         assert_eq!(
@@ -2365,6 +2408,10 @@ fn a_failed_record_write_keeps_its_reason_beside_another_serving_exit_and_beside
     assert_eq!(super::owner::refusal(write(), &own), alone);
     let served = super::owner::refusal(Some(Ok(())), &Exit::Retired);
     assert_eq!(served, ("Exit::Retired".to_owned(), None));
+    let why = || "open record Other".to_owned();
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    assert_eq!(super::owner::turned(Some(unwound.clone()), why()), unwound);
+    assert_eq!(super::owner::turned(None, why()), Exit::Fault(why()));
 
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -2405,10 +2452,25 @@ fn a_failed_record_write_keeps_its_reason_beside_another_serving_exit_and_beside
 fn the_store_s_snapshot_reads_an_absent_store_empty_and_fails_on_any_other_entry() {
     let setup = owner_setup();
     assert!(store_records(&setup).is_empty());
-    drop(std::fs::File::create_new(setup.state.join(crate::soak::STORE_DIR)).unwrap());
-    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store_records(&setup)));
-    assert!(read.is_err(), "a file at the store's name read as {read:?}");
-    std::fs::remove_file(setup.state.join(crate::soak::STORE_DIR)).unwrap();
+    let store = setup.state.join(crate::soak::STORE_DIR);
+    let elsewhere = crate::scratch::own_dir(&setup.state, "elsewhere", 0o700);
+    let entries: [(&str, &dyn Fn()); 3] = [
+        ("a file", &|| {
+            drop(std::fs::File::create_new(&store).unwrap())
+        }),
+        ("a dangling link", &|| {
+            std::os::unix::fs::symlink(setup.state.join("no-store"), &store).unwrap();
+        }),
+        ("a link to a directory", &|| {
+            std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
+        }),
+    ];
+    for (what, put) in entries {
+        put();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store_records(&setup)));
+        assert!(read.is_err(), "{what} at the store's name read as {read:?}");
+        std::fs::remove_file(&store).unwrap();
+    }
 }
 
 #[test]

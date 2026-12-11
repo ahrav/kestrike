@@ -386,12 +386,16 @@ impl Scope<'_> {
 
     fn failure(&self, name: &str, error: &io::Error) -> String {
         let start = name == self.start_name();
-        if self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name) {
-            return format!("{name} left unwritten: another entry stands at its staging name");
-        }
-        match start {
+        let why = match start {
             true => format!("start record {:?}", error.kind()),
             false => record_error(error),
+        };
+        match self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name)
+        {
+            true => {
+                format!("{why}; {name} left unwritten: another entry stands at its staging name")
+            }
+            false => why,
         }
     }
 
@@ -588,6 +592,10 @@ where
         };
     }
     tenured
+}
+
+pub(super) fn turned(exit: Option<Exit>, why: String) -> Exit {
+    exit.unwrap_or(Exit::Fault(why))
 }
 
 pub(super) fn refusal(
@@ -1222,7 +1230,7 @@ where
                             let faulted = done.as_ref().err().cloned();
                             write = Write::Done(done);
                             if let Some(why) = faulted {
-                                return exit.or(Some(Exit::Fault(why)));
+                                return Some(turned(exit, why));
                             }
                             (gated.opened)();
                         }
@@ -1245,12 +1253,14 @@ where
                 kept: owner,
             } => (ending, kept(&rig, owner, "shutdown")),
         };
-        LANE_ENDS.with(|ends| {
-            if let Some(ends) = ends.borrow_mut().as_mut() {
-                ends();
-            }
+        let client = duties.ok().map(|duties| {
+            LANE_ENDS.with(|ends| {
+                if let Some(ends) = ends.borrow_mut().as_mut() {
+                    ends();
+                }
+            });
+            duties.end()
         });
-        let client = duties.ok().map(Duties::end);
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());
             write = Write::Done(reported.recv().unwrap_or_else(lost));
