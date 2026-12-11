@@ -3352,6 +3352,10 @@ require:
   An `flock` belongs to the open file description, so the lock lasts while
   the tool, that `cargo` or a process that inherited the descriptor from it
   (rustc, a build script, a test executable and what it starts) holds it.
+  The package's library test executable sets close-on-exec on the
+  descriptors it starts with, so it holds the lock's descriptor itself and
+  the programs its cases start hold no copy
+  (`crates/kestrike-tools/src/restart/watcher.rs`).
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with

@@ -18,6 +18,8 @@ mod token;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/traced.rs"]
 mod traced;
+#[cfg(all(target_os = "linux", not(miri)))]
+mod watcher;
 
 use std::path::Path;
 use std::process::Command;
