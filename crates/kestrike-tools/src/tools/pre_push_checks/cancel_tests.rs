@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::super::clock::Clock;
 use super::{
-    FIRST_PAUSE, GROUP_WAIT, KILL_WAIT, LONGEST_PAUSE, RECORD, Target, Unwaited, absent, kept_by,
-    killed, lingering_by, probed, state, terminal, wait, waited,
+    FIRST_PAUSE, GROUP_WAIT, KILL_WAIT, LONGEST_PAUSE, RECORD, Target, Unwaited, absent,
+    comparison_by, kept_by, killed, lingering_by, probed, state, status, terminal, wait, waited,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -2061,6 +2061,97 @@ fn a_leader_that_no_reading_reports_as_ended_leaves_the_row_unstopped_at_the_dea
         (Err(143), false, vec![]),
         "the lock is unlocked once the row's group is gone"
     );
+}
+
+/// The first arm is a compared command's leader held in the kernel: both SIGKILLs are acknowledged
+/// and none is sent, so the kernel's own readings report the leader as running. The wait then ends
+/// as not stopped once the handed-in clock reads [`KILL_WAIT`], with the signal's code and the
+/// leader still this process's running, unreaped child. The comparison's worktree stays: the
+/// command's line and the kept worktree's line are written and neither removal runs. The control
+/// sends both kills and differs in nothing else: the wait is cancelled, the leader is reaped and
+/// both removals run. The leader is a `sleep 30`, so a stop that blocks in a reap of the running
+/// leader returns once that sleep ends and fails the first arm's assertions.
+#[test]
+fn a_comparison_leader_that_no_reading_reports_as_ended_ends_the_wait_at_the_deadline() {
+    use super::super::worktree::{ended, kept_line};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("comparison-deadline");
+    let tree = scratch.0.join("tree");
+    let label =
+        "bash scripts/tool.sh chaos-validate-contract: refs/heads/topic: remote base 0123456";
+    let arm = |ends: bool| {
+        let mut held = leader("exec sleep 30");
+        let pauses = RefCell::new(Vec::new());
+        let kills = Cell::new(0);
+        let kill = |target: Target<'_>| {
+            kills.set(kills.get() + 1);
+            if ends { killed(target) } else { Ok(()) }
+        };
+        let clock = || {
+            assert_eq!(kills.get(), 2, "the clock starts behind both kills");
+            Paced::new(&pauses)
+        };
+        let probe = |child: &Child| {
+            if ends && kills.get() == 2 {
+                exited(child);
+            }
+            status(child)
+        };
+        RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+        let unwaited = comparison_by(&mut held, probe, kill, clock)
+            .expect_err("a recorded signal ends the wait");
+        let ended_as = named(&unwaited);
+        let runs = status(&held).map_err(|error| error.raw_os_error());
+        let cleared = cleared_after(&tree, ended(label, unwaited));
+        RECORD.store(0, Ordering::SeqCst);
+        ended_of(held);
+        let waited: Duration = pauses.borrow().iter().sum();
+        let longest = pauses.borrow().iter().max().copied();
+        (ended_as, runs, kills.get(), (waited, longest), cleared)
+    };
+    let (ended_as, runs, kills, paused, (lines, removals, clears, result)) = arm(false);
+    assert!(
+        ended_as.starts_with("unstopped 143: the process ")
+            && ended_as.ends_with(" has not ended 10 seconds after its SIGKILL"),
+        "{ended_as}"
+    );
+    assert_eq!(
+        runs,
+        Ok(None),
+        "the wait returned with its leader running and unreaped"
+    );
+    assert_eq!(kills, 2, "the group's SIGKILL and the leader's");
+    assert_eq!(
+        paused,
+        (KILL_WAIT, Some(LONGEST_PAUSE)),
+        "the pauses are the row's schedule up to the bound"
+    );
+    let message = ended_as
+        .strip_prefix("unstopped 143: ")
+        .expect("the end names its error");
+    assert_eq!(
+        lines,
+        [
+            format!("pre-push-checks: {label}: {message}"),
+            kept_line(&tree, &tip())
+        ]
+    );
+    assert_eq!((removals, clears), (0, 0), "neither removal runs");
+    assert_eq!(result, Err(143), "the push ends with the signal's code");
+    let (ended_as, runs, kills, _, (lines, removals, clears, result)) = arm(true);
+    assert_eq!(ended_as, "cancelled 143");
+    assert_eq!(
+        runs,
+        Err(Some(libc::ECHILD)),
+        "the stop reaped the leader it saw end"
+    );
+    assert_eq!(kills, 2);
+    assert_eq!(
+        (lines, removals, clears),
+        (vec![], 1, 1),
+        "both removals run"
+    );
+    assert_eq!(result, Err(143));
 }
 
 /// Each arm ends a row's `cargo` through `kept_by`: the group's SIGKILL fails, the leader's own

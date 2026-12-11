@@ -4380,7 +4380,9 @@ while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
 is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
-ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. A compared
+command outside that kind, the contract check's launcher at the tip and the command of either chaos
+row at a base, is polled for the same ten seconds and reaped once the poll reads its end. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
@@ -4390,10 +4392,12 @@ with the line of its kept worktree, a row's leader whose reap failed, and an
 unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
 exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
-`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+`cargo` of a row or a compared command had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
-removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+removes it, and exits `128 + n`. For a command compared at a base, the kept
+worktree is the base's, the first line names the comparison in the place of
+`cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
 the guard, and the two scans are not interrupted; the record is acted on when each
@@ -4401,7 +4405,7 @@ returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
 has a time limit, and the reap behind the SIGKILL of a check other than a
-row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
+row's `cargo` and a compared command blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose

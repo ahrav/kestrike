@@ -6,7 +6,7 @@
 //! `git worktree remove --force --force` runs once, the second `--force` removing a worktree that a killed
 //! `git worktree add` left locked, and then the directory is removed if it still stands. Two ways out
 //! keep the worktree: a `git worktree add` whose stop failed, which may still write it, and a check
-//! whose SIGKILL or the wait behind it failed, or whose `cargo` had not
+//! whose SIGKILL or the wait behind it failed, or whose `cargo` or compared command had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
 //! so [`cleared`] runs neither removal and prints the worktree's path. An add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
