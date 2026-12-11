@@ -23,6 +23,7 @@ use super::lock::{DEVICE_LOCKS, DeviceLock};
 use super::metadata::Metadata;
 use super::replay_control;
 use super::wc::{WcManifest, WcModule, sha256};
+use crate::exact_child::{self, ExactChild, Outcome};
 
 pub(super) const VOLUME: &str = "vol-0123456789abcdef0";
 pub(super) const BDF: &str = "0000:00:1f.0";
@@ -1576,6 +1577,55 @@ impl Metadata for FakeMetadata {
 pub(super) fn group_of(bdf: &str) -> u32 {
     let slot = bdf.rsplit(':').next().unwrap().split('.').next().unwrap();
     u32::from_str_radix(slot, 16).unwrap()
+}
+
+/// [`not_run`] panics when the environment contains `KESTRIKE_REQUIRE_BODY` with any value.
+pub(super) const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
+
+/// Whether a case of this process called [`not_run`].
+static NOT_RUN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn not_run(reason: &str) {
+    NOT_RUN.store(true, Ordering::Relaxed);
+    assert!(
+        std::env::var_os(REQUIRE_BODY).is_none(),
+        "not run where {REQUIRE_BODY} requires the case's body: {reason}"
+    );
+    eprintln!("not run: {reason}");
+}
+
+/// The line [`run_body`] prints for case `id` whose body returned in its child with no call of [`not_run`].
+pub(super) fn body_ran(id: &str) -> String {
+    format!("body ran {id}")
+}
+
+pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+    let caller = std::thread::current();
+    assert_eq!(
+        caller.name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
+    if exact_child::is_child(id) {
+        exact_child::report(&exact_child::entered(id));
+        body();
+        if !NOT_RUN.load(Ordering::Relaxed) {
+            exact_child::report(&body_ran(id));
+        }
+        return;
+    }
+    let outcome = ExactChild::spawn(id, &[])
+        .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+        .finish(Instant::now() + deadline);
+    assert!(
+        exact_child::credited(id, &outcome),
+        "{id} in a fresh child: {outcome:?}"
+    );
+    if matches!(&outcome, Outcome::Completed { reports } if reports.contains(&body_ran(id))) {
+        println!("{}", body_ran(id));
+    } else {
+        not_run("the case's child took a `not run` path");
+    }
 }
 
 pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnMut(&Path)) -> T {

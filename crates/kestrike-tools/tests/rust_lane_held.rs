@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! Cases of the workspace lane's held test processes: each runs the lane's suite lines in the
-//! stand-in checkout of [`Suite`] and judges the run of the case that mounts outside the hold, the
+//! stand-in checkout of [`Suite`] and judges the run of the cases that mount outside the hold, the
 //! hold itself and the peak bound from the lane's output, evidence and summary.
 
 use std::fs;
@@ -11,16 +11,16 @@ use crate::rust_lane::suite::{
     Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite,
     assert_the_case_that_mounts_ran_ahead_of_the_suite, assert_the_lane_judged_the_runner_s_rows,
     behind_the_unheld_step, body, ends, first, held_domain, held_line, landlock_refusal,
-    mount_case, rows, text_of,
+    mount_cases, rows, text_of, unheld_text,
 };
 use crate::rust_lane_deadline::lane_script;
 
-/// The hold forbids a mount, so the lane runs the case that mounts outside the hold, ahead of the
+/// The hold forbids a mount, so the lane runs the cases that mount outside the hold, ahead of the
 /// suite. That run writes a row of 1 MiB over the peak record and its own text over `run.txt` and
 /// `exit.txt`; the suite replaces all three, and `peak_bound` fails the lane with the library's
 /// own figure.
 #[test]
-fn the_lane_runs_the_case_that_mounts_outside_the_hold_ahead_of_the_suite_and_its_evidence() {
+fn the_lane_runs_the_cases_that_mount_outside_the_hold_ahead_of_the_suite_and_its_evidence() {
     let Some(suite) = Suite::new() else {
         return;
     };
@@ -134,7 +134,7 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
 
 #[test]
 fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood_in_the_evidence() {
-    let case = mount_case();
+    let cases = mount_cases();
     let stood: Vec<&str> = LISTINGS.iter().chain(EARLIER.iter()).copied().collect();
     let every = [stood.join(" "), "peak-rss.txt run.txt exit.txt".to_owned()].join(" ");
     let planted = Some("planted\n");
@@ -161,7 +161,8 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
         named.sort_unstable();
         named.dedup();
         let reason = format!(
-            "the run of {case} outside the hold changed, removed or replaced {} in the evidence",
+            "the run of the cases that mount outside the hold changed, removed or replaced {} in the \
+             evidence",
             named.join(", ")
         );
         let ended = suite.run(&Arranged::new(&[]).env(&format!("STAND_IN_{act}"), names));
@@ -175,10 +176,7 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
             (Some(1), format!("::error::{reason}\n").as_str(), ""),
             "{act} {names}"
         );
-        assert_eq!(
-            text("unheld.txt"),
-            Some(format!("ran its body\ntest {case} ... ok\n"))
-        );
+        assert_eq!(text("unheld.txt"), Some(unheld_text(&cases)));
         for name in names.split(' ') {
             assert_eq!(text(name).as_deref(), left, "{act} {name}");
             let linked =
@@ -202,8 +200,8 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
     let again = body(&script, "unheld_case");
     assert_eq!(again.matches("standing").count(), 2, "{again}");
     let step = again
-        .find("step unheld ")
-        .expect("the case's run is a step");
+        .find("\n  deadline 60s env ")
+        .expect("the cases' run has a deadline");
     assert!(
         again
             .find("$(standing)")
@@ -221,10 +219,7 @@ fn the_lane_fails_where_the_run_outside_the_hold_did_not_leave_a_file_that_stood
 /// three listings lacking the lane fails ahead of that run, which leaves `unheld.txt` unwritten.
 #[test]
 fn the_lane_fails_where_a_listing_does_not_stand_ahead_of_the_run_outside_the_hold() {
-    let reason = format!(
-        "the listings are not in the evidence ahead of the run of {} outside the hold",
-        mount_case()
-    );
+    let reason = "the listings are not in the evidence ahead of the run of the cases that mount outside the hold";
     for listing in LISTINGS {
         let Some(suite) = Suite::new() else {
             return;
@@ -264,49 +259,69 @@ fn the_lane_takes_no_digest_of_the_unheld_run_s_own_output() {
         "{}",
         ended.stderr
     );
-    let ran = format!("ran its body\ntest {} ... ok\n", mount_case());
-    assert_eq!(suite.evidence_text("unheld.txt"), ran);
+    assert_eq!(
+        suite.evidence_text("unheld.txt"),
+        unheld_text(&mount_cases())
+    );
     assert_eq!(suite.evidence_text("exit.txt"), "0\n");
 }
 
 /// A run of the library tests that selects no case exits 0, so the lane requires the passing line
-/// of the case that mounts and fails with the case's name ahead of the suite where the line is
-/// absent. The case is one of the library's tests, in a file that calls `mount`.
+/// and the `body ran` line of each case that mounts and fails with the case's name ahead of the
+/// suite where they are absent. Each case is one of the library's tests, in a file that mounts.
 #[test]
-fn the_lane_fails_where_the_case_that_mounts_does_not_run_and_pass_outside_the_hold() {
-    let case = mount_case();
-    let (module, name) = case.rsplit_once("::").expect("the case lies in a module");
-    let path = top()
-        .join("crates/kestrike/src")
-        .join(format!("{}.rs", module.replace("::", "/")));
-    let source =
-        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    first(&format!(r"(?m)^#\[test\]\nfn {name}\(\) \{{$"), &source);
-    assert!(source.contains("libc::mount("), "{}", path.display());
-    let Some(suite) = Suite::new() else {
-        return;
-    };
-    let ended = suite.run(&Arranged::new(&[]).env("STAND_IN_LACKS", &case));
-    let reason = format!(
-        "the case {case} did not run and pass outside the hold; see unheld.txt in the evidence"
-    );
-    let shown = (
-        ended.code,
-        behind_the_unheld_step(&ended),
-        ended.stderr.as_str(),
-    );
-    assert_eq!(
-        shown,
-        (Some(1), format!("::error::{reason}\n").as_str(), "")
-    );
-    assert_eq!(suite.evidence_text("unheld.txt"), "ran its body\n");
-    assert_eq!(suite.evidence_text("failure.txt"), format!("{reason}\n"));
-    assert_eq!(suite.read("summary.md"), format!("- red: {reason}\n"));
-    assert_eq!(
-        suite.evidence_text("run.txt"),
-        "planted\n",
-        "the suite did not start"
-    );
+fn the_lane_fails_where_a_case_that_mounts_does_not_run_and_pass_outside_the_hold() {
+    let cases = mount_cases();
+    for case in &cases {
+        let (module, name) = case.rsplit_once("::").expect("the case lies in a module");
+        let path = top()
+            .join("crates/kestrike/src")
+            .join(format!("{}.rs", module.replace("::", "/")));
+        let source =
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        first(&format!(r"(?m)^#\[test\]\nfn {name}\(\) \{{$"), &source);
+        assert!(
+            source.contains("libc::mount(") || source.contains("mounted("),
+            "{}",
+            path.display()
+        );
+        let Some(suite) = Suite::new() else {
+            return;
+        };
+        let ended = suite.run(&Arranged::new(&[]).env("STAND_IN_LACKS", case));
+        let reason = format!(
+            "the case {case} did not run its body and pass once outside the hold, in a run that \
+             exited 0; see unheld.txt in the evidence"
+        );
+        let others: Vec<String> = cases
+            .iter()
+            .filter(|other| *other != case)
+            .cloned()
+            .collect();
+        let written = unheld_text(&others);
+        let shown = (
+            ended.code,
+            behind_the_unheld_step(&ended),
+            ended.stderr.as_str(),
+        );
+        assert_eq!(
+            shown,
+            (
+                Some(1),
+                format!("{written}::error::{reason}\n").as_str(),
+                ""
+            ),
+            "{case}"
+        );
+        assert_eq!(suite.evidence_text("unheld.txt"), written);
+        assert_eq!(suite.evidence_text("failure.txt"), format!("{reason}\n"));
+        assert_eq!(suite.read("summary.md"), format!("- red: {reason}\n"));
+        assert_eq!(
+            suite.evidence_text("run.txt"),
+            "planted\n",
+            "the suite did not start: {case}"
+        );
+    }
 }
 
 /// The hold refuses a held process an entry made directly in a directory above the evidence, the

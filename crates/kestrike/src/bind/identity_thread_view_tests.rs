@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::configfs_pin_tests::{in_a_copy, mounted, own_user_namespace};
-use super::fixture::{Fixture, VOLUME};
+use super::fixture::{Fixture, VOLUME, not_run, run_body};
 use super::host::Host;
 use super::identity::{IdentityError, PLANTED_ROOT};
 use super::kind::DeviceRequest;
@@ -213,7 +213,7 @@ fn found_in_its_own_mount_namespace(planted: &Path) -> i32 {
 
 #[test]
 fn a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused() {
-    exact_child::run(
+    run_body(
         "bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused",
         CHILD_DEADLINE,
         || {
@@ -229,7 +229,7 @@ fn a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused() 
             match code {
                 0 => {}
                 NO_MOUNT_NAMESPACE => panic!("unshare(CLONE_NEWNS) refused on the thread"),
-                NO_BIND => panic!("the bind mount over /sys/class was refused on the thread"),
+                NO_BIND => not_run("this host refuses a mount in a user and mount namespace"),
                 ONE_VIEW => panic!(
                     "premise: the thread's table lists the mount at /sys/class and the \
                      leader's table lists none"

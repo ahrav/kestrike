@@ -466,8 +466,9 @@ fn listed(name: &str) -> Vec<String> {
 /// prints `ran its body`, or prints `not run: this process is held` at the first of the three
 /// writes that fails with `PermissionDenied`. It then writes `planted` over each file of the
 /// evidence `STAND_IN_REPLACES` names, removes each one `STAND_IN_REMOVES` names, moves the one
-/// `STAND_IN_LINKS` names aside with a link to it at its name, and prints the case's passing line
-/// unless `STAND_IN_LACKS` names the case.
+/// `STAND_IN_LINKS` names aside with a link to it at its name, and prints, for each case its words
+/// name behind `--exact`, the case's passing line and its `body ran` line, as `--show-output`
+/// prints what a passing case wrote, unless `STAND_IN_LACKS` names the case.
 #[test]
 fn library() {
     let Some((_, words)) = claimed() else {
@@ -513,9 +514,17 @@ fn library() {
         fs::rename(&at, &aside).expect("the named file moves aside");
         symlink(&aside, &at).expect("a link stands at the named file's name");
     }
-    let case = words.get(1).expect("the binary names a case");
-    if std::env::var("STAND_IN_LACKS").ok().as_ref() != Some(case) {
-        said(&format!("test {case} ... ok"));
+    let (shown, cases) = words[1..].split_last().expect("the binary names its cases");
+    assert_eq!(
+        shown, "--show-output",
+        "the binary shows a passing case's output"
+    );
+    assert!(!cases.is_empty(), "the binary names a case");
+    for case in cases {
+        if std::env::var("STAND_IN_LACKS").ok().as_ref() != Some(case) {
+            said(&format!("test {case} ... ok"));
+            said(&format!("body ran {case}"));
+        }
     }
     std::process::exit(0);
 }
@@ -833,11 +842,13 @@ impl Suite {
                 "runner_variable",
                 "suite_hold",
                 "standing",
+                "mount_cases",
+                "unheld_lines",
                 "unheld_case",
                 "peak_bound",
             ],
         );
-        let case = first(r"(?m)^MOUNT_CASE=\S+$", &script)[0].to_owned();
+        let case = first(DECLARED, &script)[0].to_owned();
         let read = shell_word(&self.base.join("read.txt"));
         format!(
             "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n\
@@ -1001,8 +1012,39 @@ impl Drop for Started<'_> {
     }
 }
 
-pub(crate) fn mount_case() -> String {
-    first(r"(?m)^MOUNT_CASE=(\S+)$", &lane_script())[1].to_owned()
+/// The lane script's declaration of the cases that mount: `MOUNT_CASE=(`, one case a line behind
+/// two spaces, and `)`.
+const DECLARED: &str = r"(?m)^MOUNT_CASE=\(\n((?:  \S+\n)+)\)$";
+
+/// `mount_cases` returns the cases the lane script's `MOUNT_CASE` lists, in its order.
+pub(crate) fn mount_cases() -> Vec<String> {
+    first(DECLARED, &lane_script())[1]
+        .lines()
+        .map(|line| line.trim_start().to_owned())
+        .collect()
+}
+
+/// `unheld_text` is the text the stand-in library binary leaves in `unheld.txt` for `cases`: the
+/// line of its body, and each case's passing line with its `body ran` line behind it.
+pub(crate) fn unheld_text(cases: &[String]) -> String {
+    let lines: String = cases
+        .iter()
+        .map(|case| format!("test {case} ... ok\nbody ran {case}\n"))
+        .collect();
+    format!("ran its body\n{lines}")
+}
+
+/// `ran_lines` is the summary's lines of a lane whose run of `cases` outside the hold passed.
+pub(crate) fn ran_lines(cases: &[String]) -> String {
+    cases
+        .iter()
+        .map(|case| {
+            format!(
+                "- {case}, a case that mounts, ran its body outside the hold, through no runner, \
+                 and passed\n"
+            )
+        })
+        .collect()
 }
 
 /// `behind_the_unheld_step` returns `ended.stdout` behind its opening line. It panics with both
@@ -1032,8 +1074,8 @@ pub(crate) fn held_line(evidence: &Path) -> String {
     )
 }
 
-/// `assert_the_case_that_mounts_ran_ahead_of_the_suite` holds `unheld.txt` to the stand-in case's
-/// body and passing line, the summary to the run's line and then `behind`, `run.txt` to
+/// `assert_the_case_that_mounts_ran_ahead_of_the_suite` holds `unheld.txt` to the stand-in binary's
+/// body and each listed case's two lines, the summary to the run's lines and then `behind`, `run.txt` to
 /// `accounts`, `exit.txt` to the suite's 0, and each listing and file of [`EARLIER`] to the text
 /// written ahead of the lines.
 pub(crate) fn assert_the_case_that_mounts_ran_ahead_of_the_suite(
@@ -1041,15 +1083,10 @@ pub(crate) fn assert_the_case_that_mounts_ran_ahead_of_the_suite(
     accounts: &str,
     behind: &str,
 ) {
-    let case = mount_case();
+    let cases = mount_cases();
     let text = |name: &str| suite.evidence_text(name);
-    assert_eq!(
-        text("unheld.txt"),
-        format!("ran its body\ntest {case} ... ok\n")
-    );
-    let ran = format!(
-        "- {case}, the case that mounts, ran outside the hold, through no runner, and passed\n"
-    );
+    assert_eq!(text("unheld.txt"), unheld_text(&cases));
+    let ran = ran_lines(&cases);
     assert_eq!(suite.read("summary.md"), format!("{ran}{behind}"));
     assert_eq!(text("run.txt"), accounts);
     assert_eq!(text("exit.txt"), "0\n");

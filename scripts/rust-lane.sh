@@ -114,11 +114,19 @@ TLC_MEASURED_SECONDS=6300
 # that class that takes longer than this figure moves the figure, and with it the `timeout` of the workflow's
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
-# The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
-# The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
-# namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
-# body. The workspace lane runs the case outside the hold in a step of its own.
-MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
+# The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
+# procfs in namespaces of its own, and the four behind it mount a tmpfs, a sysfs or a bind in a user namespace of
+# their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
+# a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
+# without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
+# `unheld_gap` of the tool `verify-receipts` reads this declaration for the credit.
+MOUNT_CASE=(
+  bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
+  bind::configfs_pin_tests::an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read
+  bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx
+  bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
+  bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
+)
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -617,7 +625,7 @@ runner_variable() {
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
-# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the cases of MOUNT_CASE. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -644,40 +652,83 @@ standing() {
   (cd "$EVIDENCE" && find . -type f ! -path ./unheld.txt -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
 }
 
-# Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
-# checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
-# passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
-# workspace receipt requires unheld.txt of every completed lane, and the tool `verify-receipts credit` reads the
-# case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
-# command builds nothing: the lane's build steps built the workspace's test binaries, and each but the library's
-# selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
-# The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
-# suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
-# unheld.txt stands under the hold from the suite's start. Other files stand by then: pins.txt, which the receipt
-# binds, the output and the peak record of each earlier step, and the listings, list.txt, ignored.txt and
-# selection.json, of which the credit reads the first two. The lane takes the digest of every regular file that
-# stands under EVIDENCE ahead of the command, `standing`'s lines, fails where a listing has none, and fails where
-# one of those lines does not stand behind the command, with the files' names: the run changed the file, removed
-# it or put something else at its name. So the run leaves each file as the step that wrote it left it. A file the
-# run makes at a new name fails nothing: no later step reads one, and the suite writes its own files over what
-# stands at their names. The comparison reads the lines behind the run by the name of their input and not by a
-# count of lines, so a run that left no regular file to list fails every line.
+# Fails the lane unless MOUNT_CASE lists five cases, each the path of a test and each once.
+mount_cases() {
+  local name seen=' '
+  [ "${#MOUNT_CASE[@]}" -eq 5 ] || fail "MOUNT_CASE lists ${#MOUNT_CASE[@]} cases that mount, not five"
+  for name in "${MOUNT_CASE[@]}"; do
+    [[ $name =~ ^[A-Za-z0-9_]+(::[A-Za-z0-9_]+)+$ ]] || fail "MOUNT_CASE lists '$name', which is no exact name of a test"
+    [[ $seen != *" $name "* ]] || fail "MOUNT_CASE lists $name twice"
+    seen+="$name "
+  done
+}
+
+# Prints the count of the lines of unheld.txt that equal the argument.
+unheld_lines() {
+  awk -v line="$1" '$0 == line { count++ } END { print count + 0 }' "$EVIDENCE/unheld.txt"
+}
+
+# Runs the cases of MOUNT_CASE outside the hold, through no runner, in one command, and requires of a new
+# unheld.txt, once for each case, its passing line and its `body ran` line, so the lane checks each case's body
+# wherever this host mounts. The command sets KESTRIKE_REQUIRE_BODY, under which a `not run` path of a case fails
+# the case, and passes `--show-output`, which prints what a passing case wrote: a case of the list prints
+# `body ran <case>` once its child has returned from its body through no `not run` path. The lane fails with the
+# case's name where either line of a case stands no times or more than once, with the command's exit status where
+# it is other than 0, and with the count where unheld.txt holds a further outcome or body line. Where the suite
+# runs held, the suite's own run of each case passes without its body; where it runs unheld the suite repeats this
+# run, and the lane makes it all the same: the workspace receipt requires unheld.txt of every completed lane, and
+# the tool `verify-receipts credit` reads each case's passing line there again, so no evidence stands for a suite
+# that ran unheld by lacking the file. The command builds nothing: the lane's build steps built the workspace's
+# test binaries, and each but the library's selects no case. The command starts each of those binaries outside the
+# hold, EVIDENCE theirs to write, so it stands ahead of the suite: run.txt, report.json, exit.txt and peak-rss.txt
+# do not stand yet, the suite writes them afterwards, and unheld.txt stands under the hold from the suite's start.
+# The lane removes what stands at unheld.txt ahead of the command, so the file is this run's and a link left at
+# the name leads the output nowhere. Other files stand by then: pins.txt, which the receipt binds, the output and
+# the peak record of each earlier step, and the listings, list.txt, ignored.txt and selection.json, of which the
+# credit reads the first two. The lane takes the digest of every regular file that stands under EVIDENCE ahead of
+# the command, `standing`'s lines, fails where a listing has none, and fails where one of those lines does not
+# stand behind the command, with the files' names: the run changed the file, removed it or put something else at
+# its name. So the run leaves each file as the step that wrote it left it. A file the run makes at a new name fails
+# nothing: no later step reads one, and the suite writes its own files over what stands at their names. The
+# comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
+# left no regular file to list fails every line.
 unheld_case() {
-  local listed changed name
+  local listed changed name found code=0 began=$SECONDS
+  mount_cases
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
-      || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+      || fail "the listings are not in the evidence ahead of the run of the cases that mount outside the hold"
   done
-  step unheld deadline 60s "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "$MOUNT_CASE"
+  rm -f "$EVIDENCE/unheld.txt"
+  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
+    "${MOUNT_CASE[@]}" --show-output > "$EVIDENCE/unheld.txt" 2>&1 || code=$?
+  echo "unheld took $((SECONDS - began)) s of its 60s deadline"
+  [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
   changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
     !($0 in behind) { sub(/^[^ ]+  \.\//, ""); printf "%s%s", sep, $0; sep = ", " }' \
     <(standing 2>&1) <(printf '%s\n' "$listed"))
   [ -z "$changed" ] \
-    || fail "the run of $MOUNT_CASE outside the hold changed, removed or replaced $changed in the evidence"
-  grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
-    || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
-  summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
+    || fail "the run of the cases that mount outside the hold changed, removed or replaced $changed in the evidence"
+  for name in "${MOUNT_CASE[@]}"; do
+    found="$(unheld_lines "test $name ... ok") $(unheld_lines "body ran $name")"
+    [ "$found" = "1 1" ] || {
+      tail -n 40 "$EVIDENCE/unheld.txt"
+      fail "the case $name did not run its body and pass once outside the hold, in a run that exited $code; see unheld.txt in the evidence"
+    }
+  done
+  [ "$code" -eq 0 ] || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
+  }
+  found=$(awk '/^test [^[:space:]]+ \.\.\. / || /^body ran / { count++ } END { print count + 0 }' "$EVIDENCE/unheld.txt")
+  [ "$found" -eq $((2 * ${#MOUNT_CASE[@]})) ] || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "unheld.txt holds $found outcome and body lines, more than one of each for each of the ${#MOUNT_CASE[@]} cases that mount; see unheld.txt in the evidence"
+  }
+  for name in "${MOUNT_CASE[@]}"; do
+    summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
+  done
 }
 
 # Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
@@ -775,7 +826,7 @@ workspace() {
   # with no swap, `check` took 37 s, `clippy` on its one job 451 s and the five build steps 200 s, 427 s, 200 s,
   # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
   # deadlines of `check` and `clippy` hold above four times theirs. The lane's
-  # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
+  # deadlines, the 60 s of the run of the cases that mount and the 30 s of the probe of the suite's hold among them, sum
   # to 215.5 minutes, leaving 7.5 minutes in the workflow's 223-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its

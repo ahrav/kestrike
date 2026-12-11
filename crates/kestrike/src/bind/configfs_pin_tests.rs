@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::fixture::{Fixture, inotify_premise, make_fifo, mountinfo, release};
+use super::fixture::{Fixture, inotify_premise, make_fifo, mountinfo, not_run, release, run_body};
 use super::host::Host;
 use super::identity::IdentityError;
 use crate::exact_child;
@@ -156,7 +156,6 @@ pub(super) fn in_a_copy(run: impl FnOnce() -> i32) -> i32 {
         NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
         NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
         NO_CHROOT => panic!("chroot refused in the user namespace"),
-        NO_MOUNT => panic!("mount of a tmpfs refused in the user and mount namespace"),
         code => code,
     }
 }
@@ -234,7 +233,7 @@ fn live_pins(fixture: &Fixture) -> i32 {
 
 #[test]
 fn a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx() {
-    exact_child::run(
+    run_body(
         "bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx",
         CHILD_DEADLINE,
         || {
@@ -243,6 +242,7 @@ fn a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_stat
             fs::create_dir_all(fixture.root.join("decoy")).unwrap();
             match in_a_copy(|| live_pins(&fixture)) {
                 0 => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
                 PIN_REFUSED => panic!(
                     "premise: the pin of a mount's root whose ID its configfs record carries, \
                      read by statx, passes while each alias reaches the held descriptor"
@@ -355,7 +355,7 @@ fn outcome_with_the_alias(exported: bool, alias: Alias) -> i32 {
 
 #[test]
 fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
-    exact_child::run(
+    run_body(
         "bind::configfs_pin_tests::an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read",
         CHILD_DEADLINE,
         || {
@@ -366,9 +366,16 @@ fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
                 (true, Alias::Gone),
                 (true, Alias::Rebound),
             ];
+            let outcomes = cases.map(|(exported, alias)| outcome_with_the_alias(exported, alias));
+            let expected = [IDLE, IN_USE, PIN_REFUSED, PIN_REFUSED, PIN_REFUSED];
+            let mut ran = outcomes;
+            for (row, expected) in ran.iter_mut().zip(expected) {
+                if *row == NO_MOUNT {
+                    *row = expected;
+                }
+            }
             assert_eq!(
-                cases.map(|(exported, alias)| outcome_with_the_alias(exported, alias)),
-                [IDLE, IN_USE, PIN_REFUSED, PIN_REFUSED, PIN_REFUSED],
+                ran, expected,
                 "control: no export and each alias kept; premise: the export read through \
                  the kept alias; then the export with, from behind the pin on, the alias of \
                  its directory led to an empty directory, every alias gone, and the alias \
@@ -376,6 +383,9 @@ fn an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read() {
                  whose target listing a tmpfs covers; {IDLE} is the export passed over with \
                  the chosen directories and mount IDs unchanged"
             );
+            if outcomes.contains(&NO_MOUNT) {
+                not_run("this host refuses a mount in a user and mount namespace");
+            }
         },
     );
 }
