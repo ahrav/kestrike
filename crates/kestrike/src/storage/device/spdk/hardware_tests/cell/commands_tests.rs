@@ -12663,10 +12663,12 @@ fn start_refuses_a_noncharacter_in_each_value_it_passes_to_its_unit() {
 #[test]
 fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnostic() {
     use super::binding::{RecordStep, Scripted};
-    use super::commands::tended;
+    use super::commands::{refusal, tended, told};
     use super::measure::Stopped::{Clean, Unproven};
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_OWNER";
     const UNPROVEN: &str = "a driver's stop is unproven";
+    const UNBOUND: &str = "the environment stayed up";
+    const UNREAD_NODE: &str = "the volume's block node did not return inside the limit";
     const HELD: &str =
         "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
     if let Some(root) = stalled_child_root(ROOT) {
@@ -12706,7 +12708,24 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         };
         put("state", state.to_str().unwrap());
         put("held", "");
+        let untaken = |lock: OwnerLock| {
+            std::fs::create_dir(state.join(record_name("took", 1))).unwrap();
+            let refused = taken(state, 1, boot, false).unwrap_err();
+            told(format_args!("{}", refused.why()));
+            let noted = open_published(&base, 1, &refusal("custody"), &mut state::publish);
+            assert!(noted, "the open record's refusal");
+            let unbound = Err(UNBOUND.to_owned());
+            assert!(relinquished(state, (1, boot, false), &refused, unbound));
+            hand.back(lock, Some(&binding), false);
+            put("stopped", "false false false");
+            let (released, marked) = (bound.record().is_none(), custody_held(state, boot));
+            put("parted", &format!("false {released} {marked}"));
+            false
+        };
         let exit = owned(&base, 1, |lock| {
+            if row == "untaken" {
+                return untaken(lock);
+            }
             taken(state, 1, boot, false).unwrap();
             let attach = &mut || Ok(());
             let (record, tenure) = super::owner::open(&mut rig, &owner, &shape, &storages, attach);
@@ -12815,6 +12834,11 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
             "unopened",
             (unopened, "false false true", Ended::Failed),
             format!("measure: unregister: \"retained\"\ncell: {UNPROVEN}\n"),
+        ),
+        (
+            "untaken",
+            (unopened, "false true false", Ended::Failed),
+            format!("cell: the took record: AlreadyExists\ncell: {UNBOUND}\ncell: {UNREAD_NODE}\n"),
         ),
     ];
     for (row, (stops, marks, end), said) in rows {

@@ -75,7 +75,7 @@ fn failed(why: &str) -> i32 {
 
 /// `told` lets its caller continue after a write or flush error of the error stream. Each diagnostic between an
 /// unproven driver stop and the owner's hold goes through `told`, so the owner reaches the hold.
-fn told(line: std::fmt::Arguments<'_>) {
+pub(crate) fn told(line: std::fmt::Arguments<'_>) {
     super::said::said(format_args!("cell: {line}"));
 }
 
@@ -659,7 +659,7 @@ pub(crate) fn released_by(
     released.is_ok() && written.is_ok()
 }
 
-fn refusal(code: &str) -> OpenRecord {
+pub(crate) fn refusal(code: &str) -> OpenRecord {
     OpenRecord {
         open: Opened::Refused,
         reason_code: code.to_owned(),
