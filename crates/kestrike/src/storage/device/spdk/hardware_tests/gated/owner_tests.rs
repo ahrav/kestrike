@@ -262,6 +262,14 @@ fn shard_record(setup: &Setup) -> ShardRecord {
 }
 
 fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
+    seeded_with(setup, change, (true, volume));
+}
+
+fn seeded_with(
+    setup: &Setup,
+    change: impl FnOnce(&mut ShardRecord),
+    (shard_too, volume): (bool, bool),
+) {
     let (mut client, (shard, host, namespace)) = crate::soak::gated_client(&setup.lock).unwrap();
     let binding = crate::failover::fresh::tests::local_record()
         .binding()
@@ -275,7 +283,9 @@ fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool
     let (mut shard_record, volume_record): (ShardRecord, VolumeRecord) =
         records((shard, &holder, namespace), &sized);
     change(&mut shard_record);
-    client.create_shard(shard_record).unwrap();
+    if shard_too {
+        client.create_shard(shard_record).unwrap();
+    }
     if volume {
         let key = Key::Volume(volume_record.volume);
         client.create(key, volume_record).unwrap();
@@ -1740,4 +1750,35 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         serde_json::json!({"cause": "time-ceiling", "turn_us": null})
     );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+}
+
+#[test]
+fn a_store_with_the_bound_volume_s_record_and_no_shard_record_is_refused_store_unchanged() {
+    let setup = owner_setup();
+    seeded_with(&setup, |_| {}, (false, true));
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("no shard record")),
+        "{tenured:?}"
+    );
+    refused_with_no_driver(&setup, Run::of(2), "store");
+
+    let setup = owner_setup();
+    seeded_with(&setup, |_| {}, (false, true));
+    let store = setup.state.join(crate::soak::STORE_DIR);
+    let volume = (store_records(&setup).into_keys())
+        .find(|name| name.starts_with("volume-"))
+        .expect("the volume record's file");
+    std::fs::write(store.join(&volume), b"no record").unwrap();
+    let before = store_records(&setup);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+    assert!(
+        tenured.code.starts_with("StoreError::") && tenured.code != "StoreError::Absent",
+        "{tenured:?}"
+    );
+    assert_eq!(store_records(&setup), before);
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 }

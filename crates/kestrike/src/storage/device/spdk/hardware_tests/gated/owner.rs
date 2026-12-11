@@ -579,6 +579,14 @@ fn prepared(
             (named, Vec::new(), None)
         }
         Err(StoreError::Absent) => {
+            match client.read::<VolumeRecord>(Key::Volume(holder.volume)) {
+                Err(StoreError::Absent) => {}
+                Ok(_) => {
+                    let why = "the bound volume's record stands with no shard record".to_owned();
+                    return Err(Ending::named("store")(why));
+                }
+                Err(error) => return Err(Ending::clean(store_code(&error))),
+            }
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
             let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
