@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::NAME;
+use super::listing::listed;
 use crate::genmc::identity::tree;
 use crate::json::{self, Object, Value};
 use crate::python::{hexdigest, returncode};
@@ -136,33 +137,6 @@ fn loaded_llvm(host: &Host<'_>, binary: &Path) -> Result<PathBuf, Stop> {
         1,
         &format!("provision: {} loads no libLLVM", shown(binary)),
     ))
-}
-
-/// The entries of `directory`, or none for a directory that is absent, is no directory or
-/// refuses its listing by permission.
-///
-/// # Errors
-///
-/// `listed` refuses a listing that fails another way.
-pub(crate) fn listed(directory: &Path) -> Result<Vec<OsString>, Stop> {
-    let failed = |error: io::Error| Stop::refused(format!("{}: {error}", shown(directory)));
-    let listing = match fs::read_dir(directory) {
-        Ok(listing) => listing,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::NotADirectory
-                    | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(failed(error)),
-    };
-    listing
-        .map(|entry| entry.map(|entry| entry.file_name()).map_err(failed))
-        .collect()
 }
 
 /// The patches of the recipe: each entry of its `patches` directory whose name ends in

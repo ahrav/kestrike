@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::json::{self, Object, Value};
 use crate::python::{equal, int_text, repr_3_9, str_3_9};
 use crate::text::Text;
-use crate::tools::genmc_record::record::listed;
+use crate::tools::genmc_record::listing::listed;
 use crate::tools::json_field::document::{Stop, backslashed, get, members, parse, utf8};
 
 /// The ending `measure.sh: <message>` with exit 2.
