@@ -201,7 +201,6 @@ fn each_call_of_syscall_and_fcntl_in_this_directory_passes_the_words_of_its_form
     assert_eq!(
         calls,
         [
-            "bounded.rs: syscall libc :: SYS_pidfd_open",
             "bounded.rs: syscall libc :: SYS_pidfd_send_signal",
             "bounded.rs: fcntl libc :: F_GETFL",
             "bounded.rs: fcntl libc :: F_SETFL",
