@@ -229,7 +229,7 @@ impl Archive {
         let identity = |entry: &str| present(self.view.identity(root, &name(entry)), entry);
         let (record, worker, lock) = (identity(RECORD)?, identity(WORKER)?, identity(LOCK)?);
         let library_directory = identity(LIBRARIES)?;
-        let libraries = self.library_dir()?;
+        let libraries = self.library_dir(library_directory)?;
         let libraries = (self.libraries.iter())
             .map(|(library, _)| present(self.view.identity(&libraries, library), library.as_str()))
             .collect::<Result<_, _>>()?;
@@ -273,12 +273,7 @@ impl Archive {
         let executable = (self.record.executable, before.worker);
         let worker = self.digested(root, &name(WORKER), executable)?;
         self.digested(root, &name(LOCK), (self.record.lock, before.lock))?;
-        let directory = self.library_dir()?;
-        let held = self.view.held(&directory);
-        let held = held.map_err(|why| Invalid::Unreadable(LIBRARIES.to_owned(), why))?;
-        if held != before.library_directory {
-            return Err(Invalid::Changed);
-        }
+        let directory = self.library_dir(before.library_directory)?;
         let listed = self
             .view
             .list(&directory, LIBRARY_BOUND)
@@ -332,11 +327,15 @@ impl Archive {
         self.view.path().join(LIBRARIES)
     }
 
-    fn library_dir(&self) -> Result<Dir, Invalid> {
-        present(
-            self.view.open_dir(self.view.root(), &name(LIBRARIES)),
-            LIBRARIES,
-        )
+    fn library_dir(&self, named: Identity) -> Result<Dir, Invalid> {
+        let root = self.view.root();
+        let directory = present(self.view.open_dir(root, &name(LIBRARIES)), LIBRARIES)?;
+        let held = self.view.held(&directory);
+        let held = held.map_err(|why| Invalid::Unreadable(LIBRARIES.to_owned(), why))?;
+        if held != named {
+            return Err(Invalid::Changed);
+        }
+        Ok(directory)
     }
 
     /// Opens the regular file `entry` beneath `dir` and returns it once it

@@ -687,13 +687,14 @@ fn refusals_with_a_stand_in(
                 if step == at {
                     fs::rename(&archived, &aside).expect("the entry moves aside");
                     stand_in(&aside, &archived);
-                    noted.set(1);
                 } else if step == at + 1 {
                     fs::rename(&archived, &stood).expect("the stand-in moves away");
                     fs::rename(&aside, &archived).expect("the entry moves back");
+                }
+                if step == at || step == at + 1 {
                     let held = fs::File::open(&directory).expect("the directory opens");
                     held.set_modified(modified).expect("its mtime is restored");
-                    noted.set(2);
+                    noted.set(noted.get() + 1);
                 }
                 step += 1;
             },
@@ -744,21 +745,19 @@ fn a_file_of_the_same_bytes_at_the_record_s_name_is_refused_at_its_read() {
 }
 
 #[test]
-fn a_directory_of_the_same_entries_at_the_library_directory_s_name_is_refused_at_its_open() {
+fn a_second_empty_directory_at_the_library_directory_s_name_is_refused_at_each_open_of_the_name() {
     let _processes = processes();
     let refusals = refusals_with_a_stand_in(
         "lib",
-        |reached| {
-            let listed = reached.iter().position(|&step| step == Step::List);
-            first_read(reached)..listed.expect("the library directory is listed")
-        },
+        |reached| 0..reached.len() - 1,
         |aside, name| {
             let mode = fs::metadata(aside).expect("it exists").permissions();
             fs::create_dir(name).expect("an empty directory takes the name");
             fs::set_permissions(name, mode).expect("it is chmodded");
         },
     );
-    assert_eq!(refusals, 1, "the pair that spans the directory's open");
+    let opens = "each reading's lookup and open of the name, and the check's open";
+    assert_eq!(refusals, 5, "{opens}");
 }
 
 /// The executable's owner execute permission is read from its descriptor
