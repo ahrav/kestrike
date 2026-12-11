@@ -758,8 +758,10 @@ impl Launched {
                 return self.killed(!reported);
             }
             if reported {
-                std::thread::sleep(left.min(PACE));
-                continue;
+                if paused(left.min(PACE)) {
+                    continue;
+                }
+                return self.killed(false);
             }
             // The kernel reports a process descriptor readable once its
             // process has exited.
@@ -927,6 +929,32 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
     Ok(Some(count))
 }
 
+/// `paused` sleeps for `time` on the monotonic clock and returns `true`
+/// when the sleep ends or a signal interrupts it.
+fn paused(time: Duration) -> bool {
+    let wait = libc::timespec {
+        tv_sec: libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(time.subsec_nanos()),
+    };
+    // SAFETY: `clock_nanosleep` takes the clock and the flags by value,
+    // reads `wait`, which lives through the call, and takes a null
+    // pointer for the remaining time.
+    let slept = unsafe {
+        called(
+            libc::SYS_clock_nanosleep,
+            [
+                Word::from(libc::CLOCK_MONOTONIC),
+                0,
+                (&raw const wait) as usize as Word,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    matches!(slept, Ok(0) | Err(libc::EINTR))
+}
+
 /// `polled` makes `ppoll` on `descriptor` with `left` as the timeout, at
 /// a 1 ms minimum. A count of 0 yields `Ok(false)`. For a count of 1,
 /// `POLLERR` or `POLLNVAL` takes precedence and yields `InvalidData`;
@@ -1040,10 +1068,21 @@ fn confirmed(
             ));
         }
         Err(error) => {
-            return Err(refused(
+            let failed = refused(
                 error.kind(),
                 format!("and the read of its child's thread ID failed: {error}"),
-            ));
+            );
+            // SAFETY: `OwnedFd::from_raw_fd` requires exclusive ownership
+            // of the open descriptor. This conversion assumes that `clone3`
+            // gave this launch exclusive ownership of `descriptor`.
+            let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+            let unconfirmed = Launched {
+                pid,
+                descriptor,
+                status: None,
+                pipes: None,
+            };
+            return Err(unconfirmed.abandoned(failed));
         }
     }
     // Where the kernel or a seccomp policy refuses the request, `named`

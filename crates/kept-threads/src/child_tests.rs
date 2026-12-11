@@ -4498,6 +4498,117 @@ fn a_launch_paces_its_waits_behind_a_descriptor_that_stays_readable() {
     });
 }
 
+#[test]
+fn a_launch_whose_sleep_between_its_waits_is_refused_kills_and_keeps_its_child() {
+    let id =
+        "child::tests::a_launch_whose_sleep_between_its_waits_is_refused_kills_and_keeps_its_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let this = caller().cast_unsigned();
+        let polling = u32::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+        let waits = [Arg::Low {
+            index: 3,
+            word: polling,
+        }];
+        let mut filter = reporting(&[
+            (libc::SYS_waitid, &waits),
+            (libc::SYS_nanosleep, &[]),
+            (libc::SYS_clock_nanosleep, &[]),
+        ]);
+        let answered = Arc::new(AtomicBool::new(true));
+        let sleeps = Arc::new(AtomicUsize::new(0));
+        let (answers, counted) = (Arc::clone(&answered), Arc::clone(&sleeps));
+        let attended = attending(id, listener(&mut filter), move |notice| {
+            if notice.pid != this || !answers.load(Ordering::SeqCst) {
+                return Ok(continued());
+            }
+            if libc::c_long::from(notice.data.nr) != libc::SYS_waitid {
+                counted.fetch_add(1, Ordering::SeqCst);
+                return Ok(failure(libc::EPERM));
+            }
+            let signal = notice.data.args[2] as usize as *mut libc::c_int;
+            // SAFETY: the filter reports a `waitid`, whose third argument
+            // addresses a `siginfo_t` that begins with its signal number.
+            // `notice.pid` names the case's thread, which stays in the
+            // call until the answer, and the record lives in its frame
+            // through the call.
+            unsafe { signal.write(0) };
+            Ok(value(0))
+        });
+        let bound = Duration::from_secs(30);
+        let began = Instant::now();
+        let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Launch::of("/kept-threads/no/such/program").spawn_within(bound)
+        }));
+        let took = began.elapsed();
+        answered.store(false, Ordering::SeqCst);
+        let refused = launched
+            .map(|launched| launched.map(|_| ()).map_err(|error| error.raw_os_error()))
+            .map_err(|_| "the launch panicked behind a sleep that the kernel refused");
+        assert_eq!(refused, Ok(Err(Some(libc::ENOENT))));
+        assert_eq!(
+            sleeps.load(Ordering::SeqCst),
+            1,
+            "premise: the listener refuses the launch's one sleep"
+        );
+        let slack = Duration::from_secs(2);
+        assert!(
+            took < slack,
+            "the launch waited {took:?} behind a sleep that the kernel refused"
+        );
+        assert_eq!(
+            (signals_sent(), unreaped()),
+            (before.1 + 1, 1),
+            "the launch sent other than one `SIGKILL`, or dropped the child it did not reap"
+        );
+        let pid = UNREAPED.lock().unwrap()[0].id();
+        assert_eq!(state_of(pid), Some('Z'), "premise: child {pid} has exited");
+        reap_unreaped(None);
+        assert_eq!(unreaped(), 0, "a later sweep leaves child {pid} unreaped");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(open_descriptors(), before.0);
+        assert!(childless(), "a later sweep leaves child {pid} unreaped");
+    });
+}
+
+#[test]
+fn a_launch_whose_first_poll_is_refused_kills_and_reaps_its_child() {
+    let id = "child::tests::a_launch_whose_first_poll_is_refused_kills_and_reaps_its_child";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent());
+        let (input, hold) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(POLLS, refusal);
+        let began = Instant::now();
+        let launched = launch.spawn();
+        let took = began.elapsed();
+        let refused = launched
+            .map(|_| ())
+            .map_err(|error| (error.raw_os_error(), error.to_string()));
+        let eperm = io::Error::from_raw_os_error(libc::EPERM);
+        let told = format!("and the read of its child's thread ID failed: {eperm}");
+        assert!(
+            matches!(&refused, Err((None, text)) if text.ends_with(&told)),
+            "a launch whose first poll is refused returned {refused:?}"
+        );
+        let slack = Duration::from_secs(2);
+        assert!(took < slack, "the launch returned after {took:?}");
+        assert_eq!(
+            (signals_sent(), unreaped()),
+            (before.1 + 1, 0),
+            "the launch sent the child behind its refused poll other than one `SIGKILL`, or kept it"
+        );
+        assert!(
+            childless(),
+            "the launch left the child behind its refused poll unreaped"
+        );
+        drop(hold);
+        assert_eq!(open_descriptors(), before.0);
+    });
+}
+
 /// The listener holds the child's `execve` and returns `forged` from the
 /// calling thread's second `ppoll`, with `revents` unwritten.
 fn forged_report_poll(id: &'static str, forged: i64, told: fn(&str) -> bool) {
