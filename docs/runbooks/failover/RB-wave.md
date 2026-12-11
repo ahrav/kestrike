@@ -432,8 +432,10 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   start until that rebuild has succeeded (What the code does), so a host under a standing move gains no shard
   from a loop that has yet to take the move. A loop whose configuration names no controller refuses the open
   `Unserved`; the controller serves no such loop and moves no host of its zone outside the gate. From that
-  refusal the loop gives no host a new role and flips no replacement until it starts again under a
-  configuration that names the controller: record the refusal and refer the loop's configuration to
+  refusal the loop gives no host a new role and flips no replacement for the rest of its process. The process
+  alone holds that state: a loop that starts again under a configuration that names no controller reads no
+  host as under a move until the controller's next call reaches it, so the remedy is a start of the loop
+  under a configuration that names the controller. Record the refusal and refer the loop's configuration to
   `{escalation_owner}`. The refusal guards nothing ahead of the controller's first call, so a zone leaves the
   configuration that names the controller only while the controller's record holds no standing move: the
   controller ends each move of the zone's hosts with its `HostMoved` and starts no further one before a loop
