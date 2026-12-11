@@ -832,9 +832,13 @@ impl Binder {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
+        let state = lock.0.state_dir();
+        if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {
+            return Err("release: the owner lock is of another state directory".to_owned());
+        }
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let live = (self.host.shown(serial))

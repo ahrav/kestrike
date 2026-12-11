@@ -6905,7 +6905,9 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "let lock = OwnerLock::acquire(&self.state_dir)",
         "self.release_under(lock, serial, whole)",
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
-        "marked(&self.state_dir, &boot)",
+        "let state = lock.0.state_dir();",
+        "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {",
+        "marked(state, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
         "if live.is_some_and(|live| !live.sits_at(&admitted)) {",
@@ -7166,6 +7168,49 @@ fn a_release_under_a_stop_mark_of_this_boot_is_refused_with_the_mark_the_record_
     );
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     drop(locked(&bound.state));
+}
+
+/// A release reads the stop mark in the directory its owner lock holds and refuses, ahead of any read, a lock of another directory than its binder's, with the record, the device and both directories as they stood. A binder made of a held directory's spelling, as the owner makes its own, stays in that directory once the configured path names another one: under the lock of the held directory the mark there refuses the release, and a lock taken at the configured path is of another directory.
+#[test]
+fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_lock_of_another() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    let other = bound.state.with_file_name("other");
+    super::owner_tests::private(&other);
+    drop(locked(&other));
+    let stood = || {
+        let dirs = (listing(&bound.state), listing(&other));
+        (bound.record(), dirs, bound.overrides())
+    };
+    let before = stood();
+    let another = "release: the owner lock is of another state directory".to_owned();
+    let configured = bound.binder();
+    for whole in [None, Some(&bound.recorded)] {
+        let released = configured.release_under(locked(&other), SERIAL, whole);
+        assert_eq!(released, Err(another.clone()));
+        assert_eq!(stood(), before);
+    }
+
+    let held = std::fs::File::open(&bound.state).unwrap();
+    let spelled = super::commands::pinned(&held);
+    let owner = Binder::new(bound.host.clone(), spelled.clone());
+    std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
+    let aside = bound.state.with_file_name("aside");
+    std::fs::rename(&bound.state, &aside).unwrap();
+    super::owner_tests::private(&bound.state);
+    let lock = locked(&spelled);
+    assert_eq!(lock.0.state_dir(), std::fs::canonicalize(&aside).unwrap());
+    let marked = owner
+        .release_under(lock, SERIAL, Some(&bound.recorded))
+        .unwrap_err();
+    let unproven = "release: a driver's stop was unproven in this boot";
+    assert!(marked.starts_with(unproven), "{marked}");
+    let at_path = owner.release_under(locked(&bound.state), SERIAL, Some(&bound.recorded));
+    assert_eq!(at_path, Err(another), "a lock taken at the configured path");
+    let record = std::fs::read(mappings_path(&aside)).ok();
+    assert_eq!(record, before.0, "the record in the held directory");
+    assert_eq!(bound.overrides(), before.2);
 }
 
 #[test]

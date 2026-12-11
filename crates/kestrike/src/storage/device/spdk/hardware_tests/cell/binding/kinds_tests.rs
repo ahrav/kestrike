@@ -1152,7 +1152,11 @@ impl Cycle {
         let caller = (euid(), (0, &Host::system()));
         let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, Some(self.word.as_str()));
-            assert_eq!(made.state_dir(), self.state);
+            // The owner makes its binder of the directory it entered, spelled as the descriptor it holds.
+            let spelled = made.state_dir().starts_with("/proc/thread-self/fd");
+            assert!(spelled, "{}", made.state_dir().display());
+            let entered = std::fs::canonicalize(made.state_dir()).unwrap();
+            assert_eq!(entered, std::fs::canonicalize(&self.state).unwrap());
             owned(&var, self.binder(), word)
         };
         let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
@@ -1917,13 +1921,13 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             ("pub(crate)fnrelease_under(", "fnreleased_under("),
             (
-                "{let(instance,boot)=(self.host.instance_and_boot())",
-                "{letstate=lock.0.state_dir();\
-                 if!fs::canonicalize(self.state_dir()).is_ok_and(|own|own==state)\
-                 {returnErr(\"\".to_owned());}\
-                 let(instance,boot)=(self.host().instance_and_boot())",
+                "fs::canonicalize(&self.state_dir)",
+                "fs::canonicalize(self.state_dir())",
             ),
-            ("marked(&self.state_dir,&boot)", "marked(state,&boot)"),
+            (
+                "let(instance,boot)=(self.host.instance_and_boot())",
+                "let(instance,boot)=(self.host().instance_and_boot())",
+            ),
             (&format!("={admission}"), &format!("=(self.{admission})")),
             (&lookup.0, &lookup.1),
             (

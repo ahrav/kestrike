@@ -9368,7 +9368,10 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "outside_state(&exercise.base.state,&given)?;",
         "reserved(&exercise.base.state,\"\",START_RESERVE)?;",
         "let(word,workload_sha256)=worded(&exercise)?;",
+        "letheld=state_held(&exercise.base.state,owner)?;",
+        "exercise.base.state=pinned(&held);",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
+        "Ok((exercise,manifest,binder,workload_sha256,held))",
         "Err(reason)=>returnusage(&reason),",
         "letmutunits=units(&exercise.base);",
         "idle(&mutunits,&exercise.base)",
@@ -9447,8 +9450,8 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     }
     assert_eq!(made.matches("worded(").count(), 1, "{made}");
     assert_eq!(made.matches("workload_sha256").count(), 4, "{made}");
-    made_at("Ok((exercise,manifest,binder,workload_sha256))");
-    made_at("let(exercise,manifest,binder,workload_sha256)=matchread{");
+    made_at("Ok((exercise,manifest,binder,workload_sha256,held))");
+    made_at("let(exercise,manifest,binder,workload_sha256,_held)=matchread{");
     let bound = [
         (
             &launched,
@@ -11212,11 +11215,13 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     let root = scratch.path();
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let words = std::cell::RefCell::new(Vec::new());
+    let made_of = std::cell::RefCell::new(Vec::<std::path::PathBuf>::new());
     let run = |refused: Option<&str>| {
         let before = tree(root);
         let made = std::cell::Cell::new(0);
         let kind = |binder: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
             words.borrow_mut().push(word.map(str::to_owned));
+            made_of.borrow_mut().push(binder.state_dir().to_owned());
             match refused {
                 Some(why) => Err(why.to_owned()),
                 None => Ok(Box::new(binder)),
@@ -11232,8 +11237,14 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
                 made.set(made.get() + 1);
                 Counted(0)
             },
-            |_, _, units, binder, workload_sha256| {
+            |exercise, _, units, binder, workload_sha256| {
                 launched.push((units.0, binder.case(), workload_sha256.to_owned()));
+                // The launch's base and the binder name one directory, spelled as the descriptor start holds.
+                let made = made_of.borrow().last().cloned();
+                assert_eq!(made.as_ref(), Some(&exercise.base.state));
+                let held = std::fs::canonicalize(&exercise.base.state).unwrap();
+                let stated = Path::new(&vars["KESTRIKE_CELL_STATE"]);
+                assert_eq!(held, std::fs::canonicalize(stated).unwrap());
                 0
             },
         );
@@ -11246,6 +11257,16 @@ fn start_gives_its_factory_the_workload_s_kind_word_ahead_of_its_first_unit_act(
     assert_eq!(run(None), (0, 1, vec![(1, case, loaded_digest())]));
     let word = Some("made-warm".to_owned());
     assert_eq!(*words.borrow(), [word.clone(), word]);
+    // Start makes its binder of the directory it holds, spelled as a held descriptor, so its bind, its locks and
+    // the unwind's release stay in that directory whatever the configured path names later.
+    for made in made_of.borrow().iter() {
+        assert!(
+            made.starts_with("/proc/thread-self/fd"),
+            "{}",
+            made.display()
+        );
+    }
+    assert_eq!(made_of.borrow().len(), 2);
 }
 
 /// `start_by` passes the owner returned by `kind` to the launch callback. `submitted` emits exactly one case argument immediately after `--exact`: `PAIRED_CASE` for the override or `OWNER_CASE` for the default.

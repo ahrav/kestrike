@@ -1854,6 +1854,46 @@ fn the_admission_claims_and_reads_the_stop_mark_in_the_directory_it_locked() {
     assert_eq!(probed(&inputs.base(), &host, &lock), unmarked);
 }
 
+/// A launch's admission reads and claims the identity record in the directory its start holds. Its base spells that directory as a held descriptor, so where the path the owner lock resolved names another directory behind the admission's check, the claim still lands in the held one and the directory at the path receives no entry.
+#[test]
+fn a_launch_s_admission_claims_its_identity_in_the_directory_its_start_holds() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&path);
+    let inputs = inputs(&path);
+    let user = owner(&path);
+    let held = super::commands::state_held(&path, user).unwrap();
+    let base = super::inputs::Base {
+        state: super::commands::pinned(&held),
+        launch: super::commands_tests::launch_at(&path),
+        ..inputs.base()
+    };
+    let line = identity(&base, "vol0abc", "nvme1n1");
+    let rebinding = |_: &OwnerLock| {
+        std::fs::rename(&path, &aside).unwrap();
+        super::owner_tests::private(&path);
+        Ok(device(&inputs, Binding::Bind))
+    };
+    let claimed_in = std::cell::RefCell::new(None);
+    let claim = |state: &Path, line: &str| {
+        claimed_in.replace(Some(state.to_owned()));
+        claimed(state, line)
+    };
+    let Admitted { lock, left, .. } = admit_by(&base, user, rebinding, claim).unwrap();
+    assert_eq!(left, None);
+    assert_eq!(claimed_in.take(), Some(base.state.clone()));
+    let identity = state::read(&aside, "cell-identity").unwrap();
+    assert_eq!(
+        identity.as_deref(),
+        Some(line.as_str()),
+        "the held directory"
+    );
+    let at_path = std::fs::read_dir(&path).unwrap().count();
+    assert_eq!(at_path, 0, "the directory at the path receives no entry");
+    drop(lock);
+}
+
 #[test]
 fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_no_measure_line() {
     let _quiet = super::binding::spawn_quiet();

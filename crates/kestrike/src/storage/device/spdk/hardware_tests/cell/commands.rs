@@ -1285,10 +1285,12 @@ pub(crate) fn owner_by(
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
             let (word, _, mut shape) = exercise.kinded(&workload)?;
-            let binder = kind(binder(&exercise.base), Some(&word))?;
             let launch = (exercise.base.launch.as_ref()).ok_or_else(|| Reader::name("LAUNCH"))?;
             let held = entered_state(&exercise.base.state, owner, launch)?;
             exercise.base.state = pinned(&held);
+            // The binder is made of the held directory's spelling, so its locks, its record and the release's
+            // stop-mark read stay in the directory this owner entered.
+            let binder = kind(binder(&exercise.base), Some(&word))?;
             let serial = identity_serial(&exercise.base.state, &exercise.base)?;
             let serial = serial_named(serial, binder.recorded_serial()?)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
@@ -1684,7 +1686,7 @@ pub(crate) fn start_by<U: Units>(
     units: impl FnOnce(&Base) -> U,
     launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
-    let read = Exercise::read(var).and_then(|exercise| {
+    let read = Exercise::read(var).and_then(|mut exercise| {
         ruled(&exercise.base, owner, caller)?;
         super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
         let given = [
@@ -1696,10 +1698,14 @@ pub(crate) fn start_by<U: Units>(
         let (word, workload_sha256) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
+        // The binder is made of the held directory's spelling, so its bind, its locks and the unwind's release
+        // stay in the directory this start holds, whatever its configured path names later.
+        let held = state_held(&exercise.base.state, owner)?;
+        exercise.base.state = pinned(&held);
         let binder = kind(binder(&exercise.base), Some(&word))?;
-        Ok((exercise, manifest, binder, workload_sha256))
+        Ok((exercise, manifest, binder, workload_sha256, held))
     });
-    let (exercise, manifest, binder, workload_sha256) = match read {
+    let (exercise, manifest, binder, workload_sha256, _held) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
