@@ -39,7 +39,7 @@ pub(super) struct Site {
 
 pub(super) enum Value {
     Text(String),
-    Constant(Vec<String>),
+    Constant(Box<ConstantRead>),
     Parameter(usize, usize),
     Unbound(String, Option<usize>),
     Branches(Arc<[Self]>),
@@ -48,9 +48,16 @@ pub(super) enum Value {
     Unknown(&'static str),
 }
 
+pub(super) struct ConstantRead {
+    pub(super) path: Vec<String>,
+    pub(super) site: Site,
+    pub(super) binding: Option<Arc<Bound>>,
+}
+
 pub(super) struct Bound {
     pub(super) value: Value,
     pub(super) changed: AtomicBool,
+    pub(super) declaration: Option<(Place, Place)>,
 }
 
 pub(super) struct Function {
@@ -83,6 +90,7 @@ pub(super) enum Event {
         value: Option<String>,
         local: bool,
         string_type: bool,
+        conditional: bool,
     },
     Call(Call),
     Reference(Vec<String>, Option<usize>),

@@ -290,6 +290,77 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
 }
 
 #[test]
+fn opaque_block_declarations_obstruct_the_constant_read() {
+    for source in [
+        r#"const RULE_TEXT: &str = "module decoy";
+            fn raise() { Failure::Violation(0, RULE_TEXT); wrap!(RULE_TEXT); }"#,
+        r#"fn raise() { const RULE_TEXT: &str = "outer decoy";
+            { Failure::Violation(0, RULE_TEXT); wrap! { const RULE_TEXT: &str = "generated"; } }
+        }"#,
+        r#"fn outer() { const RULE_TEXT: &str = "outer decoy";
+            fn raise() { wrap! { words, const RULE_TEXT: &str = "generated"; }
+                Failure::Violation(0, RULE_TEXT); }
+            raise();
+        }"#,
+        r#"wrap! { fn raise() { const RULE_TEXT: &str = "quoted"; Failure::Violation(0, RULE_TEXT); } }"#,
+    ] {
+        assert_ast_refusal(
+            &ast_scan(source),
+            "opaque wrap can declare rule constant RULE_TEXT",
+        );
+    }
+    let saved = r#"const RULE_TEXT: &str = "before shadow";
+        fn raise() {
+            let saved = RULE_TEXT;
+            { wrap! { const RULE_TEXT: &str = "generated"; } Failure::Violation(0, saved); }
+        }"#;
+    assert_ast_rules(ast_scan(saved), &["before shadow"]);
+    let protected = r#"fn raise() {
+        wrap!(RULE_TEXT);
+        { const RULE_TEXT: &str = "own block"; Failure::Violation(0, RULE_TEXT); }
+    }"#;
+    assert_ast_rules(ast_scan(protected), &["own block"]);
+}
+
+#[test]
+fn opaque_declarations_block_remote_and_ancestor_fallback() {
+    let remote = "const RULE_TEXT: &str = \"remote decoy\";";
+    for macro_call in [
+        r#"wrap! { trait Example { const RULE_TEXT: &str = "marked"; } }"#,
+        r#"wrap!(tag, static mut RULE_TEXT: &str = "marked";);"#,
+        r#"wrap!(tag, use other::{VALUE as RULE_TEXT};);"#,
+    ] {
+        let root = format!("{macro_call}\nfn raise() {{ Failure::Violation(0, RULE_TEXT); }}");
+        let report = ast_fixture(&[("lib.rs", &root), ("remote.rs", remote)], false).scan();
+        assert_ast_refusal(&report, "opaque wrap can declare rule constant RULE_TEXT");
+    }
+    let root = r#"wrap!(RULE_TEXT);
+        mod child { use super::*; fn raise() { Failure::Violation(0, RULE_TEXT); } }"#;
+    let report = ast_fixture(&[("lib.rs", root), ("remote.rs", remote)], false).scan();
+    assert_ast_refusal(&report, "opaque wrap can declare rule constant RULE_TEXT");
+    let own = format!("const RULE_TEXT: &str = \"parent\";\n{root}");
+    assert_ast_rules(ast_scan(&own), &["parent"]);
+}
+
+#[test]
+fn a_conditional_constant_cannot_waive_an_opaque_alternative() {
+    let source = r#"
+        #[cfg(option)] const RULE_TEXT: &str = "unavailable to caller";
+        #[cfg(not(option))] wrap! { const RULE_TEXT: &str = "generated"; }
+        #[cfg(not(option))] fn raise() { Failure::Violation(0, RULE_TEXT); }
+    "#;
+    assert_ast_refusal(
+        &ast_scan(source),
+        "opaque wrap can declare rule constant RULE_TEXT",
+    );
+    let nested = r#"
+        #[cfg(option)] mod outer { pub mod inner { pub const RULE_TEXT: &str = "possible"; } }
+        fn raise() { Failure::Violation(0, outer::inner::RULE_TEXT); }
+    "#;
+    assert_ast_refusal(&ast_scan(nested), "conditional rule constant RULE_TEXT");
+}
+
+#[test]
 fn macro_definition_markers_cover_variant_and_attribute_parameters() {
     for (name, marker, text) in [
         (

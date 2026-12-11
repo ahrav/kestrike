@@ -13,7 +13,8 @@ use syn::{
 };
 
 use super::{
-    Bound, Call, Event, File, Function, Owner, Site, Value, config, config::Attributes, modules,
+    Bound, Call, ConstantRead, Event, File, Function, Owner, Place, Site, Value, config,
+    config::Attributes, modules,
 };
 
 mod bindings;
@@ -114,18 +115,19 @@ enum Binding {
 
 impl Binding {
     fn rule(value: Value) -> Self {
-        Self::bound(value, false)
+        Self::bound(value, false, None)
     }
 
-    fn item(value: Value) -> Self {
-        Self::bound(value, true)
+    fn item(value: Value, declaration: Option<(Place, Place)>) -> Self {
+        Self::bound(value, true, declaration)
     }
 
-    fn bound(value: Value, item: bool) -> Self {
+    fn bound(value: Value, item: bool, declaration: Option<(Place, Place)>) -> Self {
         Self::Rule(
             Arc::new(Bound {
                 value,
                 changed: false.into(),
+                declaration,
             }),
             item,
         )
@@ -162,6 +164,7 @@ impl<T> Slots<T> {
 struct Index {
     file: File,
     owner: usize,
+    conditional: bool,
     function: Option<usize>,
     observing_return: bool,
     block: Option<(super::Place, super::Place)>,
@@ -186,6 +189,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             modules: Vec::new(),
         },
         owner: 0,
+        conditional: false,
         function: None,
         observing_return: false,
         block: None,
@@ -499,14 +503,17 @@ impl Index {
     }
 
     fn active_item(&mut self, item: &Item) {
+        let previous = self.conditional;
+        self.conditional |= Attributes::read(item_attrs(item)).is_ok_and(|attrs| attrs.conditional);
         if let Item::Verbatim(tokens) = item {
             self.opaque(item.span(), "unparsed item", tokens);
         } else {
             visit::visit_item(self, item);
         }
+        self.conditional = previous;
     }
 
-    fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
+    fn quoted_constant(&mut self, ident: &Ident) -> bool {
         if let Some(origin) = self.macro_names.last() {
             self.push(
                 ident.span(),
@@ -520,6 +527,14 @@ impl Index {
                     block: self.block,
                 },
             );
+            true
+        } else {
+            false
+        }
+    }
+
+    fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
+        if self.quoted_constant(ident) {
             return;
         }
         let value = literal(expr);
@@ -531,6 +546,7 @@ impl Index {
                 value,
                 local,
                 string_type,
+                conditional: self.conditional,
             },
         );
     }
@@ -538,6 +554,7 @@ impl Index {
 
 impl<'ast> Visit<'ast> for Index {
     fn visit_file(&mut self, file: &'ast syn::File) {
+        self.conditional = Attributes::read(&file.attrs).is_ok_and(|attrs| attrs.conditional);
         for attr in &file.attrs {
             self.visit_attribute(attr);
         }
@@ -689,7 +706,7 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        if self.scopes.is_empty() {
+        if self.scopes.is_empty() || !self.macro_names.is_empty() {
             self.unavailable(&item.ident);
         }
         visit::visit_item_static(self, item);
@@ -705,6 +722,11 @@ impl<'ast> Visit<'ast> for Index {
             self.constant(&item.ident, &item.expr, &item.ty, true);
             visit::visit_impl_item_const(self, item);
         }
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+        self.quoted_constant(&item.ident);
+        visit::visit_trait_item_const(self, item);
     }
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
@@ -735,7 +757,7 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        if self.scopes.is_empty() {
+        if self.scopes.is_empty() || !self.macro_names.is_empty() {
             self.renamed_bindings(&item.tree, false);
         }
         let mut prefix = item
@@ -987,12 +1009,6 @@ impl<'ast> Visit<'ast> for Index {
         self.closure(closure, None);
     }
 
-    fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
-        if self.active(&node.attrs) {
-            visit::visit_stmt_macro(self, node);
-        }
-    }
-
     fn visit_ident(&mut self, ident: &'ast Ident) {
         self.word(name(ident));
     }
@@ -1042,6 +1058,17 @@ impl<'ast> Visit<'ast> for Index {
         self.macro_tokens(&item.mac, item.ident.is_none(), item.ident.as_ref());
     }
 
+    fn visit_stmt_macro(&mut self, stmt: &'ast syn::StmtMacro) {
+        if self.active(&stmt.attrs) {
+            for attr in &stmt.attrs {
+                self.visit_attribute(attr);
+            }
+            let mut tokens = stmt.mac.tokens.clone().into_iter();
+            let declaration = matches!((tokens.next(), tokens.next()), (Some(TokenTree::Ident(ident)), None) if rule_name(&name(&ident)));
+            self.macro_tokens(&stmt.mac, declaration, None);
+        }
+    }
+
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         self.macro_tokens(mac, false, None);
     }
@@ -1087,7 +1114,9 @@ impl Index {
                 mac.path.span(),
                 &path,
                 &mac.tokens,
-                OpaqueSource::Macro { item },
+                OpaqueSource::Macro {
+                    item: item && !stringify,
+                },
             );
         }
     }
@@ -1187,6 +1216,9 @@ impl Index {
     }
 
     fn unavailable(&mut self, ident: &Ident) {
+        if self.quoted_constant(ident) {
+            return;
+        }
         if self.scopes.is_empty() {
             self.push(
                 ident.span(),
@@ -1195,12 +1227,13 @@ impl Index {
                     value: None,
                     local: false,
                     string_type: false,
+                    conditional: self.conditional,
                 },
             );
         } else {
             self.bind(
                 ident,
-                Binding::item(Value::Unknown("unsupported named rule source")),
+                Binding::item(Value::Unknown("unsupported named rule source"), self.block),
             );
         }
     }
@@ -1228,7 +1261,10 @@ impl Index {
             {
                 self.bind(
                     &alias.rename,
-                    Binding::item(Value::Unknown("unsupported block function alias")),
+                    Binding::item(
+                        Value::Unknown("unsupported block function alias"),
+                        self.block,
+                    ),
                 );
             }
             _ => {}
@@ -1332,7 +1368,10 @@ impl Index {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
                     if let Some(attrs) = self.checked_attrs(&item.attrs) {
-                        let value = if attrs.conditional {
+                        let definite = !attrs.conditional && self.macro_names.is_empty();
+                        let value = if !self.macro_names.is_empty() {
+                            Value::Unknown("opaque rule constant")
+                        } else if attrs.conditional {
                             Value::Unknown("conditional rule binding")
                         } else {
                             literal(&item.expr).map_or(
@@ -1340,7 +1379,8 @@ impl Index {
                                 Value::Text,
                             )
                         };
-                        self.bind(&item.ident, Binding::item(value));
+                        let declaration = self.block.filter(|_| definite);
+                        self.bind(&item.ident, Binding::item(value, declaration));
                     }
                 }
                 Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
@@ -1578,11 +1618,7 @@ impl Index {
         while let Some((group, names, inherited_import)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
-            let imports = if names {
-                opaque_imports(&tokens)
-            } else {
-                BTreeSet::new()
-            };
+            let imports = opaque_imports(&tokens);
             let mut in_import = inherited_import;
             for (index, token) in tokens.iter().enumerate() {
                 match token {
@@ -1602,6 +1638,28 @@ impl Index {
                         let word = name(ident);
                         let tail = &tokens[index + 1..];
                         in_import |= imports.contains(&index);
+                        if in_import
+                            && rule_name(&word)
+                            && matches!(tokens[..index].last(), Some(TokenTree::Ident(keyword)) if keyword == "as")
+                        {
+                            constants.insert(word.clone());
+                        }
+                        if ident == "const" || ident == "static" {
+                            let declaration = if ident == "static"
+                                && let [TokenTree::Ident(mutable), rest @ ..] = tail
+                                && mutable == "mut"
+                            {
+                                rest
+                            } else {
+                                tail
+                            };
+                            if let [TokenTree::Ident(bound), TokenTree::Punct(colon), ..] =
+                                declaration
+                                && colon.as_char() == ':'
+                            {
+                                constants.insert(name(bound));
+                            }
+                        }
                         if names
                             && (!in_import
                                 || matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as"))
@@ -1629,18 +1687,6 @@ impl Index {
                         in_import = inherited_import
                     }
                     TokenTree::Punct(_) => {}
-                }
-            }
-            for sequence in tokens.windows(3) {
-                if let [
-                    TokenTree::Ident(keyword),
-                    TokenTree::Ident(ident),
-                    TokenTree::Punct(colon),
-                ] = sequence
-                    && keyword == "const"
-                    && colon.as_char() == ':'
-                {
-                    constants.insert(name(ident));
                 }
             }
         }

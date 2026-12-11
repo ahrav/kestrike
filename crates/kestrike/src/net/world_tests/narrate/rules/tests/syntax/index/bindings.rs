@@ -228,7 +228,12 @@ impl Index {
                     && let Some(binding) = self.lookup(name)
                 {
                     return match binding {
-                        Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
+                        Binding::Rule(bound, true) => Value::Constant(Box::new(ConstantRead {
+                            site: self.site(expr.span()),
+                            binding: Some(Arc::clone(bound)),
+                            path: parts,
+                        })),
+                        Binding::Rule(bound, false) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
                         Binding::ConditionalFunction => {
                             Value::Unknown("conditional block function")
@@ -236,7 +241,11 @@ impl Index {
                     };
                 }
                 if rule_name(name) {
-                    Value::Constant(parts)
+                    Value::Constant(Box::new(ConstantRead {
+                        site: self.site(expr.span()),
+                        binding: None,
+                        path: parts,
+                    }))
                 } else {
                     Value::Unbound(name.clone(), self.function)
                 }
