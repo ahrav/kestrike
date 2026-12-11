@@ -10,10 +10,9 @@
 //! without `.py` and with each `-` as `_`, or 0. A script that holds the line `# hang` first starts a
 //! child that writes its process id to `STUB_LOG.child` and sleeps, writes its own process id to
 //! `STUB_LOG.leader`, and waits for the child; one that holds `# linger` starts the same child, writing
-//! `STUB_LOG.lingering`, and exits 0 at once. A script that holds `# env` writes its environment to
+//! its child’s PID to `STUB_LOG.lingering`, and exits 0 after the write. A script that holds `# env` writes its environment to
 //! `STUB_LOG.env`, the output of `holds_lock` to `STUB_LOG.fds`, its working directory and that
-//! directory's mode to `STUB_LOG.where`, the line
-//! `output of NAME` to standard output and `error output of NAME` to standard error. A `# hang` script
+//! directory's mode to `STUB_LOG.where`, and `error output of NAME` to standard error. A `# hang` script
 //! sends its own two output streams and its child's to `/dev/null` first. A script that holds `# deaf`
 //! ignores SIGINT, SIGTERM, SIGHUP and SIGQUIT and then hangs as `# hang` does; one that holds
 //! `# release` hangs, then exits 0 once `STUB_LOG.release` stands or 60 seconds pass; one that holds
@@ -28,7 +27,9 @@
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
 //! `STUB_LOG.args`, its physical working directory to `STUB_LOG.cwd`, and its process id to
-//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. With `STUB_LEAVE_AT` set to a
+//! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. Started as the judges' row, it
+//! first appends the process state that `/proc` gives for the first process id of `STUB_LOG.leaders`
+//! to `STUB_LOG.first`, or `gone` where `/proc` holds no such process. With `STUB_LEAVE_AT` set to a
 //! number, only the stand-in that writes the line of that number to `STUB_LOG.leaders` acts on
 //! `STUB_LEAVE`.
 //!
@@ -194,7 +195,11 @@ hang() {
   printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
 }
 if grep -qx '# locked' "$script"; then mkdir locked && : > locked/kept && chmod 500 locked; fi
-if grep -qx '# linger' "$script"; then child "$STUB_LOG.lingering"; exit 0; fi
+if grep -qx '# linger' "$script"; then
+  sleep 600 </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" >> "$STUB_LOG.lingering"
+  exit 0
+fi
 if grep -qx '# deaf' "$script"; then trap '' INT TERM HUP QUIT; hang; wait; fi
 if grep -qx '# hang' "$script"; then hang; wait; fi
 if grep -qx '# release' "$script"; then
@@ -208,13 +213,14 @@ if grep -qx '# env' "$script"; then
   env > "$STUB_LOG.env"
   pwd > "$STUB_LOG.where"
   ls -ld . | cut -c1-10 >> "$STUB_LOG.where"
-  printf 'output of %s\n' "$name"
   printf 'error output of %s\n' "$name" >&2
 fi
 var=$(printf '%s' "${name%.py}" | tr 'abcdefghijklmnopqrstuvwxyz-' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_')
 eval "code=\${STUB_$var:-0}"
 exit "$code"
 "#;
+
+pub const CASE_PASSED: &str = r#"printf 'running 1 test\ntest chaos_case ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n'"#;
 
 const CARGO: &str = r#"released() {
   n=0
@@ -296,6 +302,13 @@ elif [ -n "${STUB_HOLD-}" ]; then
   printf '%s\n' "$$" > "$STUB_LOG.leader.tmp" && mv "$STUB_LOG.leader.tmp" "$STUB_LOG.leader"
   n=0
   while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
+fi
+if [ "$line" = 'cargo test --locked --package kestrike-tools --lib -- chaos_' ]; then
+  printf '%s %s %s %s\n' "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_TERM_QUIET" "${RUST_TEST_NOCAPTURE-unset}" >> "$STUB_LOG.judge-profile"
+  state=$(cut -d' ' -f3 "/proc/$(head -n 1 "$STUB_LOG.leaders")/stat" 2>/dev/null)
+  printf '%s\n' "${state:-gone}" >> "$STUB_LOG.first"
+  if [ -f case-results ]; then cat case-results; exit "$(cat case-exit)"; fi
+  report_pass
 fi
 exit "${STUB_CARGO:-0}"
 "#;
@@ -619,7 +632,7 @@ impl Fixture {
         );
         executable(
             &bin.join("cargo"),
-            &format!("#!/bin/sh\n{HOLDS_LOCK}{CARGO}"),
+            &format!("#!/bin/sh\n{HOLDS_LOCK}report_pass() {{ {CASE_PASSED}; }}\n{CARGO}"),
         );
         fs::write(top.join("Cargo.lock"), LOCK).expect("the checkout's lock is written");
         let log = temp.join("stub.log");
