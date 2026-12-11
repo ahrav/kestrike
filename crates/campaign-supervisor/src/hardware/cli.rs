@@ -116,8 +116,8 @@ impl Args {
 /// still names the view's root and that the entry `hardware` beneath it is
 /// still the store's directory; a move behind that check is outside it.
 /// Without `initialize`, the entry's marker is read through the entry's
-/// handle before the store opens. The `mkdir` of `hardware` goes by path and
-/// can leave an entry in a directory that replaced the state directory.
+/// handle before the store opens. An entry `hardware` that exists before
+/// the call keeps its mode and its default ACL.
 ///
 /// # Errors
 ///
@@ -160,7 +160,7 @@ fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, V
     }
     let hardware = view.path().join("hardware");
     if initialize {
-        match crate::store::create_dir(&hardware) {
+        match crate::store::create_dir_beneath(view.root(), &super::name("hardware")) {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             result => result?,
         }

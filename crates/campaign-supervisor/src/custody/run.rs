@@ -212,20 +212,25 @@ impl Custody {
             held: None,
             resource_faults: Default::default(),
             retained: Vec::new(),
+            unreaped_gates: Vec::new(),
         })
     }
 
     /// Persists intent before exclusive cgroup creation, moves the waiting gate,
     /// persists started, then sends its go byte. The caller has already persisted
     /// the reservation and keeps it charged through every error.
+    /// If [`kept_threads::descriptor::check_proc`] fails, `launch` returns the error
+    /// before it creates the launcher outputs or the intent.
     pub fn launch(
         &mut self,
         store: &Store,
         directory: &Dir,
         launch: Launch,
     ) -> Result<Running, Error> {
+        sys::reap_ended(&mut self.unreaped_gates);
         self.check_release()?;
         launch.validate()?;
+        kept_threads::descriptor::check_proc()?;
         let output = directory.duplicate()?;
         let path = self.root.path(&launch.name).map_err(|error| {
             if error.kind() == std::io::ErrorKind::InvalidInput {
@@ -293,7 +298,17 @@ impl Custody {
             launch.limits.file_bytes,
             launch.limits.cpu_seconds,
         )?;
-        let process = sys::Process::open_or_reap(&mut child)?;
+        let opened =
+            sys::Process::open_or_reap(&mut child, self.timing.kill_wait, self.timing.poll);
+        let process = match opened {
+            Ok(process) => process,
+            Err(refused) => {
+                if !refused.reaped {
+                    self.unreaped_gates.push(child);
+                }
+                return Err(refused.error.into());
+            }
+        };
         point(Step::Spawned)?;
         let mut go = child.stdin.take().expect("gate stdin was piped");
         group.move_gate(&child)?;
@@ -356,6 +371,7 @@ impl Custody {
     /// interruption and watchdog state it observed, for
     /// [`Custody::take_retained`].
     pub fn wait_any(&mut self, running: Vec<Running>) -> Result<Waited, Error> {
+        sys::reap_ended(&mut self.unreaped_gates);
         self.held = None;
         self.resource_faults.clear();
         self.retained.clear();

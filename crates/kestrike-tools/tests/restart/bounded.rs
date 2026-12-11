@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -158,13 +158,7 @@ fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
 /// waiter on another thread that reaps the child between `spawn` and this open is not excluded:
 /// the id can then name another process.
 pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
-    // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-    match i32::try_from(opened) {
-        // SAFETY: the call returned a descriptor that this value alone owns.
-        Ok(descriptor) if descriptor >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(descriptor) }),
-        _ => Err(io::Error::last_os_error()),
-    }
+    crate::process_support::opened(id)
 }
 
 /// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
@@ -564,4 +558,79 @@ impl fmt::Display for Cleanup {
             Err(error) => write!(f, ", and the wait for the child failed: {error}"),
         }
     }
+}
+
+/// The environment variable that marks the run of the case below in a process of its own.
+const FILTERED: &str = "KESTRIKE_RESTART_WATCH_FILTERED";
+
+/// A seccomp filter answers `pidfd_open` with 0 on the case's thread, so the case runs in a
+/// process of its own. [`watch`] returns an error there and preserves the file referenced by
+/// descriptor 0.
+#[test]
+fn a_watch_owns_no_descriptor_zero_from_pidfd_open() {
+    use std::os::unix::fs::MetadataExt;
+    let module = module_path!()
+        .split_once("::")
+        .map_or("", |(_, module)| module);
+    let id = format!("{module}::a_watch_owns_no_descriptor_zero_from_pidfd_open");
+    if std::env::var_os(FILTERED).is_none() {
+        let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", &id, "--nocapture", "--test-threads=1"])
+            .env(FILTERED, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: the test executable starts");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+    let before = zero().expect("premise: descriptor 0 is open");
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("premise: `sleep` starts");
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let call = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's length fits"),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
+    // the call.
+    let installed = unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
+    assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+    let watched = watch(id);
+    let after = zero().ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let refused = watched.expect_err("a `pidfd_open` that returns 0 is owned");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(
+        after,
+        Some(before),
+        "the refused open closed or replaced descriptor 0"
+    );
 }

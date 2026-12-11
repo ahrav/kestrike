@@ -410,6 +410,38 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
             format!("directory created; opening it failed: {error}"),
         )
     })?;
+    created(&dir)
+}
+
+/// `created` changes the mode and removes any default ACL on the directory
+/// that `open_beneath` opened under `parent`. A rename inside `parent`
+/// between the creation and the open can put another directory of `parent`
+/// under `name`.
+///
+/// # Errors
+///
+/// As [`create_dir`]: `AlreadyExists` when `parent` has an entry `name`,
+/// which the call leaves unchanged.
+pub(crate) fn create_dir_beneath(parent: &super::Dir, name: &super::Name) -> io::Result<()> {
+    step::call(Step::Mkdir, || {
+        sys::mkdir(&parent.file, name.as_c_str(), 0o700)
+    })?;
+    let dir = step::call(Step::Open, || {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        sys::open_beneath(&parent.file, name.as_c_str(), flags, 0)
+    })
+    .map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("directory created; opening it failed: {error}"),
+        )
+    })?;
+    created(&dir)
+}
+
+/// `created` clears the set-group-ID bit and removes any default ACL from
+/// the directory held by `dir`.
+fn created(dir: &fs::File) -> io::Result<()> {
     let mode = step::call(Step::Stat, || dir.metadata())
         .map_err(|error| {
             io::Error::new(
@@ -429,7 +461,7 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
             format!("directory created; setting its mode failed: {error}"),
         )
     })?;
-    step::call(Step::Chmod, || sys::clear_default_acl(&dir)).map_err(|error| {
+    step::call(Step::Chmod, || sys::clear_default_acl(dir)).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("directory created; clearing its default ACL failed: {error}"),

@@ -19,9 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::{ExactChild, Outcome, READERS, credited, entered, is_child, report, run};
 use super::*;
 use crate::descriptor::{
-    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, bounded, child_of, in_own_namespace, in_proc, kind,
-    names_pid, names_process, of_child, of_process, open_descriptor, opened, proc_numbers_caller,
-    proc_root, record, regular, returned,
+    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, bounded, check_proc, child_of, in_own_namespace,
+    in_proc, kind, names_pid, names_process, of_child, of_process, open_descriptor, opened,
+    parented, proc_numbers_caller, proc_root, record, regular, returned,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -164,18 +164,10 @@ fn a_process_the_caller_traces_and_did_not_spawn_is_refused() {
                 .unwrap_or_else(|| panic!("{text}"));
             assert!(!before.contains(&returned), "{text}");
             let left: Vec<RawFd> = open_descriptors().difference(&before).copied().collect();
-            let [status] = left
-                .iter()
-                .filter(|number| **number != returned)
-                .collect::<Vec<_>>()[..]
-            else {
-                panic!("the refusal leaves the descriptors {left:?} beside the earlier ones");
-            };
-            assert!(left.contains(&returned), "{left:?}");
             assert_eq!(
-                fs::read_link(format!("/proc/thread-self/fd/{status}")).ok(),
-                Some(PathBuf::from(format!("/proc/{borne}/status"))),
-                "the refusal leaves a descriptor of another file than the refused status"
+                left,
+                [returned],
+                "the refusal leaves other descriptors open than the refused value"
             );
             names_process(&root, returned, borne, numbered)
                 .unwrap_or_else(|error| panic!("behind the refusal: {error}"));
@@ -1231,10 +1223,52 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
     }
 }
 
-/// The open that the case makes for its own process is refused at the
-/// device check, which leaves the process descriptor and the `fdinfo`
-/// record it opened open and unowned, so the case runs alone in a child
-/// process, whose exit closes both.
+#[test]
+fn a_refusal_of_a_records_content_closes_the_record() {
+    let id = "child::tests::descriptor::a_refusal_of_a_records_content_closes_the_record";
+    run(id, DEADLINE, || {
+        let child = control("stall");
+        let fd = descriptor(&child).as_raw_fd();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let own = libc::pid_t::try_from(std::process::id()).unwrap();
+        let root = proc();
+        let numbered = proc_numbers_caller(&root).unwrap();
+        let before = open_descriptors();
+        for _ in 0..3 {
+            check_proc().expect("premise: `/proc` numbers the case");
+            let refusals = [
+                names_process(&root, fd, pid, numbered.wrapping_add(1)),
+                names_process(&root, fd, own, numbered),
+                parented(&root, fd, pid, numbered.wrapping_add(1)),
+                parented(&root, fd, own, numbered),
+            ];
+            for refused in refusals {
+                let refused = refused.expect_err("a record of another content passes");
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+            }
+        }
+        assert_eq!(
+            open_descriptors(),
+            before,
+            "a refusal of a record's content leaves the record open"
+        );
+        parented(&root, fd, pid, numbered).expect("the case is its child's parent");
+        let outcome = child.kill();
+        assert!(
+            matches!(
+                outcome,
+                Outcome::Crashed {
+                    signal: libc::SIGKILL,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    });
+}
+
+/// The device check rejects the caller's own process and leaves its
+/// descriptor open and unowned.
 #[test]
 fn a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased() {
     let id = "child::tests::descriptor::a_descriptor_passes_on_the_status_file_system_while_its_process_is_unreleased";
@@ -1810,23 +1844,38 @@ fn the_probe_fails_inside_its_bound_behind_a_program_that_outlives_its_signal() 
 }
 
 /// The case's child runs under `unshare` in a new PID namespace with its
-/// parent's `/proc` still mounted, so its status there holds two IDs.
+/// parent's `/proc` still mounted, so its status there holds two IDs. Each
+/// refused open or check preserves the thread's descriptor table.
 #[test]
 fn an_open_fails_where_proc_numbers_another_namespace() {
     let id = "child::tests::descriptor::an_open_fails_where_proc_numbers_another_namespace";
     if is_child(id) {
         report(&entered(id));
-        let opened = of_process(std::process::id());
-        let Err(error) = opened else {
-            panic!("an open succeeds under a `/proc` of another PID namespace");
-        };
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
-        assert!(
-            error
-                .to_string()
-                .starts_with("check `/proc`: `/proc` numbers processes in another PID namespace"),
-            "{error}"
+        let own = std::process::id();
+        let before = open_descriptors();
+        let refusals = [
+            of_process(own).map(drop),
+            of_child(own).map(drop),
+            check_proc(),
+            of_process(own).map(drop),
+        ];
+        assert_eq!(
+            open_descriptors(),
+            before,
+            "a refusal of the PID namespace leaves a descriptor open"
         );
+        for refused in refusals {
+            let Err(error) = refused else {
+                panic!("an open succeeds under a `/proc` of another PID namespace");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+            assert!(
+                error.to_string().starts_with(
+                    "check `/proc`: `/proc` numbers processes in another PID namespace"
+                ),
+                "{error}"
+            );
+        }
         return;
     }
     let unshared = ["--user", "--map-root-user", "--pid", "--kill-child"];

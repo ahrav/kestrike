@@ -616,6 +616,26 @@ pub(crate) fn reap_group(group: u32) -> io::Result<bool> {
     }
 }
 
+/// `Refused` preserves the descriptor-open error and records the cleanup
+/// outcome. `reaped` is true when `try_wait()` returns an exit status or
+/// reports `ECHILD`; either result ends cleanup.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) error: io::Error,
+    pub(crate) reaped: bool,
+}
+
+/// Reaps each gate of `gates` that has ended, without waiting, and drops
+/// its handle. A gate that still runs stays in `gates`, as does one whose
+/// wait fails with another error than `ECHILD`.
+pub(crate) fn reap_ended(gates: &mut Vec<std::process::Child>) {
+    gates.retain_mut(|gate| match gate.try_wait() {
+        Ok(Some(_)) => false,
+        Ok(None) => true,
+        Err(error) => error.raw_os_error() != Some(libc::ECHILD),
+    });
+}
+
 /// A child identity held by the kernel until descriptor-targeted reap.
 #[derive(Debug)]
 pub(crate) struct Process(File);
@@ -642,25 +662,48 @@ impl Process {
     }
 
     /// Opens a process descriptor for the gate `child` as [`Process::open`]
-    /// does. Where the open fails, the call ends and reaps the gate before
-    /// it returns the open's error: it closes the gate's standard input,
-    /// sends it SIGKILL through its handle and waits for it, so no child
-    /// of this process stays unreaped behind the error. The gate is
-    /// unreaped until that wait, and the caller holds SIGCHLD at its
-    /// default disposition ([`child_exits`]), so the gate's PID names it
-    /// at the signal. The wait has no bound of its own: it returns once
-    /// the kernel has ended the gate.
+    /// does. Where the open fails, cleanup closes the gate's standard
+    /// input and attempts to send SIGKILL through `child`. Cleanup polls
+    /// even if `child.kill()` fails. After a poll finds the gate running,
+    /// cleanup stops if `bound` has elapsed; otherwise it requests a sleep
+    /// of `min(poll, remaining)`. The caller holds SIGCHLD at its default
+    /// disposition ([`child_exits`]), so the unreaped gate's PID names it
+    /// at the signal.
     ///
     /// # Errors
     ///
-    /// As [`Process::open`]. A failed signal or wait of the cleanup is
-    /// dropped in favor of the open's error.
-    pub(crate) fn open_or_reap(child: &mut std::process::Child) -> io::Result<Self> {
-        Self::open(child).inspect_err(|_| {
-            drop(child.stdin.take());
-            let _ = child.kill();
-            let _ = child.wait();
-        })
+    /// `Refused.error` preserves the [`Process::open`] error.
+    /// `Refused.reaped` is false when cleanup finds `bound` elapsed after
+    /// `try_wait()` returns `Ok(None)`, or when `try_wait()` reports an
+    /// error other than `ECHILD`. The caller then retains `child` for
+    /// [`reap_ended`].
+    pub(crate) fn open_or_reap(
+        child: &mut std::process::Child,
+        bound: Duration,
+        poll: Duration,
+    ) -> Result<Self, Refused> {
+        let error = match Self::open(child) {
+            Ok(process) => return Ok(process),
+            Err(error) => error,
+        };
+        drop(child.stdin.take());
+        let _ = child.kill();
+        let begun = std::time::Instant::now();
+        let reaped = loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break true,
+                Ok(None) => {}
+                Err(waited) => break waited.raw_os_error() == Some(libc::ECHILD),
+            }
+            let Some(left) = bound
+                .checked_sub(begun.elapsed())
+                .filter(|left| !left.is_zero())
+            else {
+                break false;
+            };
+            std::thread::sleep(poll.min(left));
+        };
+        Err(Refused { error, reaped })
     }
 
     pub(crate) fn reap(&self) -> io::Result<Option<std::process::ExitStatus>> {
@@ -1120,7 +1163,7 @@ pub(crate) const CRASH_SIGNALS: &[u64] = &[
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn terminating_an_exited_child_keeps_its_identity_reserved_until_reap() {
         let _processes = crate::store::fixture::processes();
@@ -1328,20 +1371,57 @@ mod tests {
     /// Makes `pidfd_open` return 0 on this thread from here on: a seccomp
     /// filter answers the call with an error action whose error number is
     /// 0 and allows every other call.
-    fn pidfd_open_returns_zero() {
+    /// A seccomp filter on this thread answers system call `call` with
+    /// `verdict` and allows every other call.
+    fn answers(call: libc::c_long, verdict: u32) {
         let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
             code: u16::try_from(code).unwrap(),
             jt,
             jf: 0,
             k,
         };
-        let call = u32::try_from(libc::SYS_pidfd_open).unwrap();
-        let mut filter = [
+        let call = u32::try_from(call).unwrap();
+        let filter = [
             statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
             statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
             statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+            statement(libc::BPF_RET, 0, verdict),
         ];
+        install(filter);
+    }
+
+    /// The descriptor checks use these flags to open `/proc`.
+    const PROC_ROOT_FLAGS: libc::c_int =
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+    /// A seccomp filter on this thread fails each `openat` whose flags are
+    /// [`PROC_ROOT_FLAGS`] with `EACCES` and allows every other call. The
+    /// flags are the low word of the call's third argument, at offset 32
+    /// of the filter's data on a little-endian target.
+    pub(crate) fn proc_root_open_is_refused() {
+        let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        let (load, equal) = (
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        );
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EACCES).unwrap();
+        let filter = [
+            statement(load, 0, 0, 0),
+            statement(equal, 0, 3, u32::try_from(libc::SYS_openat).unwrap()),
+            statement(load, 0, 0, 32),
+            statement(equal, 0, 1, u32::try_from(PROC_ROOT_FLAGS).unwrap()),
+            statement(libc::BPF_RET, 0, 0, refused),
+            statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        install(filter);
+    }
+
+    fn install<const N: usize>(mut filter: [libc::sock_filter; N]) {
         let program = libc::sock_fprog {
             len: u16::try_from(filter.len()).unwrap(),
             filter: filter.as_mut_ptr(),
@@ -1357,6 +1437,12 @@ mod tests {
         let installed =
             unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, &raw const program) };
         assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+    }
+
+    /// Each subsequent `pidfd_open` on this thread returns 0 because the
+    /// filter's error action carries error number 0.
+    fn pidfd_open_returns_zero() {
+        answers(libc::SYS_pidfd_open, libc::SECCOMP_RET_ERRNO);
     }
 
     /// A process descriptor opens for a running child and reads it as
@@ -1408,10 +1494,73 @@ mod tests {
         let pid = gate.id();
         assert!(!super::exited(pid).unwrap(), "premise: the gate runs");
         pidfd_open_returns_zero();
-        let refused = super::Process::open_or_reap(&mut gate).map(drop);
+        let bound = Duration::from_secs(20);
+        let refused = super::Process::open_or_reap(&mut gate, bound, Duration::from_millis(1));
         let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!(
+            refused.error.kind(),
+            io::ErrorKind::InvalidData,
+            "{refused:?}"
+        );
+        assert!(refused.reaped, "a killed gate is reported as unreaped");
         assert!(gate.stdin.is_none(), "the gate's standard input stays open");
+        let waited = super::exited(pid).expect_err("the gate is still a child of this process");
+        assert_eq!(waited.raw_os_error(), Some(libc::ECHILD), "{waited}");
+    }
+
+    /// The filter refuses the cleanup's `kill` call, so the gate keeps
+    /// running.
+    #[test]
+    fn a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later() {
+        const ID: &str =
+            "sys::tests::a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let mut gate = quiet("/bin/sleep")
+            .arg("120")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = gate.id();
+        pidfd_open_returns_zero();
+        answers(
+            libc::SYS_kill,
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        );
+        let bound = Duration::from_millis(200);
+        let begun = Instant::now();
+        let refused = super::Process::open_or_reap(&mut gate, bound, Duration::from_millis(1));
+        let waited = begun.elapsed();
+        let refused = refused.expect_err("a `pidfd_open` that returns 0 is owned");
+        assert_eq!(
+            refused.error.kind(),
+            io::ErrorKind::InvalidData,
+            "{refused:?}"
+        );
+        assert!(!refused.reaped, "a gate that runs on is reported as reaped");
+        assert!(
+            waited >= bound && waited < Duration::from_secs(20),
+            "the cleanup waited {waited:?} against a bound of {bound:?}"
+        );
+        assert!(gate.stdin.is_none(), "the gate's standard input stays open");
+        assert!(!super::exited(pid).unwrap(), "premise: the gate runs on");
+
+        let mut kept = vec![gate];
+        super::reap_ended(&mut kept);
+        assert_eq!(kept.len(), 1, "a running gate leaves the kept gates");
+        let thread = libc::c_long::from(libc::pid_t::try_from(pid).unwrap());
+        // SAFETY: `tgkill` takes a thread group, a thread and a signal by
+        // value. The gate is unreaped, so `pid` names it.
+        let sent = unsafe { libc::syscall(libc::SYS_tgkill, thread, thread, libc::SIGKILL) };
+        assert_eq!(sent, 0, "{}", io::Error::last_os_error());
+        let until = Instant::now() + Duration::from_secs(20);
+        while !kept.is_empty() {
+            assert!(Instant::now() < until, "the ended gate stays kept");
+            std::thread::sleep(Duration::from_millis(1));
+            super::reap_ended(&mut kept);
+        }
         let waited = super::exited(pid).expect_err("the gate is still a child of this process");
         assert_eq!(waited.raw_os_error(), Some(libc::ECHILD), "{waited}");
     }

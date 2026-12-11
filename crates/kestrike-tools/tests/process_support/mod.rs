@@ -147,14 +147,152 @@ pub(crate) struct Pinned {
 /// is its `Pid:` line.
 const GENERIC: [&str; 5] = ["pos:\t", "flags:\t", "mnt_id:\t", "ino:\t", "lock:\t"];
 
+/// Record names resolve beneath the held `/proc`, through no procfs magic link and across no mount
+/// point.
+const CONFINED: u64 = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_XDEV;
+
+/// The bounds of the caller's status record and of a descriptor's `fdinfo` record.
+const STATUS_BOUND: u64 = 1 << 20;
+const FDINFO_BOUND: u64 = 4 << 10;
+
+/// A seccomp filter's error answer can return 0 for a call that returns a descriptor number, and
+/// descriptor 0 is one the process already holds, so `owned` refuses 0 and leaves it open.
+fn owned(call: &str, returned: libc::c_long) -> io::Result<fs::File> {
+    if returned < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let number = libc::c_int::try_from(returned)
+        .ok()
+        .filter(|number| *number > 0);
+    let number = number.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("`{call}` returned {returned}, which is refused as a descriptor number"),
+        )
+    })?;
+    // SAFETY: `number` is the positive descriptor the open just returned, which this value alone
+    // owns where the kernel answered the call.
+    Ok(unsafe { fs::File::from_raw_fd(number) })
+}
+
+/// `InvalidData` unless `fstatfs` reports the process file system for `file`.
+fn in_proc(file: &fs::File) -> io::Result<()> {
+    // SAFETY: `statfs` holds integers alone, so all-zero bytes are a value of it.
+    let mut found: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `fstatfs` writes `found`, storage for one `statfs`, through an open descriptor.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut found) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if i128::from(found.f_type) != i128::from(libc::PROC_SUPER_MAGIC) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the entry stands outside the process file system",
+        ));
+    }
+    Ok(())
+}
+
+/// Opens `/proc` as a path and requires a directory of the process file system. The type
+/// `fstatfs` reports does not authenticate the mount.
+fn proc_root() -> io::Result<fs::File> {
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `open` reads the NUL-terminated literal and takes its flags by value.
+    let root = unsafe { libc::open(c"/proc".as_ptr(), flags) };
+    let root = owned("open", root.into())?;
+    if !root.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "/proc is no directory",
+        ));
+    }
+    in_proc(&root)?;
+    Ok(root)
+}
+
+/// Reads the record `name` beneath `root` under [`CONFINED`] and returns its bytes and its device:
+/// a regular file of the process file system that holds at most `bound` bytes. `O_NONBLOCK` lets
+/// a FIFO open without a writer.
+fn proc_record(root: &fs::File, name: &str, bound: u64) -> io::Result<(Vec<u8>, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let refused =
+        |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("/proc/{name} {what}"));
+    let path = std::ffi::CString::new(name)?;
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY;
+    // SAFETY: `open_how` holds integers alone, so all-zero bytes are a value of it.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
+    how.resolve = CONFINED;
+    // SAFETY: `openat2` reads the NUL-terminated `path` and `how`, whose size the fourth word
+    // gives; both live through the call, and `root` keeps its descriptor open across it.
+    let file = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::c_long::from(root.as_raw_fd()),
+            path.as_ptr(),
+            &raw const how,
+            size_of::<libc::open_how>(),
+        )
+    };
+    let file = owned("openat2", file)?;
+    let status = file.metadata()?;
+    if !status.is_file() {
+        return Err(refused("is no regular file"));
+    }
+    in_proc(&file)?;
+    let mut bytes = Vec::new();
+    file.take(bound + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > bound {
+        return Err(refused("holds more than its bound"));
+    }
+    Ok((bytes, status.dev()))
+}
+
+/// Reads the caller's status beneath `root` and returns its device once the record numbers this
+/// process in its own PID namespace.
+fn own_namespace(root: &fs::File) -> io::Result<u64> {
+    let own = std::process::id();
+    let (status, device) = proc_record(root, "thread-self/status", STATUS_BOUND)?;
+    let status = String::from_utf8_lossy(&status);
+    let ids: Vec<&str> = status
+        .lines()
+        .filter(|line| line.starts_with("Tgid:") || line.starts_with("NStgid:"))
+        .collect();
+    let tgid = format!("Tgid:\t{own}");
+    if ids != [tgid.as_str(), format!("NStgid:\t{own}").as_str()] && ids != [tgid.as_str()] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("/proc numbers another PID namespace than that of the process {own}"),
+        ));
+    }
+    Ok(device)
+}
+
+/// Whether `/proc` shows descriptor `opened` of this thread as a pidfd of the process that holds
+/// `pid`: its `fdinfo`, read beneath `root`, stands on the device `device` of the caller's status,
+/// its first field behind the generic ones is `Pid:` with that id, and it holds no other `Pid:`
+/// line.
+///
+/// # Errors
+///
+/// The error of the record's read, which is `EXDEV` for a record on another mount.
+fn shows(root: &fs::File, opened: libc::c_int, pid: libc::pid_t, device: u64) -> io::Result<bool> {
+    let name = format!("thread-self/fdinfo/{opened}");
+    let (info, stands) = proc_record(root, &name, FDINFO_BOUND)?;
+    let info = String::from_utf8_lossy(&info);
+    let first = info
+        .lines()
+        .find(|line| !GENERIC.iter().any(|key| line.starts_with(key)));
+    let named = info.lines().filter(|line| line.starts_with("Pid:")).count();
+    Ok(stands == device && first == Some(format!("Pid:\t{pid}").as_str()) && named == 1)
+}
+
 /// `opened` opens a pidfd for the process that holds `pid` and owns the value `pidfd_open` returns
-/// once `/proc/thread-self/fdinfo` shows `pid` for it: the record's first field behind the generic
-/// ones is `Pid:` with that id, and the record holds no other `Pid:` line. Ahead of the open it
-/// requires that `/proc/thread-self/status` numbers this process in its own PID namespace. Each
-/// record is read through [`marker`], a regular file within its bound. A seccomp filter's error
-/// answer can return 0 for `pidfd_open`, and descriptor 0 is one the process already holds, so
-/// `opened` refuses 0. A value that passes is owned though the process may have held it already: the
-/// check reads what the number names, and does not show that it is new.
+/// once `/proc` shows `pid` for it ([`shows`]). Ahead of the open it holds `/proc` open and
+/// requires that the caller's status there numbers this process in its own PID namespace. Both
+/// records are read beneath that held `/proc`, across no mount point, as bounded regular files of
+/// the process file system on one device. `opened` refuses 0 from `pidfd_open`. A value that
+/// passes is owned though the process may have held it already: the check reads what the number
+/// names, and does not show that it is new.
 ///
 /// # Errors
 ///
@@ -168,20 +306,8 @@ pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
             format!("{pid} is no id of one process"),
         ));
     }
-    let own = std::process::id();
-    let status = marker(Path::new("/proc/thread-self/status"))?;
-    let status = String::from_utf8_lossy(&status);
-    let ids: Vec<&str> = status
-        .lines()
-        .filter(|line| line.starts_with("Tgid:") || line.starts_with("NStgid:"))
-        .collect();
-    let tgid = format!("Tgid:\t{own}");
-    if ids != [tgid.as_str(), format!("NStgid:\t{own}").as_str()] && ids != [tgid.as_str()] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("/proc numbers another PID namespace than that of the process {own}"),
-        ));
-    }
+    let root = proc_root()?;
+    let device = own_namespace(&root)?;
     // SAFETY: `pidfd_open` takes both `pid` and its flags by value. The arguments are six long words
     // for musl's `syscall`; the kernel's `pidfd_open` reads the first two.
     let opened = unsafe {
@@ -208,13 +334,7 @@ pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
     if opened == 0 {
         return Err(refused("which is refused as a descriptor number"));
     }
-    let info = marker(Path::new(&format!("/proc/thread-self/fdinfo/{opened}")))?;
-    let info = String::from_utf8_lossy(&info);
-    let first = info
-        .lines()
-        .find(|line| !GENERIC.iter().any(|key| line.starts_with(key)));
-    let named = info.lines().filter(|line| line.starts_with("Pid:")).count();
-    if first != Some(format!("Pid:\t{pid}").as_str()) || named != 1 {
+    if !shows(&root, opened, pid, device)? {
         return Err(refused(
             "which /proc does not show as a pidfd of that process",
         ));
@@ -385,18 +505,7 @@ impl Drop for Pinned {
 /// worker has answered or ended; a worker that has done neither at the bound stays detached.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
-    use std::os::unix::fs::DirBuilderExt;
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = loop {
-        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("kestrike-tools-marker-{}-{at}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        match fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => break path,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => panic!("{}: {error}", path.display()),
-        }
-    };
+    let scratch = scratch("marker");
     let record = b"7 (a b) \xff) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0\n";
     let (file, fifo, link, long) = (
         scratch.join("file"),
@@ -536,4 +645,154 @@ fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ende
     );
     assert_eq!(unreaped, Some(false), "an ended process wrote no record");
     assert_eq!(after, Some(false), "a reaped process wrote no record");
+}
+
+/// Makes a fresh directory of mode 0700 for a case, under a name no entry of the temporary
+/// directory holds, and returns its path.
+fn scratch(tag: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("kestrike-tools-{tag}-{}-{at}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
+    }
+}
+
+/// The environment variable that marks the run of the case below inside its own mount namespace.
+const MOUNTED: &str = "KESTRIKE_PROCESS_SUPPORT_MOUNTED";
+
+/// Bind-mounts `source` over `target`.
+fn bound(source: &Path, target: &str) {
+    let from = std::ffi::CString::new(source.as_os_str().as_bytes()).expect("a path");
+    let onto = std::ffi::CString::new(target).expect("a path");
+    // SAFETY: `mount` reads the two NUL-terminated paths, which outlive the call, and takes a
+    // null type and null data for a bind mount.
+    let mounted = unsafe {
+        libc::mount(
+            from.as_ptr(),
+            onto.as_ptr(),
+            std::ptr::null(),
+            libc::MS_BIND,
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(
+        mounted,
+        0,
+        "premise: {} is mounted over {target}: {}",
+        source.display(),
+        io::Error::last_os_error()
+    );
+}
+
+/// `Reaped` attempts to kill and reap its child on drop, including during unwinding.
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// [`opened`] owns a pidfd of a child and of a live process that is no child, and refuses an id
+/// below 1. The test bind-mounts a directory containing the copied `fdinfo` record over
+/// `/proc/thread-self/fdinfo`, and a copy of the caller's status over that status, in a mount
+/// namespace of its own: a read by path takes each copy, and the reads beneath the held `/proc`
+/// refuse each with `EXDEV`. The case skips the namespace legs on a host where `unshare` cannot
+/// make a user and a mount namespace.
+#[test]
+fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
+    use std::process::{Command, Stdio};
+    let module = module_path!()
+        .split_once("::")
+        .map_or("", |(_, module)| module);
+    let id = format!("{module}::a_pidfd_is_owned_only_through_records_beneath_the_held_proc");
+    let child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("premise: `sleep` starts");
+    let child = Reaped(child);
+    let pid = libc::pid_t::try_from(child.0.id()).expect("a process id fits pid_t");
+    if std::env::var_os(MOUNTED).is_none() {
+        for none in [0, -1] {
+            let refused = opened(none).expect_err("an id of no one process gives a pidfd");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
+        }
+        let held = opened(pid);
+        // SAFETY: `getppid` takes no argument.
+        let parent = opened(unsafe { libc::getppid() });
+        drop(child);
+        drop(held.expect("a child's pidfd is owned"));
+        drop(parent.expect("the pidfd of a live process that is no child is owned"));
+        let unshared = ["--user", "--map-root-user", "--mount"];
+        let probe = Command::new("unshare")
+            .args(unshared)
+            .arg("true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if !probe.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let output = Command::new("unshare")
+            .args(unshared)
+            .arg(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", &id, "--nocapture", "--test-threads=1"])
+            .env(MOUNTED, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: `unshare` starts");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let scratch = scratch("mounted");
+    let root = proc_root().expect("premise: `/proc` is the process file system");
+    let device = own_namespace(&root).expect("premise: `/proc` numbers the case");
+    let held = opened(pid).expect("premise: a child's pidfd is owned");
+    let shown = shows(&root, held.as_raw_fd(), pid, device);
+    let number = held.as_raw_fd().to_string();
+    let info = format!("/proc/thread-self/fdinfo/{number}");
+    let status = "/proc/thread-self/status";
+    let mut crossed = Vec::new();
+    for (record, name) in [(info.as_str(), "fdinfo"), (status, "status")] {
+        let text = fs::read(record).expect("premise: the record reads by its path");
+        let copy = scratch.join(name);
+        let beneath = if name == "fdinfo" {
+            fs::create_dir(&copy).expect("the copy's directory is made");
+            fs::write(copy.join(&number), &text).expect("the copy is written");
+            bound(&copy, "/proc/thread-self/fdinfo");
+            shows(&root, held.as_raw_fd(), pid, device).map(drop)
+        } else {
+            fs::write(&copy, &text).expect("the copy is written");
+            bound(&copy, record);
+            opened(pid).map(drop)
+        };
+        let by_path = marker(Path::new(record)).ok();
+        crossed.push((name, by_path == Some(text), beneath));
+    }
+    drop(child);
+    let _ = fs::remove_dir_all(&scratch);
+    assert_eq!(shown.ok(), Some(true), "a genuine fdinfo names no pidfd");
+    for (name, mounted, beneath) in crossed {
+        assert!(mounted, "premise: a read by path takes the copy of {name}");
+        let refused = beneath.expect_err("a record on another mount is read");
+        assert_eq!(
+            refused.raw_os_error(),
+            Some(libc::EXDEV),
+            "{name}: {refused}"
+        );
+    }
 }

@@ -128,7 +128,8 @@ pub use self::holders::Holder;
 pub(crate) use self::host::HardwareCustody;
 pub use self::host::PrivateDir;
 pub(crate) use self::host::{
-    absolute_host, cgroup_present, hardware_markers, launch_paths, open_evidence, vacant_evidence,
+    absolute_host, cgroup_present, create_dir_beneath, hardware_markers, launch_paths,
+    open_evidence, vacant_evidence,
 };
 pub use self::host::{
     append_host, canonical_host, create_dir, create_dirs, create_host, lexical, new_path,

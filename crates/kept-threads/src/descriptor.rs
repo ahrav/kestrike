@@ -22,15 +22,22 @@
 //!   caller may wait on, and `parented` reads the calling process as that
 //!   process's parent.
 //!
-//! A value, or the number of a `/proc` record, that fails a check stays as
-//! it is: this module neither owns nor closes it and sends no signal
-//! through it, so a refused open can leave a descriptor open and unowned
-//! in the caller. A positive value that the process already held as a
-//! process descriptor of the same process passes every check; the
-//! ownership of a returned descriptor rests on no code of the process,
-//! the caller included, holding one for that process at the call while
-//! another party answers `pidfd_open` in the kernel's place. The checks
-//! show what the value names and do not show that it is new.
+//! If validation of a `pidfd_open` result fails, the module neither owns
+//! nor closes the value and sends no signal through it, so an open
+//! process descriptor can remain unowned in the caller. The number an
+//! open of `/proc` or of a record returned remains open and unowned the
+//! same way where that number fails its own checks: 0, a file of another
+//! kind, a file outside the process file system, or a read past the
+//! bound. A record that passed those checks is closed behind the check of
+//! its content, pass or refusal, so a refusal of the PID namespace, of
+//! the `Pid:` line or of the parent leaves no record open.
+//!
+//! The checks show what the value names and do not show that it is new: a
+//! positive value that the process already held as a process descriptor
+//! of the same process passes every check. The ownership of a returned
+//! descriptor rests on no code of the process, the caller included,
+//! holding one for that process at the call while another party answers
+//! `pidfd_open` in the kernel's place.
 //!
 //! The checks rest on two premises they do not establish. `/proc` is the
 //! kernel's process file system: the type `fstatfs` reports does not
@@ -100,6 +107,20 @@ pub fn of_process(process: u32) -> io::Result<OwnedFd> {
     // that case; the ownership of `fd` rests on no code of the process
     // holding such a descriptor at the call.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Checks that `/proc` is the process file system and numbers processes
+/// in the caller's PID namespace, the check [`of_child`] and
+/// [`of_process`] make ahead of their `pidfd_open`. Callers can run
+/// `check_proc` before starting the target process.
+///
+/// # Errors
+///
+/// Opening `/proc` or reading `thread-self/status` can fail, and a `/proc`
+/// of another PID namespace gives `InvalidData`. Each error keeps its
+/// kind, carries no OS error code and begins ``check `/proc`: ``.
+pub fn check_proc() -> io::Result<()> {
+    numbered_proc().map(drop)
 }
 
 pub(crate) type Word = libc::c_long;
@@ -295,6 +316,12 @@ pub(crate) fn names_process(
             format!("`pidfd_open` returned {fd}, whose fdinfo is unread: {error}"),
         )
     })?;
+    let shown = shows_process(&read, fd, pid, numbered);
+    read.close();
+    shown
+}
+
+fn shows_process(read: &Unowned, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     if read.device != numbered {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -319,7 +346,6 @@ pub(crate) fn names_process(
             ),
         ));
     }
-    read.close();
     Ok(())
 }
 
@@ -336,6 +362,12 @@ pub(crate) fn parented(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) 
             ),
         )
     })?;
+    let shown = shows_parent(&read, fd, pid, numbered);
+    read.close();
+    shown
+}
+
+fn shows_parent(read: &Unowned, fd: RawFd, pid: libc::pid_t, numbered: u64) -> io::Result<()> {
     if read.device != numbered {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -360,8 +392,6 @@ pub(crate) fn parented(root: &File, fd: RawFd, pid: libc::pid_t, numbered: u64) 
             ),
         ));
     }
-    drop(status);
-    read.close();
     Ok(())
 }
 
@@ -379,7 +409,8 @@ pub(crate) struct Unowned {
 }
 
 impl Unowned {
-    /// Call `close` after validating `bytes` and `device`.
+    /// `record` has already validated the descriptor, so a caller closes
+    /// it behind a refusal of the record's content as behind a pass.
     pub(crate) fn close(self) {
         // SAFETY: `OwnedFd::from_raw_fd` requires `number` to be an open
         // descriptor that this value alone owns. `record` successfully
@@ -592,7 +623,7 @@ pub(crate) fn names_pid(info: &str, pid: libc::pid_t) -> bool {
 }
 
 /// `proc_numbers_caller` checks that `/proc` uses the caller's PID
-/// namespace before the child starts.
+/// namespace and closes the status record on both outcomes.
 pub(crate) fn proc_numbers_caller(root: &File) -> io::Result<u64> {
     let status = Path::new("thread-self/status");
     let read = record(root, status, STATUS_LIMIT).map_err(|error| {
@@ -601,12 +632,16 @@ pub(crate) fn proc_numbers_caller(root: &File) -> io::Result<u64> {
             format!("read the caller's status in `/proc`: {error}"),
         )
     })?;
+    let numbered = numbers_caller(&read);
+    read.close();
+    numbered
+}
+
+fn numbers_caller(read: &Unowned) -> io::Result<u64> {
     let status = String::from_utf8_lossy(&read.bytes);
     let own = std::process::id();
     if in_own_namespace(&status, own) {
-        let device = read.device;
-        read.close();
-        return Ok(device);
+        return Ok(read.device);
     }
     let lines: Vec<&str> = status
         .lines()
