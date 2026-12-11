@@ -10,9 +10,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -285,13 +284,12 @@ pub(super) struct Java<'a> {
 const CAPTURE_JOIN: Duration = Duration::from_secs(1);
 
 type CaptureEnd = (Instant, Result<Vec<u8>, RunFailure>);
+type CaptureResult = Arc<Mutex<Option<CaptureEnd>>>;
 
 struct Capture {
     cancel: Arc<AtomicBool>,
-    task: Option<JoinHandle<()>>,
-    ended: Receiver<CaptureEnd>,
-    ready: Option<CaptureEnd>,
-    bytes: Option<Vec<u8>>,
+    task: JoinHandle<()>,
+    result: CaptureResult,
 }
 
 impl Capture {
@@ -303,48 +301,54 @@ impl Capture {
     ) -> io::Result<Self> {
         let cancel = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&cancel);
-        let (send, ended) = mpsc::channel();
+        let result: CaptureResult = Arc::default();
+        let publish = Arc::clone(&result);
+        let supervisor = thread::current();
         let task = thread::Builder::new().spawn(move || {
             before_read();
             let result = drain(reader, limit, &name, &stopped);
-            let _ = send.send((Instant::now(), result));
+            let finished = Instant::now();
+            *publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((finished, result));
+            supervisor.unpark();
         })?;
         Ok(Self {
             cancel,
-            task: Some(task),
-            ended,
-            ready: None,
-            bytes: None,
+            task,
+            result,
         })
-    }
-
-    fn wait(&mut self, pause: Duration) {
-        if self.ready.is_none() && self.bytes.is_none() {
-            self.ready = match self.ended.recv_timeout(pause) {
-                Ok(end) => Some(end),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => Some((
-                    Instant::now(),
-                    Err(io::Error::other("the Java capture reader exited without a result").into()),
-                )),
-            };
-        }
     }
 
     fn cancel(self) -> bool {
         self.cancel.store(true, Ordering::Relaxed);
-        self.task.is_none_or(|task| {
-            let ended = process::polled(CAPTURE_JOIN, process::POLL, &|| false, || {
-                Ok(task.is_finished().then_some(()))
-            });
-            if matches!(ended, Ok(Some(()))) {
-                let _ = task.join();
-                true
-            } else {
-                false
-            }
-        })
+        let ended = process::polled(CAPTURE_JOIN, process::POLL, &|| false, || {
+            Ok(self.task.is_finished().then_some(()))
+        });
+        if matches!(ended, Ok(Some(()))) {
+            let _ = self.task.join();
+            true
+        } else {
+            false
+        }
     }
+}
+
+/// An empty acquired slot with one owner means the worker dropped its handle before publishing.
+fn capture_end(result: &CaptureResult) -> Option<CaptureEnd> {
+    let mut slot = match result.try_lock() {
+        Ok(slot) => slot,
+        Err(TryLockError::Poisoned(slot)) => slot.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    slot.take().or_else(|| {
+        (Arc::strong_count(result) == 1).then(|| {
+            (
+                Instant::now(),
+                Err(io::Error::other("the Java capture reader exited without a result").into()),
+            )
+        })
+    })
 }
 
 fn drain(
@@ -525,22 +529,23 @@ impl Java<'_> {
 
     fn execute(&self, stdout: impl Fn() -> io::Result<Stdio>) -> Result<ExitStatus, RunFailure> {
         self.supervise(&mut self.spawn(stdout)?, None)
+            .map(|(status, _)| status)
     }
 
     fn supervise(
         &self,
         launched: &mut LaunchedJava,
-        capture: Option<&mut Capture>,
-    ) -> Result<ExitStatus, RunFailure> {
+        capture: Option<&CaptureResult>,
+    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut status = None;
         let outcome = self.observe(
             launched.started,
             &mut status,
             || reap_java(&launched.descriptor),
             capture,
-            (Instant::now, |pending: Option<&mut Capture>, pause| {
-                if let Some(pending) = pending {
-                    pending.wait(pause);
+            (Instant::now, |pending, pause| {
+                if pending {
+                    thread::park_timeout(pause);
                 } else {
                     thread::sleep(pause);
                 }
@@ -560,56 +565,60 @@ impl Java<'_> {
         started: Instant,
         status: &mut Option<(ExitStatus, Instant)>,
         mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
-        mut capture: Option<&mut Capture>,
-        (mut now, mut wait): (
-            impl FnMut() -> Instant,
-            impl FnMut(Option<&mut Capture>, Duration),
-        ),
-    ) -> Result<ExitStatus, RunFailure> {
+        capture: Option<&CaptureResult>,
+        (mut now, mut wait): (impl FnMut() -> Instant, impl FnMut(bool, Duration)),
+    ) -> Result<(ExitStatus, Option<Vec<u8>>), RunFailure> {
         let mut pause = process::FIRST_PAUSE;
-        let mut final_capture = false;
+        let mut bytes = None;
         loop {
-            if !final_capture && status.is_none() {
+            if status.is_none() {
                 *status = poll()?.map(|status| (status, now()));
             }
             check_interrupt(self.interrupt)?;
             if let Some((_, observed)) = *status {
                 self.completed_by(started, observed)?;
             }
-            if let Some(capture) = capture.as_deref_mut() {
-                capture.wait(Duration::ZERO);
-                if let Some((finished, result)) = capture.ready.take() {
-                    self.completed_by(started, finished)?;
-                    capture.bytes = Some(result?);
+            if bytes.is_none() {
+                bytes = self.capture_bytes(capture, started)?;
+                if bytes.is_some() {
                     pause = process::FIRST_PAUSE;
                 }
             }
-            if let Some((status, _)) = *status
-                && capture
-                    .as_ref()
-                    .is_none_or(|capture| capture.bytes.is_some())
+            let pending = capture.is_some() && bytes.is_none();
+            if let Some((exit, _)) = *status
+                && !pending
             {
-                return Ok(status);
+                return Ok((exit, bytes));
             }
-            let left = if final_capture {
-                Duration::ZERO
-            } else {
-                self.limit
-                    .saturating_sub(now().saturating_duration_since(started))
-            };
+            let left = self
+                .limit
+                .saturating_sub(now().saturating_duration_since(started));
             if left.is_zero() {
-                if !final_capture && capture.as_ref().is_some_and(|call| call.bytes.is_none()) {
-                    final_capture = true;
-                    continue;
-                }
-                return Err(RunFailure::Limit(self.expiry.to_owned()));
+                break;
             }
-            let pending = capture
-                .as_deref_mut()
-                .filter(|capture| capture.bytes.is_none());
             wait(pending, pause.min(left));
             pause = (pause * 2).min(process::POLL);
         }
+        check_interrupt(self.interrupt)?;
+        if bytes.is_none() {
+            bytes = self.capture_bytes(capture, started)?;
+        }
+        if let (Some((exit, _)), Some(bytes)) = (*status, bytes) {
+            return Ok((exit, Some(bytes)));
+        }
+        Err(RunFailure::Limit(self.expiry.to_owned()))
+    }
+
+    fn capture_bytes(
+        &self,
+        capture: Option<&CaptureResult>,
+        started: Instant,
+    ) -> Result<Option<Vec<u8>>, RunFailure> {
+        let Some((finished, result)) = capture.and_then(capture_end) else {
+            return Ok(None);
+        };
+        self.completed_by(started, finished)?;
+        result.map(Some)
     }
 
     fn completed_by(&self, started: Instant, observed: Instant) -> Result<(), RunFailure> {
@@ -636,24 +645,29 @@ impl Java<'_> {
     ) -> Result<(ExitStatus, Vec<u8>), RunFailure> {
         let (reader, writer) = io::pipe()?;
         // SAFETY: The new reader owns its descriptor, and F_SETFL takes an integer flag mask.
-        if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+        if unsafe {
+            libc::fcntl(
+                reader.as_raw_fd(),
+                libc::F_SETFL,
+                libc::c_ulong::from(libc::O_NONBLOCK.cast_unsigned()),
+            )
+        } == -1
+        {
             return Err(io::Error::last_os_error().into());
         }
-        let held_writer = writer.try_clone()?;
         let (launching, handoff) = mpsc::channel::<()>();
-        let mut capture = Capture::start(wrap(reader), bytes, name.to_owned(), move || {
+        // Reverse drop order also releases the launcher's writer before the sender on unwind.
+        let writer = Arc::new(writer);
+        let held_writer = Arc::clone(&writer);
+        let capture = Capture::start(wrap(reader), bytes, name.to_owned(), move || {
             let _ = handoff.recv();
-            release(held_writer);
+            release(Arc::into_inner(held_writer).expect("the launcher released the writer"));
         })?;
         let launched = self.spawn(|| writer.try_clone().map(Stdio::from));
-        // The worker holds the writer until the supervisor releases all of its copies.
         drop(writer);
         drop(launching);
-        match launched.and_then(|mut child| self.supervise(&mut child, Some(&mut capture))) {
-            Ok(status) => Ok((
-                status,
-                capture.bytes.expect("a completed capture has bytes"),
-            )),
+        match launched.and_then(|mut child| self.supervise(&mut child, Some(&capture.result))) {
+            Ok((status, bytes)) => Ok((status, bytes.expect("a completed capture has bytes"))),
             Err(mut error) => {
                 let joined = capture.cancel();
                 if !joined && let RunFailure::Limit(text) = &mut error {

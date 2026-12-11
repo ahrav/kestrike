@@ -5,8 +5,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
     BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
-    Ledger, MAX_LEDGER, MEMORY, MOVED, REPAIR_SYNCS, SCANNED, TAKEN, Unread, WRITTEN, lock_refusal,
-    refusal, streamed,
+    LOOKED, Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, REREAD, SCANNED, TAKEN,
+    Unread, WRITTEN, lock_refusal, refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::{Scratch, scripted};
@@ -203,11 +203,11 @@ fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
             .open(&path)
             .unwrap()
     };
-    let mut book = Book::unlocked(file(), 12, MAX_LEDGER - 10);
+    let mut book = Book::unlocked(file(), &path, 12, MAX_LEDGER - 10);
     let refused = book.append(Op::Fill, 3, 1, SESSION).unwrap_err();
     assert!(refused.contains("past its size"), "{refused}");
     assert_eq!(std::fs::read(&path).unwrap(), b"");
-    let mut book = Book::unlocked(file(), 12, MAX_LEDGER - 100);
+    let mut book = Book::unlocked(file(), &path, 12, MAX_LEDGER - 100);
     assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
     assert!(
         book.append(Op::Fill, 3, 1, SESSION)
@@ -315,7 +315,7 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
         session: SESSION,
     };
     let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
-    let mut over = Book::unlocked(file(), 12, MAX_LEDGER - row + 1);
+    let mut over = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
     assert!(over.append(Op::Fill, 3, 1, SESSION).is_err());
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -328,7 +328,7 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
             .ok(),
         None
     );
-    let mut exact = Book::unlocked(file(), 12, MAX_LEDGER - row);
+    let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
 }
@@ -354,9 +354,9 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     };
     let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
     let size = "the line would take the ledger past its size";
-    let short = Book::unlocked(file(), 12, MAX_LEDGER - row + 1);
+    let short = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
     assert_eq!(short.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
-    let mut exact = Book::unlocked(file(), 12, MAX_LEDGER - row);
+    let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Ok(()));
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -371,7 +371,7 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
 
-    let mut roomy = Book::unlocked(file(), 12, row);
+    let mut roomy = Book::unlocked(file(), &path, 12, row);
     assert_eq!(roomy.append(Op::Fill, 4, 1, SESSION + 2).unwrap().seq, 0);
     assert_eq!(roomy.room(Op::Fill, 5, 1, SESSION + 2), Ok(()));
     let lower = roomy.room(Op::Fill, 5, 1, SESSION).unwrap_err();
@@ -823,6 +823,63 @@ fn an_alias_linked_under_a_held_book_refuses_room_and_append_until_its_removal()
         ledger.lines.is_empty(),
         "the replacement is a ledger of its own"
     );
+}
+
+#[test]
+fn a_held_book_refuses_room_and_append_while_the_ledgers_name_holds_another_entry_or_none() {
+    let _quiet = spawn_quiet();
+    for takes in [
+        "another file",
+        "a symbolic link to the held file",
+        "no entry",
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let mut book = Book::create(&dir, &header()).unwrap();
+        assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+        let standing = std::fs::read(&path).unwrap();
+        let moved = linked_beside(&scratch);
+        std::fs::rename(&path, &moved).unwrap();
+        let replacement = format!("{}\n", serde_json::to_string(&header()).unwrap());
+        match takes {
+            "another file" => std::fs::write(&path, &replacement).unwrap(),
+            "no entry" => {}
+            _ => std::os::unix::fs::symlink(&moved, &path).unwrap(),
+        }
+        let held = std::fs::metadata(&moved).unwrap();
+        assert_eq!(held.nlink(), 1, "{takes}: the held file keeps one name");
+        assert_eq!(
+            book.room(Op::Fill, 4, 1, SESSION),
+            Err(RENAMED.to_owned()),
+            "{takes}"
+        );
+        assert_eq!(
+            book.append(Op::Fill, 4, 1, SESSION),
+            Err(RENAMED.to_owned()),
+            "{takes}"
+        );
+        assert_eq!(
+            std::fs::read(&moved).unwrap(),
+            standing,
+            "{takes}: the refusal writes nothing through the held descriptor"
+        );
+        match takes {
+            "another file" => assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement),
+            "no entry" => assert!(listed(&dir).is_empty(), "no name is made"),
+            _ => assert_eq!(std::fs::read_link(&path).unwrap(), moved),
+        }
+        std::fs::rename(&moved, &path).unwrap();
+        assert_eq!(book.room(Op::Fill, 4, 1, SESSION), Ok(()), "{takes}");
+        assert_eq!(
+            book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+            1,
+            "{takes}: the refusal leaves the book usable once its file holds the name again"
+        );
+        let appended = std::fs::read(&path).unwrap();
+        assert!(appended.starts_with(&standing) && appended.len() > standing.len());
+    }
 }
 
 #[test]
@@ -1326,6 +1383,166 @@ fn an_open_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_le
 }
 
 #[test]
+fn an_open_refuses_a_ledger_moved_from_its_name_behind_its_read_and_leaves_its_torn_tail() {
+    let _quiet = spawn_quiet();
+    for (at, takes) in [
+        ("its read", "another file"),
+        ("its read", "no entry"),
+        ("its rereads", "another file"),
+        ("its rereads", "no entry"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let (_, torn) = torn_behind_one_row(&dir);
+        let planted = planted(&path);
+        let (names, fresh, replacement) = two_names_and_a_file_for_the_ledgers_name(&scratch);
+        let (from, moved, other) = (path.clone(), names[0].clone(), fresh.clone());
+        let hook: Box<dyn FnOnce()> = Box::new(move || {
+            std::fs::rename(&from, &moved).unwrap();
+            if takes == "another file" {
+                std::fs::rename(&other, &from).unwrap();
+            }
+        });
+        match at {
+            "its read" => {
+                SCANNED.set(Some(hook));
+                FAULT.set(Some(Fault::Reread));
+            }
+            _ => REREAD.set(Some(hook)),
+        }
+        REPAIR_SYNCS.set(0);
+        let (opened, steps) = steps_of(vec![], || Book::open(&dir, &header()).map(drop));
+        assert!(
+            SCANNED.take().is_none() && REREAD.take().is_none(),
+            "behind {at}, {takes}: the open ran the exchange"
+        );
+        assert_eq!(
+            FAULT.take(),
+            (at == "its read").then_some(Fault::Reread),
+            "behind {at}, {takes}: the open ends ahead of its reread of the last whole row"
+        );
+        let held = std::fs::metadata(&names[0]).unwrap();
+        assert_eq!(held.nlink(), 1, "behind {at}, {takes}: one name");
+        assert_eq!(opened, Err(RENAMED.to_owned()), "behind {at}, {takes}");
+        assert_eq!(
+            std::fs::read(&names[0]).unwrap(),
+            torn,
+            "behind {at}, {takes}: the tail stands"
+        );
+        assert_eq!(
+            held.modified().unwrap(),
+            planted,
+            "behind {at}, {takes}: no cut and no rewrite of the last row"
+        );
+        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at}, {takes}: no file sync");
+        assert!(
+            steps.is_empty(),
+            "behind {at}, {takes}: no directory sync: {steps:?}"
+        );
+        match takes {
+            "another file" => assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement),
+            _ => assert!(listed(&dir).is_empty(), "no name is made"),
+        }
+    }
+}
+
+#[test]
+fn a_second_name_made_between_the_lookup_of_the_ledgers_name_and_the_descriptors_read_is_refused() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(&dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    let standing = std::fs::read(&path).unwrap();
+    let alias = linked_beside(&scratch);
+    for call in ["room", "append"] {
+        let (from, to) = (path.clone(), alias.clone());
+        let hook: Box<dyn FnOnce()> = Box::new(move || std::fs::hard_link(&from, &to).unwrap());
+        LOOKED.set(Some(hook));
+        let refused = match call {
+            "room" => book.room(Op::Fill, 4, 1, SESSION),
+            _ => book.append(Op::Fill, 4, 1, SESSION).map(drop),
+        };
+        assert!(LOOKED.take().is_none(), "{call}: the check ran the link");
+        assert_eq!(refused, Err(LINKED.to_owned()), "{call}");
+        assert_eq!(std::fs::read(&path).unwrap(), standing, "{call}");
+        assert_eq!(std::fs::read(&alias).unwrap(), standing, "{call}");
+        std::fs::remove_file(&alias).unwrap();
+    }
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+        1,
+        "the refusal leaves the book usable"
+    );
+}
+
+#[test]
+fn a_second_name_removed_between_the_lookup_of_the_ledgers_name_and_the_descriptors_read_is_refused()
+ {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(&dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    let standing = std::fs::read(&path).unwrap();
+    let alias = linked_beside(&scratch);
+    for call in ["room", "append"] {
+        std::fs::hard_link(&path, &alias).unwrap();
+        let second = alias.clone();
+        let hook: Box<dyn FnOnce()> = Box::new(move || std::fs::remove_file(&second).unwrap());
+        LOOKED.set(Some(hook));
+        let refused = match call {
+            "room" => book.room(Op::Fill, 4, 1, SESSION),
+            _ => book.append(Op::Fill, 4, 1, SESSION).map(drop),
+        };
+        assert!(LOOKED.take().is_none(), "{call}: the check ran the removal");
+        assert!(!alias.exists(), "{call}: the second name is gone");
+        assert_eq!(refused, Err(LINKED.to_owned()), "{call}");
+        assert_eq!(std::fs::read(&path).unwrap(), standing, "{call}");
+    }
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+        1,
+        "the refusal leaves the book usable"
+    );
+}
+
+#[test]
+fn a_held_book_refuses_room_and_append_where_the_ledgers_name_is_unread() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    let mut book = Book::create(&dir, &header()).unwrap();
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    let standing = std::fs::read(dir.join(LEDGER)).unwrap();
+    let aside = scratch.path().join("aside");
+    std::fs::rename(&dir, &aside).unwrap();
+    std::fs::write(&dir, "no directory\n").unwrap();
+    let unread = Err("the ledger: NotADirectory".to_owned());
+    assert_eq!(book.room(Op::Fill, 4, 1, SESSION), unread);
+    assert_eq!(book.append(Op::Fill, 4, 1, SESSION).map(drop), unread);
+    assert_eq!(
+        std::fs::read(aside.join(LEDGER)).unwrap(),
+        standing,
+        "the refusal writes nothing through the held descriptor"
+    );
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::rename(&aside, &dir).unwrap();
+    assert_eq!(
+        book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+        1,
+        "the refusal leaves the book usable"
+    );
+}
+
+#[test]
 fn a_create_counts_the_links_of_the_file_it_holds_where_another_file_takes_the_ledgers_name() {
     let _quiet = spawn_quiet();
     let scratch = Scratch::new();
@@ -1628,34 +1845,54 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
         ),
         (whole.clone(), 0, "a whole row behind a whole ledger"),
     ];
-    for (standing, kept, what) in cases {
-        std::fs::write(&path, &standing).unwrap();
-        let more = fed[kept..].to_owned();
-        let at = (whole.len() + kept) as u64;
+    let behind = |at: &'static str| (cases.iter()).map(move |case| (at, case));
+    let lengthened =
+        |at: &'static str| behind(at).filter(|(_, (_, _, what))| *what != "the tail's last byte");
+    let rows = behind("its read")
+        .chain(behind("its first lookup"))
+        .chain(lengthened("its rereads"))
+        .chain(lengthened("its last lookup"));
+    for (at, (standing, kept, what)) in rows {
+        let what = format!("behind {at}, {what}");
+        std::fs::write(&path, standing).unwrap();
+        let more = fed[*kept..].to_owned();
+        let at_byte = (whole.len() + kept) as u64;
         let written = [&standing[..whole.len() + kept], more.as_bytes()].concat();
         assert_eq!(written, stands(&fed), "{what}");
         let target = path.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
             let file = OpenOptions::new().write(true).open(&target).unwrap();
-            file.write_all_at(more.as_bytes(), at).unwrap();
+            file.write_all_at(more.as_bytes(), at_byte).unwrap();
             drop(file);
             planted(&target);
         });
-        SCANNED.set(Some(hook));
+        match at {
+            "its read" => SCANNED.set(Some(hook)),
+            "its first lookup" => LOOKED.set(Some(hook)),
+            "its rereads" => REREAD.set(Some(hook)),
+            _ => REREAD.set(Some(Box::new(move || LOOKED.set(Some(hook))))),
+        }
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
-        assert!(SCANNED.take().is_none(), "the open ran the writer");
+        assert!(
+            SCANNED.take().is_none() && REREAD.take().is_none() && LOOKED.take().is_none(),
+            "{what}: the open ran the writer"
+        );
         assert_eq!(refused, Err(MOVED.to_owned()), "{what}");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         assert_eq!(modified, planted, "no write behind the writer's: {what}");
         assert_eq!(std::fs::read(&path).unwrap(), written, "{what}");
-        assert_eq!(REPAIR_SYNCS.get(), 0);
-        assert!(steps.is_empty(), "no directory sync: {steps:?}");
+        assert_eq!(REPAIR_SYNCS.get(), 0, "{what}");
+        assert!(steps.is_empty(), "{what}: no directory sync: {steps:?}");
         let (ledger, book) = Book::open(dir, &header()).unwrap().unwrap();
         drop(book);
-        assert_eq!(ledger.lines.len(), 2, "the next open reads both rows");
-        assert_eq!(std::fs::read(&path).unwrap(), written);
+        assert_eq!(
+            ledger.lines.len(),
+            2,
+            "{what}: the next open reads both rows"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), written, "{what}");
     }
 }
 
@@ -1667,7 +1904,12 @@ fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_chang
     let path = dir.join(LEDGER);
     let (whole, torn) = torn_behind_one_row(dir);
     let short = whole.len() - 3;
-    for standing in [&whole, &torn] {
+    for (at, standing) in [
+        ("its read", &whole),
+        ("its read", &torn),
+        ("its rereads", &whole),
+        ("its rereads", &torn),
+    ] {
         std::fs::write(&path, standing).unwrap();
         let target = path.clone();
         let hook: Box<dyn FnOnce()> = Box::new(move || {
@@ -1676,17 +1918,26 @@ fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_chang
             drop(file);
             planted(&target);
         });
-        SCANNED.set(Some(hook));
+        match at {
+            "its read" => SCANNED.set(Some(hook)),
+            _ => REREAD.set(Some(hook)),
+        }
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
-        assert!(SCANNED.take().is_none(), "the open ran the cut");
-        assert_eq!(refused, Err(MOVED.to_owned()));
+        assert!(
+            SCANNED.take().is_none() && REREAD.take().is_none(),
+            "behind {at}: the open ran the cut"
+        );
+        assert_eq!(refused, Err(MOVED.to_owned()), "behind {at}");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-        assert_eq!(modified, planted, "no write behind the cut");
-        assert_eq!(std::fs::read(&path).unwrap(), whole[..short]);
-        assert_eq!(REPAIR_SYNCS.get(), 0);
-        assert!(steps.is_empty(), "no directory sync: {steps:?}");
+        assert_eq!(modified, planted, "behind {at}: no write behind the cut");
+        assert_eq!(std::fs::read(&path).unwrap(), whole[..short], "behind {at}");
+        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at}");
+        assert!(
+            steps.is_empty(),
+            "behind {at}: no directory sync: {steps:?}"
+        );
     }
 }
 

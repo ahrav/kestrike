@@ -328,7 +328,6 @@ fn prepaid_overhead_is_refused_short_and_fills_contended_when_exact() {
 /// once it has closed. The budgets are exact charges, which Miri's spurious
 /// weak failures break, so the test is a native one.
 #[test]
-#[cfg_attr(miri, ignore = "weak compare-exchange fails spuriously under Miri")]
 fn a_spent_budget_fills_the_remaining_slots() {
     let storage = ready();
     ticks(&storage, &[Some(1)]);
@@ -659,7 +658,6 @@ fn wide() -> (Storage<TestPlatform>, Vec<Key>) {
 
 /// Miri can spuriously fail weak compare-exchange, invalidating exact budget charges.
 #[test]
-#[cfg_attr(miri, ignore = "weak compare-exchange fails spuriously under Miri")]
 fn a_spent_budget_stops_the_lookahead() {
     let (storage, keys) = wide();
     let mut reader = storage.register().unwrap();
@@ -720,7 +718,6 @@ fn a_spent_budget_stops_the_lookahead() {
 /// bundle and route charge cannot carry any element to its hash charge, so
 /// the prologue derives and hints nothing.
 #[test]
-#[cfg_attr(miri, ignore = "weak compare-exchange fails spuriously under Miri")]
 fn a_budget_the_prepaid_writes_exhaust_derives_no_route() {
     let (storage, keys) = wide();
     let mut reader = storage.register().unwrap();
@@ -1124,7 +1121,6 @@ fn replacement_and_expiry_between_elements_govern_only_later_elements() {
 /// left by one changes the other's charges. The budgets are exact charges,
 /// which Miri's spurious weak failures break, so the test is a native one.
 #[test]
-#[cfg_attr(miri, ignore = "weak compare-exchange fails spuriously under Miri")]
 fn a_batch_element_pays_the_scalar_charges_at_every_allowance() {
     let present = key(0xA1);
     let fresh = || {
