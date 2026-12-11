@@ -71,6 +71,111 @@ fn diverging_macro(mac: &syn::Macro) -> bool {
     })
 }
 
+/// The wrapper names a forwarded return reads its rule through: the
+/// prelude's `Some` and `bool::then_some`. A scanned file that declares or
+/// imports either name fails the scan at that item.
+const WRAPPERS: [&str; 2] = ["Some", "then_some"];
+
+/// Each item of a file that declares or imports a wrapper name, and each
+/// declaration of one in a macro's tokens, by the name's place and its
+/// index in [`WRAPPERS`].
+#[derive(Default)]
+struct WrapperDeclarations(Vec<(Span, usize)>);
+
+impl WrapperDeclarations {
+    fn note(&mut self, ident: &Ident) {
+        if let Some(wrapper) = WRAPPERS.iter().position(|name| ident.unraw() == name) {
+            self.0.push((ident.span(), wrapper));
+        }
+    }
+
+    /// Notes each wrapper name that follows a declaring keyword in an
+    /// unexpanded macro's tokens.
+    fn tokens(&mut self, stream: TokenStream) {
+        let mut declaring = false;
+        for token in stream {
+            match token {
+                TokenTree::Group(group) => {
+                    self.tokens(group.stream());
+                    declaring = false;
+                }
+                TokenTree::Ident(ident) => {
+                    if declaring {
+                        self.note(&ident);
+                    }
+                    declaring = ["fn", "struct", "const", "static", "as"]
+                        .iter()
+                        .any(|keyword| ident == keyword);
+                }
+                _ => declaring = false,
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for WrapperDeclarations {
+    fn visit_signature(&mut self, sig: &'ast Signature) {
+        self.note(&sig.ident);
+        visit::visit_signature(self, sig);
+    }
+
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.note(&item.ident);
+        visit::visit_item_struct(self, item);
+    }
+
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.note(&item.ident);
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.note(&item.ident);
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
+        self.note(&item.ident);
+        visit::visit_foreign_item_static(self, item);
+    }
+
+    fn visit_variant(&mut self, variant: &'ast syn::Variant) {
+        self.note(&variant.ident);
+        visit::visit_variant(self, variant);
+    }
+
+    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
+        self.note(&leaf.ident);
+    }
+
+    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
+        self.note(&leaf.rename);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.tokens(mac.tokens.clone());
+    }
+}
+
+/// Whether `expr` is `bool` whatever its operands' types are: a boolean
+/// literal, a comparison, a lazy boolean operation or the negation of such
+/// a form. A call of the method `any` counts as one while no scanned file
+/// declares a `then_some` for the value it returns: a file that declares
+/// the name fails the scan.
+fn boolean(expr: &Expr) -> bool {
+    use syn::BinOp::{And, Eq, Ge, Gt, Le, Lt, Ne, Or};
+    match peel(expr) {
+        Expr::Lit(node) => matches!(node.lit, Lit::Bool(_)),
+        Expr::Binary(node) => matches!(
+            node.op,
+            Eq(_) | Ne(_) | Lt(_) | Le(_) | Gt(_) | Ge(_) | And(_) | Or(_)
+        ),
+        Expr::Unary(node) => matches!(node.op, syn::UnOp::Not(_)) && boolean(&node.expr),
+        Expr::MethodCall(call) => call.method.unraw() == "any",
+        _ => false,
+    }
+}
+
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -167,6 +272,7 @@ struct Index {
     conditional: bool,
     function: Option<usize>,
     observing_return: bool,
+    declared_wrappers: [bool; 2],
     block: Option<(super::Place, super::Place)>,
     scopes: Vec<Scope>,
     block_functions: BTreeMap<*const Signature, usize>,
@@ -192,6 +298,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         conditional: false,
         function: None,
         observing_return: false,
+        declared_wrappers: [false; 2],
         block: None,
         scopes: Vec::new(),
         block_functions: BTreeMap::new(),
@@ -204,7 +311,18 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         macro_names: Vec::new(),
     };
     match syn::parse_file(text) {
-        Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
+        Ok(file) if index.active(&file.attrs) => {
+            let mut declared = WrapperDeclarations::default();
+            declared.visit_file(&file);
+            for (span, wrapper) in declared.0 {
+                index.declared_wrappers[wrapper] = true;
+                index.error(
+                    span,
+                    format!("declares the forwarded wrapper name {}", WRAPPERS[wrapper]),
+                );
+            }
+            index.visit_file(&file);
+        }
         Ok(_) => {}
         Err(error) => index.error(error.span(), format!("cannot parse Rust source: {error}")),
     }
@@ -1484,10 +1602,12 @@ impl Index {
                 }
                 return;
             }
-            Expr::Call(call) if matches!(peel(&call.func), Expr::Path(path) if path.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Some")) => {
-                self.active_args(&call.args)
-            }
-            Expr::MethodCall(call) if call.method.unraw() == "then_some" => {
+            Expr::Call(call) if self.prelude_some(&call.func) => self.active_args(&call.args),
+            Expr::MethodCall(call)
+                if call.method.unraw() == WRAPPERS[1]
+                    && !self.declared_wrappers[1]
+                    && boolean(&call.receiver) =>
+            {
                 self.active_args(&call.args)
             }
             Expr::Path(path)
@@ -1518,6 +1638,15 @@ impl Index {
         };
         self.record_return(expr.span(), value);
         self.visit_expr(expr);
+    }
+
+    /// Whether `func` is the bare name `Some` in a file that declares or
+    /// imports no `Some`, with no binding of that name in scope.
+    fn prelude_some(&self, func: &Expr) -> bool {
+        matches!(peel(func), Expr::Path(path) if path.qself.is_none()
+            && path.path.get_ident().is_some_and(|ident| ident.unraw() == WRAPPERS[0]))
+            && !self.declared_wrappers[0]
+            && self.lookup(WRAPPERS[0]).is_none()
     }
 
     fn record_return(&mut self, span: Span, value: Value) {

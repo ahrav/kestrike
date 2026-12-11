@@ -1594,7 +1594,7 @@ fn declared_forwarding_uses_wrapper_arguments_in_the_named_function() {
             fn binding_rule(&self) -> Option<&str> {
                 let _ = r#"Some(\"literal decoy\") and then_some(\"decoy\")"#;
                 if check() { return Some(ONE); }
-                ready().then_some("rule from then_some")
+                (ready() == Ready::Now).then_some("rule from then_some")
             }
             fn check(&self) {
                 if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }
@@ -2039,7 +2039,7 @@ fn forwarded_rules_resolve_each_returned_value() {
         r##"    let note = r#"Some("decoy")"#;
         if a { return Some("x"); }
         if c { return r#Some("raw wrapper"); }
-        b.then_some("y")"##,
+        (b > 0).then_some("y")"##,
     );
     assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
     assert_eq!(
@@ -2074,7 +2074,7 @@ fn forwarded_rules_resolve_each_returned_value() {
         Some("discarded");
         match mode {
             0 => { let tail = "local return value"; Some(#[cfg(false)] "disabled", tail) },
-            _ => ready.then_some(#[cfg(false)] "disabled", "method return"),
+            _ => (mode > ready).then_some(#[cfg(false)] "disabled", "method return"),
         }
     "#,
     );
@@ -2090,6 +2090,157 @@ fn forwarded_rules_resolve_each_returned_value() {
     assert!(conditional.rules.is_empty());
     assert_eq!(conditional.failures.len(), 1);
     assert!(failed(&conditional, "conditional returned rule operand"));
+}
+
+/// A forwarded return credits an operand only where its wrapper is the
+/// prelude's `Some` or `bool::then_some`. A `Some` the file declares,
+/// imports or reaches through a path, and a `then_some` on a receiver with
+/// no boolean form, fail the scan at the return and credit no operand. A
+/// macro whose tokens declare a wrapper name counts as a declaration. A
+/// wrapper name another file declares fails the scan at its declaration.
+#[test]
+fn forwarded_returns_refuse_wrappers_the_corpus_can_redefine() {
+    let cluster = |items: &str, body: &str| {
+        format!(
+            "{items}
+            impl Cluster {{
+                fn binding_rule(&self) -> Option<&'static str> {{ {body} }}
+                fn check(&self) {{
+                    if let Option::Some(rule) = self.binding_rule() {{ Failure::Violation(0, rule); }}
+                }}
+            }}"
+        )
+    };
+    let failed =
+        |scanned: &syntax::Report, end: &str| scanned.failures.iter().any(|f| f.ends_with(end));
+    let quiet = "fn quiet(_: &str) -> Option<&'static str> { None }";
+    let picker = r#"pub(super) struct Picker;
+        impl Picker {
+            pub(super) fn any(self, _: impl Fn(u8) -> bool) -> Self { self }
+            pub(super) fn then_some(self, _: &str) -> Option<&'static str> {
+                Option::Some("the text the wrapper returns")
+            }
+        }"#;
+    let some = "declares the forwarded wrapper name Some";
+    let then_some = "declares the forwarded wrapper name then_some";
+    for (items, body, declared) in [
+        (
+            "",
+            r#"fn Some(_: &str) -> Option<&'static str> { None } Some("decoy")"#,
+            Some(some),
+        ),
+        (
+            "fn Some(_: &str) -> Option<&'static str> { None }",
+            r#"Some("decoy")"#,
+            Some(some),
+        ),
+        (quiet, r#"use quiet as Some; Some("decoy")"#, Some(some)),
+        (
+            quiet,
+            r#"const Some: fn(&str) -> Option<&'static str> = quiet; Some("decoy")"#,
+            Some(some),
+        ),
+        (
+            "struct Decoy; impl Decoy { fn Some(_: &str) -> Option<&'static str> { None } }",
+            r#"Decoy::Some("decoy")"#,
+            Some(some),
+        ),
+        ("", r#"decoys::Some("decoy")"#, None),
+        (picker, r#"Picker.then_some("decoy")"#, Some(then_some)),
+        (
+            picker,
+            r#"Picker.any(|_| true).then_some("decoy")"#,
+            Some(then_some),
+        ),
+        (
+            "",
+            r#"wrap! { fn Some(_: &str) -> Option<&'static str> { None } } Some("decoy")"#,
+            Some(some),
+        ),
+        (
+            "wrap! { impl Picker { fn then_some(self, _: &str) -> Option<&'static str> { None } } }",
+            r#"Picker.any(|_| true).then_some("decoy")"#,
+            Some(then_some),
+        ),
+        ("", r#"pick().then_some("decoy")"#, None),
+        ("", r#"(!pick()).then_some("decoy")"#, None),
+    ] {
+        let scanned = ast_fixture(
+            &[("net/world_tests/cluster.rs", &cluster(items, body))],
+            false,
+        )
+        .scan();
+        assert!(scanned.rules.is_empty(), "{body}: {scanned:?}");
+        assert!(
+            failed(&scanned, "unsupported forwarded return"),
+            "{body}: {scanned:?}"
+        );
+        assert_eq!(
+            scanned.failures.len(),
+            1 + usize::from(declared.is_some()),
+            "{body}: {scanned:?}"
+        );
+        if let Some(declared) = declared {
+            assert!(failed(&scanned, declared), "{body}: {scanned:?}");
+        }
+    }
+    let remote = cluster(
+        "",
+        r#"super::picker::Picker.any(|_| true).then_some("decoy")"#,
+    );
+    let scanned = ast_fixture(
+        &[
+            ("net/world_tests/cluster.rs", &remote),
+            ("net/world_tests/picker.rs", picker),
+        ],
+        false,
+    )
+    .scan();
+    assert_eq!(scanned.failures.len(), 1, "{scanned:?}");
+    assert!(
+        scanned.failures[0].starts_with("net/world_tests/picker.rs:4:27: "),
+        "{scanned:?}"
+    );
+    assert!(failed(&scanned, then_some), "{scanned:?}");
+}
+
+/// A forwarded `then_some` credits its operand on each boolean receiver
+/// form: a literal, a comparison, a lazy boolean operation, a negation of
+/// one of those, and the `any` call the cluster checker's receiver ends in.
+#[test]
+fn forwarded_then_some_reads_boolean_receivers() {
+    let source = r#"
+        impl Cluster {
+            fn binding_rule(&self, mode: u8) -> Option<&'static str> {
+                match mode {
+                    0 => true.then_some("literal receiver"),
+                    1 => (mode != self.mode).then_some("comparison receiver"),
+                    2 => (self.ready() || mode > 7).then_some("lazy receiver"),
+                    3 => (!(mode < self.mode)).then_some("negated receiver"),
+                    4 => ((mode >= 9)).then_some("nested receiver"),
+                    _ => self
+                        .uploads
+                        .range((Excluded(mode), Unbounded))
+                        .any(|(_, newer)| newer.published && newer.owner == mode)
+                        .then_some("any receiver"),
+                }
+            }
+            fn check(&self) {
+                if let Option::Some(rule) = self.binding_rule(0) { Failure::Violation(0, rule); }
+            }
+        }
+    "#;
+    assert_ast_rules(
+        ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan(),
+        &[
+            "literal receiver",
+            "comparison receiver",
+            "lazy receiver",
+            "negated receiver",
+            "nested receiver",
+            "any receiver",
+        ],
+    );
 }
 
 /// A cataloged rule resolves from its full hash, a short and a long rule
