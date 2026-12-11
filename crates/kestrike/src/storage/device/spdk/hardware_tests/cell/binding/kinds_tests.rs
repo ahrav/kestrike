@@ -1531,7 +1531,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another original driver, which holds the function",
             Some(|nvme| nvme.original_driver = "uio_pci_generic".to_owned()),
-            unshown,
+            "release: Mappings(Format(\"original_driver\"))",
             "uio_pci_generic",
         ),
     ];
@@ -2189,7 +2189,7 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
         CHILD_LIMIT_S, REPLACED_AT, replaced, replacement_stands,
     };
     use super::super::super::exercise_tests::base;
-    use crate::exact_child::{ExactChild, credited, entered, report};
+    use crate::exact_child::{credited, entered, report};
     use std::time::{Duration, Instant};
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
@@ -2258,7 +2258,7 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
                 (UNRECORDED, scratch.path().to_str().unwrap()),
                 (UNRECORDED_ROW, row.as_str()),
             ];
-            let child = ExactChild::spawn(case, &env).unwrap();
+            let child = crate::exact_child::ExactChild::spawn(case, &env).unwrap();
             let limit = Instant::now() + Duration::from_secs(CHILD_LIMIT_S);
             let (ended, told) = child.finish_observed(limit);
             let told = told.join("\n");
@@ -2303,5 +2303,203 @@ fn a_stated_serial_of_1_to_20_printable_characters_is_admitted_beside_a_volume_i
     }
     for serial in ["", "serial-of-21-letters-", "sp ace", "a=b", "s\u{e9}rial"] {
         assert!(!serial_admitted(serial), "{serial:?}");
+    }
+}
+
+/// A serial `bind::is_serial` accepts that holds bytes outside A-Z a-z 0-9 -.
+const PUNCTUATED_SERIAL: &str = "SN_0.1/a";
+/// A volume-form serial of 21 bytes, one past the width of a stated serial; the mappings parser reads it as the
+/// serial of a volume ID.
+const WIDE_SERIAL: &str = "vol0123456789abcdef01";
+
+/// One row per device kind: the kind's word, a record `start` of that kind writes, and the serial that record names.
+fn kind_rows() -> [(&'static str, Record, &'static str); 3] {
+    [
+        ("ebs", Record::sample(), VOLUME_SERIAL),
+        ("nvme", Record::local(), LOCAL_SERIAL),
+        ("hdd", Record::st1(), VOLUME_SERIAL),
+    ]
+}
+
+/// `identified` publishes the identity record of `serial` for the exercise's base of `state` and returns that base.
+fn identified(state: &Path, serial: &str) -> super::super::super::inputs::Base {
+    use super::super::super::{record, state as files};
+    let base = super::super::super::exercise_tests::base(state);
+    let identity = record::identity(&base, serial, "nvme1n1");
+    files::publish(state, record::IDENTITY, identity.as_bytes()).unwrap();
+    base
+}
+
+/// `Exercised` is a state directory with the identity record of one serial. `read` returns the binding file's read of the mappings record with `serial_held`'s result, and requires that the two calls leave the record's bytes as they were.
+struct Exercised {
+    scratch: Scratch,
+    base: super::super::super::inputs::Base,
+}
+
+type Read = (Result<Option<String>, String>, Result<String, String>);
+
+impl Exercised {
+    fn of(serial: &str) -> Self {
+        let scratch = Scratch::new();
+        let base = identified(scratch.path(), serial);
+        Self { scratch, base }
+    }
+
+    fn state(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    fn read(&self, row: &str) -> Read {
+        let path = mappings_path(self.state());
+        let before = std::fs::read(&path).ok();
+        let recorded = super::super::exercise_serial(self.state());
+        let held = super::super::super::exercise::serial_held(self.state(), &self.base);
+        assert_eq!(std::fs::read(&path).ok(), before, "{row}");
+        (recorded, held)
+    }
+}
+
+fn read_as(serial: &str) -> Read {
+    (Ok(Some(serial.to_owned())), Ok(serial.to_owned()))
+}
+
+fn refused_as(why: &str) -> Read {
+    (Err(why.to_owned()), Err(why.to_owned()))
+}
+
+/// `serial_held` is the read ahead of `fill` and `check`. It returns the identity record's serial over a record of each kind that names that serial, under the record's boot and under a well-formed boot ID of an earlier boot, and over a state directory with no record; the binding file's reader returns the record's serial in each row with a record.
+#[test]
+fn serial_held_reads_a_record_of_each_kind_that_names_the_identity_record_s_serial() {
+    let mut read = Vec::new();
+    let mut expected = Vec::new();
+    for (kind, record, serial) in kind_rows() {
+        let cell = Exercised::of(serial);
+        let mut row = |stage: &'static str, recorded: bool| {
+            read.push((kind, stage, cell.read(stage)));
+            let held = Ok(serial.to_owned());
+            expected.push((kind, stage, (Ok(recorded.then(|| serial.to_owned())), held)));
+        };
+        row("no record", false);
+        record.write(cell.state());
+        row("this boot", true);
+        rebooted(cell.state(), EARLIER_BOOT);
+        row("an earlier boot", true);
+    }
+    assert_eq!(read, expected);
+}
+
+/// A valid format 3 record names the serial of its volume ID: `serial_held` returns an identity record's serial that equals it and refuses another one, which a read of the record as absent would accept.
+#[test]
+fn serial_held_reads_the_serial_of_a_format_3_record() {
+    for (identity, held) in [
+        (VOLUME_SERIAL, Ok(VOLUME_SERIAL.to_owned())),
+        (
+            SPARE_SERIAL,
+            Err("the mappings record names another device".to_owned()),
+        ),
+    ] {
+        let cell = Exercised::of(identity);
+        Record::sample().write_in_the_other_format(cell.state());
+        let read = cell.read(identity);
+        assert_eq!(read, (Ok(Some(VOLUME_SERIAL.to_owned())), held));
+    }
+}
+
+/// A record of kind `nvme` names its stated serial as written, under any cache name: a serial with punctuation, and one that the volume ID's normal form would change. With no record, `serial_held` takes the same serials by the form `start` admits. A volume-form serial of 21 bytes is outside a stated serial's form: a record of kind `nvme` that names it is refused, and with no record it reads as before by its bytes.
+#[test]
+fn serial_held_reads_a_stated_nvme_serial_as_written_with_and_without_a_record() {
+    for serial in [PUNCTUATED_SERIAL, "vol-0ab", "serial-of-20-letters"] {
+        let cell = Exercised::of(serial);
+        let absent = (Ok(None), Ok(serial.to_owned()));
+        assert_eq!(cell.read("no record"), absent, "{serial}");
+        Record::local()
+            .restated(serial)
+            .unwrap()
+            .write(cell.state());
+        assert_eq!(cell.read("the record"), read_as(serial), "{serial}");
+    }
+    let cell = Exercised::of(WIDE_SERIAL);
+    let absent = (Ok(None), Ok(WIDE_SERIAL.to_owned()));
+    assert_eq!(cell.read("no record"), absent);
+    let wide = Record::local().restated(WIDE_SERIAL).unwrap();
+    wide.write(cell.state());
+    let outside = "the mappings file records a serial outside a stated serial's form";
+    assert_eq!(cell.read("21 bytes"), refused_as(outside));
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let of_volume = Record::sample().swapped(WIDE_SERIAL, BDF).of_kind(kind);
+        of_volume.write(cell.state());
+        assert_eq!(cell.read("a volume ID"), read_as(WIDE_SERIAL), "{kind:?}");
+    }
+}
+
+/// `serial_held` refuses a record of each kind that names another serial than the identity record's, that holds an ENI entry, that was bound from another driver than `nvme`, or whose stored boot ID is empty or malformed, and an entry at the record's name that is no regular file. A record of kind `ebs` or `hdd` names the serial of its volume ID, so one whose volume field is no volume ID or another volume's is refused; a record of kind `nvme` names its stated serial under any cache name.
+#[test]
+fn serial_held_refuses_a_record_of_each_kind_off_the_exercise_s_rule() {
+    let words = |why: &str| format!("the mappings file records {why}");
+    let unformed = "the mappings record: a stored boot ID that is empty or malformed";
+    for (kind, record, serial) in kind_rows() {
+        let cell = Exercised::of(serial);
+        let state = cell.state();
+        record.with_eni().write(state);
+        assert_eq!(cell.read("an ENI"), refused_as(&words("an ENI")), "{kind}");
+        record.with_eni().without_volume().write(state);
+        let alone = cell.read("an ENI alone");
+        assert_eq!(alone, refused_as(&words("an ENI")), "{kind}");
+        let bare = super::super::exercised(&record.without_volume().0);
+        assert_eq!(bare, Err(words("no volume")), "{kind}");
+        record.restored_to("vfio-pci").write(state);
+        let driver = words("another original driver than nvme");
+        assert_eq!(cell.read("the driver"), refused_as(&driver), "{kind}");
+        for boot in DAMAGED_BOOTS {
+            record.write(state);
+            rebooted(state, boot);
+            assert_eq!(cell.read(boot), refused_as(unformed), "{kind}: {boot:?}");
+        }
+        let mut unnamed = record.clone();
+        unnamed.0.nvme.as_mut().unwrap().volume = "cache-name".to_owned();
+        unnamed.write(state);
+        let nameless = match kind {
+            "nvme" => read_as(serial),
+            _ => refused_as(&words("a serial of another volume ID")),
+        };
+        assert_eq!(cell.read("no volume ID"), nameless, "{kind}");
+        record.write(state);
+        assert_eq!(cell.read("the record"), read_as(serial), "{kind}");
+        let path = mappings_path(state);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (recorded, held) = cell.read("a directory");
+        assert!(recorded.is_err() && held.is_err(), "{kind}: a directory");
+
+        let cell = Exercised::of(SPARE_SERIAL);
+        record.write(cell.state());
+        let other = Err("the mappings record names another device".to_owned());
+        let named = (Ok(Some(serial.to_owned())), other);
+        assert_eq!(cell.read("another serial"), named, "{kind}");
+        let restated = record.restated(SPARE_SERIAL).unwrap();
+        restated.write(cell.state());
+        let restated = match kind {
+            "nvme" => read_as(SPARE_SERIAL),
+            _ => refused_as(&words("a serial of another volume ID")),
+        };
+        assert_eq!(cell.read("a restated serial"), restated, "{kind}");
+    }
+}
+
+/// The `ebs` owner's preflight reads through `recorded_serial`, which admits a format 4 record of kind `ebs` alone.
+#[test]
+fn the_ebs_owner_s_preflight_refuses_a_record_of_kind_nvme_and_of_kind_hdd() {
+    let refused = Err("the mappings file records a device of another kind".to_owned());
+    for (kind, record, serial) in kind_rows() {
+        let scratch = Scratch::new();
+        let state = scratch.path();
+        record.write(state);
+        let expected = match kind {
+            "ebs" => Ok(Some(serial.to_owned())),
+            _ => refused.clone(),
+        };
+        assert_eq!(super::super::recorded_serial(state), expected, "{kind}");
+        let binder = Binder::new(Host::system(), state.to_owned());
+        assert_eq!(Owner::recorded_serial(&binder), expected, "{kind}");
     }
 }

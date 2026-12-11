@@ -236,6 +236,21 @@ pub(crate) fn observed<T>(observe: impl FnMut(Step) + 'static, op: impl FnOnce()
     under(script, op).0
 }
 
+/// [`observed`] with `changed` as the status-change time every identity
+/// reports, as under [`stamped`].
+pub(crate) fn observed_stamped<T>(
+    changed: (i64, i64),
+    observe: impl FnMut(Step) + 'static,
+    op: impl FnOnce() -> T,
+) -> T {
+    let script = Script {
+        changed: Some(changed),
+        observe: Some(Box::new(observe)),
+        ..Script::default()
+    };
+    under(script, op).0
+}
+
 /// Moves the state directory at `state` to `old` and makes an empty
 /// mode-0700 replacement at `state`.
 pub(crate) fn replace(state: &Path, old: &Path) {
