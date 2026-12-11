@@ -827,7 +827,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "Err(reason) => return usage(&reason),",
             "idle(&mut units, &exercise.base)",
-            "launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)",
+            "launch(\n        &exercise,\n        &held,\n        &manifest,\n        &mut units,\n        &*binder,\n        &workload_sha256,\n    )",
         ],
     );
     ordered(
@@ -1076,6 +1076,8 @@ impl Cycle {
         let named = |short: &str| Reader::name(short);
         vars.insert(named("WORKLOAD"), path.to_str().unwrap().to_owned());
         launch_data(&mut vars, workload.as_bytes());
+        let launch = super::super::super::commands_tests::launch_at(&state);
+        vars.extend(launch.expect("the state directory stands").passed());
         vars.extend(
             pairs
                 .iter()
@@ -1130,7 +1132,11 @@ impl Cycle {
         let caller = (euid(), (0, &Host::system()));
         let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, Some(self.word.as_str()));
-            assert_eq!(made.state_dir(), self.state);
+            // The owner makes its binder of the directory it entered, spelled as the descriptor it holds.
+            let spelled = made.state_dir().starts_with("/proc/thread-self/fd");
+            assert!(spelled, "{}", made.state_dir().display());
+            let entered = std::fs::canonicalize(made.state_dir()).unwrap();
+            assert_eq!(entered, std::fs::canonicalize(&self.state).unwrap());
             owned(&var, self.binder(), word)
         };
         let exit = owner_by(&var, caller, &kind, |_, turn, owner| {
@@ -1531,7 +1537,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another original driver, which holds the function",
             Some(|nvme| nvme.original_driver = "uio_pci_generic".to_owned()),
-            unshown,
+            "release: Mappings(Format(\"original_driver\"))",
             "uio_pci_generic",
         ),
     ];
@@ -1895,13 +1901,13 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             ("pub(crate)fnrelease_under(", "fnreleased_under("),
             (
-                "{let(instance,boot)=(self.host.instance_and_boot())",
-                "{letstate=lock.0.state_dir();\
-                 if!fs::canonicalize(self.state_dir()).is_ok_and(|own|own==state)\
-                 {returnErr(\"\".to_owned());}\
-                 let(instance,boot)=(self.host().instance_and_boot())",
+                "fs::canonicalize(&self.state_dir)",
+                "fs::canonicalize(self.state_dir())",
             ),
-            ("marked(&self.state_dir,&boot)", "marked(state,&boot)"),
+            (
+                "let(instance,boot)=(self.host.instance_and_boot())",
+                "let(instance,boot)=(self.host().instance_and_boot())",
+            ),
             (&format!("={admission}"), &format!("=(self.{admission})")),
             (&lookup.0, &lookup.1),
             (
