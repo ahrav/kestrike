@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 24 |
+| Revision | 25 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -35,14 +35,23 @@
   for such a layout (`Provider::admits`). A receipt issued for a layout this adapter refuses, as by an
   adapter of another build under the same spec, gets no repeat of its create. The create step settles it by the
   adapter's read of the token's volumes (`settle`, one `DescribeVolumes` filtered by the tag
-  `kestrike:create-token` and the token; SETTLE-AFTER-REFUSAL in `failover/loss.rs`). One volume under the
+  `kestrike:create-token` and the token; SETTLE-AFTER-REFUSAL in `failover/loss.rs`). The loop sends that
+  read also on a tick whose view of the zone's volumes is incomplete for the shard, so two issued receipts
+  beside a volume that no record holds each settle (`replace` in `failover/zone_loop/replace.rs`). One volume under the
   token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting, under
   the spec's key where the spec names a key ARN or a key ID, whose tag items each hold one value under a key of
   their own, with the
   receipt's layout in `kestrike:layout` and with no snapshot and no source volume, is recorded as a create's
-  volume is, and the receipt reads `Created`. The loop then leaves that volume unattached: the adapter refuses
-  its layout, so each replace step raises that refusal ahead of the attach record, the naming and the flip
-  (`replace` in `failover/zone_loop/replace.rs`). A complete listing with no volume under the token moves the
+  volume is, and the receipt reads `Created`. The loop then leaves that volume unattached. It judges a created
+  replacement on the volume's own row of the zone listing: the row's capacity must leave the receipt's layout
+  two payload units or more, and its `kestrike:layout` tag must state that layout (LAYOUT-LISTED in
+  `failover/zone_loop/replace.rs`). The settled volume has the spec's size, for which the adapter refuses the layout, so
+  each replace step raises that refusal ahead of the attach record, the naming and the flip
+  (`replace` in `failover/zone_loop/replace.rs`). A receipt at `Created` whose volume that check refuses holds
+  none of the zone's `replacements_inflight_max` units and takes no host's attachment headroom (LAYOUT-LISTED,
+  same file), so the loop replaces the zone's other shards beside it. A volume created under
+  an earlier spec passes the check while its own capacity and tag hold its layout, whatever the adapter's
+  present spec admits. A complete listing with no volume under the token moves the
   receipt to its next attempt at `Open`; the loop does so only on a second empty listing of the attempt,
   `create_settle_us` or more after the first, while a direct `Reconciler::create_replacement` acts on the one
   listing its provider returns. Two or more volumes under the token, one volume that differs in a compared
