@@ -37,7 +37,8 @@
   adapter's read of the token's volumes (`settle`, one `DescribeVolumes` filtered by the tag
   `kestrike:create-token` and the token; SETTLE-AFTER-REFUSAL in `failover/loss.rs`). One volume under the
   token, in the adapter's zone, of its spec's size, IOPS, type, encryption and Multi-Attach setting, under
-  the spec's key where the spec names a key ARN, whose tag items each hold one key and one value, with the
+  the spec's key where the spec names a key ARN or a key ID, whose tag items each hold one value under a key of
+  their own, with the
   receipt's layout in `kestrike:layout` and with no snapshot and no source volume, is recorded as a create's
   volume is, and the receipt reads `Created`. The loop then leaves that volume unattached: the adapter refuses
   its layout, so each replace step raises that refusal ahead of the attach record, the naming and the flip
@@ -303,8 +304,10 @@
   the volume. So the proof also ties the volume to its tag's token, by one of
   two: the receipt of the token's shard records this volume, as a superseded receipt does; or the provider's
   audit record of the volume's `CreateVolume` names the reconciler's principal and the tag's token as its client
-  token. Where the receipt of the token's shard records a layout the adapter refuses, a settlement can have
-  written it, and the proof takes the audit record alone. The read of that audit record and its access:
+  token. A settlement can have written the receipt of the first tie, whatever layout the adapter admits now,
+  and no stored field tells a settlement's write from a create's. So the first tie shows the token and not the
+  creator, and the act takes the audit record for every volume, under either tie. The read of that audit record
+  and its access:
   `TBD - BLOCKS EXECUTION`, as in step 5. `retire` reads the
   volume record and the record of the shard it is given, and no other shard's record: it writes only where the
   volume record names the token's shard (RETIRE-UNDER-NAMED-SHARD in `failover/reconcile.rs`), so the scan and

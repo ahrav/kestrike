@@ -43,11 +43,9 @@
 //!   Multi-Attach enabled, and carries exactly one `TOKEN_TAG` tag, equal
 //!   to the token, and exactly one `LAYOUT_TAG` tag, equal to the
 //!   layout's, and holds an empty or absent `snapshotId` and
-//!   `sourceVolumeId`. Every item of its `tagSet` holds exactly one `key`
-//!   leaf and one `value` leaf. Where the spec's key is a key ARN, the
-//!   volume's one `kmsKeyId` equals it. An alias, a key ID and the
-//!   account default leave the listed ARN undetermined, and under them
-//!   `settle` accepts any `kmsKeyId`, including an absent field. `settle`
+//!   `sourceVolumeId`. `settle` requires both `key` and `value` for each
+//!   `tagSet` item. When `kms_key` is a key ARN, `keyed` requires `listed`
+//!   to equal that ARN. `settle`
 //!   accepts the volume in every state. Multiple listed volumes, or a single volume that fails
 //!   the comparison, give `SettleError::Ambiguous`. Every other reply, a
 //!   call fault and a token outside that form give `SettleError::Unread`.
@@ -65,7 +63,7 @@
 //! - Graceful detach: every `DetachVolume` carries exactly two parameters,
 //!   the volume ID and the instance ID.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::loss::{CreateError, Provider, SettleError};
@@ -119,17 +117,38 @@ pub struct VolumeSpec {
     /// The provisioned IOPS, 100 to 256,000 and at most 1,000 per GiB of
     /// `size_gib` for `io2`.
     pub iops: u32,
-    /// A KMS key ID, alias or ARN of 1 to 2,048 ASCII characters.
+    /// A KMS key ID, an alias name `alias/<name>`, or a key or alias ARN
+    /// `arn:<partition>:kms:<region>:<account>:<key|alias>/<name>`, of 1 to
+    /// 2,048 ASCII characters.
     pub kms_key: Option<String>,
+}
+
+/// `kms_arn` returns `(kind, name)` for a `key` of the form
+/// `arn:<partition>:kms:<region>:<account>:<kind>/<name>`. `kms_arn`
+/// requires nonempty `partition`, `region`, `account`, and `name` fields;
+/// `kind` may be empty.
+fn kms_arn(key: &str) -> Option<(&str, &str)> {
+    let mut parts = key.strip_prefix("arn:")?.split(':');
+    let mut field = || parts.next();
+    let (partition, service, region, account) = (field()?, field()?, field()?, field()?);
+    let (kind, name) = field()?.split_once('/')?;
+    let present = [partition, region, account, name]
+        .iter()
+        .all(|part| !part.is_empty());
+    (field().is_none() && service == "kms" && present).then_some((kind, name))
 }
 
 impl VolumeSpec {
     fn valid(&self) -> bool {
         let key = self.kms_key.as_deref();
+        let formed = |key: &str| {
+            let arn = kms_arn(key).is_some_and(|(kind, _)| kind == "key" || kind == "alias");
+            (1..=2048).contains(&key.len()) && key.is_ascii() && (arn || !key.starts_with("arn:"))
+        };
         (4..=65_536).contains(&self.size_gib)
             && (100..=256_000).contains(&self.iops)
             && u64::from(self.iops) <= 1000 * u64::from(self.size_gib)
-            && key.is_none_or(|key| (1..=2048).contains(&key.len()) && key.is_ascii())
+            && key.is_none_or(formed)
     }
 
     /// Whether a volume of this spec holds `layout`:
@@ -146,13 +165,20 @@ impl VolumeSpec {
         layout.check_created_on(units)
     }
 
-    /// Returns the spec's key when it has the form `arn:<partition>:kms:<region>:<account>:key/<id>`.
-    fn key_arn(&self) -> Option<&str> {
-        let key = self.kms_key.as_deref()?;
-        let mut parts = key.strip_prefix("arn:")?.splitn(5, ':');
-        let service = parts.nth(1)?;
-        let resource = parts.nth(2)?;
-        (service == "kms" && resource.starts_with("key/")).then_some(key)
+    /// `keyed` tests whether the listed volume's `kmsKeyId` satisfies the
+    /// spec's key constraint: the same ARN for a key ARN, and for a key ID
+    /// a key ARN of that ID. `keyed` accepts every `listed` value when
+    /// `kms_key` is `None`, an alias name, or an alias ARN.
+    fn keyed(&self, listed: Option<&str>) -> bool {
+        let Some(key) = self.kms_key.as_deref() else {
+            return true;
+        };
+        match kms_arn(key) {
+            Some(("key", _)) => listed == Some(key),
+            Some(_) => true,
+            None if key.starts_with("alias/") => true,
+            None => listed.and_then(kms_arn) == Some(("key", key)),
+        }
     }
 }
 
@@ -209,10 +235,12 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
         let tags = listed.items("tagSet")?;
         let pairs = |tag: &Element| tag.text_of("key").is_some() && tag.text_of("value").is_some();
         tags.iter().all(pairs).then_some(())?;
+        let mut keys = BTreeSet::new();
+        let distinct = tags.iter().all(|tag| keys.insert(tag.text_of("key")));
+        distinct.then_some(())?;
         let tag = |key: &str| {
-            let mut values = tags.iter().filter(|tag| tag.text_of("key") == Some(key));
-            let value = values.next()?.text_of("value")?;
-            values.next().is_none().then_some(value)
+            let found = tags.iter().find(|tag| tag.text_of("key") == Some(key))?;
+            found.text_of("value")
         };
         let (iops, size) = (self.spec.iops.to_string(), self.spec.size_gib.to_string());
         let fields = [
@@ -236,7 +264,7 @@ impl<W: Wire, C: Clock> VolumeActions<W, C> {
                 (Some(_), Some(_)) => false,
             }
         });
-        let keyed = (self.spec.key_arn()).is_none_or(|arn| listed.text_of("kmsKeyId") == Some(arn));
+        let keyed = self.spec.keyed(listed.text_of("kmsKeyId"));
         let made = shaped && tagged && unsourced && keyed;
         let id = listed.text_of("volumeId").filter(|_| made)?;
         VolumeId::new(id)

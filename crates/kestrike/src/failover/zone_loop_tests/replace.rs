@@ -1227,6 +1227,46 @@ fn the_confirming_read_waits_a_settle_time_from_the_survey_after_the_first_empty
     cell.clean();
 }
 
+/// The first survey after the empty read starts the `create_settle_us` interval. A survey 5 s short of the
+/// interval's end still yields `Wait(Reason::Settling)` when actuated at the boundary; a survey at the boundary
+/// triggers the confirming read.
+#[test]
+fn the_confirming_read_is_timed_by_surveys_and_not_by_actuations() {
+    let (mut cell, lost) = lost_zone();
+    let held = cell.bounds.config().replacement;
+    let issued = issued_with(&mut cell, &lost, held);
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    let waits = (Verdict::Wait(Reason::Settling), Ok(None));
+    assert_eq!(next_settling_read(&mut cell), waits);
+    cell.now_us += 20 * S;
+    let returned_us = cell.now_us;
+    let settle_us = cell.bounds.config().create_settle_us;
+    let boundary_us = returned_us + settle_us;
+    while cell.now_us + 10 * S < boundary_us - 5 * S {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(settled(&outcomes), [], "{}", cell.now_us);
+    }
+    cell.now_us = boundary_us - 5 * S;
+    let survey = cell.survey();
+    cell.now_us = boundary_us;
+    let outcomes = cell.actuate(&survey);
+    assert_eq!(settled(&outcomes), []);
+    assert_eq!(
+        replace_verdict(&outcomes),
+        Some(Verdict::Wait(Reason::Settling))
+    );
+    assert_eq!(receipt(&cell, 1), Some(issued.clone()));
+    let (_, outcomes) = cell.tick();
+    assert_eq!(settled(&outcomes), [waits]);
+    let reopened = Receipt {
+        attempt: 2,
+        phase: Phase::Open,
+        ..issued
+    };
+    assert_eq!(receipt(&cell, 1), Some(reopened));
+    assert_eq!(settling_reads(&cell), 2);
+}
+
 /// `next_settling_read` panics if 120 ticks elapse before a settling read.
 fn next_settling_read(cell: &mut Cell) -> (Verdict, Result<Option<VolumeId>, SettleError>) {
     for _ in 0..120 {
@@ -1342,6 +1382,73 @@ fn a_raise_whose_write_fails_counts_once_for_the_next_attempt_s_backoff() {
     let gap = created_us.expect("attempt 2 sends its create") - raised_us;
     assert!((wait..wait + tick_us).contains(&gap), "{gap}");
     assert_eq!(settling_reads(&cell), 3);
+}
+
+#[test]
+fn a_refused_layout_stops_a_recorded_and_an_attached_replacement_ahead_of_the_request_and_the_naming()
+ {
+    for requested in [false, true] {
+        let (mut cell, lost) = lost_zone();
+        let replacement = match requested {
+            true => attached(&mut cell),
+            false => recorded(&mut cell),
+        };
+        let held = cell.bounds.config().replacement;
+        cell.fixture.world.provider.volume_units = Some(held.units + 1);
+        let clause = crate::failover::records::LayoutRefusal::TooWide {
+            units: held.units,
+            max: held.units - 1,
+        };
+        let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+        let attaches = cell.attach_calls().len();
+        let mut alarmed = 0;
+        for _ in 0..10 {
+            let (_, outcomes) = cell.tick();
+            alarmed += usize::from(replace_verdict(&outcomes) == Some(refused));
+            let quiet = outcomes.iter().all(|outcome| outcome.replaced.is_none());
+            assert!(quiet, "requested {requested}");
+        }
+        assert!(alarmed > 3, "requested {requested}: {alarmed}");
+        assert_eq!(cell.attach_calls().len(), attaches, "requested {requested}");
+        let now = cell.shard(1);
+        assert_eq!((now.generation, now.spare), (lost.generation, None));
+        assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+        if !requested {
+            continue;
+        }
+        let survey = cell.survey();
+        let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+        cell.fixture.world.attach(replacement, foreign);
+        let outcomes = cell.actuate(&survey);
+        let rejected = |outcome: &Outcome| outcome.replaced == Some(Replaced::Rejected);
+        assert!(outcomes.iter().any(rejected), "requested {requested}");
+        assert_eq!(record_of(&cell, replacement).state, VolumeState::Retired);
+        assert_eq!(cell.shard(1).generation, lost.generation);
+    }
+}
+
+#[test]
+fn a_refused_layout_alarms_while_the_replacement_s_attachment_listing_fails() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = named(&mut cell);
+    let held = cell.bounds.config().replacement;
+    cell.fixture.world.provider.volume_units = Some(held.units + 1);
+    cell.fixture.world.faults.attachments = true;
+    let clause = crate::failover::records::LayoutRefusal::TooWide {
+        units: held.units,
+        max: held.units - 1,
+    };
+    let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+    let mut alarmed = 0;
+    for _ in 0..10 {
+        let (_, outcomes) = cell.tick();
+        alarmed += usize::from(replace_verdict(&outcomes) == Some(refused));
+    }
+    assert!(alarmed > 3, "{alarmed}");
+    let now = cell.shard(1);
+    assert_eq!(now.generation, lost.generation);
+    assert_eq!(now.spare.map(|(spare, _)| spare), Some(replacement));
+    assert!(record_of(&cell, replacement).state < VolumeState::Retired);
 }
 
 #[test]

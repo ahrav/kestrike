@@ -331,7 +331,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(Err(mismatch)) if mismatch.retires() => Err(mismatch),
             _ => match effects.attachments(&volume) {
                 Ok(listed) => check(&listed, &instance, []),
-                Err(Unlisted) => return (Verdict::Wait(Reason::Unlisted), None),
+                Err(Unlisted) => {
+                    let verdict = match refused {
+                        Some(refusal) => self.failed(refusal),
+                        None => Verdict::Wait(Reason::Unlisted),
+                    };
+                    return (verdict, None);
+                }
             },
         };
         if let Err(mismatch) = &checked

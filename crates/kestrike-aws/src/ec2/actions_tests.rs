@@ -531,7 +531,7 @@ fn a_settling_read_returns_the_one_volume_a_create_of_the_token_makes() {
 }
 
 #[test]
-fn a_key_arn_in_the_spec_settles_one_equal_listed_key_and_other_key_forms_settle_any() {
+fn a_key_arn_or_key_id_in_the_spec_settles_the_listed_key_of_that_identity() {
     let created = VolumeId::new(CREATED).unwrap();
     let page = fixture("describe-volumes-token.xml");
     let arn = "arn:aws:kms:us-east-1:123456789012:key/237eb1a7-2fa1-44dc-b95e-6c526EXAMPLE";
@@ -563,16 +563,40 @@ fn a_key_arn_in_the_spec_settles_one_equal_listed_key_and_other_key_forms_settle
         assert_eq!(replay.count(), 1, "{key}");
         settled
     };
+    let id = "237eb1a7-2fa1-44dc-b95e-6c526EXAMPLE";
     for (name, body, settled) in pages {
         assert_eq!(settle(arn, &body), settled, "{name}");
+        assert_eq!(settle(id, &body), settled, "{name}, the key ID");
         for other in [
             "alias/kestrike",
             "arn:aws:kms:us-east-1:123456789012:alias/kestrike",
-            "237eb1a7-2fa1-44dc-b95e-6c526EXAMPLE",
         ] {
             assert_eq!(settle(other, &body), Ok(Some(created)), "{name}, {other}");
         }
     }
+    let elsewhere = page.replace("kms:us-east-1:", "kms:us-west-2:");
+    assert_eq!(settle(arn, &elsewhere), ambiguous, "another region");
+    assert_eq!(settle(id, &elsewhere), Ok(Some(created)), "another region");
+    let alias = page.replace(&format!("key/{id}"), &format!("alias/{id}"));
+    assert_eq!(settle(id, &alias), ambiguous, "a listed alias ARN");
+    let bare = page.replace(&field, &format!("<kmsKeyId>{id}</kmsKeyId>"));
+    assert_eq!(settle(id, &bare), ambiguous, "a listed key ID");
+    let gov = arn.replace(
+        "arn:aws:kms:us-east-1:",
+        "arn:aws-us-gov:kms:us-gov-west-1:",
+    );
+    let partition = page.replace(arn, &gov);
+    assert_eq!(settle(&gov, &partition), Ok(Some(created)), "a partition");
+    assert_eq!(settle(arn, &partition), ambiguous, "another partition");
+    assert_eq!(settle(id, &partition), Ok(Some(created)), "a partition");
+    let multi = "mrk-1234abcd12ab34cd56ef1234567890ab";
+    let replica = page.replace(id, multi);
+    assert_eq!(
+        settle(multi, &replica),
+        Ok(Some(created)),
+        "a multi-Region key"
+    );
+    assert_eq!(settle(id, &replica), ambiguous, "a multi-Region key");
 }
 
 /// A complete reply whose `volumeSet` holds zero items reads `Ok(None)` after one request.
@@ -656,6 +680,16 @@ fn a_settling_read_is_ambiguous_for_several_volumes_and_for_one_a_create_would_n
         (
             "two layout tags",
             page.replace("<tagSet>", &format!("<tagSet>{layout_tag}")),
+        ),
+        (
+            "two items of one other key",
+            page.replace(
+                "<tagSet>",
+                &format!(
+                    "<tagSet>{}",
+                    "<item><key>Name</key><value>cache</value></item>".repeat(2)
+                ),
+            ),
         ),
         (
             "a tag item of two keys, the token's among them",
@@ -2100,12 +2134,33 @@ fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
         ("k".repeat(2048), true),
         ("k".repeat(2049), false),
         ("clé".to_owned(), false),
+        ("alias/kestrike".to_owned(), true),
+        ("arn:aws:kms:us-east-1:123456789012:key/k".to_owned(), true),
+        (
+            "arn:aws:kms:us-east-1:123456789012:alias/k".to_owned(),
+            true,
+        ),
+        ("arn:aws:kms:us-east-1:123456789012:key/".to_owned(), false),
+        ("arn::kms:us-east-1:123456789012:key/k".to_owned(), false),
+        ("arn:aws:kms::123456789012:key/k".to_owned(), false),
+        ("arn:aws:kms:us-east-1::key/k".to_owned(), false),
+        (
+            "arn:aws:kms:us-east-1:123456789012:key/k:x".to_owned(),
+            false,
+        ),
+        ("arn:aws:kms:us-east-1:123456789012:k".to_owned(), false),
+        (
+            "arn:aws:kms:us-east-1:123456789012:secret/k".to_owned(),
+            false,
+        ),
+        ("arn:aws:s3:us-east-1:123456789012:key/k".to_owned(), false),
+        ("arn:aws:kms:us-east-1:key/k".to_owned(), false),
     ] {
         let spec = VolumeSpec {
             kms_key: Some(key.clone()),
             ..spec()
         };
-        assert_eq!(builds(spec), built, "{} bytes", key.len());
+        assert_eq!(builds(spec), built, "{} bytes, {key:.60}", key.len());
     }
     let four = VolumeSpec {
         size_gib: 4,
