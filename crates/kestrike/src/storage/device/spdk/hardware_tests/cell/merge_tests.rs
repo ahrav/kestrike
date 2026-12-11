@@ -1831,16 +1831,11 @@ fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_runni
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let copy = scratch.path().join("image");
     let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
     let expected = sha256_of(&bytes);
-    let mut image = std::fs::OpenOptions::new();
-    std::os::unix::fs::OpenOptionsExt::mode(&mut image, 0o700);
-    let mut image = image.write(true).create_new(true).open(&copy).unwrap();
+    let mut image = super::tools::memory_file(super::tools::anonymous).unwrap();
     image.write_all(&bytes).unwrap();
-    drop((image, bytes));
-    let image = std::fs::File::open(&copy).unwrap();
-    std::fs::remove_file(&copy).unwrap();
+    drop(bytes);
     let mut command = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
     command
         .args(["--exact", CASE, "--test-threads=1"])
