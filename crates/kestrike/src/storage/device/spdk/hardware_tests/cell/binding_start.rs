@@ -457,9 +457,10 @@ fn format_3_serial(text: &str) -> Result<String, String> {
     serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 3 record that `standing` admits. It returns `Err` for every other record.
-pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+fn mappings_serial(
+    state: &Path,
+    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -470,10 +471,16 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
-        Ok(mappings) => {
-            standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
-        }
+        Ok(mappings) => admit(&mappings).map(Some),
     }
+}
+
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// format 3 record that `standing` admits. It returns `Err` for every other record.
+pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+    mappings_serial(state, |mappings| {
+        standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
+    })
 }
 
 /// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.
