@@ -937,3 +937,58 @@ fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
     assert_eq!(&words[4], kernel.machine());
     assert_eq!(&words[5], kernel.processor());
 }
+
+/// A soft limit of 2^32 + 4096 bytes lies past the range of a 32-bit `rlim_t`, and infinity is all
+/// ones in 64 bits. [`Kernel::read`] keeps that soft limit, and the receipt holds it beside -1 for
+/// an infinite hard limit. A getter whose `rlim_t` has 32 bits gives `0xffff_ffff` for both. The
+/// soft limit can rise only to the hard one, which a process without `CAP_SYS_RESOURCE` cannot
+/// raise: under a hard limit below 2^32 + 4096 the case prints that and checks nothing.
+#[test]
+fn the_kernel_read_keeps_a_memlock_limit_past_32_bits_beside_infinity() {
+    const ROLE: &str = "KESTRIKE_HARDWARE_WIDE_MEMLOCK";
+    const WIDE: u64 = (1 << 32) + 4096;
+    let mut limits = libc::rlimit64 {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: The getter writes the live `rlimit64` object, which outlives the call.
+    let read = unsafe { libc::getrlimit64(libc::RLIMIT_MEMLOCK, &raw mut limits) };
+    assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+    if limits.rlim_max < WIDE {
+        eprintln!(
+            "the hard memlock limit of {} bytes admits no soft limit past 32 bits",
+            limits.rlim_max
+        );
+        return;
+    }
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "the_kernel_read_keeps_a_memlock_limit_past_32_bits_beside_infinity",
+            ROLE,
+        );
+        return;
+    }
+    limits.rlim_cur = WIDE;
+    // SAFETY: The setter reads the live `rlimit64` object, which outlives the call.
+    let set = unsafe { libc::setrlimit64(libc::RLIMIT_MEMLOCK, &raw const limits) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    let hard = if limits.rlim_max == libc::RLIM64_INFINITY {
+        -1
+    } else {
+        i64::try_from(limits.rlim_max).expect("a finite hard limit is below 2^63")
+    };
+    let kernel = Kernel::read().expect("the kernel's values read");
+    assert_eq!(kernel.memlock, [4_294_971_392, hard]);
+    let tree = Scratch::new("host-live-wide-memlock");
+    let facts = host_facts(
+        &tree.0.join("proc"),
+        &tree.0.join("sys"),
+        &kernel,
+        &Value::Null,
+    )
+    .expect("the stand-in facts are read");
+    let expected = json::parse(&format!("[4294971392,{hard}]")).expect("the memlock array");
+    assert_eq!(facts.get("memlock"), Some(&expected));
+}
