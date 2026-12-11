@@ -1330,6 +1330,25 @@ fn the_ledgers_reader_retries_an_interrupted_read_and_returns_any_other_read_err
     assert_eq!(refusal(Unread::Header), "the ledger holds no header line");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    Read,
+    FirstLookup,
+    Rereads,
+    LastLookup,
+}
+
+impl At {
+    fn plant(self, hook: Box<dyn FnOnce()>) {
+        match self {
+            Self::Read => SCANNED.set(Some(hook)),
+            Self::FirstLookup => LOOKED.set(Some(hook)),
+            Self::Rereads => REREAD.set(Some(hook)),
+            Self::LastLookup => REREAD.set(Some(Box::new(move || LOOKED.set(Some(hook))))),
+        }
+    }
+}
+
 fn torn_behind_one_row(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
     let path = dir.join(LEDGER);
     let mut book = Book::create(dir, &header()).unwrap();
@@ -1892,23 +1911,33 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
     let stands = |tail: &str| [whole.as_slice(), tail.as_bytes()].concat();
     let fed = format!("{row}\n");
     let cases = [
-        (stands(&row), row.len(), "a line feed added behind the tail"),
+        (
+            stands(&row),
+            row.len(),
+            true,
+            "a line feed added behind the tail",
+        ),
         (
             stands(&format!("{row} ")),
             row.len(),
+            false,
             "the tail's last byte",
         ),
-        (whole.clone(), 0, "a whole row behind a whole ledger"),
+        (whole.clone(), 0, true, "a whole row behind a whole ledger"),
     ];
-    let behind = |at: &'static str| (cases.iter()).map(move |case| (at, case));
-    let lengthened =
-        |at: &'static str| behind(at).filter(|(_, (_, _, what))| *what != "the tail's last byte");
-    let rows = behind("its read")
-        .chain(behind("its first lookup"))
-        .chain(lengthened("its rereads"))
-        .chain(lengthened("its last lookup"));
-    for (at, (standing, kept, what)) in rows {
-        let what = format!("behind {at}, {what}");
+    let behind = |at: At| (cases.iter()).map(move |case| (at, case));
+    let lengthened = |at: At| behind(at).filter(|(_, (_, _, longer, _))| *longer);
+    let rows = behind(At::Read)
+        .chain(behind(At::FirstLookup))
+        .chain(lengthened(At::Rereads))
+        .chain(lengthened(At::LastLookup));
+    for (at, (standing, kept, longer, what)) in rows {
+        let what = format!("behind {at:?}, {what}");
+        assert_eq!(
+            *longer,
+            standing.len() < stands(&fed).len(),
+            "{what}: the row's writer lengthens the ledger"
+        );
         std::fs::write(&path, standing).unwrap();
         let more = fed[*kept..].to_owned();
         let at_byte = (whole.len() + kept) as u64;
@@ -1921,12 +1950,7 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
             drop(file);
             planted(&target);
         });
-        match at {
-            "its read" => SCANNED.set(Some(hook)),
-            "its first lookup" => LOOKED.set(Some(hook)),
-            "its rereads" => REREAD.set(Some(hook)),
-            _ => REREAD.set(Some(Box::new(move || LOOKED.set(Some(hook))))),
-        }
+        at.plant(hook);
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
         assert!(
@@ -1960,10 +1984,10 @@ fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_chang
     let (whole, torn) = torn_behind_one_row(dir);
     let short = whole.len() - 3;
     for (at, standing) in [
-        ("its read", &whole),
-        ("its read", &torn),
-        ("its rereads", &whole),
-        ("its rereads", &torn),
+        (At::Read, &whole),
+        (At::Read, &torn),
+        (At::Rereads, &whole),
+        (At::Rereads, &torn),
     ] {
         std::fs::write(&path, standing).unwrap();
         let target = path.clone();
@@ -1973,25 +1997,26 @@ fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_chang
             drop(file);
             planted(&target);
         });
-        match at {
-            "its read" => SCANNED.set(Some(hook)),
-            _ => REREAD.set(Some(hook)),
-        }
+        at.plant(hook);
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
         assert!(
-            SCANNED.take().is_none() && REREAD.take().is_none(),
-            "behind {at}: the open ran the cut"
+            SCANNED.take().is_none() && REREAD.take().is_none() && LOOKED.take().is_none(),
+            "behind {at:?}: the open ran the cut"
         );
-        assert_eq!(refused, Err(MOVED.to_owned()), "behind {at}");
+        assert_eq!(refused, Err(MOVED.to_owned()), "behind {at:?}");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-        assert_eq!(modified, planted, "behind {at}: no write behind the cut");
-        assert_eq!(std::fs::read(&path).unwrap(), whole[..short], "behind {at}");
-        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at}");
+        assert_eq!(modified, planted, "behind {at:?}: no write behind the cut");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            whole[..short],
+            "behind {at:?}"
+        );
+        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at:?}");
         assert!(
             steps.is_empty(),
-            "behind {at}: no directory sync: {steps:?}"
+            "behind {at:?}: no directory sync: {steps:?}"
         );
     }
 }
