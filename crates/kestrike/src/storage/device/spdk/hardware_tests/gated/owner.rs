@@ -743,14 +743,10 @@ where
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);
     let unplanned = TestPlatform::heap(4096);
-    let platform = storage.as_ref().map_or(&unplanned, |storage| &storage.platform);
-    let turns = Turns::new(
-        &rig,
-        platform,
-        gated.ticks,
-        gated.patience_us,
-        gated.stop,
-    );
+    let platform = storage
+        .as_ref()
+        .map_or(&unplanned, |storage| &storage.platform);
+    let turns = Turns::new(&rig, platform, gated.ticks, gated.patience_us, gated.stop);
     let clocked = |ending: Ending| match turns.failed() {
         true => Ending {
             reason: Some(ending.code),

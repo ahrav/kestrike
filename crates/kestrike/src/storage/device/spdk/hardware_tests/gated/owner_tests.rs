@@ -761,8 +761,15 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
     );
     let mut both = ServingAuthority::fixture();
     gate_fixture::pend(&mut both, own());
-    assert_eq!(admitted(&both, own()), Ok(own()));
+    assert_eq!(admitted(&both, own()), refused);
     assert_eq!(admitted(&both, gate_fixture::own()), refused);
+    let mut agreeing = ServingAuthority::fixture();
+    gate_fixture::pend(&mut agreeing, gate_fixture::own());
+    assert_eq!(
+        admitted(&agreeing, gate_fixture::own()),
+        Ok(gate_fixture::own())
+    );
+    assert_eq!(admitted(&agreeing, own()), refused);
 }
 
 fn copied(setup: &Setup) -> DeviceLock {

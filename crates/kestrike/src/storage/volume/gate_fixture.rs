@@ -121,11 +121,14 @@ pub(crate) fn token_pair(authority: &super::ServingAuthority) -> Option<Pair> {
     })
 }
 
-/// Reading the pair preserves `pending_fence` and the machine state.
+/// `fenced_pair` returns `None` when `pending_fence` and the held token name different pairs, because the attach gate
+/// rejects that mismatch as `Unfenced(NotHolder)`.
 pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
-    (authority.pending_fence.as_ref())
-        .map(super::fence::Fenced::own)
-        .or_else(|| token_pair(authority))
+    let pending = (authority.pending_fence.as_ref()).map(super::fence::Fenced::own);
+    match (pending, token_pair(authority)) {
+        (Some(pending), Some(token)) => (pending == token).then_some(pending),
+        (pending, token) => pending.or(token),
+    }
 }
 
 pub(crate) fn pending_for(own: Pair) -> super::ServingAuthority {
