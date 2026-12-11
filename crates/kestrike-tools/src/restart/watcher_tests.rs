@@ -580,8 +580,7 @@ fn an_empty_record_is_refused_with_its_descriptor_and_the_next_handoff_is_taken(
     assert!(!received(&far, &mut held), "the ended socket stays open");
 }
 
-#[test]
-fn a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record() {
+fn each_handoff_fails() {
     let [far, near] = pair().expect("the record socket is made");
     drop(far);
     assert_eq!(
@@ -622,6 +621,24 @@ fn a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record
         Some(1),
         "the receiver sent no acknowledgment"
     );
+}
+
+/// The case runs in a role of its own, whose test thread is the only thread that forks. The
+/// first step's `drop(far)` then closes the last copy of the receiving end before the sender
+/// sends.
+#[test]
+fn a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record() {
+    const NAME: &str =
+        "a_handoff_fails_on_a_closed_socket_a_full_socket_and_an_unacknowledged_record";
+    if started_again(START).is_some() {
+        each_handoff_fails();
+        return;
+    }
+    let bench = Scratch::new("watcher-refused");
+    let (role, start) = role(NAME, &bench.0);
+    let output = bounded(role, LIMIT);
+    assert!(output.status.success(), "{}", shown(&output));
+    start.expect_taken();
 }
 
 #[repr(C)]
