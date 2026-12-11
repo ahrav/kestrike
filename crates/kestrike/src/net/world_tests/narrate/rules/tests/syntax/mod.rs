@@ -64,6 +64,7 @@ struct Function {
     site: Site,
     visible: bool,
     method: bool,
+    arity: usize,
     local: bool,
     changed: bool,
     returns: Vec<(Site, Value)>,

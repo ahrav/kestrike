@@ -61,16 +61,27 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 }
 
 enum Binding {
-    Rule(Arc<Bound>),
+    Rule(Arc<Bound>, bool),
     Callable(usize, bool),
 }
 
 impl Binding {
     fn rule(value: Value) -> Self {
-        Self::Rule(Arc::new(Bound {
-            value,
-            changed: false.into(),
-        }))
+        Self::bound(value, false)
+    }
+
+    fn item(value: Value) -> Self {
+        Self::bound(value, true)
+    }
+
+    fn bound(value: Value, item: bool) -> Self {
+        Self::Rule(
+            Arc::new(Bound {
+                value,
+                changed: false.into(),
+            }),
+            item,
+        )
     }
 }
 
@@ -83,6 +94,7 @@ struct Index {
     inline: Vec<modules::Part>,
     history_ending: bool,
     is_failure_impl: bool,
+    is_trait_impl: bool,
     macro_depth: usize,
 }
 
@@ -102,6 +114,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         inline: Vec::new(),
         history_ending: false,
         is_failure_impl: false,
+        is_trait_impl: false,
         macro_depth: 0,
     };
     match syn::parse_file(text) {
@@ -114,6 +127,30 @@ pub(super) fn parse(path: &str, text: &str) -> File {
 
 fn name(ident: &Ident) -> String {
     ident.unraw().to_string()
+}
+
+fn rule_name(word: &str) -> bool {
+    word.len() > 1
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn compound_write(op: &syn::BinOp) -> bool {
+    use syn::BinOp::*;
+    matches!(
+        op,
+        AddAssign(_)
+            | SubAssign(_)
+            | MulAssign(_)
+            | DivAssign(_)
+            | RemAssign(_)
+            | BitXorAssign(_)
+            | BitAndAssign(_)
+            | BitOrAssign(_)
+            | ShlAssign(_)
+            | ShrAssign(_)
+    )
 }
 
 fn path_names(path: &syn::Path) -> Vec<String> {
@@ -185,6 +222,11 @@ impl Index {
             site,
             visible,
             method: sig.receiver().is_some(),
+            arity: sig
+                .inputs
+                .iter()
+                .filter(|input| matches!(input, FnArg::Typed(_)))
+                .count(),
             local: !self.scopes.is_empty(),
             changed: false,
             returns: Vec::new(),
@@ -204,10 +246,14 @@ impl Index {
             .flatten()
             .filter_map(|(name, binding)| match binding {
                 Binding::Callable(id, true) => Some((name.clone(), Binding::Callable(*id, true))),
+                Binding::Rule(bound, true) => {
+                    Some((name.clone(), Binding::Rule(Arc::clone(bound), true)))
+                }
                 _ => None,
             })
             .collect();
         let scopes = std::mem::replace(&mut self.scopes, vec![items]);
+        self.visit_signature(sig);
         let mut inputs = sig.inputs.iter();
         if sig.receiver().is_some() {
             inputs.next();
@@ -220,7 +266,6 @@ impl Index {
                 });
             }
         }
-        self.visit_signature(sig);
         self.visit_block(body);
         self.scopes = scopes;
         self.function = previous;
@@ -233,6 +278,7 @@ impl Index {
             site: self.site(ident.span()),
             visible: false,
             method: false,
+            arity: closure.inputs.len(),
             local: true,
             changed: false,
             returns: Vec::new(),
@@ -242,6 +288,16 @@ impl Index {
     }
 
     fn closure(&mut self, closure: &syn::ExprClosure, id: Option<usize>) {
+        for attr in &closure.attrs {
+            self.visit_attribute(attr);
+        }
+        if let Some(lifetimes) = &closure.lifetimes {
+            self.visit_bound_lifetimes(lifetimes);
+        }
+        for pat in &closure.inputs {
+            self.visit_pat(pat);
+        }
+        self.visit_return_type(&closure.output);
         let previous = self.function;
         if id.is_some() {
             self.function = id;
@@ -254,7 +310,7 @@ impl Index {
                 _ => Binding::rule(Value::Unknown("unsupported closure parameter")),
             });
         }
-        visit::visit_expr_closure(self, closure);
+        self.visit_expr(&closure.body);
         self.scopes.pop();
         self.function = previous;
     }
@@ -319,6 +375,9 @@ impl<'ast> Visit<'ast> for Index {
         if self.active(expr_attrs(expr)) {
             match expr {
                 Expr::Assign(assign) => self.mark_written(&assign.left),
+                Expr::Binary(binary) if compound_write(&binary.op) => {
+                    self.mark_written(&binary.left)
+                }
                 Expr::Reference(reference) if reference.mutability.is_some() => {
                     self.mark_written(&reference.expr)
                 }
@@ -380,7 +439,7 @@ impl<'ast> Visit<'ast> for Index {
             self.function(
                 &item.sig,
                 &item.block,
-                !matches!(item.vis, Visibility::Inherited),
+                self.is_trait_impl || !matches!(item.vis, Visibility::Inherited),
             );
         }
     }
@@ -397,10 +456,19 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
         let previous = self.is_failure_impl;
         self.is_failure_impl = matches!(&*item.self_ty, syn::Type::Path(ty) if ty.path.segments.last().is_some_and(|seg| seg.ident.unraw() == "Failure"));
         visit::visit_item_impl(self, item);
         self.is_failure_impl = previous;
+        self.is_trait_impl = previous_trait;
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        if self.scopes.is_empty() {
+            self.unavailable(&item.ident);
+        }
+        visit::visit_item_static(self, item);
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
@@ -424,6 +492,9 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        if self.scopes.is_empty() {
+            self.renamed_bindings(&item.tree);
+        }
         self.import(&item.tree, false);
         visit::visit_item_use(self, item);
     }
@@ -562,7 +633,15 @@ impl<'ast> Visit<'ast> for Index {
                     Value::Unknown("unsupported local constant initializer"),
                     Value::Text,
                 );
-                self.bind(&item.ident, Binding::rule(value));
+                self.bind(&item.ident, Binding::item(value));
+            } else if let Stmt::Item(Item::Static(item)) = stmt
+                && self.active(&item.attrs)
+            {
+                self.unavailable(&item.ident);
+            } else if let Stmt::Item(Item::Use(item)) = stmt
+                && self.active(&item.attrs)
+            {
+                self.renamed_bindings(&item.tree);
             } else if let Stmt::Item(Item::Fn(item)) = stmt
                 && self.active(&item.attrs)
             {
@@ -728,6 +807,43 @@ impl Index {
             || self.is_failure_impl && ends(path, "Self", "Violation")
     }
 
+    fn unavailable(&mut self, ident: &Ident) {
+        if self.scopes.is_empty() {
+            self.push(
+                ident.span(),
+                Event::Const {
+                    name: name(ident),
+                    value: None,
+                    local: false,
+                    string_type: false,
+                },
+            );
+        } else {
+            self.bind(
+                ident,
+                Binding::item(Value::Unknown("unsupported named rule source")),
+            );
+        }
+    }
+
+    fn renamed_bindings(&mut self, tree: &syn::UseTree) {
+        use syn::UseTree;
+        match tree {
+            UseTree::Path(path) => self.renamed_bindings(&path.tree),
+            UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.renamed_bindings(tree);
+                }
+            }
+            UseTree::Rename(alias)
+                if name(&alias.ident) != name(&alias.rename) && rule_name(&name(&alias.rename)) =>
+            {
+                self.unavailable(&alias.rename)
+            }
+            _ => {}
+        }
+    }
+
     fn import(&mut self, tree: &syn::UseTree, under_failure: bool) {
         use syn::UseTree;
         let rename = match tree {
@@ -782,7 +898,7 @@ impl Index {
                 .get_ident()
                 .and_then(|ident| self.lookup(&name(ident)))
             {
-                Some(Binding::Rule(bound)) => bound.changed.store(true, Relaxed),
+                Some(Binding::Rule(bound, _)) => bound.changed.store(true, Relaxed),
                 Some(Binding::Callable(id, false)) => {
                     let id = *id;
                     self.file.functions[id].changed = true;
@@ -817,6 +933,10 @@ impl Index {
     }
 
     fn literal_words(&mut self, lit: &Lit) {
+        let suffix = lit.suffix();
+        if !suffix.is_empty() {
+            self.word(suffix.to_owned());
+        }
         let text = match lit {
             Lit::Str(text) => text.value(),
             Lit::ByteStr(text) => String::from_utf8_lossy(&text.value()).into_owned(),
