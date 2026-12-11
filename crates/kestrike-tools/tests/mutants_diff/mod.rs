@@ -1747,7 +1747,7 @@ fn replace_refs_leave_the_compared_commits_as_they_are() {
 
 #[test]
 fn the_user_diff_settings_and_hooks_leave_the_patch_and_the_worktree_unchanged() {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::stand_in::executable;
     let fx = Fixture::new("diff-settings");
     let mut lines: Vec<String> = (1..31)
         .map(|n| {
@@ -1801,8 +1801,7 @@ fn the_user_diff_settings_and_hooks_leave_the_patch_and_the_worktree_unchanged()
         ("external", "echo EXTERNAL"),
     ] {
         let script = fx.state.join(name);
-        fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        executable(&script, &format!("#!/bin/sh\n{body}\n"));
     }
     fs::write(fx.state.join("order"), format!("{SOURCE}/zz.rs\n"))
         .expect("the order file is written");
@@ -1819,12 +1818,10 @@ fn the_user_diff_settings_and_hooks_leave_the_patch_and_the_worktree_unchanged()
     fs::write(fx.repo.join(".git/info/attributes"), "*.rs diff=conv\n")
         .expect("the attributes are written");
     let hook = fx.repo.join(".git/hooks/post-checkout");
-    fs::write(
+    executable(
         &hook,
-        format!("#!/bin/sh\ntouch {}\n", fx.state.join("hooked").display()),
-    )
-    .expect("the hook is written");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+        &format!("#!/bin/sh\ntouch {}\n", fx.state.join("hooked").display()),
+    );
     let name = format!("{SOURCE}/long.rs:10:1: m");
     fx.plan(&Plan::caught(&listed(
         &format!("{SOURCE}/long.rs"),

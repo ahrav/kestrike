@@ -12,7 +12,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -25,7 +24,9 @@ use kestrike_tools::host_stop::{Delivered, Record};
 
 use crate::fis_support::process::LIMIT;
 use crate::fis_support::starts::{Gives, added, bases, unlaunchable};
-use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
+use crate::fis_support::window::{
+    ignores, nocldwait, passed, role, window, window_with_input, window_with_paths,
+};
 use crate::fis_support::{Scratch, absent};
 
 const VARIABLES: [&str; 5] = [
@@ -75,8 +76,8 @@ fn timed(script: &str) -> String {
 }
 
 fn stand_in(scratch: &Scratch) -> PathBuf {
-    let path = scratch.file("lane", timed(STAND_IN).as_bytes());
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("the stand-in runs");
+    let path = scratch.path().join("lane");
+    crate::stand_in::executable_private(&path, &timed(STAND_IN));
     path
 }
 
@@ -146,7 +147,8 @@ fn started(
     reservation: Option<&Reservation>,
     scratch: Scratch,
 ) -> Started {
-    let (case, state, log) = begin(label, mode, reservation, &scratch);
+    let program = stand_in(&scratch);
+    let (case, state, log) = begin(label, mode, reservation, &scratch, &program);
     let mut started = Started {
         case: Held(case.expect("the case starts")),
         state,
@@ -170,8 +172,8 @@ fn begin(
     mode: &str,
     reservation: Option<&Reservation>,
     scratch: &Scratch,
+    program: &Path,
 ) -> (std::io::Result<LaneCase>, PathBuf, PathBuf) {
-    let program = stand_in(scratch);
     let state = scratch.path().join("state");
     fs::create_dir(&state).expect("the state directory is made");
     let log = scratch.path().join("case.log");
@@ -522,17 +524,23 @@ fn childless() -> bool {
 /// their SIGCHLD.
 #[test]
 fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
+    const PROGRAM: &str = "KESTRIKE_FIS_CHLD_LANE";
     let name = "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case";
     let Some(role) = role() else {
+        let scratch = Scratch::new("lane-chld-program");
+        let program = stand_in(&scratch);
         for (role, option) in [
             ("ignored", "--ignore-signal=CHLD"),
             ("nocldwait", "--default-signal=CHLD"),
             ("default", "--default-signal=CHLD"),
         ] {
-            passed(role, &window(name, role, &[option], &[]));
+            let output =
+                window_with_paths(name, role, &[option], &[(PROGRAM, program.as_os_str())]);
+            passed(role, &output);
         }
         return;
     };
+    let program = PathBuf::from(std::env::var_os(PROGRAM).expect("the parent installed the lane"));
     if role == "nocldwait" {
         nocldwait();
     }
@@ -548,18 +556,24 @@ fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
         let reservation = reserve_host(&custody)
             .expect("the reservation opens")
             .expect("the host is free");
+        let (case, state, _) = begin(
+            "e1",
+            "4",
+            reserved.then_some(&reservation),
+            &scratch,
+            &program,
+        );
         if role == "default" {
-            let mut run = started("e1", "4", reserved.then_some(&reservation), scratch);
+            let mut case = Held(case.expect("the case starts"));
+            assert!(stands(&state.join("standing"), &mut case));
             assert!(!childless(), "reserved {reserved}: the stand-in runs");
             assert_eq!(
-                run.case.ended().expect("the look reads"),
+                case.ended().expect("the look reads"),
                 None,
                 "reserved {reserved}: the case is held unreaped"
             );
-            drop(run);
             continue;
         }
-        let (case, state, _) = begin("e1", "4", reserved.then_some(&reservation), &scratch);
         let error = case.expect_err("the start is refused");
         assert!(error.to_string().contains("SIGCHLD"), "{error}");
         assert!(childless(), "reserved {reserved}: no child was started");

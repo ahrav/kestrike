@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder};
-use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use kestrike_tools::json::{self, Integer, Object, Value};
 use kestrike_tools::temp_dir::make_temp_dir;
@@ -143,19 +142,7 @@ fn run(quint: &Path, output: &Path, args: &[&str]) -> Output {
 }
 
 fn stand_in(path: &Path) {
-    let mut child = Command::new("sh")
-        .args(["-c", "set -C; cat > \"$1\" && chmod 700 \"$1\"", "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(QUINT.as_bytes())
-        .unwrap();
-    assert!(child.wait().unwrap().success());
+    crate::stand_in::executable_private(path, QUINT);
 }
 
 const QUINT: &str = r#"#!/bin/sh
