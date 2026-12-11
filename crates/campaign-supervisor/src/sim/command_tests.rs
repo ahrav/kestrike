@@ -656,6 +656,47 @@ fn a_substitute_behind_the_creation_stays_in_place(mode: u32, locked: bool) {
     drop(held);
 }
 
+#[test]
+fn a_refused_artifact_directory_stays_in_place_and_the_reason_names_it() {
+    use crate::store::fixture::{Case, snapshot};
+    let case = Case::new();
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir(&artifacts).expect("the artifacts directory");
+    let options = Options {
+        artifacts: artifacts.clone(),
+        run_id: Some("fixed".to_owned()),
+        watchdog: None,
+    };
+    let directory = artifacts.join("fixed");
+    let Stop(class, reason) = std::thread::scope(|scope| {
+        let masked = scope.spawn(|| {
+            crate::sys::private_fs(0o277).expect("premise: the thread takes its own umask");
+            open(&options).map(drop)
+        });
+        masked.join().expect("the thread finishes")
+    })
+    .expect_err("premise: the store refuses a directory made under the umask 0277");
+    assert_eq!(class, Sim::Rejected, "{reason}");
+    assert!(
+        reason.contains("Mode("),
+        "premise: a mode refusal: {reason}"
+    );
+    assert!(
+        directory.is_dir(),
+        "the command removed the directory the store refused: {reason}"
+    );
+    assert!(
+        reason.contains(&directory.display().to_string()),
+        "the reason names no directory: {reason}"
+    );
+    std::fs::set_permissions(
+        &directory,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .expect("the directory takes a mode its entries list under");
+    assert!(snapshot(&directory).is_empty());
+}
+
 fn partial_command(bytes: usize) -> (crate::store::fixture::Case, Command) {
     let case = crate::store::fixture::Case::new();
     let store = Store::open(&case.state).unwrap();

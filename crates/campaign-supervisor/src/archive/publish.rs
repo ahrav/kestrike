@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Archive, Error, Invalid, LIBRARIES, LOCK, RECORD, WORKER, elf, host, loader, name};
 use crate::record::{Build, Digest, Hashing, Loader, Provenance, Text};
-use crate::store::{self, Creation, Dir, Identity, Name, Opened, Store, create_dir, remove_dir};
+use crate::store::{self, Creation, Dir, Identity, Name, Opened, Store, create_dir};
 use crate::sys;
 
 /// The executable's permission bits: owner read and execute.
@@ -72,9 +72,9 @@ pub fn archive(cargo: &Path, output: &Path) -> Result<Archive, Error> {
 ///
 /// # Errors
 ///
-/// - [`Error::Invalid`] for output-path, executable or library-policy refusals before writes, and for a refused output directory, which is removed.
+/// - [`Error::Invalid`] for output-path, executable or library-policy refusals before writes.
 /// - [`Error::Store`] for a store that fails to open for a reason other than a refusal, [`store::Error::Busy`] included, or fails after it opened, write failures included; the output directory stays in place.
-/// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation/removal, library-directory lookup, an existing entry during create-once, or failed closing verification.
+/// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation, library-directory lookup, an existing entry during create-once, or failed closing verification.
 pub fn publish(output: &Path, built: &Built) -> Result<Archive, Error> {
     let search = std::env::var_os("LD_LIBRARY_PATH");
     publish_with(output, built, search.as_deref())
@@ -177,19 +177,8 @@ fn publish_scoped(
             ))
         })?,
     };
-    // The store locks the directory the output path names once that is
-    // the directory `made` holds. A refusal precedes the store's first
-    // write, so the new directory is still empty and is removed; any
-    // other failure leaves it in place.
     let store = match Store::open_as(&output, made.identity()) {
-        Err(refused @ store::Error::Refused(_)) => {
-            remove_dir(&output).map_err(|error| {
-                Error::Incomplete(format!(
-                    "the output was refused ({refused}); its removal failed: {error}"
-                ))
-            })?;
-            return Err(Invalid::store(refused).into());
-        }
+        Err(store::Error::Refused(refusal)) => return Err(Error::Refused(output, refusal)),
         opened => opened?,
     };
     let root = store.root();

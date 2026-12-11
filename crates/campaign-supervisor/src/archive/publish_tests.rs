@@ -986,47 +986,6 @@ fn a_source_changed_during_its_copy_leaves_no_record() {
     }
 }
 
-/// A new output directory the store refuses, here for the mode a
-/// narrowing umask gives it, exits 2 and is removed; a removal that fails
-/// exits 4 and leaves the directory.
-#[test]
-fn a_refused_output_directory_is_removed() {
-    let _processes = processes();
-    let case = Case::new();
-    let output = case.root.join("archive");
-    let built = built();
-    let (refused, failed) = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::sys::private_fs(0o277).expect("the thread gets its own umask");
-                let (refused, reached) = scripted([], || publish(&output, &built).map(drop));
-                let removal = reached
-                    .iter()
-                    .rposition(|&step| step == Step::Unlink)
-                    .expect("the refused directory is removed");
-                let faulted = [(removal, Outcome::Errno(libc::EIO))];
-                let (failed, _) = scripted(faulted, || publish(&output, &built).map(drop));
-                (refused, failed)
-            })
-            .join()
-            .expect("the publication thread finishes")
-    });
-    let refused = refused
-        .expect("nothing is scripted")
-        .expect_err("the store refuses the directory");
-    assert!(
-        matches!(refused, Error::Invalid(Invalid::Refused(_))),
-        "{refused}"
-    );
-    assert_eq!(Exit::Sim(refused.exit()).code(), 2);
-    let failed = failed
-        .expect("an errno ends no thread")
-        .expect_err("the removal fails");
-    assert!(matches!(failed, Error::Incomplete(_)), "{failed}");
-    assert_eq!(Exit::Sim(failed.exit()).code(), 4);
-    assert!(output.exists(), "a failed removal leaves the directory");
-}
-
 /// An archive directory whose mode widens after its load fails the next
 /// verification, and a directory on another filesystem
 /// type than ext4 or xfs is refused at its load.
@@ -1134,7 +1093,7 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
         fs::metadata(&output).expect("mode reads").mode() & 0o7777,
         0o700
     );
-    crate::store::remove_dir(&output).expect("removed");
+    fs::remove_dir(&output).expect("removed");
     for index in (0..trace.len()).filter(|&index| trace[index] != Step::Mkdir) {
         let (created, trace) = scripted([(index, Outcome::Errno(libc::EINTR))], || {
             crate::store::create_dir(&output)
@@ -1147,7 +1106,7 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
             fs::metadata(&output).expect("mode reads").mode() & 0o7777,
             0o700
         );
-        crate::store::remove_dir(&output).expect("removed");
+        fs::remove_dir(&output).expect("removed");
     }
     let victim = parent.join("victim");
     fs::write(&victim, "private").expect("victim created");
@@ -1357,44 +1316,7 @@ fn a_substitute_at_the_output_s_path_is_replaced(mode: u32, locked: bool) {
 }
 
 #[test]
-fn relative_directory_removal_syncs_its_pinned_parent() {
-    let case = Case::new();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::sys::private_fs(0o022).expect("private working directory");
-                std::env::set_current_dir(&case.root).expect("working directory changes");
-                fs::create_dir("archive").expect("directory created");
-                let (removed, trace) =
-                    scripted([], || crate::store::remove_dir(Path::new("archive")));
-                removed.expect("script returns").expect("removed");
-                assert_eq!(trace, [Step::Open, Step::Unlink, Step::Sync]);
-                assert!(!Path::new("archive").exists());
-                for index in [0, 2] {
-                    fs::create_dir("archive").expect("directory created");
-                    let (removed, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {
-                        crate::store::remove_dir(Path::new("archive"))
-                    });
-                    assert_eq!(
-                        removed
-                            .expect("script returns")
-                            .expect_err("step fails")
-                            .raw_os_error(),
-                        Some(libc::EIO)
-                    );
-                    assert_eq!(Path::new("archive").exists(), index == 0);
-                    if index == 0 {
-                        fs::remove_dir("archive").expect("cleanup");
-                    }
-                }
-            })
-            .join()
-            .expect("thread completes")
-    });
-}
-
-#[test]
-fn cleanup_faults_keep_the_refusal_and_report_the_removed_state() {
+fn a_refused_output_stays_in_place_and_the_error_names_it() {
     let _processes = processes();
     let case = Case::new();
     let output = case.root.join("archive");
@@ -1403,28 +1325,24 @@ fn cleanup_faults_keep_the_refusal_and_report_the_removed_state() {
             .spawn(|| {
                 crate::sys::private_fs(0o277).expect("private umask");
                 let (result, trace) = scripted([], || publish(&output, &built()).map(drop));
-                assert_eq!(
-                    result.expect("script returns").expect_err("refused").exit(),
-                    crate::exit::Sim::Rejected
+                let refused = result.expect("script returns").expect_err("refused");
+                assert_eq!(refused.exit(), crate::exit::Sim::Rejected);
+                assert!(refused.to_string().contains("Mode(320)"), "{refused}");
+                assert!(
+                    output.is_dir(),
+                    "the publication removed the output the store refused"
                 );
-                let end = trace.len() - 3;
-                assert_eq!(&trace[end..], [Step::Open, Step::Unlink, Step::Sync]);
-                for index in end..trace.len() {
-                    let (failed, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {
-                        publish(&output, &built()).map(drop)
-                    });
-                    let failed = failed.expect("script returns").expect_err("cleanup fails");
-                    assert_eq!(failed.exit(), crate::exit::Sim::Incomplete);
-                    assert!(
-                        failed.to_string().contains("output was refused"),
-                        "{failed}"
-                    );
-                    assert!(failed.to_string().contains("Mode(320)"), "{failed}");
-                    assert_eq!(output.exists(), index != end + 2);
-                    if output.exists() {
-                        fs::remove_dir(&output).expect("cleanup");
-                    }
-                }
+                assert!(
+                    !trace.contains(&Step::Unlink),
+                    "the publication removed an entry: {trace:?}"
+                );
+                assert!(
+                    refused.to_string().contains(&output.display().to_string()),
+                    "the error names no directory: {refused}"
+                );
+                fs::set_permissions(&output, fs::Permissions::from_mode(0o700))
+                    .expect("the output takes a mode its entries list under");
+                assert!(crate::store::fixture::snapshot(&output).is_empty());
             })
             .join()
             .expect("thread finishes")

@@ -652,34 +652,6 @@ pub fn create_dirs(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes the empty directory `path` and makes the removal durable with
-/// its parent's `fsync`.
-///
-/// # Errors
-///
-/// `DirectoryNotEmpty` when it holds an entry; any failed removal or
-/// `fsync`.
-pub fn remove_dir(path: &Path) -> io::Result<()> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    let parent = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    let name = CString::new(name.as_encoded_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let parent = step::call(Step::Open, || {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(parent)
-    })?;
-    step::call(Step::Unlink, || sys::rmdir(&parent, &name))?;
-    step::call(Step::Sync, || parent.sync_all())
-}
-
 /// Resolves an existing host path to its absolute canonical path for a worker
 /// launched in another directory. Resolution follows symlinks.
 ///
