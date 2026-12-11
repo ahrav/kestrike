@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Component, Path};
 
-use super::anchor::{Across, anchor, line_path};
+use super::anchor::{Across, anchor};
 use super::next;
 use super::registry::End;
 use super::registry::lease::{live, settled};
@@ -14,7 +14,9 @@ use crate::tla_check::{Case, completes, definitions, identifiers};
 pub enum Outcome {
     /// The refusals in order; an empty list is a pass.
     Refused(Vec<Text>),
-    /// The one line that ends the check, in place of every refusal gathered before it.
+    /// The one line that ends the check, in place of every refusal gathered before it. A refusal
+    /// and this line hold each registry name and each path as written, a carriage return or a line
+    /// feed included; the tool that prints them escapes both.
     Ended(Text),
     /// `stop` returned `true` after the registry's read, before a library step, before reading a
     /// cited Rust file, or during a write-lease wait on the registry, a model or a cited file.
@@ -196,7 +198,7 @@ fn outside(path: &Text) -> Text {
 }
 
 fn unread_model(path: &Text, reason: &str) -> End {
-    End::Line(text!(line_path(path), " cannot be read: ", reason))
+    End::Line(text!(path, " cannot be read: ", reason))
 }
 
 fn model_text(

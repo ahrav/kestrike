@@ -87,6 +87,69 @@ fn a_line_break_in_a_registry_name_stays_inside_its_prefixed_line() {
     );
 }
 
+/// A row's name, a cited path and the resolved path of a cited file each hold a line break. The
+/// line that ends the check at the cited file's read prints the label as a refusal of the same row
+/// prints it, and each name with its break escaped.
+#[test]
+fn a_line_break_in_the_label_and_the_paths_of_an_unread_anchor_stays_inside_its_prefixed_line() {
+    for (split, shown) in [('\n', "\\n"), ('\r', "\\r")] {
+        let planted = |tree: &Tree, cited: &str, abstraction: bool| {
+            let mut row = abstraction_row("tla/Lifecycle.tla", &format!("Planted{split}second"));
+            if !abstraction {
+                let mut anchor = kestrike_tools::json::Object::new();
+                anchor.insert("path", Value::String(cited.into()));
+                anchor.insert("quote", Value::String("fn x(".into()));
+                object(&mut row).remove("abstraction");
+                object(&mut row).insert("anchors", Value::Array(vec![Value::Object(anchor)]));
+            }
+            let mut registry = tree.registry();
+            rows(&mut registry).push(row);
+            tree.write_registry(&registry);
+            let output = check(tree);
+            assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+            assert_eq!(text(&output.stdout), "");
+            text(&output.stderr).to_owned()
+        };
+        let label = format!("tla/Lifecycle.tla action Planted{shown}second");
+
+        let tree = Tree::declared("tool-framed-label");
+        assert_eq!(
+            planted(&tree, "", true),
+            format!("model-links: {label}: the row names no action of tla/Lifecycle.tla\n")
+        );
+
+        let tree = Tree::declared("tool-framed-unclosed");
+        let cited = format!("docs/unclosed{split}comment.rs");
+        fs::File::create_new(tree.path(&cited))
+            .and_then(|mut file| file.write_all(b"/*"))
+            .expect("the cited file is written");
+        assert_eq!(
+            planted(&tree, &cited, false),
+            format!(
+                "model-links: {label} anchor 0: docs/unclosed{shown}comment.rs cannot be read: \
+                 docs/unclosed{shown}comment.rs:1 opens a block comment that never closes\n"
+            )
+        );
+
+        let tree = Tree::declared("tool-framed-undecoded");
+        let cited = format!("docs/cited{split}line.rs");
+        let resolved = tree.path(&format!("docs/resolved{split}line.rs"));
+        fs::File::create_new(&resolved)
+            .and_then(|mut file| file.write_all(b"\xff"))
+            .expect("the cited file is written");
+        symlink(&resolved, tree.path(&cited)).expect("the cited link is made");
+        let root = tree.root.to_str().expect("the scratch path is UTF-8");
+        assert_eq!(
+            planted(&tree, &cited, false),
+            format!(
+                "model-links: {label} anchor 0: docs/cited{shown}line.rs cannot be read: \
+                 {root}/docs/resolved{shown}line.rs is not UTF-8: invalid utf-8 sequence of 1 \
+                 bytes from index 0\n"
+            )
+        );
+    }
+}
+
 #[test]
 fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_without_it() {
     let forms: [(&str, Args); 3] = [
