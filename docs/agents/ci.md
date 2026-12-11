@@ -116,6 +116,11 @@ Pull requests and pushes to `main` run, in dependency order:
    the rest of the selection in `build`, one of the four compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
    the tools crate's two test targets and the workspace's other units.
+   A host of `cargo test -p kestrike-tools --test tools` needs a user
+   service manager that gives `systemd-run --user --scope -p Delegate=yes`:
+   the case
+   `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+   fails with `systemd-run`'s reason where no delegated scope opens.
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
@@ -1975,8 +1980,9 @@ the crate once its workflow is enabled, and no CI job runs them until then. The
 pre-push hook runs both, built into `target/tools`, at a tip
 that holds `crates/kestrike-tools/tests/gameday_judge.rs`, for a push that
 changes a file at or under `crates/kestrike-tools/src/gameday/`,
-`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/` or
-`crates/kestrike/src/restart/` (the restart helper and its shared token code), or changes
+`crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`,
+`crates/kestrike/src/restart/` or `crates/kestrike-tools/tests/stand_in/` (the restart helper, its
+shared token code and the stand-in writer it imports from), or changes
 `crates/kestrike-tools/src/tools/gameday_judge.rs`,
 `crates/kestrike-tools/src/host_stop/files.rs`, that file of cases, a path
 under `scripts/gameday-fixtures/`, `scripts/fis-profiles.json`,
@@ -3161,8 +3167,9 @@ require:
   `crates/kestrike-tools/tests/model_links/` or
   `crates/kestrike-tools/tests/process_support/`, the support the tool's signal
   cases read, at or under `crates/kestrike-tools/src/restart/`,
-  `crates/kestrike-tools/tests/restart/` or `crates/kestrike/src/restart/`, the
-  restart helper and its shared token code, to
+  `crates/kestrike-tools/tests/restart/`, `crates/kestrike/src/restart/` or
+  `crates/kestrike-tools/tests/stand_in/`, the restart helper, its shared token
+  code and the stand-in writer it imports from, to
   `crates/kestrike-tools/src/links_tests.rs`, or to one of the three files of
   other case modules that the cases take helpers from,
   `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
@@ -3170,17 +3177,23 @@ require:
   `crates/kestrike-tools/tests/pre_push_checks/push.rs`. The `workspace` job runs them
   with every case of the crate once its workflow is enabled, and no CI job
   runs them until then;
-- for `chaos` itself or a path under `chaos/`, the validator libraries or its tool root
-  (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
-  `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`), the contract check
+- for `chaos` itself, a path under `chaos/`, a path at or under
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or a file that the digest of
+  `chaos_harness` or `chaos_judges` hashes (`judges::files` of each, as a path
+  below the repository's top: the files of `src/chaos_replay/`, the build
+  script's `CHAOS_FILES` and `CHAOS_INPUTS`, among them `Cargo.lock`, the
+  workspace's `Cargo.toml` and `.github/workflows/agent-checks.yml`), the
+  contract check
   `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`,
   which builds the validator at the tip. Shared inputs are the tools crate's sources and
-  build inputs from the build inventory, including the launcher, manifests, lockfile,
-  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked
-  claim `chaos/READINESS.md`, the receipts and their run evidence under `chaos/runs/`, and
-  every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
+  build inputs from the build inventory and the harness and judges’ digest lists, including the launcher, manifests, lockfile,
+  Cargo configuration, toolchain file and workflow pin, the ledger and project, the checked claim `chaos/READINESS.md`, and
+  data under `chaos/runs/`, `chaos/receipts/`, `chaos/tests/`, `crates/kestrike-tools/tests/chaos_recorded/`
+  and `crates/kestrike-tools/tests/chaos_contract_streams/`, the four supervisor tables listed below, and every path covered by `frozen_paths` in the pushed tip's `chaos/project.yaml`. A change
   to any shared input selects the contract check where the tip holds the ledger and the
-  judges' test where it holds the self-test. A tip with neither ledger nor project
+  judges' cases where it holds their library. A tip with neither ledger nor project
   uses the pre-contract triggers. An unreadable project or malformed frozen list,
   or a ledger with no project, stops the plan with a nonzero exit.
   For a chaos tree change at a tip that holds `chaos/ledger.json`, the separate receipt replay
@@ -3244,8 +3257,9 @@ require:
   owns it with group and other bits clear, and the removal then acts on the
   other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
-  top, so the pushing checkout's build judges the tip's tree, whose receipts,
-  runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
+  top, so the judges compiled into the pushing checkout's build judge the tip's
+  receipts, runs and ledger. A judge compares the copied sources with its build
+  digest before judging. A mismatch refuses the start, so the replay fails. The row passes `TMPDIR` as the
   push gives it, so a relative `TMPDIR` names a directory under the tip's
   worktree; give an absolute path to have the hook and the replay name one
   scratch parent. A person runs it again from the tip's root with the pushing
@@ -3255,17 +3269,23 @@ require:
   lacks. On a host that is not Linux the row prints that this host does not
   run the replay and starts nothing, and the tool run by hand exits 1; neither
   is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/harness`,
-  `chaos/judges`, `chaos/tests` or `chaos/receipts`, in the validator libraries or its tool root, or to
-  `chaos/ledger.json`, `chaos/project.yaml` or `chaos/approval-policy.md`,
-  also runs the judges' test, `python3 -I chaos/tests/test_judges.py`;
-- the judges' test, at a tip that holds it, for a change to
+  runs on a Linux host. A change at or under `chaos/receipts/`,
+  `crates/kestrike-tools/src/chaos_contract/`,
+  `crates/kestrike-tools/src/chaos_harness/` or
+  `crates/kestrike-tools/src/chaos_judges/`, or to `chaos/ledger.json`,
+  `chaos/project.yaml`, `chaos/approval-policy.md`, `chaos/READINESS.md`, or the
+  validator, scenario or probe tool root, also runs the chaos libraries' cases,
+  `cargo test --locked --package kestrike-tools --lib -- chaos_`, built into
+  `target/tools`, with the tip placed under `target/pre-push.d` on Linux; on
+  another host the row prints that the chaos judges' cases run on Linux alone
+  and runs none of them;
+- the judges' cases, at a tip that holds
+  `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
   `crates/campaign-supervisor/src/campaign/seeds/required.rs`,
   `crates/campaign-supervisor/src/campaign/seeds.rs` or
-  `crates/campaign-supervisor/src/protocol/summary.rs`. That run checks each
-  of those files only where a test under `chaos/tests/` reads it; where none
-  does, a pass says nothing about it;
+  `crates/campaign-supervisor/src/protocol/summary.rs`, whose tables the
+  cases hold the judges' copies to;
 - the game-day judge's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::`,
   built into `target/tools` as the host stop controller's row below is, at a
@@ -3277,9 +3297,10 @@ require:
   `verification/readiness/gamedays.json` or a file that declares one of the
   tool's `FLEET_BOUNDS` (`crates/kestrike/src/failover/zone_loop/directory.rs`,
   `crates/kestrike/src/failover/standbys.rs`), or at or under
-  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`
-  or `crates/kestrike/src/restart/`, the restart helper and its shared token
-  code. A push that removes the cases
+  `crates/kestrike-tools/src/restart/`, `crates/kestrike-tools/tests/restart/`,
+  `crates/kestrike/src/restart/` or `crates/kestrike-tools/tests/stand_in/`,
+  the restart helper, its shared token code and the stand-in writer it imports
+  from. A push that removes the cases
   runs no row for them, and the weakened-test scan blocks the removal. On a
   host other than Linux the row prints that the cases run on Linux alone and
   runs nothing;
@@ -3665,13 +3686,14 @@ require:
   `crates/kestrike-tools/src/tools/host_stop_controller/`, one of the case
   directories `crates/kestrike-tools/tests/host_stop/`, `host_stop_checks/`
   and `host_stop_controller/`, or one of their helpers' directories
-  `host_stop_support/`, `process_support/`, `fis_support/` and `restart/` runs them at any tip (the cases of
-  `process_support/`, `fis_support/` and `restart/` themselves run in the `workspace` job, outside the row's filter); at a
+  `host_stop_support/`, `process_support/`, `fis_support/`, `restart/` and `stand_in/` runs them at any tip (the cases of
+  `process_support/`, `fis_support/`, `restart/` and `stand_in/` themselves run in the `workspace` job, outside the row's filter); at a
   tip that lacks the cases the filter matches no case, and the weakened-test
   scan reports the removal. The row's cases stand in the `tools` test
   executable alone, which uses the helper under
-  `crates/kestrike-tools/tests/restart/` and the shared token code under
-  `crates/kestrike/src/restart/`; a change under either runs them. A change to a path under
+  `crates/kestrike-tools/tests/restart/`, the stand-in writer under
+  `crates/kestrike-tools/tests/stand_in/` and the shared token code under
+  `crates/kestrike/src/restart/`; a change under any of them runs them. A change to a path under
   `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, to
   `verification/readiness/gamedays.json` or to a file that declares one of the
   package's list bounds (`crates/kestrike/src/failover/zone_loop/directory.rs`,
@@ -3700,7 +3722,8 @@ require:
   preserve their source blob identifiers. The cases replay made inputs; the live
   declaration and the lane judge the current models and cases.
 
-  The runner and judge libraries, their tool roots, their test paths and the restart helper select the
+  The runner and judge libraries, their tool roots, their test paths, the restart helper and the
+  stand-in writer under `crates/kestrike-tools/tests/stand_in/` select the
   row at any tip. At a tip that holds the runner module, the four base
   configurations select it because the generated-configuration case checks the
   registry from those bases. The eight model files select it because the judge
@@ -3723,26 +3746,26 @@ the host stop row, `process_support/` for the links row), the files those cases 
 the helper through which its cases start a test executable again, as the row's
 test executables compile them. A helper that a host stop case takes from
 another case module selects no row for the host stop cases: they take
-helpers of `crates/kestrike-tools/tests/pre_push_checks/push.rs` and of
-`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root
-from `crates/kestrike-tools/tests/scratch_support.rs`, and a change to those
-alone does not run the host stop row, so a writer who changes one of them
-runs the host stop row's command, which that row's bullet above gives whole, by hand. The
+helpers from `crates/kestrike-tools/tests/pre_push_checks/push.rs` and
+`crates/kestrike-tools/tests/chaos_receipt_replay/`, and their scratch root from
+`crates/kestrike-tools/tests/scratch_support.rs`. Run the host stop row's
+command by hand for changes to these helpers. The
 links row names the three files of other case modules that its bullet
 lists, since its signal cases and its run cases are built on the helpers of
 those files. A case of `crates/kestrike-tools/tests/pre_push_checks/functions.rs`
 scans the case files of both rows for `crate::` paths, the paths of a braced
 group included, and takes the file that the first two names of each path
 spell under `crates/kestrike-tools/tests/`. It fails where such a file of
-another case module neither selects the row nor is one of these three, and
-where a braced group has no end. It reads text, so a path in a comment or a
+another case module neither selects the row nor belongs to the manual inputs
+above, and where a braced group has no end. It reads text, so a path in a comment or a
 string counts, and a helper reached through a `use` of another form than a
 `crate::` path does not. The library's
 unit cases compile `crates/kestrike-tools/src/restart/`, which imports helpers
-from `crates/kestrike-tools/tests/restart/` and shared token code from
-`crates/kestrike/src/restart/`. The links and game-day rows name all three
+from `crates/kestrike-tools/tests/restart/` and
+`crates/kestrike-tools/tests/stand_in/` and shared token code from
+`crates/kestrike/src/restart/`. The links and game-day rows name all four
 directories. The host stop row runs only the `tools` test executable and
-names the latter two directories. The suite
+names the latter three directories. The suite
 row runs the `tools` test executable alone as well. Its lists hold the tool's
 root directory `crates/kestrike-tools/src/tools/suite_with_selection/`, its
 cases' directory `crates/kestrike-tools/tests/suite_with_selection/`, the
@@ -3770,15 +3793,16 @@ module outside those lists that the cases compile against (`text`, `json`,
 case of the crate on a change to it once its workflow is enabled, and no CI
 job runs them until then.
 
-The two checks above that start as `python3 -I` take their imports from the
-interpreter's installation, so a file beside the program at the pushed tip and
-the `PYTHON*` variables have no effect on them. The test selection's check,
-the receipt replay, the links check and the Verus reconciliation start as the
-hook's own image, as `/proc/self/exe <worktree> select-tests check`,
+The contract check starts as the tip's own launcher, `bash scripts/tool.sh
+chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
+judges the tip's contract; a push that changes `chaos/` builds the tip's tools
+in the worktree once for each tip. The test selection's check, the receipt
+replay, the links check and the Verus reconciliation start as the hook's own
+image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
-`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges
-start as `python3 -I -B`. Each check starts with the
+`/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
+that running image with `.` and the ledger row's judge words. Each check starts with the
 push's environment, the tool's three streams and the worktree as its working
 directory.
 
@@ -3885,7 +3909,11 @@ list or an object, runs reconciliation on any change; a tip whose links
 registry is a directory or holds bytes that are no UTF-8 JSON object, that lack
 `models` or `rows`, or whose models, rows or anchors cannot be iterated or
 hold an item of another shape than the selector reads, runs the links check
-on any change; and a
+on any change, and so does a tip whose registry names a path that the tip's
+tree holds as anything other than a regular file or whose named paths pass
+65,536 bytes of path arguments, and a tip that lacks the
+registry and holds `verification` or `verification/models` as a symbolic
+link; and a
 changed Rust path that holds a line feed runs the selection and admission
 checks. The first two apply on any nonempty diff from the comparison base,
 whatever path changed, and the third to `.rs` paths alone. A line with a
@@ -3913,12 +3941,17 @@ A listed blob that Git fails to print ends the push with the
 nonzero, Git
 that cannot start,
 output that cannot be read and a recorded signal end the plan too: an absent inventory names no
-source, an absent registry names the registry alone at every tip, and an absent Rust file reads as an
+source, an absent registry names the registry and its two parent directories, `verification` and
+`verification/models`, where the tip holds neither as a symbolic link, and an absent Rust file reads as an
 empty text. A line so starts one more Git command for each file it reads this
 way that the commit lacks: the inventory and the registry on a line with a
 comparison base, and for the Rust files one listing for each run of each commit's
-missed paths, as where the push adds or removes one. A line with no comparison
-base lists the registry once and reads neither file's bytes, and a changed
+missed paths, as where the push adds or removes one. A line with a comparison
+base also lists the paths the tip's registry names, the registry among them,
+in one `git ls-tree` of the same form where they fit 65,536 bytes of path
+arguments, and where the tip lacks the registry it lists the two parent
+directories in a second listing. A line with no comparison
+base lists the registry and its two parent directories in one listing and reads neither file's bytes, and a changed
 Rust path that holds a line feed selects the checks ahead of the batch read. The
 selector reads no further schema:
 an inventory with no `sources`, or whose `sources` is an object or a string,
@@ -3990,7 +4023,8 @@ tool's own is not taken first, it ends there with exit 120; and a refusal, a
 failed step of the tool's own or a recorded signal behind the scan ends it with
 its own exit, as for any push. No such push exits 0. A ref line with no comparison base prints
 that its scan was skipped and runs every worktree check: the links check only
-at a tip that holds the registry or the tool's root
+at a tip that holds an entry at the registry's path, holds `verification` or
+`verification/models` as a symbolic link, or holds the tool's root
 `crates/kestrike-tools/src/tools/model_links/mod.rs`, its Rust cases only at a
 tip that holds `crates/kestrike-tools/tests/model_links/mod.rs`, the contract
 check only

@@ -3,7 +3,7 @@
 //! changes its row and the path lists that name its script.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 
@@ -56,7 +56,7 @@ const CONTRACT: &str = "chaos/ledger.json";
 const PROJECT: &str = "chaos/project.yaml";
 const RECEIPTS: &str = "chaos/receipts";
 const CLAIM: &str = "chaos/READINESS.md";
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const GAMEDAY: &str = "crates/kestrike-tools/tests/gameday_judge.rs";
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
 const HOST_STOP: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
@@ -156,9 +156,18 @@ pub const ORDER: [Row; 12] = [
     },
     Row {
         check: Check::Judges,
-        argv: &["python3", "-I", JUDGES],
+        argv: &[
+            "cargo",
+            "test",
+            "--locked",
+            "--package",
+            "kestrike-tools",
+            "--lib",
+            "--",
+            "chaos_",
+        ],
         held: Some(JUDGES),
-        tools_target: false,
+        tools_target: true,
         image: false,
     },
     Row {
@@ -262,7 +271,7 @@ pub(super) use crate::links::REGISTRY as LINKS_REGISTRY;
 
 /// The paths whose change selects the test selection and the receipt admission, beside
 /// [`SELECTION_PATTERN`], [`INTAKE_PREFIX`], [`SELECTOR_PREFIX`], [`CENSUS_DIRS`], [`CENSUS_READS`],
-/// [`QUINT_CHECK_PREFIX`], [`VERIFIER_PREFIXES`] and [`ADMISSION_MODULES`].
+/// [`QUINT_CHECK_PREFIX`], [`VERIFIER_PREFIXES`], [`ADMISSION_MODULES`] and [`TLA_INPUT_PREFIX`].
 const SELECTION_INPUTS: [&str; 7] = [
     "scripts/test-inventory.json",
     "scripts/test-registry.json",
@@ -274,6 +283,7 @@ const SELECTION_INPUTS: [&str; 7] = [
 ];
 
 const INTAKE_PREFIX: &str = "verification/intake/";
+const TLA_INPUT_PREFIX: &str = "tla/";
 
 const SELECTOR_PREFIX: &str = "crates/kestrike-tools/src/selector/";
 
@@ -348,29 +358,46 @@ const RESTART_CASES: &str = "crates/kestrike-tools/tests/restart/";
 
 const RESTART_CORE: &str = "crates/kestrike/src/restart/";
 
+/// The tools library test build and the `tools` test executable both include `stand_in`.
+const STAND_IN: &str = "crates/kestrike-tools/tests/stand_in/";
+
 /// The tools library’s restart module, the tools test executable’s restart module and their shared token code.
-const RESTART: [&str; 3] = [
+const RESTART: [&str; 4] = [
     "crates/kestrike-tools/src/restart/",
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
 ];
 
 /// The directory of the tools crate's library sources, which holds the links module, its tool root and
 /// every crate module they call. A change at or under it runs the links check on the tip's tree.
 const LINKS_RULES: [&str; 1] = ["crates/kestrike-tools/src/"];
 
+const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
+
 /// The directories whose change, at or under them, selects the judges' test.
-const JUDGES_DIRS: [&str; 6] = [
-    "chaos/harness/",
-    "chaos/judges/",
-    "chaos/tests/",
-    "crates/kestrike-tools/src/chaos_contract/",
-    "crates/kestrike-tools/src/chaos_judges/",
+const JUDGES_DIRS: [&str; 10] = [
     "chaos/receipts/",
+    "crates/kestrike-tools/src/chaos_contract/",
+    "crates/kestrike-tools/src/chaos_harness/",
+    "crates/kestrike-tools/src/chaos_judges/",
+    "crates/kestrike-tools/src/chaos_replay/",
+    "crates/kestrike-tools/src/chaos_replay_tests.rs",
+    RESTART[0],
+    RESTART_CASES,
+    RESTART_CORE,
+    STAND_IN,
 ];
 
-const VALIDATOR: &str = "crates/kestrike-tools/src/tools/chaos_validate_contract.rs";
-const JUDGES_FILES: [&str; 4] = [CONTRACT, PROJECT, "chaos/approval-policy.md", VALIDATOR];
+const JUDGES_FILES: [&str; 7] = [
+    CONTRACT,
+    PROJECT,
+    "chaos/approval-policy.md",
+    "chaos/READINESS.md",
+    "crates/kestrike-tools/src/tools/chaos_run_scenario.rs",
+    "crates/kestrike-tools/src/tools/chaos_reach_probe.rs",
+    VALIDATOR,
+];
 
 /// The Rust sources that the judges' test reads, which select it only at a tip that holds it.
 pub(super) const JUDGES_SOURCES: [&str; 4] = [
@@ -397,7 +424,7 @@ const GAMEDAY_FIXTURES: &str = "scripts/gameday-fixtures/";
 /// These directories cover the host stop controller's Rust modules, tool root, cases, and test
 /// support, including the helper that launches the test executable. A change at or under any listed
 /// directory runs the host stop cases at any tip.
-const HOST_STOP_OWN: [&str; 12] = [
+const HOST_STOP_OWN: [&str; 13] = [
     "crates/kestrike-tools/src/host_stop/",
     "crates/kestrike-tools/src/host_stop_controller/",
     "crates/kestrike-tools/src/gameday/",
@@ -410,6 +437,7 @@ const HOST_STOP_OWN: [&str; 12] = [
     "crates/kestrike-tools/tests/fis_support/",
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
 ];
 
 /// The files of the tree the host stop controller's cases read: its fixtures, the held fixture, the
@@ -438,8 +466,9 @@ const SUITE_READS: [&str; 3] = [
 
 const TLA_RUNNER: &str = "crates/kestrike-tools/src/tla_check/";
 
-/// A change to a TLC library, tool root or case selects the runner, judge and verifier tests.
-const TLA_CHECK_OWN: [&str; 9] = [
+/// A change to a TLC library, tool root or case, the restart helper or the stand-in writer selects
+/// the runner, judge and verifier tests.
+const TLA_CHECK_OWN: [&str; 10] = [
     "crates/kestrike-tools/src/judge_tlc/",
     TLA_RUNNER,
     "crates/kestrike-tools/src/tools/judge_tlc.rs",
@@ -448,6 +477,7 @@ const TLA_CHECK_OWN: [&str; 9] = [
     "crates/kestrike-tools/tests/tla_check.rs",
     RESTART_CASES,
     RESTART_CORE,
+    STAND_IN,
     "crates/kestrike-tools/tests/verify_tlc/",
 ];
 
@@ -489,7 +519,7 @@ pub(super) fn tla_check_input(path: &str) -> bool {
 /// `selection_input` holds for a path whose change selects the test selection and the receipt admission.
 pub(super) fn selection_input(path: &str) -> bool {
     SELECTION_INPUTS.contains(&path)
-        || path.starts_with(TLA_RUNNER)
+        || path.starts_with(TLA_INPUT_PREFIX)
         || at_or_under(&CENSUS_DIRS, path)
         || CENSUS_READS.contains(&path)
         || SELECTION_PATTERN.is_match(path)
@@ -561,19 +591,51 @@ pub(super) fn chaos_change<S: AsRef<str>>(paths: &[S]) -> bool {
         .any(|path| path.as_ref() == "chaos" || path.as_ref().starts_with("chaos/"))
 }
 
-/// Build-time inputs are repository paths; a directory covers files added or removed at
-/// the pushed tip. `frozen` contains the entries from that tip's project file.
+type BuildInputs = Result<HashSet<String>, &'static str>;
+pub(super) static SHARED_INPUTS: OnceLock<BuildInputs> = OnceLock::new();
+
+pub(super) fn digest_inputs(harness: &str, judges: &str) -> BuildInputs {
+    let inputs = crate::judges::TOOL_BUILD_INPUTS;
+    if inputs.is_empty() {
+        return Err("the build lists no inputs for the contract validator");
+    }
+    let mut paths: HashSet<_> = inputs
+        .iter()
+        .map(|path| path.trim_end_matches('/').to_owned())
+        .collect();
+    for (name, missing) in [
+        (
+            harness,
+            "the build lists no source files for the chaos harness digest",
+        ),
+        (
+            judges,
+            "the build lists no source files for the chaos judges digest",
+        ),
+    ] {
+        let files = crate::judges::files(name)
+            .filter(|files| !files.is_empty())
+            .ok_or(missing)?;
+        paths.extend(files.iter().map(|path| crate::judges::below_top(path)));
+    }
+    Ok(paths)
+}
+
+pub(super) fn build_inputs() -> Result<&'static HashSet<String>, Failure> {
+    SHARED_INPUTS
+        .get_or_init(|| digest_inputs("chaos_harness", "chaos_judges"))
+        .as_ref()
+        .map_err(|message| Failure::Refused((*message).to_owned()))
+}
+
+/// Build-time inputs include the tools build and both chaos digests. Directory entries cover
+/// files added or removed at the pushed tip. The tip's project supplies the frozen paths.
+///
+/// # Errors
+///
+/// The push requires each build inventory to be present and nonempty.
 pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<bool, Failure> {
-    static INPUTS: LazyLock<Option<HashSet<&'static str>>> = LazyLock::new(|| {
-        let inputs: HashSet<_> = crate::judges::TOOL_BUILD_INPUTS
-            .iter()
-            .map(|path| path.trim_end_matches('/'))
-            .collect();
-        (!inputs.is_empty()).then_some(inputs)
-    });
-    let inputs = INPUTS.as_ref().ok_or_else(|| {
-        Failure::Refused("the build lists no inputs for the contract validator".into())
-    })?;
+    let inputs = build_inputs()?;
     if frozen.iter().any(|entry| entry.as_bytes() == b".") {
         return Ok(!paths.is_empty());
     }
@@ -584,6 +646,15 @@ pub fn validator_change<S: AsRef<str>>(paths: &[S], frozen: &[Text]) -> Result<b
         if [CONTRACT, PROJECT, CLAIM].contains(&path)
             || std::path::Path::new(path).starts_with(RECEIPTS)
             || std::path::Path::new(path).starts_with(&evidence)
+            || at_or_under(
+                &[
+                    "chaos/tests/",
+                    "crates/kestrike-tools/tests/chaos_recorded/",
+                    "crates/kestrike-tools/tests/chaos_contract_streams/",
+                ],
+                path,
+            )
+            || JUDGES_SOURCES.contains(&path)
             || under(&Text::from(path), frozen)
         {
             return true;
@@ -634,7 +705,10 @@ impl Default for Held {
 /// `checks_for` returns the checks that the changed `paths` require, in run order.
 ///
 /// `sources` are the paths the Verus inventory names and `links` the paths whose change needs the links
-/// check; `None` stands for a file whose bytes Git printed but the selector cannot decode or iterate, and
+/// check; `None` for `sources` indicates a decoding or iteration failure for the inventory bytes Git
+/// printed, and `None` for `links` indicates a registry parse failure, a registry dependency whose entry
+/// in one listing of the tip is missing or of another type than a regular blob, or a missing registry
+/// beneath a symbolic link, and
 /// then any change runs that check, which reports the defect. `ignore_changed` says an ignore attribute of a Rust test, or the name of the fn it
 /// marks, changed. `validator_changed` is [`validator_change`] for a tip with a project and false
 /// for a pre-contract tip. It selects the contract and judges' rows where the tip holds their files.
@@ -685,10 +759,13 @@ pub fn checks_for<S: AsRef<str>>(
         || (validator_changed && held.contract)
         || any(&|path| {
             path == VALIDATOR
+                || path == "crates/kestrike-tools/src/tools/chaos_reach_probe.rs"
+                || path == "crates/kestrike-tools/src/tools/chaos_run_scenario.rs"
                 || at_or_under(
                     &[
                         "crates/kestrike-tools/src/chaos_contract/",
                         "crates/kestrike-tools/src/chaos_judges/",
+                        "crates/kestrike-tools/src/chaos_harness/",
                     ],
                     path,
                 )

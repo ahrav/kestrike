@@ -1,6 +1,15 @@
 //! Each row of `contract_freeze_rows.json` holds a tree, a command line of the validator, a locale
-//! and the recorded streams and exit status. For rows with a second, native-tool expectation,
-//! the file-based expectation is in the `script` member and only the script's tree entries apply.
+//! and the two streams and the exit status the validator's tool owes. A row whose `source` is
+//! `script` holds what `chaos/tools/validate_contract.py` gave at the commit the file names, under
+//! Python 3.9.25, started as `python3 -I -B` in the row's directory. A row whose `source` is
+//! `amendment` names a judge tool in its ledger. The row stores the script's result under
+//! `script`. Its `stdout`, `stderr` and `exit` hold the expected result when the validator
+//! interprets the judge tool's name as the files of the judges' library.
+//!
+//! [`built`] creates the entries of a row's `tree` in their order. It creates an entry marked
+//! `tool` for the tool's run alone. The entry `library` copies the files of
+//! `judges::files("chaos_judges")` from the checkout to their paths below the tree. Names,
+//! arguments and outputs are the hexadecimal digits of their bytes.
 //!
 //! A row without `stack` runs through the built tool. A row with `stack` runs
 //! `chaos_contract::entry::run` on a thread whose stack holds that many bytes, in a second start
@@ -18,6 +27,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::chaos_contract::entry::run;
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::judges;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
 use crate::pre_push_checks::push::fresh;
@@ -28,7 +38,7 @@ use crate::scratch_support::scratch_root;
 mod inputs;
 
 use super::contract_host::installed;
-use super::support::{COMMIT, PYTHON};
+use super::support::{COMMIT, PYTHON, top};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const RECORDED: &str = include_str!("contract_freeze_rows.json");
@@ -181,6 +191,25 @@ fn replaced(fixture: &str, pairs: &Value) -> String {
     data
 }
 
+/// `library` copies each file of the judges' library from the checkout to its path below the
+/// directory the entry's `library` names, with the directories above it. It panics where a copy's
+/// path holds a symbolic link or an entry stands at the copy's name.
+fn library(scratch: &Scratch, entry: &Object) {
+    let folder = scratch.folder(entry, "library");
+    let under = name(member(entry, "library"));
+    let files = judges::files("chaos_judges").expect("the build lists the judges' library");
+    for file in files {
+        let below = judges::below_top(file);
+        let to = folder.join(&below);
+        scratch.unlinked(&Path::new(&under).join(&below), true);
+        fs::create_dir_all(to.parent().expect("a library file stands in a directory"))
+            .expect("the directories above a library file are made");
+        let data = fs::read(top().join(&below)).expect("a library file reads");
+        let mut copy = fs::File::create_new(&to).expect("a new library file");
+        std::io::Write::write_all(&mut copy, &data).expect("a library file is copied");
+    }
+}
+
 /// `built` makes the row's tree in a new scratch directory and gives it with the id of the commit
 /// its `git` entry made.
 fn built(row: &Object) -> (Scratch, Option<String>) {
@@ -190,9 +219,6 @@ fn built(row: &Object) -> (Scratch, Option<String>) {
         let Value::Object(entry) = entry else {
             panic!("{entry:?} is no entry of a tree");
         };
-        if entry.get("tool").is_some() {
-            continue;
-        }
         if entry.get("dir").is_some() {
             fs::create_dir_all(scratch.folder(entry, "dir")).expect("a directory is made");
         } else if entry.get("file").is_some() {
@@ -238,6 +264,8 @@ fn built(row: &Object) -> (Scratch, Option<String>) {
                     .trim()
                     .to_owned(),
             );
+        } else if entry.get("library").is_some() {
+            library(&scratch, entry);
         } else if entry.get("move").is_some() {
             fs::rename(scratch.at(entry, "move"), scratch.at(entry, "to")).expect("a move");
         } else {
@@ -438,11 +466,7 @@ fn replayed(rows: &[&Object], run: Arm) -> Vec<String> {
         let (scratch, commit) = built(row);
         let named = row.get("commit").map(text);
         assert_eq!(named, commit.as_deref(), "{id}: the tree's commit");
-        let expected = match row.get("script") {
-            Some(Value::Object(expected)) => expected,
-            _ => row,
-        };
-        let found = differences(expected, &run(row, &scratch, commit.as_deref()));
+        let found = differences(row, &run(row, &scratch, commit.as_deref()));
         if !found.is_empty() {
             differing.push(format!("{id}: {}", found.join("; ")));
         }
@@ -508,7 +532,7 @@ fn the_rows_stand_under_their_items_and_under_installed_locales() {
 }
 
 #[test]
-fn the_built_tool_gives_the_recorded_result_for_judges_named_by_path() {
+fn the_built_tool_gives_each_row_of_the_script_and_of_the_amendment() {
     let rows = recorded();
     let (plain, _) = split(&rows);
     settled(&replayed(&plain, tool), plain.len());
@@ -579,6 +603,7 @@ fn an_entry_below_a_link_is_refused_and_the_link_s_target_stays_as_it_was() {
             hex("leak/sentinel"),
             hex("taken")
         ),
+        format!(r#"{{"library": "{}"}}"#, hex("leak")),
     ];
     for edit in edits {
         let row = match json::parse(&format!(r#"{{"tree": [{link}, {edit}]}}"#)) {

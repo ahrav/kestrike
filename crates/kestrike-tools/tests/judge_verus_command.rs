@@ -130,13 +130,16 @@ impl Drop for Root {
     }
 }
 
-/// `write` creates `path` exclusively with `mode`, making its missing parents with mode 0700.
 fn write(path: &Path, bytes: &[u8], mode: u32) {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path.parent().expect("a file has a parent"))
         .expect("the parents are made");
+    if mode & 0o111 != 0 {
+        crate::stand_in::executable_mode(path, bytes, mode);
+        return;
+    }
     OpenOptions::new()
         .write(true)
         .create_new(true)
