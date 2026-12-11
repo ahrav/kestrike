@@ -1246,7 +1246,7 @@ for every row. It shows neither the source's identity nor equal sites,
 `measured` values or reasons:
 
 ```sh
-commit=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' "$TMPDIR/reach-1/run.json")
+commit=$(bash scripts/tool.sh json-field "$TMPDIR/reach-1/run.json" commit)
 git diff --quiet "$commit" -- crates/kestrike/src &&
   cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- compare net --export "$TMPDIR/reach-1/export.json" &&
   cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- measure net --export "$TMPDIR/reach-1/export.json" --run "$TMPDIR/reach-1/run.json"

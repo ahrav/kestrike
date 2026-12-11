@@ -585,8 +585,16 @@ fn fast_dependencies_precede_heavy_lanes() {
         "RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}",
         gate,
     );
-    #[cfg(target_os = "linux")]
-    hardware_admission_rows(gate);
+    assert_in(
+        "\n          verdicts=$(bash scripts/tool.sh hardware-gate admission jobs.json)\n",
+        gate,
+    );
+    assert_in(crate::rust_lane_workflows::REVISION_TOOLCHAIN, gate);
+    assert_eq!(
+        find_all("(?m)^      - (?:name|uses): (.+)$", gate)[0],
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "the gate builds its tool from a checkout of the default branch"
+    );
 
     let hardware = jobs.get("hardware");
     let fis = jobs.get("fis");
@@ -598,9 +606,10 @@ fn fast_dependencies_precede_heavy_lanes() {
     assert_not_in("needs.hardware", fis);
     assert_in(admitted_sha, fis);
     assert_in(
-        r#"re.search(r"(?m)^  fis\) ", lane) is not None and re.search(r"(?m)^  fis:$", text) is None"#,
+        "\n          bash scripts/tool.sh hardware-gate revision fis\n",
         fis,
     );
+    assert_in(crate::rust_lane_workflows::REVISION_TOOLCHAIN, fis);
     assert_eq!(
         fis.matches("if: steps.revision.outputs.split == 'true'")
             .count(),
@@ -681,86 +690,6 @@ fn assert_job_if(body: &str, condition: &str, name: &str) {
         Ok(Some(condition.to_owned())),
         "{name} job condition"
     );
-}
-
-#[cfg(target_os = "linux")]
-fn hardware_admission_rows(gate: &str) {
-    use std::{path::Path, time::Duration};
-
-    use crate::{pre_push_checks::push::which, rust_lane::Lane};
-
-    let python = which("python3");
-    let (_, tail) = gate
-        .split_once("python3 - <<'PY'\n")
-        .expect("hardware gate has an admission program");
-    let (body, _) = tail
-        .split_once("\n          PY\n")
-        .expect("the admission program has a closing delimiter");
-    let script = body
-        .lines()
-        .map(|line| {
-            if line.trim().is_empty() {
-                ""
-            } else {
-                line.strip_prefix("          ")
-                    .expect("the admission program is indented")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let first = Some(("success", 1_u64));
-    let retry = Some(("success", 2));
-    let failed = Some(("failure", 1));
-    let skipped = Some(("skipped", 1));
-    for (states, attempt, admitted) in [
-        ([first, first, first, first], 1, "true true"),
-        ([first, first, retry, retry], 2, "true true"),
-        ([first, first, first, retry], 2, "false true"),
-        ([first, first, first, failed], 1, "true false"),
-        ([first, first, first, None], 1, "true false"),
-        ([first, first, first, first], 2, "false false"),
-        ([first, first, failed, first], 1, "false false"),
-        ([first, failed, skipped, None], 1, "false false"),
-        ([first, first, None, None], 1, "false false"),
-        ([failed, first, first, first], 1, "false false"),
-        ([None, first, first, first], 1, "false false"),
-        ([None, None, None, None], 1, "false false"),
-    ] {
-        let jobs = ["comment-policy", "preflight", "workspace", "fis-controller"]
-            .into_iter()
-            .zip(states)
-            .filter_map(|(name, state)| {
-                let (conclusion, run_attempt) = state?;
-                let mut job = Object::new();
-                job.insert("name", Value::String(name.into()));
-                job.insert("conclusion", Value::String(conclusion.into()));
-                job.insert("run_attempt", Value::Integer(run_attempt.into()));
-                Some(Value::Object(job))
-            })
-            .collect();
-        let mut fixture = Object::new();
-        fixture.insert("jobs", Value::Array(jobs));
-        let lane = Lane::new();
-        lane.tree()
-            .create(
-                Path::new("jobs.json"),
-                json::text(&Value::Object(fixture)).as_bytes(),
-            )
-            .expect("write an exclusive admission fixture");
-        let mut command = lane.command(&python);
-        command
-            .args(["-I", "-B", "-c", &script])
-            .current_dir(lane.dir())
-            .env("RUN_ATTEMPT", attempt.to_string());
-        let result = lane.run_within(command, Duration::from_secs(10));
-        assert_eq!(
-            (result.code, result.stdout.trim()),
-            (Some(0), admitted),
-            "attempt {attempt}, jobs {states:?}: {}",
-            result.stderr
-        );
-    }
 }
 
 fn hardware_deadline_covers_close(hardware: &str) {

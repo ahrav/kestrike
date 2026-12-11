@@ -8,6 +8,7 @@ pub mod selector;
 pub mod workflow;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 
 use kestrike_tools::classes::{SPACE, WORD, captures_bounded, compiled};
 use kestrike_tools::json::{self, Value};
@@ -197,8 +198,50 @@ fn every_lane_step_execs_its_deadline() {
     }
 }
 
+/// Only a leg that names a native install replaces the pinned `SPDK_PKG_CONFIG_PATH`, and the
+/// install's line stands behind the pins, where the later assignment of a name wins.
+fn native_install_replaces_the_pinned_path() {
+    use kestrike_tools::tools::hardware_gate::{Job, revision};
+    use std::ffi::OsString;
+
+    let root = crate::scratch_support::scratch_root()
+        .join(format!("hardware-revision-{}", std::process::id()));
+    crate::pre_push_checks::push::directory(&root, 0o700);
+    crate::pre_push_checks::push::directory(&root.join(".github"), 0o700);
+    crate::pre_push_checks::push::directory(&root.join(".github/workflows"), 0o700);
+    let workflow = "env:\n  STABLE: \"1.99.0\"\n  SPDK_PKG_CONFIG_PATH: /portable\n\njobs:\n";
+    fs::write(root.join(".github/workflows/agent-checks.yml"), workflow).expect("the workflow");
+    for (native, written) in [
+        ("", "STABLE=1.99.0\nSPDK_PKG_CONFIG_PATH=/portable\n"),
+        (
+            "/usr/local/lib/pkgconfig",
+            "STABLE=1.99.0\nSPDK_PKG_CONFIG_PATH=/portable\nSPDK_PKG_CONFIG_PATH=/usr/local/lib/pkgconfig\n",
+        ),
+    ] {
+        let pins = root.join(format!("env-{}", native.len()));
+        let env = |name: &str| match name {
+            "GITHUB_ENV" => Some(OsString::from(&pins)),
+            "GITHUB_OUTPUT" => Some(OsString::from(root.join("output"))),
+            "NATIVE_SPDK" => Some(OsString::from(native)),
+            _ => None,
+        };
+        revision(Job::Hardware, &root, &env).expect("the revision reads");
+        assert_eq!(
+            fs::read_to_string(&pins).expect("the pins"),
+            written,
+            "{native:?}"
+        );
+    }
+    fs::remove_dir_all(&root).expect("the case removes its directory");
+}
+
+/// The line of a hardware workflow step that installs the stable toolchain `agent-checks.yml` of the
+/// checkout pins, which the launcher builds the step's tool with.
+pub(crate) const REVISION_TOOLCHAIN: &str = "\n          rustup toolchain install \"$(sed -n 's/^  STABLE: \"\\([^\"]*\\)\".*/\\1/p' .github/workflows/agent-checks.yml)\" --profile minimal\n";
+
 /// The hardware workflow runs from the default branch, so a step of its job imports the `env` block of
-/// `agent-checks.yml` from the checkout into the job environment before the toolchains install.
+/// `agent-checks.yml` from the checkout into the job environment before the toolchains install: the
+/// step starts the tool `hardware-gate`, whose recorded rows hold the block's reading.
 #[test]
 fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
     let text = read(HARDWARE_WORKFLOW);
@@ -217,9 +260,11 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
             "Pinned toolchains",
         ]
     );
-    assert_in("open(\".github/workflows/agent-checks.yml\")", job);
-    assert_in("os.environ[\"GITHUB_ENV\"]", job);
-    assert_in("re.search(r\"(?m)^  hardware:$\", text) is None", job);
+    assert_in(REVISION_TOOLCHAIN, job);
+    assert_in(
+        "\n          bash scripts/tool.sh hardware-gate revision hardware\n",
+        job,
+    );
     assert_eq!(
         job.matches("if: steps.revision.outputs.split == 'true'")
             .count(),
@@ -246,23 +291,19 @@ fn the_hardware_workflow_reads_its_pins_from_the_checked_out_revision() {
     let machines = platform_machines(&read("scripts/hardware-profiles.json"));
     assert_eq!(machines, legs.keys().map(String::as_str).collect());
     assert_in("          NATIVE_SPDK: ${{ matrix.spdk }}\n", job);
-    let replaced = "print(f\"SPDK_PKG_CONFIG_PATH={os.environ['NATIVE_SPDK']}\", file=environment)";
+    // The step hands the leg's install to the tool, which writes it behind the revision's pins
+    // and only where the leg names one.
+    let revision = job
+        .find("\n          bash scripts/tool.sh hardware-gate revision hardware\n")
+        .expect("the job starts the tool");
+    let handed = job
+        .find("          NATIVE_SPDK: ${{ matrix.spdk }}\n")
+        .expect("the step names the leg's install");
     assert!(
-        job.contains(&format!(
-            "              if os.environ[\"NATIVE_SPDK\"]:\n                  {replaced}"
-        )),
-        "only a leg naming a native install replaces the pinned SPDK_PKG_CONFIG_PATH"
+        handed < revision,
+        "the tool's step carries the leg's install"
     );
-    let pinned = job
-        .find("print(f\"{name}={value}\", file=environment)")
-        .expect("the job writes the pins");
-    let native = job
-        .find(replaced)
-        .expect("the job writes the native install");
-    assert!(
-        pinned < native,
-        "the native SPDK install replaces the pinned SPDK_PKG_CONFIG_PATH"
-    );
+    native_install_replaces_the_pinned_path();
     assert!(
         job.contains("    strategy:\n      fail-fast: false\n"),
         "one leg's failure leaves the other leg's cases running"

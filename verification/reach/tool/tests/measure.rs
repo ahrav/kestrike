@@ -3,7 +3,10 @@
 //! or the batch pool ends with a failure, its batch workers exit too. The
 //! script measures on an aarch64 host, from a checkout with no untracked
 //! file, and merges a batch only when each of its roots completed a run of
-//! the scheduled profile.
+//! the scheduled profile. The script reads the build's messages and judges
+//! the batches through the tool `reach-measure` of `crates/kestrike-tools`,
+//! which the fixture's launcher starts through the launcher of this checkout,
+//! so the tests need the pinned toolchain that launcher builds with.
 //!
 //! A test signals a process in one of two ways. `Child::kill` goes to a
 //! child that the test started, and it signals only a child the test has
@@ -136,8 +139,19 @@ impl Host {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                 .expect("an executable script");
         }
+        // The script starts the repository's tools through the launcher of its checkout, which
+        // here is the fixture's repository: its launcher starts the launcher of this crate's
+        // checkout, and it is committed, since the script measures no tree with an untracked file.
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/tool.sh");
+        let launcher = launcher.canonicalize().expect("the checkout's launcher");
+        let stand_in = host.root.join("repo/scripts/tool.sh");
+        std::fs::create_dir(stand_in.parent().expect("a parent")).expect("a new directory");
+        let text = format!("#!/bin/sh\nexec bash '{}' \"$@\"\n", launcher.display());
+        assert!(!launcher.display().to_string().contains('\''), "{text}");
+        std::fs::write(&stand_in, text).expect("a launcher");
         host.git(&["init", "--quiet"]);
-        host.git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
+        host.git(&["add", "scripts/tool.sh"]);
+        host.git(&["commit", "--quiet", "--message", "fixture"]);
         host
     }
 
