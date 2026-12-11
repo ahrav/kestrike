@@ -150,12 +150,9 @@
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
 //!   as `Zone::assess` gives them.
-//! - MOVE-EXCLUDED: a host in [`Context::moving`], under a move outside the deploy gate, is no candidate where the
-//!   plan chooses a host for a role that leads to ownership: a standby or a fresh takeover host for a shard with no
-//!   census entry (`Zone::choose` with no fixed host), and the host of a replacement volume with no attach event
-//!   (`Zone::replacement_host`). The plan chooses among the other hosts, and a shard whose one candidate is under
-//!   a move reads as a shard with none until the move ends. A census entry and a replacement's attach event keep
-//!   the host they name; `ZoneLoop::promote` defers that replacement's flip.
+//! - MOVE-EXCLUDED: only hosts outside a move qualify for new standby, fresh-host or replacement roles. `Zone::choose`
+//!   applies this to a host that a census entry fixes as well, and while the open phase's gate awaits its rebuild
+//!   every host counts as moving.
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -2339,7 +2336,7 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
-    pub(super) stale: bool,
+    pub(super) moves: Option<Moves>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2398,7 +2395,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);
         memory.tick += 1;
-        memory.stale = false;
+        memory.moves = Some(moving.clone());
         memory.last_us = Some(now_us);
         let Completeness {
             reports,

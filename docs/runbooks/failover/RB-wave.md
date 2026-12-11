@@ -98,8 +98,8 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   replacement host, also where a census entry or the named standby names it (MOVE-EXCLUDED in the loop's plan),
   and defers a replacement's flip onto the host (`ZoneLoop::promote`). While the gate of an open phase has not
   rebuilt, the loop reads every host as under a move: it flips no replacement and gives no new role until
-  `ZoneLoop::rebuild_deploy` succeeds, and it discards a survey taken ahead of an `open_deploy` or a
-  `rebuild_deploy` at its actuation. `Gate::host_moves` lists each standing move with its host, its identity and the time of
+  `ZoneLoop::rebuild_deploy` succeeds, and it discards at its actuation a survey whose reading of the moves
+  an `open_deploy` or a `rebuild_deploy` behind it changed. `Gate::host_moves` lists each standing move with its host, its identity and the time of
   the last tick that read the zone's store whole, with that inventory, and no shard record naming the host
   owner. A move stands until its `HostMoved`. A tick that reads a record naming the host owner and a tick
   whose view does not list the host each lapse the move, and a rebuild that restores an unreleased row or

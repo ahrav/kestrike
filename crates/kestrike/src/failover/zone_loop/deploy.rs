@@ -257,7 +257,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             sent: BTreeMap::new(),
             last: None,
         });
-        self.survey.stale = true;
         Ok(())
     }
 
@@ -270,7 +269,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        self.survey.stale = true;
         Some(deploy.gate.rebuild(log, moves, now_us))
     }
 

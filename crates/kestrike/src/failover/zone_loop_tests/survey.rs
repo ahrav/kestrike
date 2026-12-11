@@ -396,8 +396,7 @@ fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
 
 /// MOVE-EXCLUDED: with the host the plan would choose under a move outside the deploy gate, the plan chooses
 /// another host as the shard's new standby, as a lost owner's fresh takeover host and as the host of a replacement
-/// volume with no attach event. With every host under a move the shard reads `NoCandidate`. A host that holds the
-/// shard's census entry keeps its steps beside its move.
+/// volume with no attach event. With every host under a move the shard reads `NoCandidate`.
 #[test]
 fn the_plan_chooses_no_host_under_a_move_as_a_new_standby_a_fresh_host_or_a_replacement_s_host() {
     let bounds = bounds_with(|_| {});
