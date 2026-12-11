@@ -839,3 +839,58 @@ fn a_model_that_links_to_itself_is_outside_the_tree() {
     tree.enroll(string("tla/Loop.tla"), true);
     assert_eq!(tree.check(), lines(&[&format!("tla/Loop.tla{OUTSIDE}")]));
 }
+
+/// An absolute target of a model link counts as inside the tree only where its spelling starts
+/// with the root's own, part by part, and no `..` part of it steps above the root. The cases put
+/// the link at the model's name and behind one relative hop. `alias` is a link beside the root that
+/// names the root, so its target reaches the tree's own file by another spelling. `root-beside`
+/// starts with the root's bytes and names another directory. `apart` shares the scratch directory
+/// alone. `parent` spells the root, steps above it and comes back. Read by name, every target gives
+/// the model's bytes, so the spelling alone decides each refusal.
+#[test]
+fn an_absolute_model_alias_spelled_outside_the_root_is_outside_the_tree() {
+    use std::os::unix::fs::symlink;
+
+    for (spelling, passes) in [
+        ("root", true),
+        ("alias", false),
+        ("root-beside", false),
+        ("apart", false),
+        ("parent", false),
+    ] {
+        for hop in [false, true] {
+            let tree = Tree::new("model-absolute-spelling");
+            let real = tree.path("tla/Real.tla");
+            std::fs::rename(tree.path(MODEL), &real).expect("the model moves");
+            let model = std::fs::read(&real).expect("the model reads");
+            let base = tree.scratch.0.join(spelling);
+            let target = match spelling {
+                "root" => real,
+                "parent" => tree.path("../root/tla/Real.tla"),
+                "alias" => {
+                    symlink(&tree.root, &base).expect("the alias of the root is made");
+                    base.join("tla/Real.tla")
+                }
+                _ => {
+                    std::fs::create_dir_all(base.join("tla")).expect("the directory is made");
+                    std::fs::write(base.join("tla/Real.tla"), &model).expect("the copy is written");
+                    base.join("tla/Real.tla")
+                }
+            };
+            assert_eq!(
+                std::fs::read(&target).expect("the target reads by name"),
+                model,
+                "{spelling}"
+            );
+            if hop {
+                symlink(&target, tree.path("tla/Hop.tla")).expect("the absolute hop is made");
+                symlink("Hop.tla", tree.path(MODEL)).expect("the relative hop is made");
+            } else {
+                symlink(&target, tree.path(MODEL)).expect("the link is made");
+            }
+            let refusal = format!("{MODEL}{OUTSIDE}");
+            let expected: &[&str] = if passes { &[] } else { &[&refusal] };
+            assert_eq!(tree.check(), lines(expected), "{spelling}, hop {hop}");
+        }
+    }
+}
