@@ -2906,7 +2906,8 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }"#,
         r#"kind="$1" trees="$2" into="$3" receipt="$4""#,
         r#"test -f scripts/tool.sh && test ! -L scripts/tool.sh || { echo "the block runs from the root of a checkout, where scripts/tool.sh stands" >&2; false; }"#,
-        r#"kind="${kind%"${kind##*[!/]}"}""#,
+        r#"while kind="${kind%"${kind##*[!/]}"}"; [[ "$kind" == */. ]]; do kind="${kind%.}"; done"#,
+        r#"while into="${into%"${into##*[!/]}"}"; [[ "$into" == */. ]]; do into="${into%.}"; done"#,
         r#"test -n "$kind"; test -n "$into"; test -n "$receipt""#,
         r#"[[ "$trees" =~ ^[0123456789abcdef]{40}([0123456789abcdef]{24})?-[0123456789abcdef]{40}([0123456789abcdef]{24})?$ ]] || {"#,
         r#"  echo "trees is not two object ids joined by -" >&2; false; }"#,
@@ -2932,10 +2933,12 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         r#"test -f "$held/$measure.units" && test ! -L "$held/$measure.units" || {"#,
         r#"  printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }"#,
         r#"rows="$(head -c 4096 -- "$held/$pair" | tr '\0' '\001' && printf x)""#,
-        r#"test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }"#,
+        r#"name="$(printf '%s' "$rows" | wc -c)""#,
+        r#"test "$name" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }"#,
         r#"case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac"#,
         r#"rows="$(printf '%s' "${rows%x}")""#,
-        "test \"$(sed -e 's/^[0123456789abcdef]\\{64\\}  //' <<<\"$rows\")\" = \"$measure\"$'\\n'\"$binder\"",
+        "name=\"$(sed -e 's/^[0123456789abcdef]\\{64\\}  //' <<<\"$rows\")\"",
+        "test \"$name\" = \"$measure\"$'\\n'\"$binder\"",
         r#"given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)""#,
         "test \"$given\" = \"trees $trees\"$'\\n'\"$rows\"$'\\n'\"${rows%% *}  codegen-units=1\"$'\\n'x || {",
         r#"  printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }"#,
@@ -8743,5 +8746,108 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
         (code, held_by(&into)),
         (Some(0), taken.clone()),
         "a link in the caller's spelling of the receipt, exchanged behind the reader's lock: {output}"
+    );
+}
+
+/// The reader rejects a `kind` or `into` symlink even behind repeated trailing `/` or `/.` suffixes. If `wc` or `sed` prints its full output but exits 1, the reader exits 1 and leaves `into` empty.
+#[test]
+fn the_pairs_reader_ends_at_a_link_named_behind_a_dot_and_at_a_count_or_a_row_parse_that_fails() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (kind, into) = (dir.join("kind"), dir.join("into"));
+    std::fs::create_dir(&kind).unwrap();
+    let mut pair = String::new();
+    for (name, text) in [(MEASURE, "measure\n"), (BINDER, "binder\n")] {
+        std::fs::write(kind.join(name), text).unwrap();
+        pair += &format!("{}  {name}\n", sha256_of(text.as_bytes()));
+    }
+    let count = format!("{}  codegen-units=1\n", sha256_of(b"measure\n"));
+    let receipt = format!("trees {TREES}\n{pair}{count}");
+    std::fs::write(dir.join("receipt"), &receipt).unwrap();
+    std::fs::write(kind.join("inside"), &receipt).unwrap();
+    std::fs::write(kind.join(PAIR), &pair).unwrap();
+    std::fs::write(kind.join(COUNT), &count).unwrap();
+    std::fs::write(kind.join(".publish.lock"), "").unwrap();
+    launched(dir);
+    symlink("kind", dir.join("kind-link")).unwrap();
+    symlink("into", dir.join("into-link")).unwrap();
+    let taken = vec![
+        (BINDER.to_owned(), "binder".to_owned()),
+        (MEASURE.to_owned(), "measure".to_owned()),
+    ];
+    let read = |kind: &str, named: &str, receipt: &str, ahead: &str| {
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir(&into).unwrap();
+        let set = [
+            ("kind", os(kind)),
+            ("trees", os(TREES)),
+            ("into", os(named)),
+            ("receipt", os(receipt)),
+        ];
+        let (code, output) = ran(dir, &[ahead, reader(), "\n"].concat(), &set);
+        (code, held_by(&into), calls(dir).len(), output)
+    };
+    for (kind, named) in [
+        ("kind", "into"),
+        ("kind/.", "into/."),
+        ("./kind/./", "into//./"),
+        ("kind//.//.", ".//into"),
+    ] {
+        let (code, copies, started, output) = read(kind, named, "receipt", "");
+        assert_eq!(
+            (code, copies, started),
+            (Some(0), taken.clone(), 1),
+            "the kind's directory named {kind} and the caller's named {named}: {output}"
+        );
+    }
+    let links = ["-link", "-link/", "-link/.", "-link/./", "-link//.//."];
+    for link in links {
+        let named = format!("kind{link}");
+        let (code, copies, started, output) = read(&named, "into", "receipt", "");
+        assert_eq!(
+            (code, copies, started),
+            (Some(1), Vec::new(), 0),
+            "a link to the kind's directory, named {named}: {output}"
+        );
+        let named = format!("into{link}");
+        let (code, copies, started, output) = read("kind", &named, "receipt", "");
+        assert_eq!(
+            (code, copies, started),
+            (Some(1), Vec::new(), 0),
+            "a link to the caller's directory, named {named}: {output}"
+        );
+    }
+
+    let passing = "wc() { command wc \"$@\"; }\nsed() { command sed \"$@\"; }\n";
+    let (code, copies, _, output) = read("kind", "into", "receipt", passing);
+    assert_eq!(
+        (code, copies),
+        (Some(0), taken.clone()),
+        "a stand-in for wc and for sed that returns the program's status: {output}"
+    );
+    for program in ["wc", "sed"] {
+        let failing = format!("{program}() {{ command {program} \"$@\"; return 1; }}\n");
+        let (code, copies, started, output) = read("kind", "into", "receipt", &failing);
+        assert_eq!(
+            (code, copies, started),
+            (Some(1), Vec::new(), 1),
+            "a {program} that prints its whole output and exits 1: {output}"
+        );
+    }
+
+    let physical = std::fs::canonicalize(&kind).unwrap();
+    let (code, copies, started, output) = read("./kind/./", "into", "kind/inside", "");
+    let inside = format!("{}/inside stands in ./kind\n", physical.display());
+    assert_eq!(
+        (code, copies, started, output),
+        (Some(1), Vec::new(), 0, inside),
+        "a receipt in the kind's directory"
+    );
+    let locked = "exec 7>> kind/.publish.lock\nflock -n 7\n";
+    let (code, copies, started, output) = read("./kind/./", "into", "receipt", locked);
+    assert_eq!(
+        (code, copies, started, output.as_str()),
+        (Some(1), Vec::new(), 0, "a run holds ./kind\n"),
+        "a kind whose lock another descriptor holds"
     );
 }

@@ -854,14 +854,16 @@ name; and the SHA-256 of `closure.txt`, two spaces and that name. The first bloc
 copy of the lock file, where an entry stands at the receipt's name while the kind holds no `start-form.lock`.
 It takes the two digests from its own bytes outside the kind's directory: the working copy of the lock in
 the start tree, and the listing's output, hashed from the one stream that it stages. It stages that stream
-through a descriptor: it opens the listing's staging file once, for reading, ends with a message where the
-staging name is then a symbolic link or names another file than the open one, and has `tee` write to that
-descriptor as `/dev/fd/8`, so a link put at the staging name behind the check receives no byte of the
-listing. Behind both renames of
+through a descriptor: it opens the listing's staging file once, for reading, since an open for reading
+neither creates nor truncates the entry at that name; it ends with a message where the staging name is
+then a symbolic link or names another file than the open one; and it has `tee` write to `/dev/fd/8`,
+which on Linux opens the file of descriptor 8 again, for writing, whatever entry the staging name then
+holds. The listing's bytes therefore go to the file the check passed, and the target of a link put at
+the staging name behind the check keeps its bytes. Behind both renames of
 the seeding it has the tool `kind-receipt` write the receipt from those two digests, as
 `bash scripts/tool.sh kind-receipt seed <kind> <commit> <lock's SHA-256> <listing's SHA-256>` of the
 checkout whose recipe runs. The tool writes the three lines into a file with no name in the directory
-beside the kind, sets its mode to 0644 on the open file and links it at the receipt's name, which fails
+that holds the kind's directory, sets its mode to 0644 on the open file and links it at the receipt's name, which fails
 where an entry stands there. The receipt therefore reaches its name with its mode set, whatever umask
 the caller has and whatever default access control list that directory carries, and a seeding that ends
 ahead of the link leaves no entry at the receipt's name and no staged file. The block then holds the
@@ -869,7 +871,7 @@ installed files to the receipt once. A file replaced in the kind between its sta
 the block, and the receipt that then stands names the block's own bytes.
 
 The tool's `check`, `bash scripts/tool.sh kind-receipt check <kind>`, holds the kind's two files to the
-receipt. It opens the directory beside the kind once and opens the receipt, the kind's directory and the
+receipt. It opens the directory that holds the kind's directory once and opens the receipt, the kind's directory and the
 two files from a descriptor, each once and without following a link, and it reads each file's type,
 link count, mode and bytes from the file it opened. It exits 1, with one line on standard error, where
 the receipt, `start-form.lock` or `closure.txt` is missing, is a symbolic link or is no regular file,
@@ -897,10 +899,12 @@ so an exchange made and taken back between two opens is not seen, and the link c
 stood at the check alone. The receipt's mode keeps out a writer that is neither its owner nor root.
 
 A seeding that ends behind its last rename leaves one of three states. Where it ended ahead of the
-receipt's link at its name, the kind holds no receipt, and every later run refuses it. Where it ended
-at the hold behind that link, the receipt names the seeding's own bytes and a file of the kind differs
+receipt's link at its name, the kind holds no receipt, and every later run refuses it. Where the tool's
+check at the hold behind that link refused the kind, the receipt names the seeding's own bytes and a file
+of the kind differs
 from it, and every later run refuses the kind as the hold did. Where it ended behind the hold, at a later
-step of the block, or was killed between the link and the hold with the kind's files unchanged, the kind
+step of the block, or ended between the link and the check's verdict with the kind's files unchanged, as
+where it was killed there or the launcher could not build or start the tool, the kind
 passes the check and nothing of the kind is removed. In the first two states, ahead of the next seeding
 the start tree of that run is removed from the checkout
 whose recipe made it, with `git worktree remove --force` while its directory stands and with
@@ -933,7 +937,8 @@ unset -v "${@:5}"
 test -z "$(declare -p "${@:5}" 2>/dev/null)" || { echo "a calling scope declares a name this block sets" >&2; false; }
 kind="$1" trees="$2" into="$3" receipt="$4"
 test -f scripts/tool.sh && test ! -L scripts/tool.sh || { echo "the block runs from the root of a checkout, where scripts/tool.sh stands" >&2; false; }
-kind="${kind%"${kind##*[!/]}"}"
+while kind="${kind%"${kind##*[!/]}"}"; [[ "$kind" == */. ]]; do kind="${kind%.}"; done
+while into="${into%"${into##*[!/]}"}"; [[ "$into" == */. ]]; do into="${into%.}"; done
 test -n "$kind"; test -n "$into"; test -n "$receipt"
 [[ "$trees" =~ ^[0123456789abcdef]{40}([0123456789abcdef]{24})?-[0123456789abcdef]{40}([0123456789abcdef]{24})?$ ]] || {
   echo "trees is not two object ids joined by -" >&2; false; }
@@ -959,10 +964,12 @@ done
 test -f "$held/$measure.units" && test ! -L "$held/$measure.units" || {
   printf '%s does not hold the digest of %s and the count 1\n' "$held/$measure.units" "$into/$measure" >&2; false; }
 rows="$(head -c 4096 -- "$held/$pair" | tr '\0' '\001' && printf x)"
-test "$(printf '%s' "$rows" | wc -c)" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }
+name="$(printf '%s' "$rows" | wc -c)"
+test "$name" -le 4096 || { printf '%s reaches the bound of 4096 bytes\n' "$held/$pair" >&2; false; }
 case "$rows" in *$'\001'*) printf '%s holds a NUL or a byte of value 1\n' "$held/$pair" >&2; false ;; esac
 rows="$(printf '%s' "${rows%x}")"
-test "$(sed -e 's/^[0123456789abcdef]\{64\}  //' <<<"$rows")" = "$measure"$'\n'"$binder"
+name="$(sed -e 's/^[0123456789abcdef]\{64\}  //' <<<"$rows")"
+test "$name" = "$measure"$'\n'"$binder"
 given="$(head -c 4096 -- "$receipt" | tr '\0' '\001' && printf x)"
 test "$given" = "trees $trees"$'\n'"$rows"$'\n'"${rows%% *}  codegen-units=1"$'\n'x || {
   printf '%s is not the receipt of %s\n' "$receipt" "$held/$pair" >&2; false; }
@@ -996,7 +1003,9 @@ either copy in the kind's directory is missing, is no regular file or is a symbo
 count's message, where the count file is; no copy stands in `$into` then. It reads the pair file once,
 through `head -c 4096`, and ends, with a message, where that read took 4,096 bytes. Ahead of the shell's
 substitution, which drops a NUL, `tr` turns each NUL of the read into a byte of value 1, so the count is the
-read's own, and the block ends, with a message, where the read holds a NUL or a byte of value 1. It ends
+read's own, and the block ends, with a message, where the read holds a NUL or a byte of value 1. It takes
+the count that `wc` prints, and the names that `sed` leaves of the rows, each into a variable ahead of its
+compare, so it ends where either program exits with another status than 0. It ends
 where the lock file is missing, and where the pair file holds anything but two rows, the measure copy's final name and then
 the binder's, each behind a SHA-256 value and two spaces; empty lines behind the second row end nothing
 below that bound. It copies both files into
@@ -1022,7 +1031,8 @@ files in `$into`, and a measured run takes the printed line for its notes.
 The block takes `receipt` as a required input and has one form. Ahead of the lock it ends where `receipt` is
 empty. It resolves the physical path of the receipt's directory once, with `realpath`, and from there on
 names the receipt by that path and the value's last component, in its checks, its read and its messages,
-so a link in the caller's spelling that is replaced behind the resolve names no file the block reads. It
+so the block reads the file under that resolved path, whatever a link in the caller's spelling names
+behind the resolve. It
 ends, with a message, where that file is no regular file or is a symbolic link, or where that directory
 is the kind's directory or stands under it. Under the lock,
 behind its read of the pair file and ahead of any copy, it reads the receipt once, through `head -c 4096`
@@ -1037,10 +1047,14 @@ the receipt of the kind's seeding, which the section "The kind's receipt" gives:
 `kind-receipt` with the word `check` and the
 physical path of the kind's directory, read with `realpath` and taken whole with its trailing line ends.
 It reads the lock file, the pair file, both copies and the count file
-under that same physical path, `$held` in the block, and its messages name those files by it, so a link in
-the caller's spelling of `kind` that is replaced behind that one read names no file the block reads. Ahead
-of its test that `kind` is no symbolic link the block takes every trailing `/` off the value, so a link
-named with a trailing slash ends the block as the link's bare name does. It ends where the tool exits
+under that same physical path, `$held` in the block, and its messages name those files by it, so the
+block reads the files under that resolved path, whatever a link in the caller's spelling of `kind` names
+behind that one read. Ahead
+of its tests that `kind` and `into` are no symbolic links the block takes every trailing `/` and every
+trailing `/.` off each value, so a link named with a trailing slash or a trailing `/.` ends the block as
+the link's bare name does, and a value that names the root directory ends it as an empty value does. Two
+messages name the kind's directory itself, the one of a receipt that stands in it and the one of a run
+that holds it: they print the caller's value of `kind` with those trailing parts taken off. It ends where the tool exits
 with another status than 0, behind the tool's line. No
 copy stands in `$into` then.
 
