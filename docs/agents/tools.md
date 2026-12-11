@@ -263,7 +263,10 @@ of the executable, whether or not the case uses `Start`:
   thread that forked it, and starts its program once a watcher process holds a process descriptor
   of it. The standard library forks for a `Command` that carries a `pre_exec` hook, that sets a
   user or group id, or that names its program with no slash and changes `PATH`, which
-  `env("PATH", ..)` and `env_clear()` both do. A case
+  `env("PATH", ..)` and `env_clear()` both do. Where a user or group id setting changes the
+  child's effective id, the kernel clears the child's request for SIGKILL at that change, which
+  follows the fork handler, and the watcher's SIGKILL reaches a child of another user id only
+  where the watcher holds `CAP_KILL`. A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
   run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.

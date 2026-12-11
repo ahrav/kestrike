@@ -656,20 +656,10 @@ struct CapabilityWord {
 }
 
 /// `unprivileged` clears `CAP_SYS_ADMIN` (bit 21) and `CAP_SYS_RESOURCE` (bit 24) in the
-/// effective set of the calling thread, and returns the error of the call that failed. A child
-/// forked by the calling thread inherits the cleared set. Linux applies the in-flight limit of
-/// `RLIMIT_NOFILE` to a sender that holds neither capability.
+/// effective set of the calling thread. Linux applies the in-flight limit of `RLIMIT_NOFILE` to
+/// a sender that holds neither capability.
 fn unprivileged() -> io::Result<()> {
-    let mut header = CapabilityHeader {
-        version: 0x2008_0522,
-        pid: 0,
-    };
-    let mut sets = [CapabilityWord::default(); 2];
-    // SAFETY: `header` is a version-3 header of `capget` with a `pid` of 0 for the calling
-    // thread, and `sets` is writable for the two words that a version-3 call fills.
-    if unsafe { libc::syscall(libc::SYS_capget, &raw mut header, sets.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let (header, mut sets) = capabilities()?;
     sets[0].effective &= !(1 << 21 | 1 << 24);
     // SAFETY: `header` and `sets` are readable for the version-3 header and its two words until
     // `capset` returns.
@@ -679,39 +669,153 @@ fn unprivileged() -> io::Result<()> {
     }
 }
 
-#[test]
-fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
+fn capabilities() -> io::Result<(CapabilityHeader, [CapabilityWord; 2])> {
+    let mut header = CapabilityHeader {
+        version: 0x2008_0522,
+        pid: 0,
+    };
+    let mut sets = [CapabilityWord::default(); 2];
+    // SAFETY: `header` is a version-3 header of `capget` with a `pid` of 0 for the calling
+    // thread, and `sets` is writable for the two words that a version-3 call fills.
+    match unsafe { libc::syscall(libc::SYS_capget, &raw mut header, sets.as_mut_ptr()) } {
+        0 => Ok((header, sets)),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn effective() -> [u32; 2] {
+    let (_, sets) = capabilities().expect("the thread's capability sets read");
+    sets.map(|word| word.effective)
+}
+
+fn sending(near: std::os::fd::RawFd, limit: libc::rlim_t, mut tries: libc::c_int) -> libc::c_int {
+    if unprivileged().is_err() {
+        return 2;
+    }
+    // SAFETY: all-zero bytes form a valid `rlimit` value, which `getrlimit` writes and
+    // `setrlimit` reads.
+    let lowered = unsafe {
+        let mut bound: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut bound) == 0 && limit <= bound.rlim_max && {
+            bound.rlim_cur = limit;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const bound) == 0
+        }
+    };
+    match lowered {
+        true if sent(near, &[HANDED], near, &mut tries) => 0,
+        true => 1,
+        false => 3,
+    }
+}
+
+fn taken(limit: libc::rlim_t) -> bool {
+    let [_far, near] = pair().expect("the probe's socket is made");
+    // SAFETY: the child runs `sending`, which is async-signal-safe, between `fork` and `_exit`.
+    let probe = unsafe { libc::fork() };
+    if probe == 0 {
+        // SAFETY: `_exit` is async-signal-safe after `fork`.
+        unsafe { libc::_exit(sending(near.as_raw_fd(), limit, 0)) };
+    }
+    assert!(probe > 0, "the case forks: {}", io::Error::last_os_error());
+    match exit_of(probe) {
+        Some(0) => true,
+        Some(1) => false,
+        other => panic!("the probing sender ended with {other:?}"),
+    }
+}
+
+fn in_flight() -> libc::rlim_t {
+    let (mut low, mut high) = (0, 0);
+    while !taken(high) {
+        low = high + 1;
+        high = (high * 2).max(1);
+        assert!(
+            high <= 4096,
+            "over 4096 descriptors of this user are in flight"
+        );
+    }
+    while low < high {
+        let middle = low + (high - low) / 2;
+        match taken(middle) {
+            true => high = middle,
+            false => low = middle + 1,
+        }
+    }
+    low
+}
+
+const CROWD: libc::rlim_t = 64;
+
+fn a_send_waits() {
+    let held = effective();
+    let others = in_flight();
     let [crowd, crowding] = pair().expect("the crowding socket is made");
     let spare = crowding.as_raw_fd();
-    for _ in 0..32 {
+    for _ in 0..CROWD {
         assert!(
             sent(spare, &[HANDED], spare, &mut 0),
             "a descriptor goes in flight"
         );
     }
     let [far, near] = pair().expect("the record socket is made");
-    unprivileged().expect("the case's thread gives up the two capabilities");
     // SAFETY: the child must use only async-signal-safe operations between `fork` and `_exit`.
     let sender = unsafe { libc::fork() };
     if sender == 0 {
-        // SAFETY: all-zero bytes form a valid `rlimit` value, which `getrlimit` writes and
-        // `setrlimit` reads.
+        // SAFETY: `close`, `_exit` and `sending` are async-signal-safe after `fork`.
         unsafe {
             libc::close(crowd.as_raw_fd());
             libc::close(spare);
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit);
-            limit.rlim_cur = 1;
-            libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit);
-            let passed = sent(near.as_raw_fd(), &[HANDED], near.as_raw_fd(), &mut 250);
-            libc::_exit(if passed { 0 } else { 1 });
+            libc::_exit(sending(near.as_raw_fd(), others + CROWD / 2, 250));
         }
     }
     assert!(sender > 0, "the case forks: {}", io::Error::last_os_error());
+    let pin = own_child(sender).expect("the sender is held");
     assert!(!readable_within(&far, 100), "the sender waits");
+    assert!(
+        !readable_within(&pin, 0),
+        "the sender ended while the crowd was in flight"
+    );
     drop((crowd, crowding));
+    assert_eq!(
+        exit_of(sender),
+        Some(0),
+        "the sender clears its capabilities (2), sets its limit (3) and sends (1)"
+    );
     assert!(readable(&far), "the record arrives");
-    assert_eq!(exit_of(sender), Some(0), "the send ends");
+    assert_eq!(
+        effective(),
+        held,
+        "the case's thread keeps its capabilities"
+    );
+}
+
+#[test]
+fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
+    const NAME: &str = "a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit";
+    if started_again(START).is_some() {
+        a_send_waits();
+        return;
+    }
+    for beside in [0, 8] {
+        let [other, others] = pair().expect("the other socket is made");
+        let spare = others.as_raw_fd();
+        for _ in 0..beside {
+            assert!(
+                sent(spare, &[HANDED], spare, &mut 0),
+                "a descriptor goes in flight"
+            );
+        }
+        let bench = Scratch::new("watcher-crowd");
+        let (role, start) = role(NAME, &bench.0);
+        let output = bounded(role, LIMIT);
+        assert!(
+            output.status.success(),
+            "{beside} beside: {}",
+            shown(&output)
+        );
+        start.expect_taken();
+        drop((other, others));
+    }
 }
 
 fn role(name: &str, bench: &Path) -> (Command, Start) {
