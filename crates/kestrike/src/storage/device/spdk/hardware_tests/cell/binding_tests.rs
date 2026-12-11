@@ -2677,18 +2677,24 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
         "adapted",
         &[
             "adapted() {",
-            "  local tracked own change rows added",
+            "  local tracked own change other rows added",
             r#"  tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1"#,
             r#"  own="$(packages < Cargo.lock)" || return 1"#,
-            r#"  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own")" || return 1"#,
-            r#"  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change")" || return 1"#,
+            r#"  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own" && echo closed)" || return 1"#,
+            r#"  test "${change##*$'\n'}" = closed || return 1; change="${change%closed}"; change="${change%$'\n'}""#,
+            r#"  other="$({ LC_ALL=C command grep -c -v -E -e '^[0-9]+(,[0-9]+)?[acd][0-9]+(,[0-9]+)?$' -e '^[<>] ' -e '^---$' -e '^$' \"#,
+            r#"    || test "$?" = 1; } <<<"$change" && echo closed)" || return 1"#,
+            r#"  test "$other" = 0$'\n'closed || return 1"#,
+            r#"  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change" && echo closed)" || return 1"#,
+            r#"  test "${rows##*$'\n'}" = closed || return 1; rows="${rows%closed}"; rows="${rows%$'\n'}""#,
+            r#"  test "$tracked" = "$own" || test -n "$rows" || return 1"#,
             r#"  printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2"#,
-            r#"  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows")" || return 1"#,
-            r#"  test -n "$own" && test "$added" = 0"#,
+            r#"  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows" && echo closed)" || return 1"#,
+            r#"  test -n "$own" && test "$added" = 0$'\n'closed"#,
             "}",
         ],
     );
-    assert_eq!(function(first, "adapted").lines().count(), 10);
+    assert_eq!(function(first, "adapted").lines().count(), 16);
     checks(
         later,
         "depends",
@@ -4487,6 +4493,69 @@ fn the_recipe_s_functions_run_on_stand_ins_pass_what_a_block_admits_and_end_at_w
         assert_eq!(
             (code, output.contains("\n> "), used.as_str()),
             (Some(1), true, "diff\ngrep\n"),
+            "{row}: {output}"
+        );
+    }
+    let unified =
+        "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\nPATH=\"${PATH#*:}\" exec diff -u \"$@\"\n";
+    let silent = "#!/bin/sh\nprintf 'diff\\n' >> \"$SEEN\"\nexit 1\n";
+    for (row, standin) in [
+        ("a diff on the PATH that prints the unified format", unified),
+        (
+            "a diff on the PATH that prints no line for inputs that differ",
+            silent,
+        ),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), package("a") + &package("c")).unwrap();
+        executable(&adapted.join("bin/diff"), standin);
+        let _ = std::fs::remove_file(&seen);
+        let set = [("STUBS", os(&stubs)), ("SEEN", seen.as_os_str())];
+        let (code, output) = ran(&adapted, &script, &set);
+        let used = std::fs::read_to_string(&seen).unwrap_or_default();
+        std::fs::remove_file(adapted.join("bin/diff")).unwrap();
+        assert_eq!(
+            (code, output.contains("adapted: packages"), used.as_str()),
+            (Some(1), false, "diff\n"),
+            "{row}: {output}"
+        );
+    }
+    let unpiped = "cannot make pipe for command substitution";
+    for (row, step) in [
+        (
+            "no pipe for the substitution of the comparison",
+            "  change=\"$(",
+        ),
+        (
+            "no pipe for the substitution that counts the lines of another form",
+            "  other=\"$(",
+        ),
+        ("no pipe for the substitution of the rows", "  rows=\"$("),
+        (
+            "no pipe for the substitution that counts the added rows",
+            "  added=\"$(",
+        ),
+    ] {
+        std::fs::write(adapted.join("tracked.lock"), &both).unwrap();
+        std::fs::write(adapted.join("Cargo.lock"), package("a") + &package("c")).unwrap();
+        let at = script.find(step).expect(row);
+        let mut end = at;
+        loop {
+            end += script[end..].find('\n').expect("the step's end") + 1;
+            if !script[..end].ends_with("\\\n") {
+                break;
+            }
+        }
+        let limited = format!(
+            "{}  ulimit -S -n 3\n{}  ulimit -S -n 64\n{}",
+            &script[..at],
+            &script[at..end],
+            &script[end..]
+        );
+        let (code, output) = ran(&adapted, &limited, &[("STUBS", os(""))]);
+        assert_eq!(
+            (code, output.contains(unpiped)),
+            (Some(1), true),
             "{row}: {output}"
         );
     }

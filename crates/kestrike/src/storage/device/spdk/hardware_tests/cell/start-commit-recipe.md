@@ -392,14 +392,20 @@ packages() {
     END { if (bad) exit 1; if (n != "") print n, v, s, c }' | LC_ALL=C sort
 }
 adapted() {
-  local tracked own change rows added
+  local tracked own change other rows added
   tracked="$(git -C "$root" cat-file blob "$head:Cargo.lock" | packages)" || return 1
   own="$(packages < Cargo.lock)" || return 1
-  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own")" || return 1
-  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change")" || return 1
+  change="$({ command diff /dev/fd/3 /dev/fd/4 || test "$?" = 1; } 3<<<"$tracked" 4<<<"$own" && echo closed)" || return 1
+  test "${change##*$'\n'}" = closed || return 1; change="${change%closed}"; change="${change%$'\n'}"
+  other="$({ LC_ALL=C command grep -c -v -E -e '^[0-9]+(,[0-9]+)?[acd][0-9]+(,[0-9]+)?$' -e '^[<>] ' -e '^---$' -e '^$' \
+    || test "$?" = 1; } <<<"$change" && echo closed)" || return 1
+  test "$other" = 0$'\n'closed || return 1
+  rows="$({ LC_ALL=C command grep '^[<>]' || test "$?" = 1; } <<<"$change" && echo closed)" || return 1
+  test "${rows##*$'\n'}" = closed || return 1; rows="${rows%closed}"; rows="${rows%$'\n'}"
+  test "$tracked" = "$own" || test -n "$rows" || return 1
   printf 'adapted: packages left out (<) and packages added or moved (>):\n%s\n' "$rows" >&2
-  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows")" || return 1
-  test -n "$own" && test "$added" = 0
+  added="$({ LC_ALL=C command grep -c '^>' || test "$?" = 1; } <<<"$rows" && echo closed)" || return 1
+  test -n "$own" && test "$added" = 0$'\n'closed
 }
 listing() {
   cargo tree --locked -p kestrike -e normal,build,dev --prefix none -f '{p} {f}' \
@@ -1075,7 +1081,13 @@ as no pair.
   ends the block above 1, so a comparison that failed does not read as no package added. Each of the three
   commands stands in a group that reads its here-strings and turns the command's status 1 into 0, so a step
   that ends with another status than 0 ends the block: a here-string that bash cannot write leaves status 1
-  and starts no command, and the block ends there as it does at a command that failed. `diff` and both `grep`
+  and starts no command, and the block ends there as it does at a command that failed. Each group prints the
+  line `closed` behind its command, and the step ends the block where its value does not end with that line:
+  where bash cannot make the pipe of a command substitution, such as under a limit on open descriptors, the
+  assignment takes the empty string with status 0. `adapted` reads `diff`'s normal format alone. It ends the
+  block where a line of the comparison is none of that format's lines (a change command such as `3a4` or
+  `1,2c1,3`, a row behind `< ` or `> `, the line `---`), as with a `diff` on the `PATH` that prints the
+  unified format, and where the two listings differ and the comparison holds no row. `diff` and both `grep`
   commands start through `command`, which passes over an alias and a function of that name in the calling
   shell and runs the program bash finds for the name, at a location its hash table of commands holds or
   else on the `PATH`; the block's opening `hash -r` emptied that table, and under the run form it starts
