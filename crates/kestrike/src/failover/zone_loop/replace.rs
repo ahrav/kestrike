@@ -91,7 +91,8 @@ use crate::failover::loss::{
 };
 use crate::failover::reconcile::{Flip, ReconcileError, StandbyGate, unused};
 use crate::failover::records::{
-    EventKind, Host, Layout, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, Layout, LayoutRefusal, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
@@ -100,7 +101,7 @@ use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
-use crate::failover::zone_loop::plan::{complete_loss, hold_due, pending};
+use crate::failover::zone_loop::plan::{complete_loss, hold_due, pending, unissuable};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -117,6 +118,8 @@ pub(crate) struct Create {
 
 /// Per shard, this loop's last provider call for its replacement request.
 pub(crate) type Creates = BTreeMap<Shard, Create>;
+
+pub(crate) type Unissued = BTreeMap<Shard, (Request, u32, LayoutRefusal)>;
 
 /// Each shard with a volume one of its flips displaced, until that volume's retirement settles. A later flip of the
 /// shard adds its own pair and keeps the earlier ones.
@@ -161,6 +164,10 @@ impl<P: Provider> Provider for Sent<'_, P> {
         let created = self.provider.create(token, layout);
         self.reply = Some(created.map(|_| ()));
         created
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.provider.admits(layout)
     }
 }
 
@@ -369,6 +376,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if receipt.attempt > config.create_attempts_max {
             return (Verdict::Alarm(Reason::Attempts), None);
         }
+        if let Some(refusal) = unissuable(receipt, self.unissued.get(&shard)) {
+            return (self.failed(ReconcileError::Layout(refusal)), None);
+        }
         let last =
             (self.creates.get(&shard).copied()).filter(|last| last.request == receipt.request);
         if let Some(last) = last {
@@ -390,6 +400,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let admitted = (receipt.request, receipt.attempt);
         let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let reply = sent.reply;
+        match created {
+            Err(ReconcileError::Layout(refusal))
+                if reply.is_none() && receipt.phase == Phase::Open =>
+            {
+                (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+            }
+            _ => {
+                self.unissued.remove(&shard);
+            }
+        }
         if let Some(reply) = reply {
             let failed = u32::from(reply == Err(CreateError::Failed));
             let failures = last.map_or(0, |last| last.failures).saturating_add(failed);

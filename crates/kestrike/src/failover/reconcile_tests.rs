@@ -6552,6 +6552,208 @@ fn a_create_refuses_a_receipt_below_the_floor_or_past_its_generation() {
     }
 }
 
+/// LAYOUT-CREATED at a replacement: a receipt starts, and an open receipt is issued, only for a layout
+/// `Layout::check_created` admits. Each refusal comes ahead of the receipt write and of the provider call.
+#[test]
+fn a_replacement_starts_and_issues_only_a_layout_the_created_rule_admits() {
+    use crate::failover::records::{LayoutRefusal, prefix_floor};
+    use crate::storage::PREFIX_UNIT_MAX;
+    let gate = StandbyGate::qualified();
+    let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let cases = [
+        (floor, LayoutRefusal::NoDeltaBlock { units: floor }),
+        (
+            PREFIX_UNIT_MAX + 1,
+            LayoutRefusal::TooWide {
+                units: PREFIX_UNIT_MAX + 1,
+                max: PREFIX_UNIT_MAX,
+            },
+        ),
+    ];
+    for (units, clause) in cases {
+        let refused = Layout { units, ..layout() };
+        assert_eq!(refused.check_floor(), Ok(()), "{clause:?}");
+        let store = world();
+        bump(&store);
+        assert_eq!(
+            reconciler(&store).replacement(&gate, sid(), lost_active(), 0, refused),
+            Err(ReconcileError::Layout(clause)),
+            "a receipt starts"
+        );
+        assert_eq!(commits(&store, Key::Replacement(sid())), 0, "{clause:?}");
+
+        let store = world();
+        bump(&store);
+        let open = Receipt {
+            layout: refused,
+            ..crate::failover::loss::tests::receipt()
+        };
+        client(&store)
+            .create(Key::Replacement(sid()), open.clone())
+            .unwrap();
+        let mut provider = Provisioner::default();
+        assert_eq!(
+            create(&store, &mut provider),
+            Err(ReconcileError::Layout(clause)),
+            "an open receipt is issued"
+        );
+        assert_eq!(provider.calls, 0, "{clause:?}");
+        assert_eq!(stored_receipt(&store), open, "{clause:?}");
+        assert_eq!(commits(&store, Key::Replacement(sid())), 1, "{clause:?}");
+    }
+}
+
+/// `Provider::admits` runs ahead of the issue write. At `volume_units = units + 1` it reports
+/// `TooWide { units, max: units - 1 }` and the receipt stays open. At `units + 2` the receipt is issued.
+#[test]
+fn an_open_receipt_is_issued_only_for_a_layout_the_provider_admits() {
+    use crate::failover::records::LayoutRefusal;
+    let units = layout().units;
+    assert_eq!(layout().check_created(), Ok(()));
+    let store = world();
+    bump(&store);
+    let open = crate::failover::loss::tests::receipt();
+    client(&store)
+        .create(Key::Replacement(sid()), open.clone())
+        .unwrap();
+    let mut narrow = Provisioner {
+        volume_units: Some(units + 1),
+        ..Provisioner::default()
+    };
+    let clause = LayoutRefusal::TooWide {
+        units,
+        max: units - 1,
+    };
+    assert_eq!(
+        create(&store, &mut narrow),
+        Err(ReconcileError::Layout(clause))
+    );
+    assert_eq!(narrow.calls, 0);
+    assert_eq!(stored_receipt(&store), open);
+    assert_eq!(commits(&store, Key::Replacement(sid())), 1);
+    let mut wide = Provisioner {
+        volume_units: Some(units + 2),
+        ..Provisioner::default()
+    };
+    let made = create(&store, &mut wide).unwrap();
+    assert_eq!(wide.layouts, [(open.token(), layout())]);
+    assert_eq!(
+        stored_receipt(&store).phase,
+        Phase::Created(made.value().volume)
+    );
+}
+
+/// An issued receipt keeps its token under the floor check. Replaying the issued token lets the reconciler
+/// recover the volume the provider already holds for that token.
+#[test]
+fn an_issued_receipt_of_a_layout_the_created_rule_refuses_settles_its_token() {
+    use crate::failover::records::prefix_floor;
+    use crate::storage::PREFIX_UNIT_MAX;
+    let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    for units in [floor, PREFIX_UNIT_MAX + 1] {
+        let refused = Layout { units, ..layout() };
+        assert_eq!(refused.check_floor(), Ok(()), "{units}");
+        assert!(refused.check_created().is_err(), "{units}");
+        let store = world();
+        bump(&store);
+        let issued = Receipt {
+            layout: refused,
+            phase: Phase::Issued,
+            ..crate::failover::loss::tests::receipt()
+        };
+        client(&store)
+            .create(Key::Replacement(sid()), issued.clone())
+            .unwrap();
+        let volume = vol("vol-0c0");
+        let mut provider = Provisioner {
+            created: vec![(issued.token(), volume)],
+            volume_units: Some(0),
+            ..Provisioner::default()
+        };
+        assert!(provider.admits(&refused).is_err(), "{units}");
+        let made = create(&store, &mut provider).unwrap();
+        assert_eq!(made.value().volume, volume, "{units}");
+        assert_eq!(provider.layouts, [(issued.token(), refused)], "{units}");
+        let created = Receipt {
+            phase: Phase::Created(volume),
+            ..issued.clone()
+        };
+        assert_eq!(stored_receipt(&store), created, "{units}");
+        let again = create(&store, &mut provider).unwrap();
+        assert_eq!(again.value(), made.value(), "{units}");
+        assert_eq!(provider.calls, 1, "{units}");
+    }
+}
+
+/// A refused create and an abandon reopen the attempt with the receipt's layout, and the reopened attempt's
+/// issue applies `Layout::check_created`.
+#[test]
+fn an_attempt_reopened_over_a_layout_the_created_rule_refuses_is_refused_at_its_issue() {
+    use crate::failover::records::prefix_floor;
+    let gate = StandbyGate::qualified();
+    let floor = prefix_floor(u64::from(layout().slots), u64::from(layout().entries)).unwrap();
+    let refused = Layout {
+        units: floor,
+        ..layout()
+    };
+    let clause = refused.check_created().unwrap_err();
+    let issued = Receipt {
+        layout: refused,
+        phase: Phase::Issued,
+        ..crate::failover::loss::tests::receipt()
+    };
+    let reopened = |attempt: u32| Receipt {
+        attempt,
+        phase: Phase::Open,
+        ..issued.clone()
+    };
+
+    let store = world();
+    bump(&store);
+    client(&store)
+        .create(Key::Replacement(sid()), issued.clone())
+        .unwrap();
+    let mut failing = Provisioner {
+        failed: vec![issued.token()],
+        ..Provisioner::default()
+    };
+    assert_eq!(
+        create(&store, &mut failing),
+        Err(ReconcileError::Create(CreateError::Failed))
+    );
+    assert_eq!(stored_receipt(&store), reopened(2));
+    assert_eq!(
+        create(&store, &mut failing),
+        Err(ReconcileError::Layout(clause)),
+        "the attempt a refused create reopened"
+    );
+    assert_eq!(failing.calls, 1);
+    assert_eq!(stored_receipt(&store), reopened(2));
+    assert_eq!(commits(&store, Key::Replacement(sid())), 2);
+
+    let store = world();
+    bump(&store);
+    client(&store)
+        .create(Key::Replacement(sid()), issued.clone())
+        .unwrap();
+    let mut provider = Provisioner::default();
+    let made = create(&store, &mut provider).unwrap();
+    let observed = stored_receipt(&store);
+    let witness = retired(&store, made.value().volume);
+    let next = reconciler(&store)
+        .abandon(&gate, sid(), &observed, &witness, 0)
+        .unwrap();
+    assert_eq!(next.value(), &reopened(2));
+    assert_eq!(
+        create(&store, &mut provider),
+        Err(ReconcileError::Layout(clause)),
+        "the attempt an abandon reopened"
+    );
+    assert_eq!(provider.calls, 1);
+    assert_eq!(stored_receipt(&store), reopened(2));
+    assert_eq!(commits(&store, Key::Replacement(sid())), 3);
+}
+
 /// CORRELATED-HOLD latches. A loss beside another impaired volume writes a held receipt, and the create refuses
 /// `Held` with no provider call; a restarted reconciler deciding `Provision` after the impairment cleared keeps it
 /// held. The operator's release opens it and marks it released, so a later hold of the same replacement, the AZ
@@ -6861,6 +7063,10 @@ impl Provider for Latching {
         receipt_after(&self.store, 1);
         self.inner.create(token, layout)
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        self.inner.admits(layout)
+    }
 }
 
 /// CORRELATED-HOLD over an issued attempt: a hold latches while the create is in flight, so the step's attempt raise
@@ -6936,6 +7142,10 @@ impl Provider for Finishing {
             .record_attach(made.value().volume, host(SPARE), ERA)
             .unwrap();
         self.inner.create(token, layout)
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        self.inner.admits(layout)
     }
 }
 

@@ -91,6 +91,7 @@ pub struct ZoneLoop<S, L> {
     clean: reclaim::Clean,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
+    unissued: replace::Unissued,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
@@ -155,6 +156,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
             creates: replace::Creates::new(),
+            unissued: replace::Unissued::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
             sighted: actuate::Sighted::new(),

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::inputs::Launch;
 use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened};
@@ -45,7 +46,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
+    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -59,7 +60,11 @@ impl Opening {
         let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
         let word = |key: &str| object.get(key).and_then(|value| value.as_str());
         let made = (word("authority"), word("coverage")) == (Some("fixture"), Some("harness"));
-        if !made || object.len() != MEMBERS {
+        let launch = match object.get("launch") {
+            None => Some(0),
+            Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
+        };
+        if !made || launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
             return None;
         }
         object

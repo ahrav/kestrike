@@ -975,6 +975,10 @@ impl Provider for Effects<'_> {
             Some(_) => Provider::create(self.zone, token, layout),
         }
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        Provider::admits(&*self.zone, layout)
+    }
 }
 
 impl Attacher for Effects<'_> {
