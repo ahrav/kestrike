@@ -3019,7 +3019,8 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
 #[test]
 fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_clause() {
     use super::exercise::successor_pattern;
-    use super::rules::{Answer, Boundary, Case, Six};
+    use super::rules::{Answer, Case};
+    use super::rules_tests::{B, takeover};
     let former = Cycle::new();
     let (first, second) = (arena(), arena());
     let (mut old, mut new) = (rig(&first), rig(&second));
@@ -3053,15 +3054,21 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         answers: &answers,
         event: Event::Successor,
         peer: beside(&before, &theirs),
-        boundary: Some(Boundary {
-            former: before.session.unwrap(),
-            successor: after.session.unwrap(),
-            last_seq: theirs.lines.last().map(|line| line.seq),
-            replies: &[],
-        }),
+        boundary: Some(
+            takeover(
+                (before.session.unwrap(), after.session.unwrap()),
+                theirs.lines.last().map(|line| line.seq),
+                &[],
+            )
+            .boundary(B)
+            .unwrap(),
+        ),
     };
-    let judged = case.successor().unwrap();
-    assert_ne!(judged, Err(Six::Version), "{judged:?}");
+    assert_eq!(
+        case.successor(),
+        Ok(Ok(())),
+        "two ledgers filled on their whole patterns pass rule 6"
+    );
     assert_eq!(
         successor_pattern(pattern(), &before, beside(&after, &own)).unwrap(),
         pattern(),
@@ -3117,12 +3124,15 @@ fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_cla
         answers: &answers,
         event: Event::Successor,
         peer: beside(&before, &cut),
-        boundary: Some(Boundary {
-            former: before.session.unwrap(),
-            successor: after.session.unwrap(),
-            last_seq: cut.lines.last().map(|line| line.seq),
-            replies: &[],
-        }),
+        boundary: Some(
+            takeover(
+                (before.session.unwrap(), after.session.unwrap()),
+                cut.lines.last().map(|line| line.seq),
+                &[],
+            )
+            .boundary(B)
+            .unwrap(),
+        ),
     };
     assert_eq!(case.successor(), Ok(Ok(())));
 }
@@ -3678,10 +3688,10 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
     let first = pattern.acts()[0];
     let len = MAX_LEDGER - row(first.key, first.version, COUNTED);
     let mut counted = Counted(0);
-    let mut short = Book::unlocked(file(), KEYS, len + 1);
+    let mut short = Book::unlocked(file(), &path, KEYS, len + 1);
     let sent = super::exercise::filled(&mut counted, &mut short, COUNTED, &pattern);
     assert_eq!((sent, counted.0), (size.clone(), 0));
-    let mut exact = Book::unlocked(file(), KEYS, len);
+    let mut exact = Book::unlocked(file(), &path, KEYS, len);
     let sent = super::exercise::filled(&mut counted, &mut exact, COUNTED, &pattern);
     assert_eq!(
         (sent, counted.0),
@@ -3708,7 +3718,7 @@ fn a_book_one_byte_short_of_a_row_s_room_sends_no_request_in_fill_and_in_check()
             .unwrap();
         let version = filled(&ledger, key).unwrap();
         let len = MAX_LEDGER - row(key, version, noted.session.unwrap()) + 1;
-        let mut short = Book::unlocked(file(), KEYS, len);
+        let mut short = Book::unlocked(file(), &path, KEYS, len);
         let scene = Scene {
             pattern: &pattern,
             open: &noted,

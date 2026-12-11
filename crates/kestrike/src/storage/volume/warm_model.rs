@@ -20,6 +20,10 @@
 //! production order; the marks and the index publication, which write no pool table, lie outside it. Each planted
 //! control breaks one rule and fails its assertion.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use loom::cell::UnsafeCell;
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicBool, AtomicU32, Ordering};
