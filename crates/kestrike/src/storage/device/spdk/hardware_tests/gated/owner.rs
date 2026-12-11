@@ -217,6 +217,15 @@ pub(crate) struct Tenured {
     pub(crate) ended: Option<String>,
     pub(crate) stopped: Stopped,
     pub(crate) installed: u64,
+    pub(crate) record: Recorded,
+    pub(crate) start_unsettled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recorded {
+    Written,
+    Removed,
+    Unresolved,
 }
 
 struct Ending {
@@ -332,10 +341,48 @@ struct Scope<'d> {
     cycle: u64,
     ordinal: u64,
     publish: &'d Publisher<'d>,
+    kept: [AtomicBool; 2],
+    unsettled: AtomicBool,
 }
 
 impl Scope<'_> {
-    fn start(&self, named: bool, seeded: &[String], first: Value) -> io::Result<()> {
+    fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let start = name == self.start_name();
+        let kept = &self.kept[usize::from(start)];
+        if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("another entry stands at {name}.tmp"),
+            ));
+        }
+        let publish = || (self.publish)(self.dir, name, bytes);
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(publish))
+            .unwrap_or_else(|_| Err(io::Error::other("the record's publisher panicked")));
+        if written.as_ref().is_err_and(state::foreign_staging) {
+            kept.store(true, Ordering::Release);
+        }
+        if start {
+            self.unsettled.store(written.is_err(), Ordering::Release);
+        }
+        written
+    }
+
+    fn failure(&self, name: &str, error: &io::Error) -> String {
+        let start = name == self.start_name();
+        if self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name) {
+            return format!("{name} left unwritten: another entry stands at its staging name");
+        }
+        match start {
+            true => format!("start record {:?}", error.kind()),
+            false => record_error(error),
+        }
+    }
+
+    fn start_name(&self) -> String {
+        format!("cell-gated.{}", self.ordinal)
+    }
+
+    fn start(&self, named: bool, seeded: &[String], first: Value) -> Result<(), String> {
         let value = json!({
             "form": START_FORM,
             "run": self.run,
@@ -348,8 +395,9 @@ impl Scope<'_> {
             "played": PLAYED,
             "first_publish": first,
         });
-        let name = format!("cell-gated.{}", self.ordinal);
-        (self.publish)(self.dir, &name, format!("{value}\n").as_bytes())
+        let name = self.start_name();
+        (self.written(&name, format!("{value}\n").as_bytes()))
+            .map_err(|error| self.failure(&name, &error))
     }
 
     fn name(&self) -> String {
@@ -378,27 +426,28 @@ impl Scope<'_> {
     fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
         let line = self.line(open, code, Some(session));
         let spare = self.line(Opened::Refused, "record", None);
-        let mut publish = |dir: &Path, name: &str, bytes: &[u8]| (self.publish)(dir, name, bytes);
+        let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
-        let published = (line.as_str(), spare.as_str());
-        commands::published(self.dir, &self.name(), published, &mut publish, &mut notes).map_err(
-            |error| (notes.iter()).fold(record_error(&error), |why, note| format!("{why}, {note}")),
-        )
+        let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
+        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
+            let why = self.failure(&name, &error);
+            (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
+        })
     }
 
-    fn refused(&self, code: &str) -> Result<(), String> {
+    fn refused(&self, code: &str) -> (Recorded, Option<String>) {
         let name = self.name();
         let line = self.line(Opened::Refused, code, None);
-        let Err(error) = (self.publish)(self.dir, &name, line.as_bytes()) else {
-            return Ok(());
+        let Err(error) = self.written(&name, line.as_bytes()) else {
+            return (Recorded::Written, None);
         };
+        let why = self.failure(&name, &error);
         match state::remove(self.dir, &name) {
-            Ok(()) => Err(record_error(&error)),
-            Err(kept) => Err(format!(
-                "{}, its removal {:?}",
-                record_error(&error),
-                kept.kind()
-            )),
+            Ok(()) => (Recorded::Removed, Some(why)),
+            Err(kept) => {
+                let why = format!("{why}, its removal {:?}", kept.kind());
+                (Recorded::Unresolved, Some(why))
+            }
         }
     }
 }
@@ -495,11 +544,13 @@ where
         cycle,
         ordinal: gated.ordinal,
         publish: gated.publish,
+        kept: [AtomicBool::new(false), AtomicBool::new(false)],
+        unsettled: AtomicBool::new(false),
     };
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(tenured) => tenured,
         Err(ending) => {
-            let written = scope.refused(&ending.code).err();
+            let (record, written) = scope.refused(&ending.code);
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
@@ -507,9 +558,12 @@ where
                 ended: joined(ending.record, written),
                 stopped: ending.stopped,
                 installed: 0,
+                record,
+                start_unsettled: false,
             }
         }
     };
+    tenured.start_unsettled = scope.unsettled.load(Ordering::Acquire);
     if inside.unproven(rig) {
         tenured.stopped = match tenured.stopped {
             Stopped::Clean => Stopped::Unproven("rig-unstopped".to_owned()),
@@ -567,8 +621,7 @@ fn prepared(
     let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
         .ok_or_else(|| Ending::named("bounds")("the limits disagree with the bounds".to_owned()))?;
     let started = |seeded: &[String], named: bool| {
-        let written = scope.start(named, seeded, Value::Null);
-        written.map_err(|error| Ending::named("record")(format!("{:?}", error.kind())))
+        (scope.start(named, seeded, Value::Null)).map_err(Ending::named("record"))
     };
     let carried =
         |layout| sizing::storage(gated.shape, layout).map_err(Ending::named("sizing-storage"));
@@ -1030,7 +1083,6 @@ where
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 (scope.start(named, seeded_here, first))
-                    .map_err(|error| record_error(&error))
                     .and_then(|()| scope.accepted(open, code_here, session))
             }));
             let panicked = || record_error(&io::Error::other("the writer panicked"));
@@ -1131,9 +1183,7 @@ where
             Ok(true) => {
                 let turn_us = observed.or_else(|| turns.read().filter(|_| !turns.failed()));
                 let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
-                (scope.start(named, &seeded, first))
-                    .err()
-                    .map(|error| record_error(&error))
+                scope.start(named, &seeded, first).err()
             }
             Ok(false) => None,
             Err(why) => Some(why),
@@ -1169,6 +1219,8 @@ where
         ended,
         stopped: self::stopped(released),
         installed,
+        record: Recorded::Written,
+        start_unsettled: false,
     })
 }
 

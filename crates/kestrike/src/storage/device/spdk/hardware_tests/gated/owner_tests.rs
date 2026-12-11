@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
-use super::super::cell::binding::{Host as DeviceHost, OwnerLock as DeviceLock};
+use super::super::cell::binding::{
+    Host as DeviceHost, OwnerLock as DeviceLock, RecordStep, SCRIPT, Script, Scripted,
+};
 use super::super::cell::cap::Capped;
 use super::super::cell::device::Spdk;
 use super::super::cell::measure::Stopped;
@@ -16,7 +18,8 @@ use super::super::cell::owner::{CellRig, FORM, Opened, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::owner::{
-    BOUNDS, Direct, Gated, Inside, Publisher, Tenured, admitted, boot_ticks, records, tenure,
+    BOUNDS, Direct, Gated, Inside, Publisher, Recorded, Tenured, admitted, boot_ticks, records,
+    tenure,
 };
 use super::sizing::{self, Pattern};
 use crate::bind::FreshRecords;
@@ -1781,4 +1784,178 @@ fn a_store_with_the_bound_volume_s_record_and_no_shard_record_is_refused_store_u
     );
     assert_eq!(store_records(&setup), before);
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}
+
+const FOREIGN: &[u8] = b"another writer's file";
+
+fn script(outcomes: Vec<(RecordStep, Scripted)>, observe: Box<dyn FnMut(RecordStep)>) {
+    let script = Script {
+        outcomes,
+        reached: Vec::new(),
+        observe,
+    };
+    SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
+}
+
+fn unscripted() {
+    SCRIPT.with(|slot| drop(slot.borrow_mut().take()));
+}
+
+fn planted(dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let staging = dir.join(format!("{name}.tmp"));
+    let mut placed = false;
+    let observe = Box::new(move |step| {
+        if step == RecordStep::FileSync && !std::mem::replace(&mut placed, true) {
+            std::fs::remove_file(&staging).unwrap();
+            std::fs::write(&staging, FOREIGN).unwrap();
+        }
+    });
+    script(Vec::new(), observe);
+    let published = state::publish(dir, name, bytes);
+    unscripted();
+    published
+}
+
+#[test]
+fn another_writer_s_staging_entry_stays_and_its_record_takes_no_later_publish() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    for start in [false, true] {
+        let setup = owner_setup();
+        let (mut rig, _) = rig(&arena);
+        let calls = AtomicU32::new(0);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            let named = match start {
+                true => names_a_publish(name, bytes),
+                false => name.starts_with("cell-open."),
+            };
+            if named && calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                let published = planted(dir, name, bytes);
+                assert!(published.as_ref().is_err_and(state::foreign_staging));
+                return published;
+            }
+            state::publish(dir, name, bytes)
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        assert_eq!(tenured.open, Opened::Refused, "{tenured:?}");
+        let name = match start {
+            true => "cell-gated.1",
+            false => "cell-open.1",
+        };
+        let staged = std::fs::read(setup.state.join(format!("{name}.tmp")));
+        assert_eq!(staged.ok().as_deref(), Some(FOREIGN), "{name}");
+        assert_eq!(calls.load(Ordering::Acquire), 1, "{name}: {tenured:?}");
+        let skipped = format!("{name} left unwritten");
+        assert!(
+            (tenured.ended.as_deref()).is_some_and(|ended| ended.contains(&skipped)),
+            "{tenured:?}"
+        );
+        match start {
+            true => {
+                assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+                assert_eq!(
+                    (tenured.record, tenured.start_unsettled),
+                    (Recorded::Written, true)
+                );
+            }
+            false => {
+                assert!(!setup.state.join("cell-open.1").exists());
+                assert_eq!(
+                    (tenured.record, tenured.start_unsettled),
+                    (Recorded::Removed, false)
+                );
+            }
+        }
+        assert_eq!(rig.stops, 1);
+    }
+}
+
+#[test]
+fn an_accepted_open_that_no_write_replaced_and_no_removal_took_reads_unresolved() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (opens, notified) = (AtomicU32::new(0), AtomicBool::new(false));
+    let refused = || Err(io::Error::other("ahead of the rename"));
+    let unlinks = || (RecordStep::Unlink, Scripted::Errno(libc::EACCES));
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if !name.starts_with("cell-open.") {
+            return state::publish(dir, name, bytes);
+        }
+        match opens.fetch_add(1, Ordering::AcqRel) {
+            0 => {
+                let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+                script(vec![sync, unlinks()], Box::new(|_| {}));
+                state::publish(dir, name, bytes)
+            }
+            1 => refused(),
+            _ => {
+                script(vec![unlinks()], Box::new(|_| {}));
+                refused()
+            }
+        }
+    };
+    let run = Run {
+        opened: &|_| notified.store(true, Ordering::Release),
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    unscripted();
+    assert_eq!(
+        (tenured.open, tenured.record),
+        (Opened::Refused, Recorded::Unresolved),
+        "{tenured:?}"
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "cold");
+    assert_eq!(opens.load(Ordering::Acquire), 3);
+    assert!(!notified.load(Ordering::Acquire));
+    assert_eq!(rig.stops, 1);
+}
+
+#[test]
+fn a_publisher_that_panics_at_any_record_write_returns_a_refused_tenure() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let named: [(&str, fn(&str, &[u8]) -> bool); 3] = [
+        ("each first Publish", names_a_publish),
+        ("each open record", |name, _| name.starts_with("cell-open.")),
+        ("each start record", |name, _| {
+            name.starts_with("cell-gated.")
+        }),
+    ];
+    for (which, panics) in named {
+        let setup = owner_setup();
+        let (mut rig, drivers) = rig(&arena);
+        let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+            if panics(name, bytes) {
+                panic!("the publisher fails at {which}");
+            }
+            state::publish(dir, name, bytes)
+        };
+        let run = Run {
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        assert_eq!(tenured.open, Opened::Refused, "{which}: {tenured:?}");
+        let expected = match which {
+            "each first Publish" => ("Exit::Fault", Recorded::Written, true, 1),
+            "each open record" => ("Exit::Fault", Recorded::Removed, false, 1),
+            _ => ("record", Recorded::Written, true, 0),
+        };
+        assert_eq!(
+            (
+                tenured.code.as_str(),
+                tenured.record,
+                tenured.start_unsettled,
+                drivers.get()
+            ),
+            expected,
+            "{which}: {tenured:?}"
+        );
+        assert_eq!(rig.stops, drivers.get(), "{which}");
+    }
 }
