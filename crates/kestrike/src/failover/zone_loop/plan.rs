@@ -2145,6 +2145,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut exchanges = BTreeSet::new();
     // The places in `shards` of the asking slots whose host's attach the tick ends.
     let mut ending = Vec::new();
+    let mut capacity: Vec<(usize, usize)> = Vec::new();
     for shard in &ordered {
         match &shard.records {
             Err(source) => {
@@ -2193,8 +2194,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
                 let shard = records.record.shard;
-                let ended = ends.iter().chain(&crowded);
-                reclaims.extend(ended.map(|&host| Step::End { shard, host }));
+                reclaims.extend(ends.iter().map(|&host| Step::End { shard, host }));
+                if let Some(host) = crowded {
+                    capacity.push((reclaims.len(), shards.len()));
+                    reclaims.push(Step::End { shard, host });
+                }
                 reclaims.extend(zone.unwinds(records));
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;
@@ -2212,6 +2216,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         let granted = ending.iter().map(|&at| &shards[at]);
         let granted = granted.filter(|plan| plan.unit == Unit::Held);
         exchanges.extend(granted.map(|plan| plan.shard));
+    }
+    for &(at, of) in capacity.iter().rev() {
+        if shards[of].unit == Unit::Waiting {
+            reclaims.remove(at);
+        }
     }
     if holds.warm_up {
         return idle(holds, shards, inflight);

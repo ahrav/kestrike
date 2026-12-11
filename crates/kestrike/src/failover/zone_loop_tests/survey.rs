@@ -3889,6 +3889,36 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_h
 }
 
 #[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume),
+        records(2, OWNER, None, volume_record()),
+    ]);
+    scene.census = census_of(&[(scene.shards[0].record, 12), (scene.shards[1].record, 13)]);
+    let units = [(shard(2), host(13), Target::of(&scene.shards[1].record))];
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let unit = |plan: &Plan| (plan.shards[0].unit, plan.shards[1].unit);
+    let two = bounds_with(|config| config.enroll_inflight_max = 2);
+    let roomy = scene.plan_holding(&two, &units);
+    assert_eq!(unit(&roomy), (Unit::Held, Unit::Held), "{:?}", roomy.shards);
+    assert!(roomy.steps.contains(&end), "{:?}", roomy.steps);
+    let one = bounds_with(|config| config.enroll_inflight_max = 1);
+    let waiting = scene.plan_holding(&one, &units);
+    assert_eq!(
+        unit(&waiting),
+        (Unit::Waiting, Unit::Held),
+        "{:?}",
+        waiting.shards
+    );
+    assert!(!waiting.steps.contains(&end), "{:?}", waiting.steps);
+}
+
+#[test]
 fn a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_room() {
     let mut volume = lineage(&[(host(12), c_pair()), (host(222), c_pair())]);
     bind(&mut volume, 12);
