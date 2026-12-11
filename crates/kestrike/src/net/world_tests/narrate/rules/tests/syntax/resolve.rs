@@ -21,9 +21,15 @@ pub(in super::super) struct Corpus {
 }
 
 impl Corpus {
-    pub(in super::super) fn new(sources: &[(String, String)], prune: bool) -> Self {
-        let files: Vec<_> = sources
+    pub(in super::super) fn new(input: &[(String, String)], prune: bool) -> Self {
+        let omitted: BTreeSet<&str> = input
             .iter()
+            .map(|(path, _)| path.as_str())
+            .filter(|path| sources::excluded(path))
+            .collect();
+        let files: Vec<_> = input
+            .iter()
+            .filter(|(path, _)| !omitted.contains(path.as_str()))
             .map(|(path, text)| index::parse(path, text))
             .collect();
         let mut module_errors = Vec::new();
@@ -31,6 +37,7 @@ impl Corpus {
             files
                 .iter()
                 .map(|file| (file.path.as_str(), file.modules.as_slice())),
+            &omitted,
             &mut module_errors,
         );
         let mut corpus = Self {

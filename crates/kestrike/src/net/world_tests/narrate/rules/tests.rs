@@ -797,6 +797,28 @@ fn nested_modules_use_their_path_directory_and_active_attributes() {
 }
 
 #[test]
+fn intentionally_excluded_modules_do_not_supply_owners_or_rules() {
+    let explicit = r#"#[path = "fixture/tests.rs"] mod checks;"#;
+    let excluded = r#"pub fn raise() { Failure::Violation(0, "excluded source"); }"#;
+    let corpus = ast_fixture(
+        &[("lib.rs", explicit), ("fixture/tests.rs", excluded)],
+        false,
+    );
+    assert!(!corpus.modules.contains_key("fixture/tests.rs"));
+    assert_ast_rules(corpus.scan(), &[]);
+    let plain = ast_fixture(
+        &[("lib.rs", "mod tests;"), ("tests/mod.rs", excluded)],
+        false,
+    );
+    assert!(!plain.modules.contains_key("tests/mod.rs"));
+    assert_ast_rules(plain.scan(), &[]);
+    let absent = ast_fixture(&[("lib.rs", explicit)], false).scan();
+    assert!(absent.rules.is_empty());
+    assert_eq!(absent.failures.len(), 1);
+    assert!(absent.failures[0].contains("has no scanned source"));
+}
+
+#[test]
 fn module_identity_refuses_cycles_conflicts_and_unknown_paths() {
     let first = r#"#[path = "b.rs"] mod b;"#;
     for (other, diagnostic) in [

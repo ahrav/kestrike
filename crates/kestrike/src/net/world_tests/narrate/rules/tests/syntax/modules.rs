@@ -92,6 +92,7 @@ fn candidates(
 
 pub(super) fn map<'a>(
     files: impl Iterator<Item = (&'a str, &'a [Declaration])>,
+    omitted: &BTreeSet<&str>,
     failures: &mut Vec<String>,
 ) -> BTreeMap<String, String> {
     let files: BTreeMap<_, _> = files.collect();
@@ -113,7 +114,11 @@ pub(super) fn map<'a>(
                     .iter()
                     .filter_map(|path| files.get_key_value(path.to_str()?));
                 let Some((&target, _)) = targets.next() else {
-                    if declaration.external.path.is_some() {
+                    if declaration.external.path.is_some()
+                        && !paths
+                            .iter()
+                            .any(|path| path.to_str().is_some_and(|path| omitted.contains(path)))
+                    {
                         errors.push(format!(
                             "{source}:{site}: module path {} has no scanned source",
                             paths[0].display()
