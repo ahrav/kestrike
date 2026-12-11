@@ -69,7 +69,8 @@ Required variables:
                              below 160 on a bound volume
   KESTRIKE_CELL_WC_MANIFEST  the write-combining manifest a bind checks
   KESTRIKE_CELL_WORKLOAD     the workload file, for its sizes and weights: a regular file of 1 MiB at most.
-                             Keep the file unchanged from start's read through the owner's open.
+                             Keep the file unchanged from start's read through the owner's open: an owner
+                             that reads a file of another digest than start read refuses ahead of its entry.
                              The owner records the SHA-256 of the file it loaded in its ready record, which
                              stays pending until the owner confirms it. start's wait fails on a confirmed
                              record of another digest than the file start read, and fill and check
@@ -89,6 +90,13 @@ Optional:
                              host before the next bind.
 Set by start for the owner alone:
   KESTRIKE_CELL_ORDINAL      the start's ordinal, which names its records and its unit
+  KESTRIKE_CELL_WORKLOAD_SHA256
+                             the SHA-256 of the workload file as start read it and chose the owner by, 64
+                             lowercase hexadecimal digits. The owner exits 2 where the variable is unset, is
+                             not 64 lowercase hexadecimal digits or differs from the SHA-256 of the workload
+                             file the owner read. It refuses ahead of its entry, so it writes no record of
+                             the start, binds and attaches nothing, opens nothing and leaves the owner file
+                             as it stood; start's wait then ends on a unit with no open record or at its limit
 Every command exits 2 for this text, a refused input or a state directory of another identity.
 An input file (the workload, the manifest, the peer's two files) whose path lies in the state directory or
 passes through an entry of it is refused with exit 2 by each command that reads it.
