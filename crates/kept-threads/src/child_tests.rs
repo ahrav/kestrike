@@ -1352,6 +1352,70 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
     });
 }
 
+#[test]
+fn a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refused_kill() {
+    let id = "child::tests::a_cleanup_whose_sleeps_are_refused_keeps_the_child_that_stands_behind_a_refused_kill";
+    run(id, DEADLINE, || {
+        let held_child = || {
+            let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "release")])
+                .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
+            let release = HELD.take().expect("the start made the child's pipe");
+            (child, release)
+        };
+        let (killed, release) = held_child();
+        let (finished, held_past) = held_child();
+        let pids = [killed.id(), finished.id()];
+        let sent = signals_sent();
+        let cleanups = std::thread::spawn(move || {
+            let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+            let kill = u32::try_from(libc::SIGKILL).unwrap();
+            answered_where(libc::SYS_pidfd_send_signal, 1, kill, refusal);
+            answered(&[libc::SYS_nanosleep, libc::SYS_clock_nanosleep], refusal);
+            let began = Instant::now();
+            let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| killed.kill()));
+            let kill_took = began.elapsed();
+            let told = killed
+                .err()
+                .and_then(|payload| payload.downcast_ref::<String>().cloned());
+            let began = Instant::now();
+            let outcome = finished.finish(began + DEADLINE);
+            let ended = format!("{outcome:?}");
+            let ended = ended.lines().next().unwrap_or_default().to_owned();
+            (told, kill_took, ended, began.elapsed(), signals_sent())
+        });
+        let (told, kill_took, ended, finish_took, signals) = cleanups
+            .join()
+            .expect("a cleanup behind a refused sleep panics outside its `kill`");
+        let eperm = io::Error::from_raw_os_error(libc::EPERM);
+        assert_eq!(told, Some(format!("kill child {}: {eperm}", pids[0])));
+        assert!(kill_took < GRACE, "{kill_took:?}");
+        assert_eq!(ended, "left running behind a refused kill");
+        assert!(finish_took < DRAINS + GRACE, "{finish_took:?}");
+        assert_eq!(
+            signals, 3,
+            "the kill, its unwind and the finish each attempt one `SIGKILL`"
+        );
+        assert_eq!(sent, signals_sent(), "premise: each thread counts its own");
+        for pid in pids {
+            assert!(
+                state_of(pid).is_some_and(|state| state != 'Z'),
+                "child {pid} ended ahead of its release"
+            );
+        }
+        assert_eq!(unreaped(), 2);
+        drop((release, held_past));
+        for pid in pids {
+            exits(pid);
+        }
+        reap_unreaped(None);
+        assert_eq!(
+            (unreaped(), pids.map(state_of)),
+            (0, [None; 2]),
+            "a later sweep keeps a child that has exited, or leaves it unreaped"
+        );
+    });
+}
+
 fn prompted_child() -> (ExactChild, io::PipeWriter) {
     let child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "prompted")])
         .unwrap_or_else(|error| panic!("a start of the prompted child fails: {error}"));
@@ -2707,6 +2771,7 @@ struct Attended {
     case: String,
     bound: Duration,
     stop: Option<std::sync::mpsc::Sender<()>>,
+    finished: std::sync::mpsc::Receiver<()>,
     thread: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
@@ -2726,16 +2791,17 @@ impl Attended {
         let Some(thread) = self.thread.take() else {
             return Ok(());
         };
-        let Self { case, bound, .. } = self;
-        let until = Instant::now() + *bound;
-        while !thread.is_finished() {
-            if Instant::now() >= until {
-                ATTENDANTS.keep([thread]);
-                return Err(format!(
-                    "{case}: the listener's worker still runs {bound:?} after its stop"
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(1));
+        let Self {
+            case,
+            bound,
+            finished,
+            ..
+        } = self;
+        if finished.recv_timeout(*bound) == Err(RecvTimeoutError::Timeout) {
+            ATTENDANTS.keep([thread]);
+            return Err(format!(
+                "{case}: the listener's worker still runs {bound:?} after its stop"
+            ));
         }
         thread.join().unwrap_or_else(|payload| {
             forget_payload::<()>(Err(payload));
@@ -2780,10 +2846,12 @@ fn serving(
     mut serve: impl FnMut(&OwnedFd, Option<&libc::seccomp_notif>) -> Answer + Send + 'static,
 ) -> Attended {
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let (finishing, finished) = std::sync::mpsc::channel::<()>();
     let mut attended = Attended {
         case: case.to_owned(),
         bound: REAP,
         stop: Some(stop),
+        finished,
         thread: None,
     };
     let (installed, installs) = std::sync::mpsc::channel::<OwnedFd>();
@@ -2807,6 +2875,7 @@ fn serving(
     };
     let named = case.to_owned();
     attended.thread = Some(std::thread::spawn(move || {
+        let _finishing = finishing;
         served().map_err(|told: String| format!("{named}: {told}"))
     }));
     let _ = installed.send(install());

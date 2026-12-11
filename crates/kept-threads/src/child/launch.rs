@@ -931,7 +931,7 @@ fn filled(report: &mut File, words: &mut [u8], until: Instant) -> io::Result<Opt
 
 /// `paused` sleeps for `time` on the monotonic clock and returns `true`
 /// when the sleep ends or a signal interrupts it.
-fn paused(time: Duration) -> bool {
+pub(super) fn paused(time: Duration) -> bool {
     let wait = libc::timespec {
         tv_sec: libc::time_t::try_from(time.as_secs()).unwrap_or(libc::time_t::MAX),
         tv_nsec: libc::c_long::from(time.subsec_nanos()),
@@ -1027,8 +1027,7 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 ///
 /// `confirmed` returns `InvalidData` when the report ends before a whole
 /// thread ID or holds another ID, `TimedOut` when `until` passes first,
-/// and the error of a failed read. Each leaves `descriptor` open and
-/// unowned and sends no signal.
+/// and the error of a failed read.
 fn confirmed(
     report: &mut File,
     pid: u32,

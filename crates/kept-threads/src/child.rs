@@ -70,6 +70,7 @@ use crate::{Kept, forget_payload};
 
 mod launch;
 
+use launch::paused;
 pub use launch::{Launch, Launched, signals_sent};
 
 /// The supervisor calls a `Start` with the child's finished [`Launch`]. A
@@ -445,9 +446,7 @@ impl ExactChild {
                     self.settled = true;
                     return self.exited(status);
                 }
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(10));
-                }
+                Ok(None) if Instant::now() < deadline && paused(Duration::from_millis(10)) => {}
                 Ok(None) => {
                     let reaped = self.kill_and_reap();
                     if !reaped {
@@ -546,7 +545,7 @@ impl ExactChild {
             match self.child().try_wait() {
                 Ok(Some(_)) => return true,
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
-                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                Ok(None) if Instant::now() < until && paused(Duration::from_millis(10)) => {}
                 Ok(None) | Err(_) => return !reap_unreaped(self.started.take()),
             }
         }
