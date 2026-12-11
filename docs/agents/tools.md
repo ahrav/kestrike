@@ -756,6 +756,24 @@ cargo test -p kestrike-tools --test tools -- --ignored --nocapture --exact \
 
 The strict replays compare each start only with its own recording and fail on a mismatch.
 
+Every limited start runs under its row's limit moved by the size of the built image: the row's
+limit, plus the image's mapped size, less `base_kib` of the recorded file's `tool_room`. The mapped
+size is the kibibytes from the start of the image's first `LOAD` segment to the end of its last,
+rounded up, and `base_kib` is that size for the image the rows were checked against. A binary that
+gains a tool, or a build under another profile, therefore keeps the room above its image that each
+row had, and on an image of the base size each limit is the row's own. The witness case prints both
+sizes as its first line under `--nocapture`.
+
+`tool_room` also names `headroom_kib`. The case
+`the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` starts the three
+starts nearest the image's size with that much less and requires the class each has under its
+limit. When it fails, the tool's start needs more address space above its image than the rows leave:
+a new shared library, a deeper stack or a larger allocation ahead of the decision. That is growth of
+the binary and no defect of a judge. Find what the start gained. Where the gain stays, lower
+`base_kib` by it in whole kibibytes, which gives every start that room, run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::` and state both sizes in
+the change.
+
 ## The Kani judge
 
 The tool `judge-kani` (`bash scripts/tool.sh judge-kani <command> [action] [options]`) is the Kani

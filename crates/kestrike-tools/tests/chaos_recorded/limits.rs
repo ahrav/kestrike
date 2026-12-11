@@ -4,6 +4,16 @@
 //! row's `start` names in kibibytes, and compares standard output, standard error, the exit
 //! status and the receipt with what the frozen script gave under the same limit.
 //!
+//! The tool's image holds address space the script never held, and its size follows the build's
+//! profile and the tools the binary carries. The file's `tool_room` names two sizes in kibibytes.
+//! Its `base_kib` is the size the rows' limits are counted from: the mapped size of the image the
+//! rows were checked against, from the start of its first `LOAD` segment to the end of its last.
+//! The replay starts the tool under a row's limit plus the built image's mapped size less
+//! `base_kib` ([`Room::limit`]), so each start has the room above its image that it had on that
+//! image, and on an image of that size the limit is the row's own. Its `headroom_kib` is room the
+//! starts nearest the image's size have to spare: the headroom case in `stage_forms.rs` starts
+//! them with that much less and requires the same results.
+//!
 //! The script's interpreter sets its character-type locale at its start, and the C library maps
 //! the host's locale archive for a locale it finds there. A row whose `start` names
 //! `locale_archive` holds a result that rests on that mapping: the recorder's archive has the
@@ -43,6 +53,7 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
@@ -202,31 +213,150 @@ pub(super) fn environment(row: &Object) -> BTreeMap<OsString, OsString> {
     environ
 }
 
-/// The same-limit replay uses the limit of the input row. A separate completion check
-/// starts the same input with an unlimited address space.
+/// The `LOAD` segments of the built tool image, as `readelf -lW` lists them.
+pub(super) struct Image {
+    /// The sum of `p_memsz` across the disjoint segments in bytes, a lower bound on the address
+    /// space the image needs at its start.
+    pub(super) segments: u64,
+    /// The kibibytes from the first segment's start to the last segment's end, rounded up: the
+    /// range the kernel maps for the image.
+    pub(super) mapped_kib: u64,
+}
+
+/// `image` reads the segments of the built tool image once for the test process.
+///
+/// # Panics
+///
+/// `image` panics where `readelf` does not start or fails, where a `LOAD` line holds no
+/// hexadecimal address or size, where a segment starts below the end of the one before it, and
+/// where the listing holds no segment with a size above zero.
+pub(super) fn image() -> &'static Image {
+    static IMAGE: OnceLock<Image> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let result = Command::new("readelf")
+            .args(["-lW", env!("CARGO_BIN_EXE_kestrike-tools")])
+            .env("LC_ALL", "C")
+            .output()
+            .expect("read the image headers");
+        assert!(result.status.success(), "{result:?}");
+        let listing = String::from_utf8(result.stdout).expect("readelf writes text");
+        let (mut first, mut end, mut segments) = (None, 0u64, 0u64);
+        for line in listing.lines() {
+            let words: Vec<_> = line.split_ascii_whitespace().collect();
+            if words.first() != Some(&"LOAD") {
+                continue;
+            }
+            let hex = |at: usize| {
+                let digits = words.get(at).and_then(|word| word.strip_prefix("0x"));
+                let read = digits.and_then(|digits| u64::from_str_radix(digits, 16).ok());
+                read.unwrap_or_else(|| panic!("{line:?} holds a hexadecimal number at {at}"))
+            };
+            let (start, length) = (hex(2), hex(5));
+            assert!(start >= end, "{line:?} starts below the segment before it");
+            first.get_or_insert(start);
+            end = start.checked_add(length).expect("a segment's end");
+            segments = segments.checked_add(length).expect("the segments' sum");
+        }
+        assert!(segments > 0, "the image holds a LOAD segment");
+        let mapped = end - first.expect("the image holds a LOAD segment");
+        Image {
+            segments,
+            mapped_kib: mapped.div_ceil(1024),
+        }
+    })
+}
+
+/// The same-limit replay starts the tool under the input row's limit as [`Room::limit`] moves
+/// it for the built image. The headroom case starts it with the named kibibytes less. A separate
+/// completion check starts the same input with an unlimited address space.
 #[derive(Clone, Copy)]
 pub(super) enum AddressSpace {
     Recorded,
+    Less(u64),
     Unlimited,
 }
 
-/// `started` runs the built binary for `row` from the tree's top under `address_space`,
-/// which a shell sets ahead of the binary, with the null device as standard input and
+/// The two sizes of the file's `tool_room`, in kibibytes.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    /// The mapped size of the image the rows' limits are counted from.
+    pub(super) base: u64,
+    /// The room the starts nearest the image's size keep to spare.
+    pub(super) headroom: u64,
+}
+
+impl Room {
+    /// `of` reads the file's `tool_room`.
+    ///
+    /// # Panics
+    ///
+    /// `of` panics where `tool_room` is no object of exactly `base_kib` and `headroom_kib`, in
+    /// that order, each a whole number above zero.
+    pub(super) fn of(document: &Document) -> Self {
+        let held = document.member("tool_room").and_then(object);
+        let held = held.expect("the file holds its tool_room as an object");
+        let keys: Vec<&str> = held.iter().filter_map(|(key, _)| key.to_str()).collect();
+        assert_eq!(
+            keys,
+            ["base_kib", "headroom_kib"],
+            "the members of tool_room"
+        );
+        let size = |key: &str| match held.get(key) {
+            Some(Value::Integer(size)) => size.to_string().parse::<u64>().ok(),
+            _ => None,
+        };
+        let size = |key: &str| {
+            let read = size(key).filter(|size| *size > 0);
+            read.unwrap_or_else(|| panic!("tool_room holds {key} as a whole number above zero"))
+        };
+        Self {
+            base: size("base_kib"),
+            headroom: size("headroom_kib"),
+        }
+    }
+
+    /// `limit` gives the kibibytes a start of `row` runs under: the row's limit, plus the built
+    /// image's mapped size, less the base, less what `address_space` takes off. An unlimited
+    /// start has none.
+    ///
+    /// # Panics
+    ///
+    /// `limit` panics for a row that names no limit and where the sum leaves the range of `u64`.
+    pub(super) fn limit(self, row: &Object, address_space: AddressSpace) -> Option<u64> {
+        let less = match address_space {
+            AddressSpace::Recorded => 0,
+            AddressSpace::Less(less) => less,
+            AddressSpace::Unlimited => return None,
+        };
+        let recorded = whole(row, "address_space").expect("a row names its address space limit");
+        let moved = recorded.checked_add(image().mapped_kib);
+        let moved = moved.and_then(|moved| moved.checked_sub(self.base));
+        let moved = moved.and_then(|moved| moved.checked_sub(less));
+        Some(moved.unwrap_or_else(|| {
+            let (id, mapped) = (text_of(row, "id"), image().mapped_kib);
+            panic!(
+                "{id}: {recorded} KiB plus the image's {mapped} KiB, less the base of {} KiB and \
+                 {less} KiB, is no limit",
+                self.base
+            )
+        }))
+    }
+}
+
+/// `started` runs the built binary for `row` from the tree's top under the limit `room` gives
+/// for `address_space`, which a shell sets ahead of the binary, with the null device as standard
+/// input and
 /// each output stream as the row's `start` names it: a file beside the tree, a `broken` or a
 /// `full` stream, or a `closed` one, which the shell closes ahead of the binary. `started`
 /// kills a tool that runs past [`LIMIT`], waits for it and panics. `started` records signal
 /// termination as 128 plus the signal number.
-fn started(tree: &Tree, row: &Object, address_space: AddressSpace) -> Outcome {
+fn started(tree: &Tree, row: &Object, room: Room, address_space: AddressSpace) -> Outcome {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
-    let limit = match address_space {
-        AddressSpace::Recorded => whole(row, "address_space")
-            .expect("a row names its address space limit")
-            .to_string(),
-        AddressSpace::Unlimited => "unlimited".to_owned(),
-    };
+    let limit = room.limit(row, address_space);
+    let limit = limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
     let mut script = format!("ulimit -v {limit} && exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
@@ -348,7 +478,7 @@ impl Observation {
         tree.sources("chaos_judges");
         planted(&tree, row);
         let before = snapshot(&tree.root);
-        let result = started(&tree, row, limit);
+        let result = started(&tree, row, Room::of(document), limit);
         Self {
             tree,
             before,

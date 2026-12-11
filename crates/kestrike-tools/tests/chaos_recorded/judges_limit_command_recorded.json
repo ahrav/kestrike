@@ -48,6 +48,10 @@
   }
  },
  "placed": true,
+ "tool_room": {
+  "base_kib": 24296,
+  "headroom_kib": 256
+ },
  "programs": [
   "chaos/judges/core/common.py",
   "chaos/judges/core/invariant.py",

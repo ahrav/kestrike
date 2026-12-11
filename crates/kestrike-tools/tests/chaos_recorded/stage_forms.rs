@@ -3,12 +3,17 @@
 //! that stage. Only the expected result comes from the witness. The command, evidence,
 //! planting and stream dispositions come from each start. A second case compares a limited
 //! and an unlimited run to the recorded completion on the same evidence.
+//!
+//! Each limited start runs under its row's limit as `Room::limit` moves it for the built image.
+//! The headroom case starts the starts of [`TIGHTEST`] with the file's `headroom_kib` less and
+//! requires the class each has under its limit. Its failure names the image's size, the base and
+//! each start's limit, so a start that needs more room above its image reads as that.
 
 use kestrike_tools::json::{self, Object, Value};
 
 use super::super::judges::now;
 use super::super::limits::{
-    AddressSpace, Observation, compare, eligible, environment, listed_locales, whole,
+    AddressSpace, Observation, Room, compare, eligible, environment, image, listed_locales, whole,
 };
 use super::super::support::{COMMIT, Document, PYTHON, document, object, text_of};
 use super::{CASES, NAME, TEMPLATE, listed, row};
@@ -67,45 +72,20 @@ fn same_evidence(input: &Object, witness: &Object) {
     }
 }
 
-/// The sum of `p_memsz` across the image's disjoint `LOAD` segments gives a lower bound on
-/// the address space it needs at startup.
-fn segment_bytes() -> u64 {
-    let image = env!("CARGO_BIN_EXE_kestrike-tools");
-    let result = std::process::Command::new("readelf")
-        .args(["-lW", image])
-        .env("LC_ALL", "C")
-        .output()
-        .expect("read the image headers");
-    assert!(result.status.success(), "{result:?}");
-    let listing = String::from_utf8(result.stdout).expect("readelf writes text");
-    let mut end = 0u64;
-    let mut sum = 0u64;
-    for line in listing.lines() {
-        let words: Vec<_> = line.split_ascii_whitespace().collect();
-        if words.first() != Some(&"LOAD") {
-            continue;
-        }
-        let hex =
-            |at: usize| u64::from_str_radix(words[at].strip_prefix("0x").unwrap(), 16).unwrap();
-        let (start, length) = (hex(2), hex(5));
-        assert!(start >= end);
-        end = start.checked_add(length).unwrap();
-        sum = sum.checked_add(length).unwrap();
-    }
-    assert!(sum > 0);
-    sum
-}
-
-fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start: &str) -> bool {
+fn loader_refusal(
+    doc: &Document,
+    observed: &Observation,
+    input: &Object,
+    start: &str,
+    space: AddressSpace,
+) -> bool {
     let Some(row) = start.strip_prefix("lc_all-c.address-space-") else {
         return false;
     };
     if row == "21500" {
-        let limit = whole(input, "address_space")
-            .unwrap()
-            .checked_mul(1024)
-            .unwrap();
-        return segment_bytes() > limit && observed.stopped_before_judging(139, b"");
+        let limit = Room::of(doc).limit(input, space).expect("a limited start");
+        let limit = limit.checked_mul(1024).expect("a limit in bytes");
+        return image().segments > limit && observed.stopped_before_judging(139, b"");
     }
     let image = env!("CARGO_BIN_EXE_kestrike-tools");
     let failed_mapping = |seen: &Observation| {
@@ -140,13 +120,18 @@ fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start:
         whole(input, "address_space"),
         whole(&plain, "address_space")
     );
-    failed_mapping(&Observation::run(doc, &plain, AddressSpace::Recorded))
+    failed_mapping(&Observation::run(doc, &plain, space))
 }
 
-/// A completion that differs from its own recording must match its witness at both the
-/// recorded limit and an unlimited start.
-fn classify(doc: &Document, input: &Object, since: &str) -> Result<&'static str, Vec<String>> {
-    let observed = Observation::run(doc, input, AddressSpace::Recorded);
+/// `classify` starts `input` under `space`. A completion that differs from its own recording
+/// must match its witness at both that limit and an unlimited start.
+fn classify(
+    doc: &Document,
+    input: &Object,
+    since: &str,
+    space: AddressSpace,
+) -> Result<&'static str, Vec<String>> {
+    let observed = Observation::run(doc, input, space);
     let mut differences = observed.against(input, since);
     if differences.is_empty() {
         return Ok("equal");
@@ -171,7 +156,7 @@ fn classify(doc: &Document, input: &Object, since: &str) -> Result<&'static str,
     {
         return Err(differences);
     }
-    if loader_refusal(doc, &observed, input, start) {
+    if loader_refusal(doc, &observed, input, start, space) {
         return Ok("(iii)");
     }
     let completion = matches!(
@@ -207,9 +192,15 @@ fn each_eligible_limit_start_has_its_recorded_result_or_a_witness() {
     let locales = listed_locales();
     let since = now();
     let mut faults = Vec::new();
+    let room = Room::of(&doc);
+    println!(
+        "the image maps {} KiB and the limits are counted from {} KiB",
+        image().mapped_kib,
+        room.base
+    );
     let mut check = |input: &Object| {
         let id = text_of(input, "id");
-        match classify(&doc, input, &since) {
+        match classify(&doc, input, &since, AddressSpace::Recorded) {
             Ok(class) => println!("{class}: {id}"),
             Err(differences) => faults.push(format!("{id}: {}", differences.join("; "))),
         }
@@ -231,6 +222,92 @@ fn each_eligible_limit_start_has_its_recorded_result_or_a_witness() {
         faults.len(),
         faults.join("\n")
     );
+}
+
+/// The starts whose results change first as the room above the image shrinks, each with the
+/// class it has under its limit: the loader's refusal of a shared library, the decision fault
+/// and the verdict on an absent ledger.
+const TIGHTEST: [(&str, &str); 3] = [
+    ("lc_all-c.address-space-25000", "(iii)"),
+    ("lc_all-c.address-space-32000", "equal"),
+    ("ledger-absent.lc_all-c.address-space-32000", "equal"),
+];
+
+/// `outgrown` starts each start of [`TIGHTEST`] with `spare` kibibytes less than its limit and
+/// gives one line for each whose class differs: the start, its limit, the room that limit
+/// leaves above the image, and the difference.
+fn outgrown(doc: &Document, since: &str, spare: u64) -> Vec<String> {
+    let room = Room::of(doc);
+    let mapped = image().mapped_kib;
+    let mut faults = Vec::new();
+    for (start, class) in TIGHTEST {
+        let input = named(doc, start);
+        let limit = room
+            .limit(&input, AddressSpace::Recorded)
+            .expect("a limited start");
+        let above = i128::from(limit) - i128::from(mapped);
+        let found = match classify(doc, &input, since, AddressSpace::Less(spare)) {
+            Ok(found) if found == class => continue,
+            Ok(found) => format!("its class is {found} where {class} is owed"),
+            Err(differences) => differences.join("; "),
+        };
+        faults.push(format!(
+            "{start}: under {limit} KiB, {above} KiB above the image, less {spare} KiB: {found}"
+        ));
+    }
+    faults
+}
+
+/// The tool's start needs address space above its image for its shared libraries, its stack
+/// and what it allocates ahead of the decision. Where that need grows by more than the stated
+/// headroom leaves, the failure names the sizes, so that it reads as growth of the binary.
+#[test]
+fn the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less() {
+    let (doc, _) = document(NAME);
+    let room = Room::of(&doc);
+    let faults = outgrown(&doc, &now(), room.headroom);
+    assert!(
+        faults.is_empty(),
+        "the tool image maps {} KiB and the limits of {NAME} are counted from {} KiB. With the \
+         stated headroom of {} KiB less, {} of the {} starts nearest the image's size lose their \
+         results:\n{}\nThe tool's start needs more address space above its image than the rows \
+         leave it: the binary has outgrown the headroom. That is growth of the binary's start, a \
+         shared library or an allocation ahead of the decision, and no defect of a judge. \
+         docs/agents/tools.md states what to do.",
+        image().mapped_kib,
+        room.base,
+        room.headroom,
+        faults.len(),
+        TIGHTEST.len(),
+        faults.join("\n")
+    );
+}
+
+/// With all the room the decision start has above the image taken off, no start of
+/// [`TIGHTEST`] can map the image, so the headroom check reports each with its limit, the room
+/// that limit leaves and the signal that ended the start.
+#[test]
+fn a_start_with_no_room_above_the_image_is_reported_with_its_sizes() {
+    let (doc, _) = document(NAME);
+    let room = Room::of(&doc);
+    let mapped = image().mapped_kib;
+    let limit_of = |start: &str| {
+        let limit = room.limit(&named(&doc, start), AddressSpace::Recorded);
+        limit.expect("a limited start")
+    };
+    let spare = limit_of(TIGHTEST[1].0)
+        .checked_sub(mapped)
+        .expect("the decision start's limit holds the image");
+    let faults = outgrown(&doc, &now(), spare);
+    assert_eq!(faults.len(), TIGHTEST.len(), "{faults:?}");
+    for ((start, _), fault) in TIGHTEST.iter().zip(&faults) {
+        let limit = limit_of(start);
+        let above = i128::from(limit) - i128::from(mapped);
+        let lead =
+            format!("{start}: under {limit} KiB, {above} KiB above the image, less {spare} KiB: ");
+        assert!(fault.starts_with(&lead), "{fault}");
+        assert!(fault.contains("gave 139"), "{fault}");
+    }
 }
 
 #[test]
