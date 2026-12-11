@@ -10,9 +10,10 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RAN, contract_command};
+use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract_command};
 use super::push::{
-    Fixture, SELECTED, STUB, VALIDATOR, directory, executable, finished, spawn_with_input, which,
+    Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
+    spawn_with_input, which,
 };
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -22,12 +23,13 @@ const PATHSPEC_MODES: [&str; 4] = [
     "GIT_ICASE_PATHSPECS",
 ];
 
+/// Before `git worktree add`, the wrapper logs the resolved path and the mode of the tool's worktree
+/// directory to `STUB_LOG.where`.
+pub const WHERE: &str = r#"if [ "$1" = worktree ] && [ "$2" = add ]; then (cd "$5" && pwd -P && ls -ld . | cut -c1-10) >> "$STUB_LOG.where"; fi"#;
+
 fn reporting(fx: &Fixture) -> String {
-    fx.commit(&[
-        SELECTED[0],
-        SELECTED[1],
-        (VALIDATOR, &format!("# env\n{STUB}")),
-    ])
+    fx.wrap_git_around(WHERE);
+    fx.commit(&[(VERUS_PACKAGE, "// reported\n")])
 }
 
 fn in_worktree(where_: &str, parent: &Path) {
@@ -55,17 +57,17 @@ fn placed<'a>(where_: &'a str, parent: &Path) -> &'a str {
 #[test]
 fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_output() {
     let mut fx = Fixture::checking();
-    let head = reporting(&fx);
+    let head = fx.commit(&[SELECTED[0], (VALIDATOR, &format!("# env\n{STUB}"))]);
     fx.set("KESTRIKE_PUSH_MARK", "pushed");
     for mode in PATHSPEC_MODES {
         fx.set(mode, "1");
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(run.stdout, "output of validate_contract.py\n");
+    assert_eq!(run.stdout, "output of chaos-validate-contract\n");
     assert!(
         run.stderr
-            .contains("\nerror output of validate_contract.py\n"),
+            .contains("\nerror output of chaos-validate-contract\n"),
         "{}",
         run.stderr
     );
@@ -86,7 +88,7 @@ fn a_check_runs_in_the_pushed_tip_s_worktree_with_the_push_s_environment_and_out
         );
     }
     let where_ = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
-    in_worktree(&where_, &fx.tmp);
+    in_worktree(&where_, &fx.top.join("target/pre-push.d"));
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -651,7 +653,7 @@ fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
         run.stderr
-            .ends_with("pre-push-checks: python3: No such file or directory (os error 2)\n"),
+            .ends_with("pre-push-checks: bash: No such file or directory (os error 2)\n"),
         "{}",
         run.stderr
     );
@@ -731,10 +733,10 @@ fn a_failed_worktree_removal_is_named_and_the_checks_decide_the_exit() {
     );
     let prefix = format!(
         "pre-push: could not remove worktree {}/kestrike-pre-push-",
-        fx.tmp.display()
+        fx.top.join("target/pre-push.d").display()
     );
     for (pushes, code) in (1..).zip([0, 1]) {
-        let run = fx.push_with(&[(&head, &fx.base)], &[("validate_contract", code)]);
+        let run = fx.push_with(&[(&head, &fx.base)], &[("chaos-validate-contract", code)]);
         assert_eq!(run.code, Some(code), "{}", run.stderr);
         let named: Vec<&str> = run
             .stderr
@@ -838,6 +840,8 @@ fn a_git_that_cannot_start_exits_1_before_any_check() {
     }
 }
 
+/// The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
     let fx = Fixture::checking();
@@ -846,7 +850,7 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
         fx.clear();
         let mut command = fx.tool();
         ignoring_sigchld(&mut command);
-        command.env("STUB_VALIDATE_CONTRACT", code.to_string());
+        command.env("STUB_CHAOS_VALIDATE_CONTRACT", code.to_string());
         let run = finished(spawn_with_input(
             &mut command,
             Fixture::input(&[(&head, &fx.base)]),
@@ -856,12 +860,14 @@ fn a_tool_started_with_sigchld_ignored_reads_each_child_s_status() {
             run.failures(),
             &[contract_command()][..usize::from(code == 1)]
         );
-        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
         assert_eq!(fx.worktrees(), 1);
         assert!(fx.left().is_empty(), "{:?}", fx.left());
     }
 }
 
+/// The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     let mut fx = Fixture::checking();
@@ -872,7 +878,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         directory(dir, 0o755);
     }
     for program in [
-        "cat", "cut", "env", "grep", "head", "ls", "mv", "rm", "sed", "sleep", "tr",
+        "bash", "cat", "cut", "env", "grep", "head", "ls", "mv", "rm", "sed", "sleep", "tr",
     ] {
         symlink(which(program), tools.join(program)).expect("the link is made");
     }
@@ -900,7 +906,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let named = format!(
         "pre-push: could not remove worktree {}/kestrike-pre-push-",
-        fx.tmp.display()
+        fx.top.join("target/pre-push.d").display()
     );
     let last = run
         .stderr
@@ -913,7 +919,7 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
     assert_eq!(fx.worktrees(), 2, "the worktree stays registered");
     fx.git(&["worktree", "prune"]);
@@ -939,7 +945,7 @@ fn a_half_linked_locked_worktree_stays_registered_after_a_failed_add() {
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     let prefix = format!(
         "pre-push: could not remove worktree {}/kestrike-pre-push-",
-        fx.tmp.display()
+        fx.top.join("target/pre-push.d").display()
     );
     assert!(
         run.stderr.lines().any(|line| line.starts_with(&prefix)),
@@ -984,7 +990,7 @@ fn a_locked_only_entry_left_by_a_failed_add_stays_and_is_not_listed() {
     assert_eq!(run.code, Some(2), "{}", run.stderr);
     let prefix = format!(
         "pre-push: could not remove worktree {}/kestrike-pre-push-",
-        fx.tmp.display()
+        fx.top.join("target/pre-push.d").display()
     );
     assert!(
         run.stderr.lines().any(|line| line.starts_with(&prefix)),
@@ -1048,7 +1054,7 @@ fn tree_line(line: &str, parent: &Path, ending: &str) -> bool {
 #[test]
 fn a_tmpdir_that_names_a_missing_directory_exits_1() {
     let mut fx = Fixture::checking();
-    let head = fx.commit(&SELECTED);
+    let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     let missing = fx.temp.join("missing");
     let walked = fs::canonicalize(&fx.temp)
         .expect("the fixture's directory resolves")
@@ -1062,7 +1068,7 @@ fn a_tmpdir_that_names_a_missing_directory_exits_1() {
         .last()
         .expect("the tool prints the failure");
     assert_eq!(last, missing_line(&missing, &walked, "does not exist"));
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
     assert!(!missing.exists());
 }
@@ -1088,9 +1094,9 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     fx.set("TMPDIR", parent.clone());
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
-    fx.wrap_git_around(
-        "if [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi",
-    );
+    fx.wrap_git_around(&format!(
+        "{WHERE}\nif [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi"
+    ));
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(trace.exists(), "no Git command started");
@@ -1102,7 +1108,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
         "{}",
         run.stderr
     );
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
     assert!(!fx.logged(".git").exists(), "a worktree was added");
     assert!(!gone.exists(), "a directory was made");
     for directory in [&gone, &parent] {
@@ -1113,7 +1119,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     }
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1303,7 +1309,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     fx.wrap_git_around(log_adds);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert!(run.reconciled(&head), "{}", run.stderr);
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
         "add\n"
@@ -1321,10 +1327,10 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
         "{}",
         run.stderr
     );
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
     assert!(!fx.logged(".git").exists(), "a worktree was added");
     fx.clear();
-    let second = fx.commit(&[(SELECTED[0].0, "edited again\n")]);
+    let second = fx.commit(&[(VERUS_PACKAGE, "// reported again\n")]);
     fx.wrap_git_around(&format!(
         "if [ \"$1 $2\" = 'worktree remove' ]; then chmod 777 \"$TMPDIR\"; fi\n{log_adds}"
     ));
@@ -1337,10 +1343,10 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
         "{}",
         run.stderr
     );
-    assert_eq!(
-        fx.ran(),
-        [CONTRACT_CHECK, JUDGES_RAN],
-        "the first tip's checks run and the second tip's do not"
+    assert!(
+        run.reconciled(&head) && !run.reconciled(&second),
+        "the first tip's checks run and the second tip's do not: {}",
+        run.stderr
     );
     assert_eq!(
         fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add"),
@@ -1468,7 +1474,7 @@ fn a_scratch_path_whose_parent_steps_cancel_through_a_chain_of_relative_links_ru
 #[test]
 fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
     let mut fx = Fixture::checking();
-    let head = fx.commit(&SELECTED);
+    let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     let file = fx.temp.join("file");
     File::create_new(&file).expect("the file is made");
     let walked = fs::canonicalize(&file).expect("the file resolves");
@@ -1482,7 +1488,7 @@ fn a_tmpdir_that_names_a_file_others_can_write_is_named_as_no_directory() {
         .last()
         .expect("the tool prints the failure");
     assert_eq!(last, missing_line(&file, &walked, "is no directory"));
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
 }
 
@@ -1497,7 +1503,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         return;
     }
     let mut fx = Fixture::checking();
-    let head = fx.commit(&SELECTED);
+    let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
     let closed = fx.temp.join("closed");
     DirBuilder::new()
         .mode(0o700)
@@ -1531,7 +1537,7 @@ fn a_scratch_parent_whose_status_cannot_be_read_exits_1_before_the_plan() {
         .last()
         .expect("the tool prints the failure");
     assert_eq!(last, missing_line(&parent, &walked, "does not exist"));
-    assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
 }
 
 /// A relative `TMPDIR` is made absolute against the tool's working directory, its `..` components kept:
@@ -1549,9 +1555,9 @@ fn a_relative_tmpdir_is_read_against_the_working_directory() {
     directory(&started, 0o755);
     let started = fs::canonicalize(&started).expect("the working directory resolves");
     fx.set("TMPDIR", "../../relative");
-    fx.wrap_git_around(
-        "if [ \"$1 $2\" = 'worktree add' ]; then printf '%s\\n' \"$5\" >> \"$STUB_LOG.git\"; fi",
-    );
+    fx.wrap_git_around(&format!(
+        "{WHERE}\nif [ \"$1 $2\" = 'worktree add' ]; then printf '%s\\n' \"$5\" >> \"$STUB_LOG.git\"; fi"
+    ));
     let run = finished(fx.start_in(&started, &Fixture::input(&[(&head, &fx.base)]), &[]));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let added = fs::read_to_string(fx.logged(".git")).expect("the wrapper logs the add");
@@ -1569,7 +1575,8 @@ fn a_relative_tmpdir_is_read_against_the_working_directory() {
 
 /// A check that passes but leaves a directory the removal cannot empty, a nonempty directory of mode 0500,
 /// makes the final removal of the worktree's directory fail: the tool prints the directory and the error
-/// and exits 1.
+/// and exits 1. The judges' Cargo row, one of the checks, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_worktree_directory_that_cannot_be_removed_exits_1() {
     // SAFETY: `geteuid` takes no arguments and touches no memory.
@@ -1583,7 +1590,11 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
         (VALIDATOR, &format!("# locked\n{STUB}")),
     ]);
     let run = fx.push(&[(&head, &fx.base)]);
-    let left = fx.left();
+    let rows = fx.top.join("target/pre-push.d");
+    let left: Vec<std::path::PathBuf> = fs::read_dir(&rows)
+        .expect("the rows' directory lists")
+        .map(|entry| entry.expect("the rows' directory lists").path())
+        .collect();
     for tree in &left {
         let locked = tree.join("locked");
         if locked.exists() {
@@ -1598,18 +1609,20 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
         .last()
         .expect("the tool prints the failure");
     assert!(
-        tree_line(last, &fx.tmp, ": Permission denied (os error 13)"),
+        tree_line(last, &rows, ": Permission denied (os error 13)"),
         "{}",
         run.stderr
     );
     assert!(!run.stderr.contains("failed:"), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
     assert_eq!(left.len(), 1, "{left:?}");
     fx.git(&["worktree", "prune"]);
 }
 
 /// Ref lines that hold bytes outside UTF-8 read each such byte as a surrogate: a malformed line is refused
 /// with the byte as `\udcff`, and a four-field line whose ref name holds one is planned as any other.
+/// The judges' Cargo row, one of the planned checks, runs on Linux alone, so the case does too.
+#[cfg(target_os = "linux")]
 #[test]
 fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
     let fx = Fixture::checking();
@@ -1621,7 +1634,7 @@ fn bytes_outside_utf8_on_standard_input_read_as_surrogates() {
     line.extend(format!("{head} refs/heads/x {}\n", fx.base).as_bytes());
     let run = finished(spawn_with_input(&mut fx.tool(), line));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RAN]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
 }
 
 /// A removal that Git refuses with an interior CRLF and a lone CR in its error prints each as one line
@@ -1675,7 +1688,7 @@ fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
     assert!(
         removal.starts_with(&format!(
             "pre-push: could not remove worktree {}/kestrike-pre-push-",
-            fx.tmp.display()
+            fx.top.join("target/pre-push.d").display()
         )) && removal.ends_with(": git: No such file or directory (os error 2)"),
         "{}",
         run.stderr

@@ -18,7 +18,7 @@ use super::push::{
 use super::repository::{Repository, child, id};
 use super::sent::tracks_an_unrelated_root;
 
-const JUDGES: &str = "chaos/tests/test_judges.py";
+const JUDGES: &str = "crates/kestrike-tools/src/chaos_judges/mod.rs";
 const SOURCE: &str = "crates/campaign-supervisor/src/campaign/seeds.rs";
 const REGISTRY: &str = "verification/models/links.json";
 const INVENTORY: &str = "verification/verus/inventory.json";
@@ -170,7 +170,7 @@ fn a_file_git_cannot_read_at_a_tip_ends_the_plan_with_git_s_error() {
             JUDGES,
             &[(JUDGES, STUB)],
             [SOURCE, "a\n", "b\n"],
-            "chaos/tests",
+            "crates/kestrike-tools/src/chaos_judges",
             true,
             &[Check::Judges],
         ),
@@ -396,7 +396,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     directory(named.parent().expect("a file has a parent"), 0o755);
     fs::write(named, "{}").expect("the worktree entry is written");
     let gone = |path: &str| lost(&fx.repo, &fx.git(&["rev-parse", &format!("{head}:{path}")]));
-    let [tree, away] = gone("chaos/tests");
+    let [tree, away] = gone("crates/kestrike-tools/src/chaos_judges");
     let refused = sentence(fx.command("git"), &listing(&head, JUDGES));
     fx.wrap_git_around(r#"printf '%s\n' "$*" >> "$STUB_LOG.git""#);
     let naming = |paths: &[&str]| -> Vec<String> {
@@ -460,24 +460,31 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     run.admitted(&[ADMIT]);
     assert_eq!(run.failures(), [ADMIT], "{}", run.stderr);
-    assert_eq!(fx.ran(), ["test_judges.py"]);
+    assert_eq!(
+        fx.ran(),
+        ["cargo test --locked --package kestrike-tools --lib -- chaos_"]
+    );
     assert!(run.reconciled(&head), "{}", run.stderr);
     let [tree, away] = gone("verification");
-    let refused = sentence(fx.command("git"), &listing(&head, REGISTRY));
+    let registry = listed(&head, &[REGISTRY, "verification", "verification/models"]).join(" ");
+    let refused = sentence(fx.command("git"), &registry);
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     assert_eq!(
         (run.code, run.stderr),
         (Some(2), format!("pre-push: {refused}\n"))
     );
-    assert_eq!(fx.lines(".git").last(), Some(&listing(&head, REGISTRY)));
+    assert_eq!(fx.lines(".git").last(), Some(&registry));
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     fs::rename(&away, &tree).expect("the tree is put back");
     fx.clear();
     let input = Fixture::input(&[(&head, &held)]);
     let run = finished(fx.start_in(&fx.repo.join("crates"), &input, &[]));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), ["test_judges.py"]);
+    assert_eq!(
+        fx.ran(),
+        ["cargo test --locked --package kestrike-tools --lib -- chaos_"]
+    );
     let form = format!("pre-push: git ls-tree at {}: the record ", &head[..12]);
     for printed in [
         "echo x",
@@ -653,8 +660,6 @@ fn a_rust_path_that_is_a_directory_at_one_commit_plans_in_both_directions() {
     }
 }
 
-/// A line that adds two Rust files and removes two starts, behind the registry's listing, exactly two
-/// listings: the base's with the two paths the tip adds, then the tip's with the two paths it removes.
 #[test]
 fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_each() {
     let fx = Fixture::new();
@@ -674,7 +679,9 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
     let mut asked = vectors(&fx);
     asked.retain(|command| lists(command));
     let expected = [
+        listed(&tip, &["chaos/ledger.json", "chaos/project.yaml"]),
         listed(&tip, &[REGISTRY]),
+        listed(&tip, &["verification", "verification/models"]),
         listed(&two, &["crates/a1.rs", "crates/a2.rs"]),
         listed(&tip, &["crates/r1.rs", "crates/r2.rs"]),
     ];

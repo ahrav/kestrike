@@ -53,20 +53,6 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
 }
 
 #[test]
-fn a_model_resolution_outside_the_root_is_refused() {
-    let scratch = Scratch::new("model-resolution");
-    let root = scratch.0.join("tree");
-    let path = Text::from("tla/Model.tla");
-    for (candidate, admitted) in [
-        (scratch.0.join("outside.tla"), false),
-        (root.join("real.tla"), true),
-    ] {
-        let found = super::check::inside_with(&root, &path, |_, _| Ok(Some(candidate)));
-        assert_eq!(found.ok().map(|value| value.is_some()), Some(admitted));
-    }
-}
-
-#[test]
 fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long() {
     use std::io::Write;
     use std::os::unix::fs::symlink;
@@ -82,7 +68,7 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
     let mut expanded = tla.clone();
     for length in [3, 3, 3, 3, 3, 3, 2] {
         let mut target: std::path::PathBuf = std::iter::repeat_n(&component, length).collect();
-        target.push(if length == 2 { "Real.tla" } else { "part" });
+        target.push(if length == 2 { "." } else { "part" });
         symlink(target, named(&dir).join("part")).unwrap();
         for _ in 0..length {
             expanded.push(&component);
@@ -96,27 +82,65 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
         .write_all(b"Next == TRUE\n")
         .unwrap();
     assert!(expanded.join("Real.tla").as_os_str().as_bytes().len() > libc::PATH_MAX as usize);
-    symlink("part", tla.join("Relative.tla")).unwrap();
-    symlink(tla.join("part"), tla.join("Absolute.tla")).unwrap();
-    for (leaf, path) in [
-        ("Relative.tla", "tla/Relative.tla"),
-        ("Absolute.tla", "tla/Absolute.tla"),
+    symlink("part/Real.tla", tla.join("Relative.tla")).unwrap();
+    symlink(tla.join("part/Real.tla"), tla.join("Absolute.tla")).unwrap();
+    symlink("Absolute.tla", tla.join("LaterAbsolute.tla")).unwrap();
+    symlink(tla.join("Absolute.tla"), tla.join("TwoAbsolute.tla")).unwrap();
+    for leaf in [
+        "Relative.tla",
+        "Absolute.tla",
+        "LaterAbsolute.tla",
+        "TwoAbsolute.tla",
     ] {
-        let (enrolled, cited) =
-            super::check::inside_with(&root, &Text::from(path), super::anchor::resolved_under)
-                .ok()
-                .flatten()
-                .expect("the alias is enrolled");
-        assert_eq!(enrolled, leaf);
-        let file = super::registry::open_model(&root, std::path::Path::new(&cited))
-            .unwrap()
-            .unwrap();
+        let path = format!("tla/{leaf}");
+        let file = super::registry::open_model(&root, std::path::Path::new(&path))
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
+            .unwrap_or_else(|| panic!("{path}: refused as outside the tree"));
         assert_eq!(
             super::registry::model_bytes(file).unwrap(),
             b"Next == TRUE\n",
             "{path}"
         );
     }
+    let nested = root.join("short/".repeat(24));
+    fs::create_dir_all(&nested).unwrap();
+    symlink(nested, named(&dir).join("Rebase")).unwrap();
+    fs::File::create_new(root.join("Model.tla"))
+        .unwrap()
+        .write_all(b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n")
+        .unwrap();
+    symlink(
+        format!("part/Rebase/{}Model.tla", "../".repeat(24)),
+        tla.join("Lifecycle.tla"),
+    )
+    .unwrap();
+    let registry = root.join(super::registry::REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::File::create_new(registry)
+        .unwrap()
+        .write_all(ABSTRACTED.as_bytes())
+        .unwrap();
+    let case = crate::tla_check::Case::new("deep", "M.cfg", "M", "Lifecycle.tla", &["A"]);
+    assert_eq!(
+        super::check(&root, &[case], &mut || false),
+        super::Outcome::Refused(Vec::new())
+    );
+    symlink(".", root.join("same")).unwrap();
+    symlink(root.join("same/same/Model.tla"), tla.join("Twice.tla")).unwrap();
+    let twice = super::registry::open_model(&root, std::path::Path::new("tla/Twice.tla"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::registry::model_bytes(twice).unwrap(),
+        b"---- MODULE Fixture ----\nA == TRUE\nNext == A\n====\n"
+    );
+    symlink("Cycle", named(&dir).join("Cycle")).unwrap();
+    symlink(tla.join("part/Cycle"), tla.join("Cycle.tla")).unwrap();
+    assert!(
+        super::registry::open_model(&root, std::path::Path::new("tla/Cycle.tla"))
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -138,8 +162,156 @@ fn an_absolute_model_alias_preserves_its_directory_marker() {
         let mut target = regular.clone().into_os_string();
         target.push(marker);
         symlink(target, root.join(alias)).unwrap();
-        let found = super::registry::open_model(&root, Path::new(alias)).unwrap_err();
-        assert_eq!(found.kind(), std::io::ErrorKind::NotADirectory, "{marker}");
+        symlink(alias, root.join("outer.tla")).unwrap();
+        for name in [alias, "outer.tla"] {
+            let found = super::registry::open_model(&root, Path::new(name)).unwrap_err();
+            assert_eq!(
+                found.kind(),
+                std::io::ErrorKind::NotADirectory,
+                "{name}: {marker}"
+            );
+        }
+        fs::remove_file(root.join("outer.tla")).unwrap();
+    }
+    symlink("plain.tla/", root.join("relative-slash.tla")).unwrap();
+    let opened = |name: &str| super::registry::open_model(&root, Path::new(name));
+    assert_eq!(
+        opened("relative-slash.tla").unwrap_err().kind(),
+        std::io::ErrorKind::NotADirectory
+    );
+    assert!(
+        super::registry::open_model(&root, &regular)
+            .unwrap()
+            .is_none()
+    );
+    let directory = root.join("Directory");
+    fs::create_dir(&directory).unwrap();
+    symlink(root.join("Directory/"), root.join("dir-slash.tla")).unwrap();
+    symlink(root.join("Directory/."), root.join("dir-dot.tla")).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o400)).unwrap();
+    let denied = matches!(fs::metadata(directory.join(".")), Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied);
+    let slash = opened("dir-slash.tla");
+    let dot = opened("dir-dot.tla");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        super::registry::model_bytes(slash.unwrap().unwrap())
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EISDIR)
+    );
+    if denied {
+        assert_eq!(dot.unwrap_err().raw_os_error(), Some(libc::EACCES));
+    }
+}
+
+#[test]
+fn relative_and_absolute_model_hops_share_the_forty_link_limit() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-link-budget");
+    let root = scratch.0.canonicalize().unwrap();
+    fs::File::create_new(root.join("model")).unwrap();
+    symlink("model", root.join("hop1")).unwrap();
+    for n in 2..=40 {
+        symlink(format!("hop{}", n - 1), root.join(format!("hop{n}"))).unwrap();
+    }
+    symlink("hop40", root.join("hop41")).unwrap();
+    let opened = |name: &str| super::registry::open_model(&root, Path::new(name));
+    assert!(opened("hop40").unwrap().is_some());
+    assert_eq!(
+        opened("hop41").unwrap_err().raw_os_error(),
+        Some(libc::ELOOP)
+    );
+    symlink(root.join("hop39"), root.join("absolute40")).unwrap();
+    symlink(root.join("hop40"), root.join("absolute41")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("absolute40"))
+            .unwrap()
+            .is_some()
+    );
+    let error = super::registry::open_model(&root, Path::new("absolute41")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ELOOP));
+    symlink(root.join("hop38"), root.join("rebase")).unwrap();
+    symlink("rebase", root.join("relative40")).unwrap();
+    symlink("absolute40", root.join("relative41")).unwrap();
+    assert!(
+        super::registry::open_model(&root, Path::new("relative40"))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        super::registry::open_model(&root, Path::new("relative41"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::ELOOP)
+    );
+}
+
+#[test]
+fn a_missing_component_is_reported_after_rebasing_an_absolute_alias() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let scratch = Scratch::new("model-absolute-missing");
+    let root = scratch.0.canonicalize().unwrap();
+    fs::File::create_new(root.join("model")).unwrap();
+    for (component, errno) in [
+        ("missing".to_owned(), libc::ENOENT),
+        ("a".repeat(256), libc::ENAMETOOLONG),
+    ] {
+        symlink(root.join(component).join("../model"), root.join("alias")).unwrap();
+        let error = super::registry::open_model(&root, Path::new("alias")).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(errno));
+        fs::remove_file(root.join("alias")).unwrap();
+    }
+}
+
+#[test]
+fn the_confined_opener_forwards_openat2_and_six_native_words() {
+    let scratch = Scratch::new("links-openat2-forwarding");
+    let dir = fs::File::open(&scratch.0).unwrap();
+    let name = c"a-model.tla";
+    let result = super::registry::confined_with(
+        &dir,
+        name,
+        libc::O_NONBLOCK,
+        libc::RESOLVE_NO_SYMLINKS,
+        |number, fd, path, parameters, size, fifth, sixth| {
+            assert_eq!(number, libc::SYS_openat2);
+            assert_eq!(fd, libc::c_long::from(dir.as_raw_fd()));
+            assert_eq!(path as usize, name.as_ptr() as usize);
+            assert_eq!(size as usize, size_of::<libc::open_how>());
+            assert_eq!((fifth, sixth), (0, 0));
+            // SAFETY: `parameters` points to the initialized storage for the synchronous call.
+            let how = unsafe { &*(parameters as usize as *const libc::open_how) };
+            assert_eq!(
+                how.flags,
+                u64::from((libc::O_NONBLOCK | libc::O_CLOEXEC).cast_unsigned())
+            );
+            assert_eq!(how.mode, 0);
+            assert_eq!(
+                how.resolve,
+                libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_SYMLINKS
+            );
+            Err(std::io::Error::from_raw_os_error(libc::ENOENT))
+        },
+    );
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ENOENT));
+    for (code, description) in [
+        (
+            libc::ENOSYS,
+            "confined lookup requires openat2 (Linux 5.6 or later)",
+        ),
+        (libc::EPERM, "confined lookup with openat2 was denied"),
+    ] {
+        let injected = || std::io::Error::from_raw_os_error(code);
+        let error = super::registry::confined_with(&dir, c"model", 0, 0, |_, _, _, _, _, _, _| {
+            Err(injected())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), format!("{description}: {}", injected()));
+        assert_eq!(error.kind(), injected().kind());
     }
 }
 
@@ -159,8 +331,8 @@ fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
         .unwrap();
     let witness = file.try_clone().unwrap();
     let flags = || {
-        // SAFETY: The witness keeps the descriptor open, and F_GETFL takes only its number.
-        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL) };
+        // SAFETY: The witness holds the descriptor open through the call.
+        let found = unsafe { libc::fcntl(witness.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) };
         assert_ne!(found, -1, "{}", std::io::Error::last_os_error());
         found
     };
@@ -170,6 +342,56 @@ fn reading_a_regular_model_keeps_its_descriptor_nonblocking() {
         b"Next == TRUE\n"
     );
     assert_ne!(flags() & libc::O_NONBLOCK, 0, "read nonblocking");
+}
+
+#[test]
+fn named_model_and_registry_opens_reject_unusable_entries() {
+    const ROLE: &str = "KESTRIKE_LINKS_UNUSABLE_ENTRIES";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "named_model_and_registry_opens_reject_unusable_entries",
+            ROLE,
+        );
+        return;
+    }
+    let root = &Scratch::new("links-unusable").0;
+    let model = std::path::Path::new("Model.tla");
+    let path = root.join(model);
+    std::os::unix::fs::symlink(root.with_extension("outside"), &path).unwrap();
+    assert!(super::registry::open_model(root, model).unwrap().is_none());
+    fs::remove_file(&path).unwrap();
+    if let Some(lease) = Lease::take(&path, "held model") {
+        let mut asked = false;
+        let mut retry = || {
+            asked = true;
+            assert!(lease.breaking());
+            lease.give_up();
+            false
+        };
+        let Ok(Ok(Some(file))) =
+            super::registry::lease::settled::<_, Text>(&mut retry, crate::process::POLL, || {
+                super::registry::open_model(root, model)
+            })
+        else {
+            panic!("the model opens after its lease breaks");
+        };
+        assert!(asked);
+        assert_eq!(super::registry::model_bytes(file).unwrap(), b"held model");
+    }
+    fs::remove_file(&path).unwrap();
+    mkfifo(&path);
+    let file = super::registry::open_model(root, model).unwrap().unwrap();
+    assert_eq!(
+        super::registry::model_bytes(file).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    let registry = root.join(super::registry::REGISTRY);
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    mkfifo(&registry);
+    assert!(matches!(super::registry::read(root, &mut || false),
+        Err(super::registry::End::Line(line)) if line == "unreadable verification/models/links.json: not a regular file"));
 }
 
 #[test]
@@ -440,12 +662,19 @@ impl Lease {
     fn over(mut file: fs::File, text: &str, shown: &std::path::Path) -> Option<Self> {
         std::io::Write::write_all(&mut file, text.as_bytes()).expect("the leased file is written");
         // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
-        let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) };
+        let set = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG as libc::c_ulong) };
         assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
         let begun = Instant::now();
         loop {
             // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
-            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } == 0 {
+            if unsafe {
+                libc::fcntl(
+                    file.as_raw_fd(),
+                    libc::F_SETLEASE,
+                    libc::F_WRLCK as libc::c_ulong,
+                )
+            } == 0
+            {
                 break;
             }
             let error = std::io::Error::last_os_error();
@@ -466,7 +695,13 @@ impl Lease {
                 ended.recv_timeout(LEASE_RESCUE) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
             if late {
                 // SAFETY: `held` keeps the descriptor open, and the command takes an integer argument.
-                unsafe { libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+                unsafe {
+                    libc::fcntl(
+                        held.as_raw_fd(),
+                        libc::F_SETLEASE,
+                        libc::F_UNLCK as libc::c_ulong,
+                    )
+                };
             }
             late
         });
@@ -481,8 +716,9 @@ impl Lease {
     ///
     /// `breaking` panics if `F_GETLEASE` fails.
     fn breaking(&self) -> bool {
-        // SAFETY: the value keeps the descriptor open, and `F_GETLEASE` takes no argument.
-        let held = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE) };
+        // SAFETY: `self.file` holds the descriptor open through the call.
+        let held =
+            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETLEASE, 0 as libc::c_ulong) };
         assert!(held >= 0, "F_GETLEASE: {}", std::io::Error::last_os_error());
         held != libc::F_WRLCK
     }
@@ -506,8 +742,13 @@ impl Lease {
 
     fn give_up(&self) {
         // SAFETY: the value keeps the descriptor open, and the command takes an integer argument.
-        let removed =
-            unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+        let removed = unsafe {
+            libc::fcntl(
+                self.file.as_raw_fd(),
+                libc::F_SETLEASE,
+                libc::F_UNLCK as libc::c_ulong,
+            )
+        };
         assert_eq!(
             removed,
             0,
@@ -540,7 +781,7 @@ fn on_a_network_file_system(file: &fs::File) -> bool {
         assert_eq!(libc::fstatfs(file.as_raw_fd(), &mut status), 0);
         status.f_type
     };
-    [0x6969, 0x517b, 0xff53_4d42, 0xfe53_4d42].contains(&kind)
+    [0x6969, 0x517b, 0xff53_4d42_u32 as _, 0xfe53_4d42_u32 as _].contains(&kind)
 }
 
 fn leased(label: &str) -> Option<(Scratch, std::path::PathBuf, Lease)> {
@@ -929,7 +1170,7 @@ fn the_read_of_a_text_file_is_a_blocking_one() {
     let (_scratch, path) = cited_text("links-blocking-read");
     let nonblocking = |file: &fs::File| {
         // SAFETY: `file` keeps the descriptor open, and `F_GETFL` touches no memory of the caller.
-        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) };
         assert!(flags >= 0, "{}", std::io::Error::last_os_error());
         flags & libc::O_NONBLOCK != 0
     };
