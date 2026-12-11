@@ -362,6 +362,15 @@ fn a_first_run_under_a_plain_parent_changes_no_substitute_with_an_attribute_it_c
 /// directory as it stood.
 #[test]
 fn a_first_run_opens_no_directory_that_takes_its_entry_s_name_behind_the_creation() {
+    a_first_run_refuses_a_substitute_behind_the_creation(true);
+}
+
+#[test]
+fn a_first_run_starts_no_store_over_an_unmarked_directory_that_takes_its_entry_s_name() {
+    a_first_run_refuses_a_substitute_behind_the_creation(false);
+}
+
+fn a_first_run_refuses_a_substitute_behind_the_creation(marked: bool) {
     use crate::step::Step;
     use std::os::unix::fs::PermissionsExt;
     let probe = Case::new();
@@ -385,12 +394,18 @@ fn a_first_run_opens_no_directory_that_takes_its_entry_s_name_behind_the_creatio
     fs::create_dir(&substitute).expect("the substitute is made");
     fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
         .expect("the substitute takes its mode");
-    let theirs = Store::open(&substitute).expect("the substitute is marked");
-    theirs
-        .create_once(theirs.root(), &name("theirs"), b"history")
-        .expect("the substitute takes a record");
-    drop(theirs);
+    if marked {
+        let theirs = Store::open(&substitute).expect("the substitute is marked");
+        theirs
+            .create_once(theirs.root(), &name("theirs"), b"history")
+            .expect("the substitute takes a record");
+    }
     let entries = store::fixture::snapshot(&substitute);
+    assert_eq!(
+        entries.is_empty(),
+        !marked,
+        "premise: an unmarked substitute holds no entry, so a store's start over it shows"
+    );
     let hardware = case.state.join("hardware");
     let mut reached = 0_usize;
     let (from, onto) = (substitute, hardware.clone());
@@ -409,7 +424,11 @@ fn a_first_run_opens_no_directory_that_takes_its_entry_s_name_behind_the_creatio
         "a first run whose made entry was replaced behind its checks does not refuse the \
          replacement (a store that holds the other history: {result:?})"
     );
-    assert_eq!(store::fixture::snapshot(&hardware), entries);
+    assert_eq!(
+        store::fixture::snapshot(&hardware),
+        entries,
+        "the run wrote into the directory that took its entry's name (marked: {marked})"
+    );
 }
 
 /// On undisturbed creation, `create_dir_beneath` clears the inherited
@@ -441,4 +460,77 @@ fn an_undisturbed_creation_clears_the_inherited_set_group_id_bit_and_default_acl
         Some(held.identity()),
         "the returned handle is the made directory"
     );
+}
+
+#[test]
+fn a_run_opens_no_store_through_a_symlink_that_takes_its_state_directory_s_place() {
+    let probe = Case::new();
+    drop(Store::open(&probe.state).expect("the probe's state directory is marked"));
+    let (clean, steps) = scripted([], || hardware_store(&probe.state, true));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed first run opens its hardware store"
+    );
+    for (at, step) in steps.iter().enumerate() {
+        let case = Case::new();
+        drop(Store::open(&case.state).expect("the state directory is marked"));
+        let mut reached = 0_usize;
+        let (state, away) = (case.state.clone(), case.root.join("aside"));
+        let result = observed(
+            move |_| {
+                if reached == at {
+                    fs::rename(&state, &away).expect("the state directory moves aside");
+                    std::os::unix::fs::symlink(&away, &state)
+                        .expect("a symlink takes the state directory's place");
+                }
+                reached += 1;
+            },
+            || hardware_store(&case.state, true),
+        );
+        assert!(
+            result.is_err(),
+            "a run whose state directory became a symlink at step {at} ({step:?}) opens a store \
+             through the link"
+        );
+    }
+}
+
+#[test]
+fn a_first_run_whose_made_entry_is_removed_behind_the_creation_refuses_it_as_replaced() {
+    use crate::step::Step;
+    let probe = Case::new();
+    drop(Store::open(&probe.state).expect("the probe's state directory is marked"));
+    let (clean, steps) = scripted([], || hardware_store(&probe.state, true));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed first run opens its hardware store"
+    );
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: a first run makes its entry");
+    let changes = steps[made..].iter().enumerate();
+    let mut changes = changes.filter(|(_, step)| **step == Step::Chmod);
+    let (last, _) = changes
+        .nth(1)
+        .expect("premise: the creation changes two permissions");
+    let behind = made + last + 1;
+    let case = Case::new();
+    drop(Store::open(&case.state).expect("the state directory is marked"));
+    let hardware = case.state.join("hardware");
+    let mut reached = 0_usize;
+    let entry = hardware.clone();
+    let result = observed(
+        move |_| {
+            if reached == behind {
+                fs::remove_dir(&entry).expect("the made entry is removed");
+            }
+            reached += 1;
+        },
+        || hardware_store(&case.state, true),
+    );
+    let result = result.map(drop);
+    assert!(
+        matches!(&result, Err(Error::Store(store::Error::Replaced))),
+        "a first run whose made entry was removed behind its checks returns {result:?}"
+    );
+    assert!(!hardware.exists(), "the run made the entry a second time");
 }

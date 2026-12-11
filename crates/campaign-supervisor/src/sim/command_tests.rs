@@ -773,3 +773,46 @@ fn partial_bundle_barrier_faults_poison_and_preserve_uncaptured_digest() {
         }
     }
 }
+
+#[test]
+fn an_artifact_directory_is_made_through_no_symlink_that_takes_its_parent_s_place() {
+    use crate::step::Step;
+    use crate::store::fixture::{Case, observed, scripted};
+    let options = |case: &Case| Options {
+        artifacts: case.root.join("artifacts"),
+        run_id: Some("fixed".to_owned()),
+        watchdog: None,
+    };
+    let probe = Case::new();
+    std::fs::create_dir(probe.root.join("artifacts")).expect("the artifacts directory");
+    let (clean, steps) = scripted([], || open(&options(&probe)).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed command opens its artifact store"
+    );
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the command makes its artifact directory");
+    for (at, step) in steps[..made].iter().enumerate() {
+        let case = Case::new();
+        let artifacts = case.root.join("artifacts");
+        std::fs::create_dir(&artifacts).expect("the artifacts directory");
+        let mut reached = 0_usize;
+        let (parent, away) = (artifacts, case.root.join("aside"));
+        let result = observed(
+            move |_| {
+                if reached == at {
+                    std::fs::rename(&parent, &away).expect("the artifacts directory moves aside");
+                    std::os::unix::fs::symlink(&away, &parent)
+                        .expect("a symlink takes the artifacts directory's place");
+                }
+                reached += 1;
+            },
+            || open(&options(&case)).map(drop),
+        );
+        assert!(
+            result.is_err(),
+            "a command whose artifacts directory became a symlink at step {at} ({step:?}) opens \
+             a store through the link"
+        );
+    }
+}

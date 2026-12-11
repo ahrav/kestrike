@@ -301,7 +301,7 @@ pub(super) fn read_host_sized(
 /// `AlreadyExists` when an entry, a dangling symlink included, has the
 /// path; `InvalidInput` for a path with no final name; any failed
 /// resolution of the parent.
-pub fn new_path(path: &Path) -> io::Result<PathBuf> {
+fn new_path(path: &Path) -> io::Result<PathBuf> {
     let absolute = step::call(Step::Open, || std::path::absolute(path))?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -310,6 +310,66 @@ pub fn new_path(path: &Path) -> io::Result<PathBuf> {
     match step::call(Step::Stat, || resolved.symlink_metadata()) {
         Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(resolved),
+        Err(error) => Err(error),
+    }
+}
+
+/// `Vacant` identifies a name that was vacant when [`vacant_entry`]
+/// looked it up in its parent directory. It holds the handle of that
+/// parent, and [`Vacant::create_dir`] creates the directory relative to
+/// the held parent.
+#[derive(Debug)]
+pub struct Vacant {
+    parent: fs::File,
+    name: CString,
+    path: PathBuf,
+}
+
+impl Vacant {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// [`Vacant::create_dir`] creates the directory relative to the held
+    /// parent.
+    ///
+    /// # Errors
+    ///
+    /// As [`make`].
+    pub fn create_dir(&self) -> io::Result<NewDir> {
+        let label = self.path.display().to_string();
+        let (held, status) = make(&self.parent, &self.name, &label)?;
+        Ok(NewDir {
+            _held: held,
+            identity: (status.dev(), status.ino()),
+        })
+    }
+}
+
+/// [`vacant_entry`] opens the parent of `path` and returns a [`Vacant`]
+/// for the final name in the opened parent.
+pub fn vacant_entry(path: &Path) -> io::Result<Vacant> {
+    let absolute = step::call(Step::Open, || std::path::absolute(path))?;
+    let (Some(above), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let nul = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let spelled = CString::new(above.as_os_str().as_encoded_bytes()).map_err(nul)?;
+    let entry = CString::new(name.as_encoded_bytes()).map_err(nul)?;
+    let parent = step::call(Step::Open, || sys::open_dir_nofollow(&spelled))?;
+    let seen = step::call(Step::Stat, || {
+        sys::open_beneath(&parent, &entry, libc::O_PATH | libc::O_NOFOLLOW, 0)
+    });
+    match seen {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vacant {
+            parent,
+            name: entry,
+            path: lexical(above).join(name),
+        }),
         Err(error) => Err(error),
     }
 }
@@ -402,7 +462,7 @@ pub struct NewDir {
 
 impl NewDir {
     /// Device and inode of the held directory.
-    pub(crate) fn identity(&self) -> (u64, u64) {
+    pub fn identity(&self) -> (u64, u64) {
         self.identity
     }
 }

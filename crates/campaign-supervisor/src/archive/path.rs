@@ -6,11 +6,11 @@
 //! view would reject an ancestor path.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::Invalid;
 use crate::store::{
-    self, Name, Opened, Unreadable, ancestors, given_ancestors, new_path, open_host,
+    self, Name, Opened, Unreadable, Vacant, ancestors, given_ancestors, open_host, vacant_entry,
 };
 
 pub(super) const RECORD: &str = "build";
@@ -31,11 +31,6 @@ pub(super) fn host(path: &Path) -> Result<Opened, Invalid> {
     open_host(path).map_err(|why| Invalid::Unreadable(path.display().to_string(), why))
 }
 
-/// Returns `output` as a new absolute path the loader's search path can
-/// carry. The ancestors are checked twice: as given, before the parent is
-/// resolved, so a symlink in the given prefix is refused rather than
-/// resolved away; and on the resolved path, which the archive later uses.
-///
 /// # Errors
 ///
 /// [`Invalid::Exists`] when an entry has the path; [`Invalid::Path`] for a
@@ -46,22 +41,22 @@ pub(super) fn host(path: &Path) -> Result<Opened, Invalid> {
 /// is a symlink; [`Invalid::Unreadable`] when a component's status or the
 /// parent's resolution fails, which [`Unreadable::faulted`] classes as a
 /// refused input or a host fault.
-pub(super) fn vacant(output: &Path) -> Result<PathBuf, Invalid> {
+pub(super) fn vacant(output: &Path) -> Result<Vacant, Invalid> {
     given_ancestors(output).map_err(|error| match error {
         store::Error::Io(error) => {
             Invalid::Unreadable(output.display().to_string(), Unreadable::Io(error))
         }
         error => Invalid::store(error),
     })?;
-    let path = match new_path(output) {
+    let vacant = match vacant_entry(output) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Invalid::Exists),
-        path => path.map_err(|error| {
+        vacant => vacant.map_err(|error| {
             Invalid::Unreadable(output.display().to_string(), Unreadable::Io(error))
         }),
     }?;
-    searchable(&path)?;
-    ancestors(&path).map_err(Invalid::store)?;
-    Ok(path)
+    searchable(vacant.path())?;
+    ancestors(vacant.path()).map_err(Invalid::store)?;
+    Ok(vacant)
 }
 
 /// Refuses a path holding `:`, `;`, `$` or a byte outside printable ASCII.

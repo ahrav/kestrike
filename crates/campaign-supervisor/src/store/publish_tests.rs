@@ -1135,3 +1135,35 @@ fn a_path_creation_changes_no_directory_renamed_onto_the_path_it_made() {
     let kind = result.as_ref().map(drop).map_err(std::io::Error::kind);
     assert_eq!(kind, Err(std::io::ErrorKind::InvalidData), "{result:?}");
 }
+
+#[test]
+fn a_path_creation_refuses_a_directory_that_holds_an_entry_renamed_onto_the_path_it_made() {
+    let case = Case::new();
+    let substitute = case.root.join("substitute");
+    fs::create_dir(&substitute).expect("the substitute is made");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes the mode of a made directory");
+    fs::write(substitute.join("kept"), b"kept").expect("the substitute takes an entry");
+    let entries = snapshot(&substitute);
+    let output = case.root.join("output");
+    let (from, onto) = (substitute, output.clone());
+    let mut made = false;
+    let result = observed(
+        move |step| {
+            if made && step == Step::Open {
+                fs::rename(&from, &onto).expect("the substitute takes the made path");
+            }
+            made = step == Step::Mkdir;
+        },
+        || super::create_dir(&output),
+    );
+    let refused = result
+        .map(drop)
+        .expect_err("a directory that holds an entry is admitted");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    assert!(
+        refused.to_string().contains("holds an entry"),
+        "the refusal names another property: {refused}"
+    );
+    assert_eq!(snapshot(&output), entries);
+}

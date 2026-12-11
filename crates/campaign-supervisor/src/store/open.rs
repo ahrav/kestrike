@@ -74,7 +74,7 @@ impl Store {
     /// # Errors
     ///
     /// [`Error::Replaced`] when `path` names a directory of another
-    /// identity; otherwise as [`Store::open`].
+    /// identity or no entry; otherwise as [`Store::open`].
     pub(crate) fn open_as(path: &Path, expected: (u64, u64)) -> Result<Self, Error> {
         Self::open_checked(path, Some(expected))
     }
@@ -277,7 +277,13 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(&path)
-    })?;
+    });
+    let file = match file {
+        Err(error) if expected.is_some() && error.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::Replaced);
+        }
+        file => file?,
+    };
     if let Some(expected) = expected {
         let opened = step::call(Step::Stat, || file.metadata())?;
         if (opened.dev(), opened.ino()) != expected {

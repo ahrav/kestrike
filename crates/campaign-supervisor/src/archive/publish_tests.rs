@@ -1190,15 +1190,35 @@ fn output_creation_opens_the_directory_it_made_behind_a_replaced_parent() {
 fn output_creation_follows_no_symlink_in_the_parent_s_path() {
     let case = Case::new();
     let root = case.root.canonicalize().expect("the case root resolves");
-    let (real, link) = (root.join("real"), root.join("link"));
-    fs::create_dir(&real).expect("the target is made");
-    symlink(&real, &link).expect("the link is made");
-    let refused = crate::store::create_dir(&link.join("archive")).map(drop);
-    assert_eq!(
-        refused.map_err(|error| error.raw_os_error()),
-        Err(Some(libc::ELOOP))
-    );
-    assert!(!real.join("archive").exists());
+    let names = ["first", "second", "third"];
+    let real = names
+        .iter()
+        .fold(root.join("real"), |path, name| path.join(name));
+    fs::create_dir_all(&real).expect("the target's directories are made");
+    for linked in 0..names.len() {
+        let (above, below) = names.split_at(linked);
+        let target = above
+            .iter()
+            .fold(root.join("real"), |path, name| path.join(name));
+        let link = target.join(format!("link-{linked}"));
+        symlink(target.join(names[linked]), &link).expect("the link is made");
+        let parent = below[1..].iter().fold(link, |path, name| path.join(name));
+        assert!(
+            parent.is_dir(),
+            "premise: the path through the link at component {linked} names a directory"
+        );
+        let output = parent.join("archive");
+        let created = crate::store::create_dir(&output).map(drop);
+        let placed = crate::store::vacant_entry(&output).map(drop);
+        for refused in [created, placed] {
+            assert_eq!(
+                refused.map_err(|error| error.raw_os_error()),
+                Err(Some(libc::ELOOP)),
+                "a symlink at component {linked} of the parent's path"
+            );
+        }
+        assert!(!real.join("archive").exists(), "component {linked}");
+    }
 }
 
 /// A path that ends in a slash, or whose last name is `.` or `..`, gives
@@ -1472,6 +1492,11 @@ fn post_creation_failures_name_the_completed_stage() {
             .expect_err("post-creation step fails");
         assert!(error.to_string().contains("directory created"), "{error}");
         assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(
+            error.kind(),
+            std::io::Error::from_raw_os_error(libc::EIO).kind(),
+            "the error of the failed step ({reason}) has another kind: {error}"
+        );
         assert!(output.exists());
     }
 }
@@ -1566,4 +1591,46 @@ fn an_output_prefix_under_a_file_is_rejected() {
         "{refused}"
     );
     assert_eq!(refused.exit(false), crate::exit::Sim::Rejected);
+}
+
+#[test]
+fn a_publication_goes_through_no_symlink_that_takes_its_parent_s_place() {
+    let _processes = processes();
+    let probe = Case::new();
+    let parent = probe.root.join("parent");
+    fs::create_dir(&parent).expect("the parent is made");
+    let output = parent.join("archive");
+    let (clean, steps) = scripted([], || super::vacant(&output).map(drop));
+    assert!(
+        clean.expect("the check returns").is_ok(),
+        "premise: an undisturbed check admits the output's path"
+    );
+    let built = built();
+    for (at, step) in steps.iter().enumerate() {
+        let case = Case::new();
+        let (parent, aside) = (case.root.join("parent"), case.root.join("aside"));
+        fs::create_dir(&parent).expect("the parent is made");
+        let output = parent.join("archive");
+        let mut reached = 0_usize;
+        let (from, away) = (parent, aside.clone());
+        let result = observed(
+            move |_| {
+                if reached == at {
+                    fs::rename(&from, &away).expect("the parent moves aside");
+                    symlink(&away, &from).expect("a symlink takes the parent's place");
+                }
+                reached += 1;
+            },
+            || publish(&output, &built).map(drop),
+        );
+        assert!(
+            result.is_err(),
+            "a publication whose parent became a symlink at step {at} ({step:?}) publishes \
+             through the link"
+        );
+        assert!(
+            !aside.join("archive").join(super::RECORD).exists(),
+            "step {at} ({step:?}): a build record stands behind the link"
+        );
+    }
 }

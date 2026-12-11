@@ -152,7 +152,7 @@ fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, V
     if initialize {
         crate::store::create_dirs(state)?;
     }
-    let view = crate::store::View::open(state)?;
+    let view = crate::store::View::open_unlinked(state)?;
     match view.require_state_marker() {
         Ok(()) => {}
         Err(crate::store::Error::Refused(crate::store::Refusal::Unmarked)) if initialize => {

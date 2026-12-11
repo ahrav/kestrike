@@ -127,15 +127,15 @@ pub(crate) use self::file::Pinned;
 pub use self::file::{Identity, Opened};
 pub use self::holders::Holder;
 pub(crate) use self::host::HardwareCustody;
-pub use self::host::{NewDir, PrivateDir};
+pub use self::host::{NewDir, PrivateDir, Vacant};
 pub(crate) use self::host::{
     absolute_host, cgroup_present, create_dir_beneath, hardware_markers, launch_paths,
     open_evidence, vacant_evidence,
 };
 pub use self::host::{
-    append_host, canonical_host, create_dir, create_dirs, create_host, lexical, new_path,
-    open_host, present_host, private_dir, read_host, regular_files, remove_host, remove_tree,
-    rename_host, replace_host, subdirectories, sync_filesystem_host, sync_parent, trim_host,
+    append_host, canonical_host, create_dir, create_dirs, create_host, lexical, open_host,
+    present_host, private_dir, read_host, regular_files, remove_host, remove_tree, rename_host,
+    replace_host, subdirectories, sync_filesystem_host, sync_parent, trim_host, vacant_entry,
 };
 pub use self::host::{names_host, typed_host};
 pub use self::name::Name;

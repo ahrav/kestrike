@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Archive, Error, Invalid, LIBRARIES, LOCK, RECORD, WORKER, elf, host, loader, name};
 use crate::record::{Build, Digest, Hashing, Loader, Provenance, Text};
-use crate::store::{self, Creation, Dir, Identity, Name, Opened, Store, create_dir};
+use crate::store::{self, Creation, Dir, Identity, Name, Opened, Store};
 use crate::sys;
 
 /// The executable's permission bits: owner read and execute.
@@ -73,6 +73,7 @@ pub fn archive(cargo: &Path, output: &Path) -> Result<Archive, Error> {
 /// # Errors
 ///
 /// - [`Error::Invalid`] for output-path, executable or library-policy refusals before writes.
+/// - The function returns [`Error::Refused`] when the store refuses to open the output directory.
 /// - [`Error::Store`] for a store that fails to open for a reason other than a refusal, [`store::Error::Busy`] included, or fails after it opened, write failures included; the output directory stays in place.
 /// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation, library-directory lookup, an existing entry during create-once, or failed closing verification.
 pub fn publish(output: &Path, built: &Built) -> Result<Archive, Error> {
@@ -102,7 +103,8 @@ fn publish_scoped(
     context: Option<&super::command::Context>,
 ) -> Result<Archive, Error> {
     checkpoint(context)?;
-    let output = super::vacant(output)?;
+    let vacant = super::vacant(output)?;
+    let output = vacant.path().to_owned();
     let vanished =
         |path: &Path, why| Error::Incomplete(format!("{} is unreadable: {why}", path.display()));
     let executable =
@@ -168,7 +170,7 @@ fn publish_scoped(
         Invalid::Io(io::Error::other(why))
     })?;
     checkpoint(context)?;
-    let made = match create_dir(&output) {
+    let made = match vacant.create_dir() {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Invalid::Exists)?,
         made => made.map_err(|error| {
             Error::Incomplete(format!(

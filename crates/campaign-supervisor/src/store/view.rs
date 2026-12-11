@@ -65,6 +65,23 @@ impl View {
                 .open(&path)
         })
         .map_err(unreadable)?;
+        Self::over(path, file)
+    }
+
+    pub(crate) fn open_unlinked(path: &Path) -> Result<Self, Error> {
+        let unreadable = |error| Error::Unreadable(Unreadable::from(error));
+        let absolute = step::call(Step::Open, || std::path::absolute(path)).map_err(unreadable)?;
+        let spelled = std::ffi::CString::new(absolute.as_os_str().as_encoded_bytes())
+            .map_err(|_| unreadable(std::io::ErrorKind::InvalidInput.into()))?;
+        let file =
+            step::call(Step::Open, || sys::open_dir_nofollow(&spelled)).map_err(unreadable)?;
+        let path = super::lexical(&absolute);
+        ancestors(&path)?;
+        Self::over(path, file)
+    }
+
+    fn over(path: PathBuf, file: std::fs::File) -> Result<Self, Error> {
+        let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let status = step::call(Step::Stat, || file.metadata()).map_err(unreadable)?;
         mount::viewable(&file, &status)?;
         let root = Dir {
