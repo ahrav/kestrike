@@ -6,7 +6,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::{CreateError, Provider};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::records::{
-    EventKind, Host, Layout, Namespace, Record, VolumeId, VolumeRecord,
+    EventKind, Host, Layout, LayoutRefusal, Namespace, Record, VolumeId, VolumeRecord,
 };
 use crate::failover::report::MAX_LEN;
 use crate::failover::standbys::Zone;
@@ -370,6 +370,10 @@ impl Provider for World {
         }
         created
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.provider.admits(layout)
+    }
 }
 
 /// Whether `instance` is the instance the tests give `host`: the zone tests' eight-digit name
@@ -426,6 +430,7 @@ pub(crate) struct Provisioner {
     pub(crate) unsent: usize,
     pub(crate) lose: usize,
     pub(crate) calls: usize,
+    pub(crate) volume_units: Option<u64>,
 }
 
 impl Provider for Provisioner {
@@ -458,6 +463,11 @@ impl Provider for Provisioner {
             return Err(CreateError::Unknown);
         }
         outcome
+    }
+
+    fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        self.volume_units
+            .map_or(Ok(()), |units| layout.check_created_on(units))
     }
 }
 
