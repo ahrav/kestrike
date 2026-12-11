@@ -15,7 +15,7 @@ use super::exercise::{
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
     serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
-use super::inputs::{Base, Reader};
+use super::inputs::{Base, Launch, Reader};
 use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, MAX_LEDGER, Unread, streamed,
 };
@@ -44,6 +44,7 @@ const ORDINAL: &str = "ORDINAL";
 /// The unit variable that carries the SHA-256 of the workload snapshot `start` chose the owner by.
 const CHOSEN: &str = "WORKLOAD_SHA256";
 const WITHHELD: [&str; 3] = ["EVENT", "PEER_OPEN", "PEER_LEDGER"];
+const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
 const PASSED: [&str; 10] = [
@@ -306,6 +307,7 @@ pub(crate) fn unit_env(var: Var<'_>, ordinal: u64, workload_sha256: &str) -> Vec
 
 fn owned_names() -> impl Iterator<Item = String> {
     let cell = PASSED.iter().chain(&WITHHELD).chain([&ORDINAL, &CHOSEN]);
+    let cell = cell.chain(&LAUNCHED);
     cell.map(|short| Reader::name(short))
         .chain([NO_IOMMU.to_owned()])
 }
@@ -1178,90 +1180,60 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static PLACING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
-/// `lodged` links its file there stays in place, and `lodged` returns `false`.
-pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
-    let _ = std::fs::remove_file(&staged);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(&staged)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    #[cfg(test)]
-    if let Some(between) = PLACING.take() {
-        between();
-    }
-    let linked = written.and_then(|()| std::fs::hard_link(&staged, &target));
-    let unstaged = match state::installed(&staged, &file) {
-        Ok(()) => std::fs::remove_file(&staged),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(foreign) => Err(foreign),
-    };
-    let own = match linked {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
-        linked => linked.map(|()| true)?,
-    };
-    unstaged?;
-    state::sync_directory(dir)?;
-    match own {
-        true => state::installed(&target, &file).map(|()| true),
-        false => Ok(false),
-    }
-}
-
+/// `confirmed` writes no diagnostic: it pushes each onto `notes`, in order, for its caller to print once no
+/// driver runs. Behind a refused publication it installs `over` by `state::lodged`, which links a file that has
+/// no name, and its removal unlinks the entry at `name` alone, so a file that stands at the staging name keeps
+/// its bytes.
 fn confirmed(
     dir: &Path,
     name: &str,
     (pending, line, over): (&str, &str, Option<&str>),
     publish: Publish<'_>,
+    notes: &mut Vec<String>,
 ) -> Held {
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Held::Confirmed;
     };
-    // Each write under `name` begins by unlinking its staging name, so none follows a publish that left another
-    // file there.
-    let over = over.filter(|_| !state::foreign_staging(&error));
-    let read = held(dir, name, (pending, line));
-    let cleared = match (&read, over) {
-        (Held::Other, Some(text)) => {
-            Some(publish(dir, name, text.as_bytes()).map(|()| "holds the failed record"))
-        }
-        (Held::Absent, Some(text)) => {
-            Some(lodged(dir, name, text.as_bytes()).map(|own| match own {
-                true => "holds the failed record",
-                false => "holds an entry that arrived behind the read, which stays",
-            }))
-        }
-        (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
-        (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
+    let read = match held(dir, name, (pending, line)) {
+        // Behind a failed publication the writer of the entry at the end name is unknown, so the end's line read
+        // there confirms nothing and is taken as another writer's.
+        Held::Confirmed if over.is_some() => Held::Other,
+        read => read,
     };
-    told(format_args!(
+    let cleared =
+        match (&read, over) {
+            (Held::Other, Some(_)) => Some(Ok(
+                "holds an entry of no confirmed publication, which stays",
+            )),
+            (Held::Absent, Some(text)) => Some(state::lodged(dir, name, text.as_bytes()).map(
+                |own| match own {
+                    true => "holds the failed record",
+                    false => "holds an entry that arrived behind the read, which stays",
+                },
+            )),
+            (Held::Other, None) => Some(state::remove(dir, name).map(|()| "is removed")),
+            (Held::Confirmed | Held::Pending | Held::Unread(_), _) | (Held::Absent, None) => None,
+        };
+    notes.push(format!(
         "{name}'s confirmation: {:?}; {name} held {read:?}",
         error.kind()
     ));
     match cleared {
-        Some(Ok(done)) => told(format_args!("{name} {done}")),
-        Some(Err(kept)) => told(format_args!("{name}'s cleanup: {:?}", kept.kind())),
+        Some(Ok(done)) => notes.push(format!("{name} {done}")),
+        Some(Err(kept)) => notes.push(format!("{name}'s cleanup: {:?}", kept.kind())),
         None => {}
     }
     read
 }
 
+/// `published` writes no diagnostic: it pushes its cleanup's failure onto `notes` for its caller to print once
+/// no driver runs.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
     (line, spare): (&str, &str),
     publish: Publish<'_>,
+    notes: &mut Vec<String>,
 ) -> std::io::Result<()> {
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
@@ -1270,24 +1242,42 @@ pub(crate) fn published(
     // another file there.
     let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
     if !spared && let Err(kept) = state::remove(dir, name) {
-        told(format_args!("{name}'s cleanup: {:?}", kept.kind()));
+        notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)
 }
 
+/// `open_published` publishes the open record and prints its diagnostics at once. Its callers run ahead of the
+/// driver's attach; three of them, `held_last` and `tenure`'s custody and arena refusals, print ahead of the
+/// teardown of the driver environment they bound. The announcement, which runs beside a driver, calls
+/// [`open_noted`].
 pub(crate) fn open_published(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     publish: Publish<'_>,
 ) -> bool {
+    let mut notes = Vec::new();
+    let made = open_noted(base, ordinal, record, publish, &mut notes);
+    Deferred(notes).tell();
+    made
+}
+
+/// `open_noted` publishes the open record and pushes its diagnostics onto `notes`.
+fn open_noted(
+    base: &Base,
+    ordinal: u64,
+    record: &OpenRecord,
+    publish: Publish<'_>,
+    notes: &mut Vec<String>,
+) -> bool {
     let line = open_record(base, ordinal, record);
     let spare = open_record(base, ordinal, &refusal("publication"));
     let name = record_name("open", ordinal);
-    match published(&base.state, &name, (&line, &spare), publish) {
+    match published(&base.state, &name, (&line, &spare), publish, notes) {
         Ok(()) => true,
         Err(error) => {
-            told(format_args!("the open record: {:?}", error.kind()));
+            notes.push(format!("the open record: {:?}", error.kind()));
             false
         }
     }
@@ -1385,6 +1375,7 @@ fn tenure(
         pair: crate::storage::gate_fixture::own(),
         records: None,
         failed: None,
+        closed: 0,
         serial: serial.to_owned(),
         run: base.run.clone(),
         cycle: base.cycle,
@@ -1431,9 +1422,10 @@ fn tenure(
     };
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
-    if let Err(Some(unheld)) = noted {
-        unheld.tell();
-    }
+    // The announcement's diagnostics are printed here, behind the driver's stop and the hand-back, so an error
+    // stream that takes no byte delays neither.
+    let (Ok(deferred) | Err(deferred)) = noted;
+    deferred.tell();
     parted && served
 }
 
@@ -1487,13 +1479,19 @@ pub(crate) fn owner_by(
     kind: Kind<'_>,
     serve: impl FnOnce(&Exercise, (u64, (&str, &str), &Shape), &dyn Owner) -> i32,
 ) -> i32 {
-    commanded(var, (owner, caller), |exercise| {
+    commanded(var, (owner, caller), |mut exercise| {
         let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
+            exercise.base.launch = Reader(var).launch()?;
             super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
             let workload = admitted_workload(&exercise)?;
             let loaded = sha256_of(&workload);
             chosen(var, ordinal, &loaded)?;
             let (word, _, mut shape) = exercise.kinded(&workload)?;
+            let launch = (exercise.base.launch.as_ref()).ok_or_else(|| Reader::name("LAUNCH"))?;
+            let held = entered_state(&exercise.base.state, owner, launch)?;
+            exercise.base.state = pinned(&held);
+            // The binder is made of the held directory's spelling, so its locks, its record and the release's
+            // stop-mark read stay in the directory this owner entered.
             let binder = kind(binder(&exercise.base), Some(&word))?;
             let serial = identity_serial(&exercise.base.state, &exercise.base)?;
             let serial = serial_named(serial, binder.recorded_serial()?)?;
@@ -1502,10 +1500,10 @@ pub(crate) fn owner_by(
             let pair = cpus()?;
             startable(&pair)?;
             shape.cpus = Some(pair);
-            Ok((ordinal, shape, (serial, loaded), binder))
+            Ok((ordinal, shape, (serial, loaded), binder, held))
         });
         match read {
-            Ok((ordinal, shape, (serial, loaded), binder)) => {
+            Ok((ordinal, shape, (serial, loaded), binder, _held)) => {
                 serve(&exercise, (ordinal, (&serial, &loaded), &shape), &*binder)
             }
             Err(reason) => usage(&reason),
@@ -1526,10 +1524,19 @@ fn served(
     exit
 }
 
-/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or a
-/// call to `state::read` after a publication error returns the clean line. Otherwise, `end_published` returns 1.
-/// On `Held::Other`, `end_published` attempts to replace the unexpected text with the failed end line. It returns 1
-/// regardless of the replacement outcome.
+/// `end_published` returns 0 when `ended` equals `Ended::Clean` and the clean line's publication succeeds, which
+/// `state::publish` reports only where the end name holds the file it wrote behind its rename and the directory's
+/// sync. Otherwise, `end_published` returns 1: a publication that failed leaves the writer of the entry unknown,
+/// a failed directory sync behind the owner's own rename included.
+///
+/// The owner replaces and unlinks no entry at the end name that it did not publish. An entry that stands there
+/// ahead of the pending line stays and the end reads 1. The failed end line, of a failed tenure and behind a
+/// refused pending or clean line, is installed by `state::lodged`, a link that keeps an entry at the name: the
+/// owner's pending line, which reads as status 1, and another writer's entry alike. Behind a refused clean line an
+/// entry that holds the clean line's bytes stays too and confirms nothing, so a reader of the name reads status 0
+/// beside the owner's exit 1. The check for an entry ahead of the pending line and that line's rename are two
+/// steps, and the clean line replaces the pending line by a rename: an entry that another writer puts at the name
+/// between a check and its rename is replaced, and the publication then succeeds over it.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }
@@ -1543,9 +1550,7 @@ pub(crate) fn end_published_by(
     let (dir, name) = (&base.state, record_name("end", ordinal));
     let spare = end_record(base, ordinal, Ended::Failed);
     if ended == Ended::Failed {
-        if let Err(error) = published(dir, &name, (&spare, &spare), publish) {
-            told(format_args!("the end record: {:?}", error.kind()));
-        }
+        failed_lodged(dir, &name, &spare);
         return 1;
     }
     let pending = super::exercise::pending_end_record(base, ordinal);
@@ -1558,13 +1563,40 @@ pub(crate) fn end_published_by(
         }
     };
     let within = within(&held);
-    if let Err(error) = published(&within, &name, (&pending, &spare), publish) {
+    // The owner has published no end line yet, so an entry at the name is another writer's.
+    match std::fs::symlink_metadata(within.join(&name)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            told(format_args!("the end record: {:?}", error.kind()));
+            return 1;
+        }
+        Ok(_) => {
+            told(format_args!("{name} holds another entry, which stays"));
+            return 1;
+        }
+    }
+    if let Err(error) = publish(&within, &name, pending.as_bytes()) {
         told(format_args!("the end record: {:?}", error.kind()));
+        failed_lodged(&within, &name, &spare);
         return 1;
     }
     let line = end_record(base, ordinal, Ended::Clean);
-    let read = confirmed(&within, &name, (&pending, &line, Some(&spare)), publish);
+    let mut notes = Vec::new();
+    let lines = (pending.as_str(), line.as_str(), Some(spare.as_str()));
+    let read = confirmed(&within, &name, lines, publish, &mut notes);
+    // The tenure has ended, so no driver runs behind these diagnostics.
+    Deferred(notes).tell();
     i32::from(read != Held::Confirmed)
+}
+
+/// `failed_lodged` installs the failed end line `spare` at `dir/name` by `state::lodged`, so an entry that stands
+/// at the name stays as it is.
+fn failed_lodged(dir: &Path, name: &str, spare: &str) {
+    match state::lodged(dir, name, spare.as_bytes()) {
+        Ok(true) => {}
+        Ok(false) => told(format_args!("{name} holds an entry, which stays")),
+        Err(error) => told(format_args!("the end record: {:?}", error.kind())),
+    }
 }
 
 /// Under the lifecycle lock, `idle_with_room` repeats start's two preflight checks: no unit of the cycle is
@@ -1700,9 +1732,54 @@ pub(crate) fn state_held(dir: &Path, owner: u32) -> Result<std::fs::File, String
     Ok(held)
 }
 
+/// `launch_of` makes the launch of one `start`: an identifier of 16 bytes from the kernel's random source, and the
+/// device and inode of `held`, the state directory that `start` locks.
+pub(crate) fn launch_of(held: &std::fs::File) -> Result<Launch, String> {
+    use std::io::Read;
+    let unread = |error: std::io::Error| format!("the launch identifier: {:?}", error.kind());
+    let mut drawn = [0u8; 16];
+    let mut source = std::fs::File::open("/dev/urandom").map_err(unread)?;
+    source.read_exact(&mut drawn).map_err(unread)?;
+    let meta = held.metadata().map_err(unread)?;
+    Ok(Launch {
+        id: super::tools::hex(&drawn),
+        state: (meta.dev(), meta.ino()),
+    })
+}
+
+/// `entered_state` opens the owner's state directory once, as [`state_held`] does, and returns it where it is the
+/// directory of `launch`: the device and inode that the launching `start` read from the directory it locks.
+///
+/// # Errors
+///
+/// The refusal of [`state_held`], and `KESTRIKE_CELL_STATE_ID` where the directory at the path is another one.
+pub(crate) fn entered_state(
+    dir: &Path,
+    owner: u32,
+    launch: &Launch,
+) -> Result<std::fs::File, String> {
+    let held = state_held(dir, owner)?;
+    let meta = held.metadata();
+    match meta.map(|meta| (meta.dev(), meta.ino()) == launch.state) {
+        Ok(true) => Ok(held),
+        Ok(false) => Err(format!(
+            "{}: the state directory is not the one start holds",
+            Reader::name("STATE_ID")
+        )),
+        Err(error) => Err(format!("{}: {:?}", Reader::name("STATE"), error.kind())),
+    }
+}
+
 pub(crate) fn within(held: &std::fs::File) -> std::path::PathBuf {
     use std::os::fd::AsRawFd;
     Path::new("/proc/thread-self/fd").join(held.as_raw_fd().to_string())
+}
+
+/// `pinned` spells the directory that `held` names as a state path: [`within`] closed by `.`, so the path's last
+/// name is the directory itself and an open that follows no final link takes it. A command that sets its base's
+/// state path to it reads and writes its records in that directory, whatever its configured path names later.
+pub(crate) fn pinned(held: &std::fs::File) -> std::path::PathBuf {
+    within(held).join(".")
 }
 
 pub(crate) fn held_beside(dir: &Path, (name, line): (&str, &str)) -> Result<std::fs::File, String> {
@@ -1774,9 +1851,10 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         (0, (own_euid(), &host)),
         kind,
         |base| Systemd::new(base.limit_s),
-        |exercise, manifest, units, binder, workload_sha256| {
+        |exercise, held, manifest, units, binder, workload_sha256| {
             launched(
                 var,
+                held,
                 binder,
                 (exercise, manifest, workload_sha256),
                 units,
@@ -1798,7 +1876,7 @@ pub(crate) fn start_as<U: Units>(
         caller,
         &ebs,
         units,
-        |exercise, manifest, units, _, _| launch(exercise, manifest, units),
+        |exercise, _, manifest, units, _, _| launch(exercise, manifest, units),
     )
 }
 
@@ -1809,15 +1887,16 @@ fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     Ok((word, sha256_of(&snapshot)))
 }
 
+/// `start_by` passes `launch` the state directory it opened; the exercise's state path names that directory.
 /// `start_by` passes `launch` the SHA-256 of the workload snapshot whose kind word selected the binder.
 pub(crate) fn start_by<U: Units>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     kind: Kind<'_>,
     units: impl FnOnce(&Base) -> U,
-    launch: impl FnOnce(&Exercise, &Manifest, &mut U, &dyn Owner, &str) -> i32,
+    launch: impl FnOnce(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32,
 ) -> i32 {
-    let read = Exercise::read(var).and_then(|exercise| {
+    let read = Exercise::read(var).and_then(|mut exercise| {
         ruled(&exercise.base, owner, caller)?;
         super::exercise::stoppable::<Spdk<'_, '_>>(exercise.base.limit_s)?;
         let given = [
@@ -1829,10 +1908,14 @@ pub(crate) fn start_by<U: Units>(
         let (word, workload_sha256) = worded(&exercise)?;
         let manifest = Manifest::read(&exercise.base.wc_manifest, owner)
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
+        // The binder is made of the held directory's spelling, so its bind, its locks and the unwind's release
+        // stay in the directory this start holds, whatever its configured path names later.
+        let held = state_held(&exercise.base.state, owner)?;
+        exercise.base.state = pinned(&held);
         let binder = kind(binder(&exercise.base), Some(&word))?;
-        Ok((exercise, manifest, binder, workload_sha256))
+        Ok((exercise, manifest, binder, workload_sha256, held))
     });
-    let (exercise, manifest, binder, workload_sha256) = match read {
+    let (exercise, manifest, binder, workload_sha256, held) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -1840,7 +1923,14 @@ pub(crate) fn start_by<U: Units>(
     if let Err(exit) = idle(&mut units, &exercise.base) {
         return exit;
     }
-    launch(&exercise, &manifest, &mut units, &*binder, &workload_sha256)
+    launch(
+        &exercise,
+        &held,
+        &manifest,
+        &mut units,
+        &*binder,
+        &workload_sha256,
+    )
 }
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
@@ -1864,8 +1954,11 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
     path.ok()?.into_os_string().into_string().ok()
 }
 
+/// `held` is the state directory the caller opened through [`state_held`]. `launched` takes the lifecycle lock in
+/// that directory and writes the start's records there.
 pub(crate) fn launched(
     var: Var<'_>,
+    held: &std::fs::File,
     binder: &dyn Owner,
     (exercise, manifest, workload_sha256): (&Exercise, &Manifest, &str),
     units: &mut impl Runner,
@@ -1875,18 +1968,24 @@ pub(crate) fn launched(
     let Some(first) = first else {
         return usage("the clock");
     };
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let base = &exercise.base;
     let Some((_, boot)) = host.instance_and_boot() else {
         return usage("the host's boot id is unreadable");
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
         return failed("the test executable's path is unreadable or not UTF-8");
     };
-    let held = match state_held(dir, owner) {
-        Ok(held) => held,
-        Err(reason) => return usage(&reason),
+    let launch = match launch_of(held) {
+        Ok(launch) => launch,
+        Err(reason) => return failed(&reason),
     };
-    let cycle = match lifecycle(&within(&held)) {
+    let launched = Base {
+        state: pinned(held),
+        launch: Some(launch),
+        ..base.clone()
+    };
+    let (base, dir) = (&launched, launched.state.as_path());
+    let cycle = match lifecycle(&within(held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
             return usage("another start or a stop of this state directory runs");
@@ -1986,6 +2085,7 @@ pub(crate) fn submitted(
 ) -> Result<(), Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal, workload_sha256);
+    env.extend(base.launch.iter().flat_map(Launch::passed));
     env.extend(kind_env(binder.passed()));
     if no_iommu_allowed() {
         env.push((NO_IOMMU.to_owned(), "1".to_owned()));
@@ -2007,7 +2107,12 @@ pub(crate) fn submitted(
     let Err(unopened) = write_open(opened) else {
         return Ok(());
     };
-    let ceasing = ceasing(ran.as_ref().err(), || units.shows(&unit, dir, ordinal));
+    // The unit's environment states the path `var` holds, where `base.state` may spell a held descriptor, and
+    // the launch's two variables, which tell this start's unit from one of another launch under that path.
+    let ceasing = ceasing(ran.as_ref().err(), || {
+        let launch = base.launch.as_ref();
+        units.shows(&unit, &Reader(var).path("STATE")?, ordinal, launch)
+    });
     let unwound = unwound(ceasing, (units, base, ordinal), &mut || clock(), release);
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }
@@ -2172,50 +2277,55 @@ pub(crate) fn readied(base: &Base, ordinal: u64, workload_sha256: &str) -> std::
     state::publish(&base.state, &ready_name(ordinal), record.as_bytes())
 }
 
-/// `Unheld` carries a `held_beside` error so the caller can report it after `hand.parted` returns.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Unheld(pub(crate) String);
+/// `Deferred` holds diagnostics as data, in the order they arose, until the code that made them may block on the
+/// error stream: `tell` prints each as one line.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Deferred(pub(crate) Vec<String>);
 
-impl Unheld {
+impl Deferred {
     pub(crate) fn tell(self) {
-        told(format_args!("{}", self.0));
+        for line in self.0 {
+            told(format_args!("{line}"));
+        }
     }
 }
 
-/// The caller treats `Err(None)` as a refusal and reports the `Unheld` reason on `Err(Some(_))`.
+/// `announced` publishes the open record and the ready record beside a running driver, so it writes nothing to
+/// the error stream. `Ok` is a made announcement and `Err` a refused one; each carries the diagnostics of its
+/// publications and its confirmation, which the caller prints with `Deferred::tell` once the driver has stopped
+/// and the device is handed back.
 pub(crate) fn announced(
     base: &Base,
     ordinal: u64,
     record: &OpenRecord,
     workload_sha256: &str,
-) -> Result<(), Option<Unheld>> {
-    if !open_published(base, ordinal, record, &mut state::publish) {
-        return Err(None);
+) -> Result<Deferred, Deferred> {
+    let mut notes = Vec::new();
+    if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
+        return Err(Deferred(notes));
     }
     let (dir, name) = (&base.state, ready_name(ordinal));
     let open = (
         record_name("open", ordinal),
         open_record(base, ordinal, record),
     );
-    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Some(Unheld(why)))?;
+    let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
         let removed = state::remove(&within, &name);
-        told(format_args!("the ready record: {:?}", error.kind()));
+        notes.push(format!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
-            told(format_args!(
-                "the ready record's removal: {:?}",
-                kept.kind()
-            ));
+            notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
-        return Err(None);
+        return Err(Deferred(notes));
     }
     let line = ready_record(base, ordinal, workload_sha256);
-    let read = confirmed(&within, &name, (&pending, &line, None), &mut state::publish);
+    let lines = (pending.as_str(), line.as_str(), None);
+    let read = confirmed(&within, &name, lines, &mut state::publish, &mut notes);
     match read {
-        Held::Confirmed => Ok(()),
-        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(None),
+        Held::Confirmed => Ok(Deferred(notes)),
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(Deferred(notes)),
     }
 }
 
