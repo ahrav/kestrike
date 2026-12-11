@@ -224,4 +224,42 @@ fn a_seeding_under_a_file_size_limit_of_no_byte_ends_with_exit_1_and_one_line() 
         fs::symlink_metadata(scratch.0.join("kind.seed")).is_err(),
         "the refused seeding links no receipt"
     );
+    let names: Vec<_> = (fs::read_dir(&scratch.0).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["kind"], "the refused seeding leaves no staged file");
+    assert_eq!(
+        ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind", COMMIT, &lock, &listing]
+        ),
+        passed(),
+        "the same seeding with no file size limit"
+    );
+}
+
+#[test]
+fn a_refusal_or_a_usage_line_that_cannot_be_written_ends_with_exit_120() {
+    let scratch = Scratch::new();
+    scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rows: [(&[&str], i32); 2] = [(&["check", "kind"], 1), (&["verify", "kind"], 2)];
+    for (args, written) in rows {
+        let started = |full: bool| {
+            let mut command = Command::new(BINARY);
+            command
+                .arg(&top)
+                .arg("kind-receipt")
+                .args(args)
+                .current_dir(&scratch.0);
+            if full {
+                let sink = fs::OpenOptions::new().write(true).open("/dev/full");
+                command.stderr(sink.expect("/dev/full opens for writing"));
+            }
+            command.output().expect("the tool starts").status.code()
+        };
+        assert_eq!(started(false), Some(written), "{args:?}: its line written");
+        assert_eq!(started(true), Some(120), "{args:?}: standard error is full");
+    }
 }

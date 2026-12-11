@@ -1,10 +1,18 @@
-use std::fs::{self, Permissions};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
+use std::fs::{self, File, Permissions};
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use super::receipt::{DIGESTS, LISTING, LOCK, READ_OPENS, Receipt, check, seed};
+use super::receipt::{DIGESTS, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check, seed, seed_with};
+use crate::gameday::{FileId, Standing};
 use crate::genmc::case::tests::socket_at;
-use crate::paths::tests::Scratch;
+use crate::host_stop::{Disk, Files};
+use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
 
 const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
@@ -235,14 +243,6 @@ fn check_refuses_an_entry_that_is_no_regular_file_at_each_of_its_three_names() {
     }
 }
 
-fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
-    let mut names: Vec<_> = (fs::read_dir(dir).unwrap())
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    names.sort();
-    names
-}
-
 #[test]
 fn seed_links_the_receipt_s_three_lines_at_mode_0644_and_check_passes_them() {
     let scratch = Scratch::new("kind-receipt-seeds");
@@ -258,8 +258,11 @@ fn seed_links_the_receipt_s_three_lines_at_mode_0644_and_check_passes_them() {
     let meta = fs::symlink_metadata(&seeded).unwrap();
     assert!(meta.is_file());
     assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
-    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&meta), 1);
-    assert_eq!(listed(&scratch.0), ["kestrike-kind", "kestrike-kind.seed"]);
+    assert_eq!(meta.nlink(), 1);
+    assert_eq!(
+        names_in(&scratch.0),
+        ["kestrike-kind", "kestrike-kind.seed"]
+    );
     assert_eq!(check(&kind), Ok(()));
     fs::write(kind.join(LOCK), "other-lock\n").unwrap();
     assert_eq!(
@@ -298,7 +301,7 @@ fn seed_leaves_an_entry_that_stands_at_the_receipt_s_name() {
     fs::create_dir(&seeded).unwrap();
     assert_eq!(seed(&kind, &receipt), stands, "a directory");
     assert_eq!(
-        listed(&scratch.0),
+        names_in(&scratch.0),
         ["kestrike-kind", "kestrike-kind.seed", "victim"],
         "a refused seeding leaves no further entry"
     );
@@ -424,7 +427,7 @@ fn seed_refuses_a_kind_that_is_no_directory_and_links_no_receipt() {
     let receipt = Receipt::new(COMMIT, &digest, &digest).unwrap();
     let no_directory = Err(format!("{} is no directory", kind.display()));
     assert_eq!(seed(&kind, &receipt), no_directory, "no kind");
-    assert!(listed(&scratch.0).is_empty(), "no kind");
+    assert!(names_in(&scratch.0).is_empty(), "no kind");
     fs::write(&kind, "no directory\n").unwrap();
     assert_eq!(seed(&kind, &receipt), no_directory, "a file");
     fs::remove_file(&kind).unwrap();
@@ -432,7 +435,7 @@ fn seed_refuses_a_kind_that_is_no_directory_and_links_no_receipt() {
     symlink("elsewhere", &kind).unwrap();
     assert_eq!(seed(&kind, &receipt), no_directory, "a link to a directory");
     assert_eq!(
-        listed(&scratch.0),
+        names_in(&scratch.0),
         ["elsewhere", "kestrike-kind"],
         "a refused seeding links no receipt"
     );
@@ -530,7 +533,7 @@ fn check_refuses_an_entry_s_type_ahead_of_the_receipt_s_mode_and_hashes_behind_i
 #[test]
 fn check_takes_the_digest_of_a_file_longer_than_one_read_block() {
     let scratch = Scratch::new("kind-receipt-blocks");
-    let block = 65536;
+    let block = 1 << 20;
     let lock = "l".repeat(block + 1);
     let listing = "c".repeat(2 * block);
     let kind = kind_of(&scratch, &lock, &listing);
@@ -567,4 +570,258 @@ fn a_kind_whose_name_ends_at_a_line_end_is_held_to_its_own_receipt_beside_a_sibl
     receipted(&ended, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
     assert_eq!(check(&ended), Ok(()));
     assert_eq!(check(&sibling), Ok(()));
+}
+
+#[test]
+fn check_judges_the_bytes_of_the_file_it_opened_where_another_file_takes_the_entry_s_name() {
+    let scratch = Scratch::new("kind-receipt-descriptor");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    let own = text(COMMIT, KEPT.0, KEPT.1);
+    let other = text(COMMIT, "other-lock\n", "c v2\n");
+    let aside = scratch.0.join("aside");
+    let rows = [
+        (seed_of(&kind), other.as_str()),
+        (kind.join(LOCK), "other-lock\n"),
+        (kind.join(LISTING), "c v2\n"),
+    ];
+    for (path, replaced) in rows {
+        receipted(&kind, own.as_bytes());
+        assert_eq!(check(&kind), Ok(()), "{}: as seeded", path.display());
+        let ran = Rc::new(Cell::new(0));
+        let (seen, entry, moved) = (Rc::clone(&ran), path.clone(), aside.clone());
+        let bytes = replaced.to_owned();
+        OPENED.set(Some(Box::new(move |opened: &OsStr| {
+            if Some(opened) == entry.file_name() {
+                fs::rename(&entry, &moved).unwrap();
+                fs::write(&entry, &bytes).unwrap();
+                fs::set_permissions(&entry, Permissions::from_mode(0o644)).unwrap();
+                seen.set(seen.get() + 1);
+            }
+        })));
+        let judged = check(&kind);
+        OPENED.set(None);
+        assert_eq!(ran.get(), 1, "{}: the exchange ran", path.display());
+        assert_eq!(
+            judged,
+            Ok(()),
+            "{}: the check reads the file it opened",
+            path.display()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), replaced);
+        assert_eq!(
+            check(&kind),
+            Err(unreceipted(&kind)),
+            "{}: a later check reads the file that took the name",
+            path.display()
+        );
+        fs::rename(&aside, &path).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Staged {
+    names: Vec<String>,
+    mode: u32,
+    links: u64,
+    text: String,
+}
+
+#[derive(Default)]
+struct Steps {
+    dir: PathBuf,
+    unnamed: Option<i32>,
+    descriptors_gone: bool,
+    link: Option<(bool, i32)>,
+    look: Option<i32>,
+    at_link: RefCell<Vec<Staged>>,
+}
+
+impl Files for Steps {
+    fn open_unnamed(&self, directory: &Path) -> io::Result<File> {
+        match self.unnamed {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => Disk.open_unnamed(directory),
+        }
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        !self.descriptors_gone && Disk.exists(path)
+    }
+
+    fn link(&self, file: &File, directory: &File, name: &OsStr) -> io::Result<()> {
+        let meta = file.metadata()?;
+        let text = fs::read_to_string(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        let seen = Staged {
+            names: names_in(&self.dir),
+            mode: meta.mode() & 0o7777,
+            links: meta.nlink(),
+            text,
+        };
+        self.at_link.borrow_mut().push(seen);
+        match self.link {
+            None => Disk.link(file, directory, name),
+            Some((made, errno)) => {
+                if made {
+                    Disk.link(file, directory, name)?;
+                }
+                Err(io::Error::from_raw_os_error(errno))
+            }
+        }
+    }
+
+    fn standing(&self, directory: &File, created: FileId, name: &OsStr) -> io::Result<Standing> {
+        match self.look {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => Disk.standing(directory, created, name),
+        }
+    }
+}
+
+fn kind_in(scratch: &Scratch, row: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch.0.join(row);
+    fs::create_dir(&dir).unwrap();
+    let kind = dir.join("kestrike-kind");
+    fs::create_dir(&kind).unwrap();
+    fs::write(kind.join(LOCK), KEPT.0).unwrap();
+    fs::write(kind.join(LISTING), KEPT.1).unwrap();
+    (dir, kind)
+}
+
+fn kept_receipt() -> Receipt {
+    let (lock, listing) = (hexdigest(KEPT.0.as_bytes()), hexdigest(KEPT.1.as_bytes()));
+    Receipt::new(COMMIT, &lock, &listing).unwrap()
+}
+
+#[test]
+fn seed_links_the_receipt_s_name_behind_its_mode_and_its_three_lines() {
+    let scratch = Scratch::new("kind-receipt-link-boundary");
+    let (dir, kind) = kind_in(&scratch, "seeded");
+    let steps = Steps {
+        dir: dir.clone(),
+        ..Steps::default()
+    };
+    assert_eq!(seed_with(&steps, &kind, &kept_receipt()), Ok(()));
+    let staged = Staged {
+        names: vec!["kestrike-kind".to_owned()],
+        mode: 0o644,
+        links: 0,
+        text: text(COMMIT, KEPT.0, KEPT.1),
+    };
+    assert_eq!(
+        *steps.at_link.borrow(),
+        [staged],
+        "at the link the directory holds the kind alone, and the file with no name holds the receipt"
+    );
+    assert_eq!(names_in(&dir), ["kestrike-kind", "kestrike-kind.seed"]);
+    assert_eq!(check(&kind), Ok(()));
+}
+
+#[test]
+fn seed_reads_the_receipt_s_name_behind_a_link_that_returns_an_error() {
+    let scratch = Scratch::new("kind-receipt-link-outcome");
+    let own = text(COMMIT, KEPT.0, KEPT.1);
+    let rows = [
+        ("made-then-full", true, libc::ENOSPC, None, Ok(())),
+        ("made-then-exists", true, libc::EEXIST, None, Ok(())),
+        ("unmade-full", false, libc::ENOSPC, None, Err("StorageFull")),
+        (
+            "unmade-exists",
+            false,
+            libc::EEXIST,
+            None,
+            Err("AlreadyExists"),
+        ),
+        (
+            "made-unread",
+            true,
+            libc::ENOSPC,
+            Some(libc::EIO),
+            Err("StorageFull, and the receipt may stand: "),
+        ),
+    ];
+    for (row, made, errno, look, wanted) in rows {
+        let (dir, kind) = kind_in(&scratch, row);
+        let steps = Steps {
+            dir: dir.clone(),
+            link: Some((made, errno)),
+            look,
+            ..Steps::default()
+        };
+        let judged = seed_with(&steps, &kind, &kept_receipt());
+        let seeded = seed_of(&kind);
+        match (wanted, look) {
+            (Ok(()), _) => assert_eq!(judged, Ok(()), "{row}"),
+            (Err(kind), None) => {
+                assert_eq!(
+                    judged,
+                    Err(format!("{}: {kind}", seeded.display())),
+                    "{row}"
+                );
+            }
+            (Err(lead), Some(_)) => {
+                let line = judged.unwrap_err();
+                let lead = format!("{}: {lead}", seeded.display());
+                assert!(
+                    line.starts_with(&lead) && line.len() > lead.len(),
+                    "{row}: {line}"
+                );
+            }
+        }
+        match made {
+            true => {
+                assert_eq!(fs::read_to_string(&seeded).unwrap(), own, "{row}");
+                assert_eq!(fs::metadata(&seeded).unwrap().nlink(), 1, "{row}");
+            }
+            false => assert_eq!(names_in(&dir), ["kestrike-kind"], "{row}"),
+        }
+    }
+}
+
+#[test]
+fn seed_names_the_capability_it_needs_where_the_open_of_a_file_with_no_name_fails() {
+    let scratch = Scratch::new("kind-receipt-capability");
+    let unnamed = "its directory takes no file without a name (O_TMPFILE), which a seeding needs";
+    let rows = [
+        ("unsupported", libc::EOPNOTSUPP, false, unnamed),
+        ("a-directory", libc::EISDIR, false, unnamed),
+        (
+            "no-descriptors",
+            libc::ENOENT,
+            true,
+            "/proc/self/fd does not resolve, which a seeding needs",
+        ),
+        ("no-entry", libc::ENOENT, false, "NotFound"),
+        ("denied", libc::EACCES, false, "PermissionDenied"),
+    ];
+    for (row, errno, descriptors_gone, said) in rows {
+        let (dir, kind) = kind_in(&scratch, row);
+        let steps = Steps {
+            dir: dir.clone(),
+            unnamed: Some(errno),
+            descriptors_gone,
+            ..Steps::default()
+        };
+        assert_eq!(
+            seed_with(&steps, &kind, &kept_receipt()),
+            Err(format!("{}: {said}", seed_of(&kind).display())),
+            "{row}"
+        );
+        assert!(steps.at_link.borrow().is_empty(), "{row}: no link is tried");
+        assert_eq!(names_in(&dir), ["kestrike-kind"], "{row}");
+    }
+}
+
+#[test]
+fn seed_and_check_refuse_a_kind_whose_name_holds_a_nul_as_a_path_and_an_error_s_kind() {
+    let scratch = Scratch::new("kind-receipt-nul");
+    let kind = scratch.0.join(OsStr::from_bytes(b"kestrike\0kind"));
+    assert_eq!(
+        seed(&kind, &kept_receipt()),
+        Err(format!("{}: InvalidInput", kind.display()))
+    );
+    assert_eq!(
+        check(&kind),
+        Err(format!("{}: InvalidInput", seed_of(&kind).display()))
+    );
+    assert!(names_in(&scratch.0).is_empty());
 }
