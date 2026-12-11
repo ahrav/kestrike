@@ -1028,14 +1028,16 @@ fn confirmed(
         return Held::Confirmed;
     };
     let read = match held(dir, name, (pending, line)) {
-        // The end's line read at the name is the owner's only where the publication's error says that the file it
-        // wrote stood there behind its rename; behind every other error the line is taken as another writer's.
-        Held::Confirmed if over.is_some() && !state::unsynced(&error) => Held::Other,
+        // Behind a failed publication the writer of the entry at the end name is unknown, so the end's line read
+        // there confirms nothing and is taken as another writer's.
+        Held::Confirmed if over.is_some() => Held::Other,
         read => read,
     };
     let cleared =
         match (&read, over) {
-            (Held::Other, Some(_)) => Some(Ok("holds another writer's entry, which stays")),
+            (Held::Other, Some(_)) => Some(Ok(
+                "holds an entry of no confirmed publication, which stays",
+            )),
             (Held::Absent, Some(text)) => Some(state::lodged(dir, name, text.as_bytes()).map(
                 |own| match own {
                     true => "holds the failed record",
@@ -1345,17 +1347,17 @@ fn served(
     exit
 }
 
-/// `end_published` returns 0 when `ended` equals `Ended::Clean` and either the clean line's publication succeeds or
-/// its error is the one `state::unsynced` reads true for, a failed directory sync behind a rename that left the
-/// owner's file at the end name, and a call to `state::read` then returns the clean line. Otherwise,
-/// `end_published` returns 1.
+/// `end_published` returns 0 when `ended` equals `Ended::Clean` and the clean line's publication succeeds, which
+/// `state::publish` reports only where the end name holds the file it wrote behind its rename and the directory's
+/// sync. Otherwise, `end_published` returns 1: a publication that failed leaves the writer of the entry unknown,
+/// a failed directory sync behind the owner's own rename included.
 ///
 /// The owner replaces and unlinks no entry at the end name that it did not publish. An entry that stands there
 /// ahead of the pending line stays and the end reads 1. The failed end line, of a failed tenure and behind a
 /// refused pending or clean line, is installed by `state::lodged`, a link that keeps an entry at the name: the
 /// owner's pending line, which reads as status 1, and another writer's entry alike. Behind a refused clean line an
-/// entry that holds the clean line's bytes stays too, and confirms nothing where the error is any other than the
-/// unsynced one. The check for an entry ahead of the pending line and that line's rename are two steps.
+/// entry that holds the clean line's bytes stays too and confirms nothing, so a reader of the name reads status 0
+/// beside the owner's exit 1. The check for an entry ahead of the pending line and that line's rename are two steps.
 pub(crate) fn end_published(base: &Base, ordinal: u64, ended: Ended) -> i32 {
     end_published_by(base, ordinal, ended, &mut state::publish)
 }

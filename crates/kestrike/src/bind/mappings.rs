@@ -390,14 +390,6 @@ impl Mappings {
     /// file, open for writing. The handle names the file this call wrote even after another writer renames a file
     /// over `path`, which a later open of `path` would follow.
     pub(crate) fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<File> {
-        let (file, synced) = Self::write_renamed(path, bytes)?;
-        synced.map(|()| file)
-    }
-
-    /// Replaces the file at `path` with `bytes` as [`write_kept`](Self::write_kept) does, and returns the written
-    /// file beside the result of the directory sync that follows the rename. An error ahead of the rename leaves
-    /// `path` as it was and is returned alone.
-    pub(crate) fn write_renamed(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
         let mut temporary = path.as_os_str().to_owned();
         temporary.push(STAGING_SUFFIX);
         let temporary = PathBuf::from(temporary);
@@ -414,7 +406,8 @@ impl Mappings {
         StepWriter(&file).write_all(bytes)?;
         step(RecordStep::FileSync, || file.sync_all())?;
         step(RecordStep::Rename, || fs::rename(&temporary, path))?;
-        Ok((file, Self::sync_directory_of(path)))
+        Self::sync_directory_of(path)?;
+        Ok(file)
     }
 
     /// Removes the file at `path` durably.

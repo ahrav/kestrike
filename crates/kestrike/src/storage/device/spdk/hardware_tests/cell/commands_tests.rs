@@ -1119,24 +1119,26 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         pending_end_record(&base, 1),
         end_record(&base, 1, Ended::Clean),
     );
-    for (outcomes, exit, text, created, what) in [
+    for (outcomes, (exit, status), text, created, what) in [
         (
             vec![fail(sync)],
-            1,
+            (1, 1),
             &pending,
             1,
             "the pending text's sync fails and the pending text stays",
         ),
         (
             vec![pass(rename), fail(rename)],
-            1,
+            (1, 1),
             &pending,
             2,
             "the clean line's rename fails",
         ),
+        // The publication's outcome is unknown behind its failed sync, so the owner's end reads 1 beside the
+        // clean line that its rename left at the name, which a reader reads as status 0.
         (
             vec![pass(sync), fail(sync)],
-            0,
+            (1, 0),
             &clean,
             2,
             "the clean line's sync fails",
@@ -1163,14 +1165,11 @@ fn a_record_whose_publication_fails_behind_its_rename_reads_failed_or_is_removed
         let held = state::read(dir, &record_name("end", 1));
         let held = held.unwrap_or_else(|error| panic!("{what}: {error}"));
         assert_eq!(held.as_deref(), Some(text.as_str()), "{what}");
-        assert_eq!(
-            end_status(dir, 1, &base),
-            Ok(Some(i64::from(exit))),
-            "{what}"
-        );
+        assert_eq!(end_status(dir, 1, &base), Ok(Some(status)), "{what}");
+        let credited = i32::try_from(status).unwrap();
         assert_eq!(
             super::units::stop_exit(dir, &base, false),
-            Ok(exit),
+            Ok(credited),
             "{what}"
         );
         let creates = reached.iter().filter(|(step, _)| *step == create).count();
@@ -1555,7 +1554,7 @@ fn a_failed_tenure_and_a_refused_pending_line_leave_another_writer_s_entry_at_th
     }
 }
 
-/// A clean end is confirmed by the owner's own file alone. A file of another writer that holds the clean line's bytes at the end name, behind a publication that failed ahead of its rename or with an error that names no file, stays by its inode and confirms nothing: the owner's end reads 1. The clean line that the owner's publication renamed to the name confirms the end where the directory's sync behind the rename failed.
+/// A clean end is confirmed by the owner's own file alone, which only a publication that returned `Ok` proves. A file of another writer that holds the clean line's bytes at the end name, behind a publication that failed ahead of its rename or with an error that names no file, stays by its inode and confirms nothing: the owner's end reads 1. Where the directory's sync behind the owner's own rename fails, the publication's outcome is unknown: the clean line stays at the name and the end reads 1 too.
 #[test]
 fn a_clean_end_is_confirmed_by_the_file_its_publication_wrote_and_by_no_other_file_of_those_bytes()
 {
@@ -1598,7 +1597,10 @@ fn a_clean_end_is_confirmed_by_the_file_its_publication_wrote_and_by_no_other_fi
     let unsynced = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
     let end = || end_published(&base, 1, Ended::Clean);
     let (ended, reached) = super::owner_tests::scripted(unsynced, Box::new(|_| {}), end);
-    assert_eq!(ended, 0, "the owner's own unsynced clean line: {reached:?}");
+    assert_eq!(
+        ended, 1,
+        "an unsynced clean line is unconfirmed: {reached:?}"
+    );
     let clean = end_record(&base, 1, Ended::Clean);
     assert_eq!(
         state::read(dir, &record_name("end", 1)).unwrap(),
@@ -1645,7 +1647,7 @@ fn a_clean_end_leaves_another_writer_s_end_entry_ahead_of_a_stalled_diagnostic()
             "other text at the name",
             false,
             "Other",
-            "holds another writer's entry, which stays",
+            "holds an entry of no confirmed publication, which stays",
         ),
         (
             "an entry that arrives behind an absent read",

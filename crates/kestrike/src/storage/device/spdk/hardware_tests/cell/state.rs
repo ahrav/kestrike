@@ -24,9 +24,8 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 /// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
 /// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
 /// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
-/// Callers use `replaced` to distinguish that mismatch from other `publish` errors. Where the directory's sync
-/// behind the rename fails and the entry at `dir/name` is the file `publish` wrote, it returns an error of the
-/// sync's kind that `unsynced` reads true for; every other error leaves the writer of the entry unknown.
+/// Callers use `replaced` to distinguish that mismatch from other `publish` errors. Behind every
+/// other error the writer of the entry at `dir/name` is unknown: the rename may or may not have run.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&target)
@@ -37,37 +36,12 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    let (written, synced) = Files::write_renamed(&target, bytes).inspect_err(|_| {
+    let written = Files::write_kept(&target, bytes).inspect_err(|_| {
         let mut staged = target.clone().into_os_string();
         staged.push(".tmp");
         let _ = fs::remove_file(staged);
     })?;
-    match (synced, installed(&target, &written)) {
-        (Ok(()), own) => own,
-        (Err(error), Ok(())) => Err(io::Error::new(error.kind(), Unsynced(target, error))),
-        (Err(_), Err(other)) if replaced(&other) => Err(other),
-        (Err(error), Err(_)) => Err(error),
-    }
-}
-
-/// `Unsynced` is the payload of `publish`'s error for a failed directory sync behind a rename that left the
-/// written file at the path.
-#[derive(Debug)]
-struct Unsynced(PathBuf, io::Error);
-
-impl fmt::Display for Unsynced {
-    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (path, error) = (self.0.display(), &self.1);
-        write!(text, "{path} holds the file written, unsynced: {error}")
-    }
-}
-
-impl std::error::Error for Unsynced {}
-
-/// `unsynced` returns true for the error of a `publish` whose written file stood at its name behind the rename
-/// and whose directory sync failed.
-pub(crate) fn unsynced(error: &io::Error) -> bool {
-    (error.get_ref()).is_some_and(|payload| payload.is::<Unsynced>())
+    installed(&target, &written)
 }
 
 /// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind
