@@ -50,6 +50,7 @@ case "$1 $2 $3" in
     echo quint-shard-1-42-1; exit 0 ;;
   "scripts/tool.sh judge-quint shard") [ -z "${STUB_SELECTS:-}" ] || exit 1; echo one-case; exit 0 ;;
   "scripts/tool.sh judge-quint identity") echo identity >> "$STUB_CALLS"; exit 0 ;;
+  "scripts/tool.sh judge-quint sources") exec "$STUB_TOOLS" "$PWD" "${@:2}" ;;
   "scripts/tool.sh judge-quint judge") echo judge >> "$STUB_CALLS"; exit 0 ;;
 esac
 case "$1 $2" in
@@ -401,6 +402,7 @@ fn quint(lane: &Lane, root: &Path, words: &[&str]) -> Command {
         .env("HOME", lane.path("home"))
         .env("STUB_CALLS", lane.path("calls"))
         .env("STUB_PYTHON", which("python3"))
+        .env("STUB_TOOLS", env!("CARGO_BIN_EXE_kestrike-tools"))
         .env("GITHUB_RUN_ID", "42")
         .env("GITHUB_RUN_ATTEMPT", "1")
         .env_remove("QUINT_HOST_RUN");
@@ -416,6 +418,21 @@ fn calls(lane: &Lane) -> String {
 
 fn shown(step: &Run) -> String {
     format!("stdout:\n{}\nstderr:\n{}", step.stdout, step.stderr)
+}
+
+fn head(lane: &Lane, root: &Path) -> String {
+    let mut command = scratch_git(lane, lane.command(which("git")));
+    command.args(["rev-parse", "HEAD"]).current_dir(root);
+    let read = lane.run(command);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    read.stdout.trim().to_owned()
+}
+
+fn unsourced(revision: &str, reason: &str) -> String {
+    format!(
+        "bash scripts/tool.sh judge-quint sources --revision {revision} refused: judge-quint: \
+         {reason}\n"
+    )
 }
 
 fn written(path: &Path, text: &str) {
@@ -1003,6 +1020,8 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
         ("Cargo.toml", "", "??"),
         ("crates/kestrike/src/extra.rs", "", "??"),
         ("crates/spdk-sys/src/extra.rs", "", "??"),
+        (".cargo/config.toml", "", "??"),
+        (".github/workflows/agent-checks.yml", "", "??"),
         ("crates/kestrike-tools/src/extra.rs", "extra.rs\n", "!!"),
         ("crates/kestrike/src/extra.rs", "extra.rs\n", "!!"),
     ];
@@ -1016,12 +1035,16 @@ fn the_tools_build_starts_from_sources_the_commit_holds() {
         assert_eq!(calls(&lane), "identity\n", "{path}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            format!("the sources the Quint lane builds differ from the commit: {mark} {path}\n")
+            unsourced(
+                "",
+                &format!("the sources the Quint lane builds differ from the commit: {mark} {path}")
+            )
         );
     }
     let passed = [
         ("crates/campaign-supervisor/src/extra.rs", ""),
-        (".cargo/config.toml", ""),
+        (".cargo/mutants.toml", ""),
+        (".github/workflows/extra.yml", ""),
     ];
     for (path, ignore) in passed {
         let lane = Lane::new();
@@ -1058,6 +1081,7 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     committed(&lane, &root);
+    let at = head(&lane, &root);
     let step = lane.run(quint(&lane, &root, &["quint", "1"]));
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     assert_eq!(calls(&lane), REACHED);
@@ -1067,7 +1091,10 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     assert_eq!(calls(&lane), format!("{REACHED}identity\n"));
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh\n"
+        unsourced(
+            &at,
+            "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh"
+        )
     );
     let mut outside = quint(&lane, &root, &["quint", "1"]);
     outside.env("GIT_DIR", lane.path("absent"));
@@ -1076,7 +1103,10 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     assert_eq!(calls(&lane), format!("{REACHED}identity\nidentity\n"));
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh\n"
+        unsourced(
+            &at,
+            "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh"
+        )
     );
     executable(
         &lane.bin().join("git"),
@@ -1092,7 +1122,10 @@ fn the_tools_build_ends_at_a_changed_tracked_source_and_at_a_failed_listing() {
     );
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "git status could not list the sources the Quint lane builds\n"
+        unsourced(
+            &at,
+            "git status could not list the sources the Quint lane builds: git exited 1: "
+        )
     );
 }
 
@@ -1125,7 +1158,10 @@ fn the_tools_build_ends_at_a_changed_source_a_replace_ref_shows_as_the_commit_s(
     assert_eq!(calls(&lane), "identity\n");
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the sources the Quint lane builds differ from the commit: M  scripts/tool.sh\n"
+        unsourced(
+            &head(&lane, &root),
+            "the sources the Quint lane builds differ from the commit: M  scripts/tool.sh"
+        )
     );
 }
 
@@ -1142,9 +1178,12 @@ fn the_tools_build_ends_at_a_changed_source_whose_index_entry_git_skips() {
         assert_eq!(calls(&lane), "identity\n", "{mark}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            format!(
-                "the sources the Quint lane builds hold an index entry marked to be skipped: {tag} \
-                 scripts/tool.sh\n"
+            unsourced(
+                &head(&lane, &root),
+                &format!(
+                    "the sources the Quint lane builds hold an index entry marked to be skipped: \
+                     {tag} scripts/tool.sh"
+                )
             ),
             "{mark}"
         );
@@ -1156,6 +1195,7 @@ fn the_tools_build_ends_at_a_changed_source_a_stale_monitor_passes_over() {
     let lane = Lane::new();
     let root = rooted(&lane, true);
     committed(&lane, &root);
+    let at = head(&lane, &root);
     let monitor = lane.path("monitor");
     executable(&monitor, "#!/bin/sh\nprintf 'token\\0'\n");
     let hook = monitor.to_str().expect("a UTF-8 scratch path");
@@ -1169,7 +1209,10 @@ fn the_tools_build_ends_at_a_changed_source_a_stale_monitor_passes_over() {
     assert_eq!(calls(&lane), "identity\n");
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh\n"
+        unsourced(
+            &at,
+            "the sources the Quint lane builds differ from the commit:  M scripts/tool.sh"
+        )
     );
 }
 
@@ -1192,7 +1235,10 @@ fn the_tools_build_ends_at_a_root_cargo_config() {
         assert_eq!(calls(&lane), "identity\n", "{linked}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            "the tools' build would read .cargo/config, which the Quint identity leaves unbound\n",
+            unsourced(
+                "",
+                "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+            ),
             "{linked}"
         );
     }
@@ -1212,7 +1258,11 @@ fn a_source_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_r
     assert_eq!(calls(&lane), REACHED);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the sources the Quint lane builds differ from the commit: ?? crates/kestrike/src/extra.rs\n"
+        unsourced(
+            "",
+            "the sources the Quint lane builds differ from the commit: ?? \
+             crates/kestrike/src/extra.rs"
+        )
     );
     assert!(lane.path("evidence/quint.argv").is_file());
     assert!(absent(&lane.path("evidence/quint.exit")));
@@ -1238,9 +1288,37 @@ fn a_workspace_manifest_that_changes_while_the_runner_runs_ends_the_lane_ahead_o
     assert_eq!(calls(&lane), REACHED);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        "the sources the Quint lane builds differ from the commit:  M Cargo.toml\n"
+        unsourced(
+            &head(&lane, &root),
+            "the sources the Quint lane builds differ from the commit:  M Cargo.toml"
+        )
     );
     assert!(absent(&lane.path("evidence/quint.exit")));
+}
+
+#[test]
+fn a_cargo_configuration_or_a_toolchain_pin_that_changes_while_the_runner_runs_ends_the_lane() {
+    for path in [".cargo/config.toml", ".github/workflows/agent-checks.yml"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join(path), "tracked\n");
+        git(&lane, &root, &["add", path]);
+        committed(&lane, &root);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command.env("STUB_SOURCE", root.join(path));
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{path}: {}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{path}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            unsourced(
+                &head(&lane, &root),
+                &format!("the sources the Quint lane builds differ from the commit:  M {path}")
+            ),
+            "{path}"
+        );
+        assert!(absent(&lane.path("evidence/quint.exit")), "{path}");
+    }
 }
 
 /// A checkout that stands clean at another commit behind the runner holds other sources than the
@@ -1251,26 +1329,22 @@ fn a_checkout_that_moves_to_another_commit_while_the_runner_runs_ends_the_lane()
     let lane = Lane::new();
     let root = rooted(&lane, true);
     committed(&lane, &root);
-    let head = |root: &Path| {
-        let mut command = scratch_git(&lane, lane.command(which("git")));
-        command.args(["rev-parse", "HEAD"]).current_dir(root);
-        let read = lane.run(command);
-        assert_eq!(read.code, Some(0), "{}", read.stderr);
-        read.stdout.trim().to_owned()
-    };
-    let before = head(&root);
+    let before = head(&lane, &root);
     let mut command = quint(&lane, &root, &["quint", "1"]);
     command.env("STUB_MOVED", "1");
     let step = lane.run(command);
-    let after = head(&root);
+    let after = head(&lane, &root);
     assert_ne!(before, after, "the stand-in runner adds a commit");
     assert_eq!(step.code, Some(1), "{}", shown(&step));
     assert_eq!(calls(&lane), REACHED);
     assert_eq!(
         lane.read("evidence/failure.txt"),
-        format!(
-            "the checkout moved from the commit {before} to the commit {after} while the Quint \
-             lane ran\n"
+        unsourced(
+            &before,
+            &format!(
+                "the checkout moved from the commit {before} to the commit {after} while the \
+                 Quint lane ran"
+            )
         )
     );
     assert!(lane.path("evidence/quint.argv").is_file());
