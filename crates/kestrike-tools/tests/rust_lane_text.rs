@@ -450,14 +450,14 @@ fn the_workspace_lane_s_first_cargo_step_and_the_reach_build_refuse_a_lock_file_
         "{cargo:?}"
     );
     let measure = read("verification/reach/measure.sh");
-    let builds: Vec<&str> = bounded(&compiled(r"cargo build [^|\n]*"), &measure)
+    let builds: Vec<&str> = bounded(&compiled(r"cargo build [^|)\n]*"), &measure)
         .into_iter()
         .map(|found| found.get(0).expect("the whole match").as_str())
         .collect();
     assert_eq!(
         builds,
         [
-            "cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics "
+            "cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics"
         ]
     );
 }

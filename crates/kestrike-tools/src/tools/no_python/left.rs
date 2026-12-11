@@ -6,26 +6,4 @@
 
 /// Each row is a file's path from the top of the tree and one of its lines without the line
 /// feed. A line that stands twice in a file has two rows.
-pub const LEFT: &[(&str, &str)] = &[
-    (
-        ".github/workflows/hardware.yml",
-        r#"          verdicts=$(python3 - <<'PY'"#,
-    ),
-    (
-        ".github/workflows/hardware.yml",
-        r#"          python3 - <<'PY'"#,
-    ),
-    (
-        ".github/workflows/hardware.yml",
-        r#"          python3 - <<'PY'"#,
-    ),
-    (
-        "verification/genmc/provision.sh",
-        r#"python3 - "$prefix" "$recipe" "$GENMC_COMMIT" "$toolchain" "$NIGHTLY" "$llvm_config" "$clang" "$cxx" <<'EOF'"#,
-    ),
-    ("verification/reach/measure.sh", r#"  python3 -c '"#),
-    (
-        "verification/reach/measure.sh",
-        r#"python3 - "$scratch" "$profiles" "$recovery" "$restarts" "$(IFS=,; echo "${long[*]}")" \"#,
-    ),
-];
+pub const LEFT: &[(&str, &str)] = &[];

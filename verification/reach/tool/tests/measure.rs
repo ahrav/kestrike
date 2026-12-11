@@ -3,7 +3,10 @@
 //! or the batch pool ends with a failure, its batch workers exit too. The
 //! script measures on an aarch64 host, from a checkout with no untracked
 //! file, and merges a batch only when each of its roots completed a run of
-//! the scheduled profile.
+//! the scheduled profile. The script reads the build's messages and judges
+//! the batches through the tool `reach-measure` of `crates/kestrike-tools`,
+//! which the fixture's launcher starts through the launcher of this checkout,
+//! so the tests need the pinned toolchain that launcher builds with.
 //!
 //! A test signals a process in one of two ways. `Child::kill` goes to a
 //! child that the test started, and it signals only a child the test has
@@ -136,8 +139,19 @@ impl Host {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                 .expect("an executable script");
         }
+        // The script starts the repository's tools through the launcher of its checkout, which
+        // here is the fixture's repository: its launcher starts the launcher of this crate's
+        // checkout, and it is committed, since the script measures no tree with an untracked file.
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/tool.sh");
+        let launcher = launcher.canonicalize().expect("the checkout's launcher");
+        let stand_in = host.root.join("repo/scripts/tool.sh");
+        std::fs::create_dir(stand_in.parent().expect("a parent")).expect("a new directory");
+        let text = format!("#!/bin/sh\nexec bash '{}' \"$@\"\n", launcher.display());
+        assert!(!launcher.display().to_string().contains('\''), "{text}");
+        std::fs::write(&stand_in, text).expect("a launcher");
         host.git(&["init", "--quiet"]);
-        host.git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
+        host.git(&["add", "scripts/tool.sh"]);
+        host.git(&["commit", "--quiet", "--message", "fixture"]);
         host
     }
 
@@ -189,6 +203,7 @@ impl Host {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("BATCH_SECONDS")
+            .env_remove("TOOL_SECONDS")
             .env_remove("BATCH_WORKERS");
         if let Some(workers) = workers {
             command.env("BATCH_WORKERS", workers);
@@ -661,4 +676,97 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
     .expect("a run record");
     assert_eq!(run["counts"]["recovery-fixture"], "restarts=20");
     assert_eq!(run["roots"], "1-50");
+}
+
+/// A launcher that does not return ends the script at the bound of
+/// `TOOL_SECONDS`, ahead of the first directory the script makes.
+#[test]
+fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
+    let host = Host::new("launcher-bound");
+    let stalled = "#!/bin/sh\nbuilt=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null)\n";
+    std::fs::write(host.root.join("repo/scripts/tool.sh"), stalled).expect("a launcher");
+    host.git(&[
+        "commit",
+        "--quiet",
+        "--all",
+        "--message",
+        "a stalled launcher",
+    ]);
+    let began = std::time::Instant::now();
+    let output = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "3")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(124), "{stderr}");
+    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
+    assert!(!host.root.join("state").exists());
+    let held = host.held();
+    assert_eq!(held.len(), 1, "the launcher's children: {held:?}");
+    assert!(
+        until(10, || !running(&held[0])),
+        "the launcher's child outlives the script"
+    );
+    let refused = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "0")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("TOOL_SECONDS must be a positive integer"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_signal_during_the_start_of_the_batches_ends_the_script_behind_that_start() {
+    for (name, signal, code) in [("TERM", libc::SIGTERM, 143), ("INT", libc::SIGINT, 130)] {
+        let mut host = Host::new(&format!("start-{name}"));
+        let launcher = host.root.join("repo/scripts/tool.sh");
+        let forward = std::fs::read_to_string(&launcher).expect("the launcher");
+        let forward = forward
+            .strip_prefix("#!/bin/sh\n")
+            .expect("a shell launcher");
+        let stalled = format!(
+            "#!/bin/sh\nif [ \"$2\" = batches ]; then\n  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 5' 2> /dev/null)\nfi\n{forward}"
+        );
+        std::fs::write(&launcher, stalled).expect("a launcher");
+        host.git(&[
+            "commit",
+            "--quiet",
+            "--all",
+            "--message",
+            "a launcher that stalls at the batches",
+        ]);
+        let script = host
+            .measure("count", None)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the script starts");
+        let pid = script.id();
+        host.script = Some(script);
+        assert!(
+            until(120, || host.held().len() == 1),
+            "{name}: no start of the batches"
+        );
+        let held = host.held();
+        assert!(running(&held[0]), "{name}: the start's child has ended");
+        assert!(send_to_child(signal, std::process::id(), pid), "{name}");
+        let status = host
+            .script
+            .take()
+            .expect("the script")
+            .wait()
+            .expect("the script ends");
+        assert_eq!(status.code(), Some(code), "{name}");
+        assert!(
+            !running(&held[0]),
+            "{name}: the start's child outlives the script"
+        );
+        assert!(!host.root.join("scratch/export.json").exists(), "{name}");
+    }
 }

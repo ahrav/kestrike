@@ -1,18 +1,11 @@
 //! Each entry's verdict on a scratch repository and on the checkout.
-//!
-//! [`passing`] commits one file for each path of the port list, holding that path's rows, so the
-//! scratch tree passes by the list the tool holds. Each [`Change`] then adds one refused thing
-//! to the index, and to a commit: a new `.py` file, a file renamed to `.py`, a script whose
-//! first line names an interpreter, a workflow line that starts one, and a new starting line in
-//! the lane script. An entry is judged on the passing tree first, so its refusal of a change is
-//! the change's doing.
 
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 
-use kestrike_tools::tools::no_python::{LEFT, LEFT_PATH, NAME, tips};
+use kestrike_tools::tools::no_python::{LEFT_PATH, NAME, tips};
 
 use crate::pre_push_checks::push::{BINARY, Run, ZERO, finished, spawn_with_input, top};
 use crate::restart::executable;
@@ -20,6 +13,26 @@ use crate::scan_research_artifacts::Repo;
 
 /// The line the lane script's change adds.
 const LANE_LINE: &str = "  count=$(python3 -c 'print(1)')";
+
+/// The cases use fixed port-list rows so their coverage is independent of the checkout's port
+/// list.
+const ROWS: [(&str, &str); 3] = [
+    (
+        ".github/workflows/hardware.yml",
+        "          python3 - <<'PY'",
+    ),
+    ("scripts/rust-lane.sh", "  python3 -c 'import json, sys"),
+    ("verification/reach/measure.sh", "  python3 -c '"),
+];
+
+/// `list` renders `rows` as the Rust `LEFT` declaration the rule reads.
+fn list(rows: &[(&str, &str)]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
+        .collect();
+    format!("pub const LEFT: &[(&str, &str)] = &[\n{rows}];\n")
+}
 
 /// One refused change: its name, the Git and file steps that stage it, and the tree's faults
 /// behind it, each without the words that name the tree.
@@ -77,19 +90,15 @@ fn added(repo: &Repo, path: &str, text: &str) {
 /// The lane script's path. The scratch tree holds a file there whatever rows the port list has.
 const LANE: &str = "scripts/rust-lane.sh";
 
-/// `passing` makes a repository whose head holds the checkout's port list at its path, for each
-/// path of the list a file of that path's rows in the list's order, the lane script, and the file
-/// `notes.txt`.
 fn passing(name: &str) -> Repo {
     let repo = Repo::new(name);
-    let list = fs::read_to_string(top().join(LEFT_PATH)).expect("the port list reads");
     let mut files: Vec<(&str, String)> = vec![
         ("notes.txt", "n\n".to_owned()),
-        (LEFT_PATH, list),
+        (LEFT_PATH, list(&ROWS)),
         (LANE, "set -eu\n".to_owned()),
     ];
-    for (path, line) in LEFT {
-        match files.iter_mut().find(|(held, _)| held == path) {
+    for (path, line) in ROWS {
+        match files.iter_mut().find(|(held, _)| *held == path) {
             Some((_, text)) => *text += &format!("{line}\n"),
             None => files.push((path, format!("{line}\n"))),
         }
@@ -285,9 +294,6 @@ fn built(repo: &Repo) -> (Option<i32>, String) {
     built_in(repo, &repo.repo)
 }
 
-/// The workspace of the scratch repository is the package `no-python` alone, with the three
-/// source files its build script compiles at the paths the script names, each a copy of the
-/// checkout's file.
 #[test]
 fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without_one() {
     let repo = passing("no-python-build");
@@ -299,7 +305,6 @@ fn a_build_of_the_workspace_fails_on_each_change_in_the_index_and_passes_without
         "crates/no-python/Cargo.toml",
         "crates/no-python/build.rs",
         "crates/no-python/src/lib.rs",
-        "crates/kestrike-tools/src/tools/no_python/left.rs",
         "crates/kestrike-tools/src/tools/no_python/rule.rs",
         "crates/kestrike-tools/src/tools/no_python/tree.rs",
     ] {
@@ -489,12 +494,10 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     }
 }
 
-/// `with_row` is the checkout's port list with one more row behind its last, for `path` and
-/// `line`.
 fn with_row(path: &str, line: &str) -> String {
-    let list = fs::read_to_string(top().join(LEFT_PATH)).expect("the port list reads");
-    let (rows, _) = list.rsplit_once("];").expect("the list ends");
-    format!("{rows}    (\"{path}\", r#\"{line}\"#),\n];\n")
+    let mut rows = ROWS.to_vec();
+    rows.push((path, line));
+    list(&rows)
 }
 
 /// A tree is held to the port list it holds itself. A row added to the tree's own list admits
@@ -523,8 +526,8 @@ fn a_tree_is_held_to_the_port_list_at_its_own_path() {
     restored(&repo, &base);
     // Two tips on the two sides of a port pass in one push, each by its own list: the second
     // drops the first row of the list and that row's line.
-    let (path, line) = LEFT[0];
-    let ported: String = LEFT[1..]
+    let (path, line) = ROWS[0];
+    let ported: String = ROWS[1..]
         .iter()
         .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
         .collect();
@@ -1110,7 +1113,7 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
     let repo = passing("no-python-range-port");
     let base = repo.git(&["rev-parse", "HEAD"]);
     assert_eq!(read(step(&repo, &base)), passed(&base));
-    let mut shells: Vec<String> = LEFT
+    let mut shells: Vec<String> = ROWS
         .iter()
         .map(|(path, _)| *path)
         .chain([LANE])
@@ -1124,8 +1127,8 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
         read(step(&repo, &repo.base)),
         (Some(1), String::new(), lines(&base, &shells))
     );
-    let (path, line) = LEFT[0];
-    let ported: String = LEFT[1..]
+    let (path, line) = ROWS[0];
+    let ported: String = ROWS[1..]
         .iter()
         .map(|(path, line)| format!("    (\"{path}\", r#\"{line}\"#),\n"))
         .collect();
@@ -1149,7 +1152,7 @@ fn a_range_that_only_removes_rows_passes_the_hosted_step_commit_by_commit() {
 fn a_second_copy_of_a_listed_row_fails_the_hosted_step_once() {
     let repo = passing("no-python-range-copy");
     let base = repo.git(&["rev-parse", "HEAD"]);
-    let (path, line) = LEFT[0];
+    let (path, line) = ROWS[0];
     let held = fs::read_to_string(repo.repo.join(path)).expect("the listed file reads");
     added(&repo, path, &format!("{held}{line}\n"));
     added(&repo, LEFT_PATH, &with_row(path, line));

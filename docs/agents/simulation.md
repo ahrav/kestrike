@@ -1266,7 +1266,7 @@ for every row. It shows neither the source's identity nor equal sites,
 `measured` values or reasons:
 
 ```sh
-commit=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' "$TMPDIR/reach-1/run.json")
+commit=$(bash scripts/tool.sh json-field "$TMPDIR/reach-1/run.json" commit)
 git diff --quiet "$commit" -- crates/kestrike/src &&
   cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- compare net --export "$TMPDIR/reach-1/export.json" &&
   cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- measure net --export "$TMPDIR/reach-1/export.json" --run "$TMPDIR/reach-1/run.json"
@@ -1333,7 +1333,8 @@ finding. A drop of a `reached` row fails no sweep; the required-event table
 stays the sweep's gate. The 50 roots of each profile, the seven days,
 the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
-positive integer) are working values for the owner's adoption.
+positive integer) and of 1800 seconds for each start of the tool
+`reach-measure` (`TOOL_SECONDS`) are working values for the owner's adoption.
 
 The tool's own checks run in no lane. After a change under
 `verification/reach/tool/` or to `verification/reach/measure.sh`, run:
