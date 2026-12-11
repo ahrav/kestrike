@@ -1177,6 +1177,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for sent in self.detached.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
         }
+        for create in self.creates.values_mut() {
+            create.stamp(now_us);
+        }
     }
 
     fn record(

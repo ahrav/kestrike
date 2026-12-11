@@ -2215,38 +2215,142 @@ fn a_release_ends_its_wait_where_the_driver_link_leaves_the_kernel_driver_behind
     }
 }
 
-/// An answer that a later listing leaves as it is ends the wait behind the release's own bind at the read that gives it, with that answer in the refusal and no limit named: a second controller of the stated serial, and a controller listing that cannot be read.
+/// Behind its own bind a release polls an answer that a controller the kernel driver is still listing gives: a model, a PCI pair or a serial that is unread, and a namespace attribute that its entry does not hold yet. Each row completes the listing at the first poll with one attribute missing and puts it back at the third, where the release finishes.
 #[test]
-fn a_release_ends_its_wait_at_an_answer_that_no_later_listing_changes() {
+fn a_release_waits_out_an_attribute_that_a_controller_still_listing_has_yet_to_show() {
     let _quiet = spawn_quiet();
-    for (answer, twin) in [
-        ("Duplicate", true),
-        ("Unverifiable(\"controllers\")", false),
-    ] {
+    let pair = format!("bus/pci/devices/{BDF}/vendor");
+    let rows = [
+        ("an unread model", "class/nvme/nvme1/model"),
+        ("an unread PCI pair", pair.as_str()),
+        ("an unread serial", "class/nvme/nvme1/serial"),
+        ("no namespace ID yet", "class/nvme/nvme1/nvme1n1/nsid"),
+        ("no size yet", "class/nvme/nvme1/nvme1n1/size"),
+        (
+            "no block size yet",
+            "class/nvme/nvme1/nvme1n1/queue/logical_block_size",
+        ),
+    ];
+    for (row, attribute) in rows {
+        let handed = Handed::new();
+        handed.relinked(None);
+        let late = Late::hidden(&handed);
+        let sys = handed.cell.host.sys();
+        let (shown, aside) = (sys.join(attribute), sys.join("aside"));
+        let settles = std::cell::Cell::new(0);
+        let listed = |settle: u32| {
+            settles.set(settle);
+            match settle {
+                1 => {
+                    (1..=3).for_each(|step| late.step(step));
+                    std::fs::rename(&shown, &aside).unwrap();
+                }
+                2 => {}
+                3 => std::fs::rename(&aside, &shown).unwrap(),
+                _ => panic!("{row}: a poll behind the read that shows the recorded device"),
+            }
+        };
+        let kernel = handed.settling(true, &listed);
+        let lock = handed.cell.lock();
+        let whole = Some(&handed.recorded);
+        let released =
+            (handed.local).released_through(lock, LOCAL_SERIAL, whole, (kernel, ONE_SECOND));
+        assert_eq!(released.as_ref(), Ok(&handed.recorded), "{row}");
+        assert_eq!(settles.get(), 3, "{row}: one poll for each step");
+        let back = handed.device();
+        assert_eq!((back.0, back.2.as_str()), (None, "\n"), "{row}");
+        assert_eq!(handed.driver().as_deref(), Some("nvme"), "{row}");
+    }
+}
+
+/// An answer that states what the listing holds, and that is not the recorded device, ends the wait behind the release's own bind at the read that gives it, with that answer in the refusal and no limit named. The rows: a second controller of the stated serial; a controller listing that cannot be read; a second namespace; a namespace ID, a size, a block size, a serial, a model and a PCI pair that their entries hold and that are malformed; a controller with no function link; a model and a PCI pair read as another kind's; a malformed namespace ID beside a controller at another address whose namespace has none yet; a serial outside UTF-8 beside a controller that has yet to list its own; and the stated serial at another address than the record's.
+#[test]
+fn a_release_ends_its_wait_at_an_answer_that_states_another_device_than_the_recorded_one() {
+    let _quiet = spawn_quiet();
+    type Spoil = fn(&Handed);
+    const OTHER_SERIAL: &str = "AWS1F2E3D4C5B6A7982";
+    fn class(handed: &Handed) -> PathBuf {
+        handed.cell.host.sys().join("class/nvme/nvme1")
+    }
+    fn function(handed: &Handed) -> PathBuf {
+        handed.cell.host.sys().join("bus/pci/devices").join(BDF)
+    }
+    fn elsewhere(handed: &Handed, serial: &str) {
+        let pair = INSTANCE_STORAGE;
+        planted(&handed.cell.host, "nvme3", "0000:00:1d.0", serial, pair);
+    }
+    let rows: &[(&str, bool, Spoil)] = &[
+        ("Duplicate", true, |handed| elsewhere(handed, LOCAL_SERIAL)),
+        ("Unverifiable(\"controllers\")", true, |handed| {
+            let class = handed.cell.host.sys().join("class/nvme");
+            std::fs::rename(&class, class.with_file_name("aside")).unwrap();
+            std::fs::write(&class, "").unwrap();
+        }),
+        ("Namespaces(2)", true, |handed| {
+            std::fs::create_dir(class(handed).join("nvme1n2")).unwrap();
+        }),
+        ("Attribute(\"nsid\")", true, |handed| {
+            std::fs::write(class(handed).join("nvme1n1/nsid"), "one\n").unwrap();
+        }),
+        ("Attribute(\"size\")", true, |handed| {
+            std::fs::write(class(handed).join("nvme1n1/size"), "many\n").unwrap();
+        }),
+        ("Attribute(\"queue/logical_block_size\")", true, |handed| {
+            let size = class(handed).join("nvme1n1/queue/logical_block_size");
+            std::fs::write(size, "wide\n").unwrap();
+        }),
+        ("Attribute(\"serial\")", true, |handed| {
+            std::fs::write(class(handed).join("serial"), [0xff, b'\n']).unwrap();
+        }),
+        ("Attribute(\"device\")", true, |handed| {
+            std::fs::remove_file(class(handed).join("device")).unwrap();
+        }),
+        ("KindModel { kind: nvme, read: None }", true, |handed| {
+            std::fs::write(class(handed).join("model"), [0xff, b'\n']).unwrap();
+        }),
+        ("KindPci { kind: nvme, read: None }", true, |handed| {
+            std::fs::write(function(handed).join("vendor"), "zz\n").unwrap();
+        }),
+        (
+            "KindModel { kind: nvme, read: Some(\"Another model\") }",
+            true,
+            |handed| std::fs::write(class(handed).join("model"), "Another model\n").unwrap(),
+        ),
+        (
+            "KindPci { kind: nvme, read: Some((4660, 52481)) }",
+            true,
+            |handed| std::fs::write(function(handed).join("vendor"), "0x1234\n").unwrap(),
+        ),
+        ("Attribute(\"nsid\")", true, |handed| {
+            std::fs::write(class(handed).join("nvme1n1/nsid"), "one\n").unwrap();
+            elsewhere(handed, OTHER_SERIAL);
+            let unlisted = handed.cell.host.sys().join("class/nvme/nvme3/nvme3n1/nsid");
+            std::fs::remove_file(unlisted).unwrap();
+        }),
+        ("Attribute(\"serial\")", true, |handed| {
+            std::fs::write(class(handed).join("serial"), [0xff, b'\n']).unwrap();
+            elsewhere(handed, OTHER_SERIAL);
+            let unlisted = handed.cell.host.sys().join("class/nvme/nvme3/serial");
+            std::fs::remove_file(unlisted).unwrap();
+        }),
+        ("another address", false, |handed| {
+            elsewhere(handed, LOCAL_SERIAL)
+        }),
+    ];
+    for &(answer, lists, spoil) in rows {
         let handed = Handed::new();
         handed.relinked(None);
         let late = Late::hidden(&handed);
         let state = &handed.cell.state;
         let before = (handed.cell.record(), listing(state));
-        let class = handed.cell.host.sys().join("class/nvme");
         let settles = std::cell::Cell::new(0);
         let spoiled = |settle: u32| {
             settles.set(settle);
             assert!(settle <= 1, "a poll behind {answer}");
-            (1..=3).for_each(|step| late.step(step));
-            match twin {
-                true => planted(
-                    &handed.cell.host,
-                    "nvme3",
-                    "0000:00:1d.0",
-                    LOCAL_SERIAL,
-                    INSTANCE_STORAGE,
-                ),
-                false => {
-                    std::fs::rename(&class, class.with_file_name("aside")).unwrap();
-                    std::fs::write(&class, "").unwrap();
-                }
+            if lists {
+                (1..=3).for_each(|step| late.step(step));
             }
+            spoil(&handed);
         };
         let kernel = handed.settling(true, &spoiled);
         let lock = handed.cell.lock();
@@ -2264,6 +2368,129 @@ fn a_release_ends_its_wait_at_an_answer_that_no_later_listing_changes() {
     }
 }
 
+/// An entry can gain an attribute between the resolver's read and the look at the listing. `sighted_by` then finds every entry holding what the first answer left unread and resolves a second time: an attribute listed in between gives the second read's answer, here the recorded device; an attribute that its entry holds and that is malformed gives the same answer twice and stays; an attribute that its entry has yet to hold is polled on one read.
+#[test]
+fn an_attribute_listed_between_the_identity_s_read_and_the_listing_s_look_is_read_again() {
+    use super::sighted_by;
+    let _quiet = spawn_quiet();
+    let handed = Handed::new();
+    let sys = handed.cell.host.sys();
+    let (nsid, aside) = (sys.join("class/nvme/nvme1/nvme1n1/nsid"), sys.join("aside"));
+    let reads = std::cell::Cell::new(0);
+    let located = || {
+        reads.set(reads.get() + 1);
+        handed.local.located(LOCAL_SERIAL)
+    };
+    let looked = |name: &str| handed.local.unlisted(name, BDF);
+
+    std::fs::rename(&nsid, &aside).unwrap();
+    let listed_between = |name: &str| {
+        std::fs::rename(&aside, &nsid).unwrap();
+        looked(name)
+    };
+    let sighted = sighted_by(&handed.recorded, located, listed_between);
+    assert_eq!(sighted, Ok(()), "an attribute listed behind the first read");
+    assert_eq!(reads.replace(0), 2, "the identity is read again");
+
+    std::fs::write(&nsid, "one\n").unwrap();
+    let held = sighted_by(&handed.recorded, located, looked);
+    assert_eq!(held, Err(("Attribute(\"nsid\")".to_owned(), false)));
+    assert_eq!(reads.replace(0), 2, "the same answer twice stays");
+
+    std::fs::remove_file(&nsid).unwrap();
+    let unlisted = sighted_by(&handed.recorded, located, looked);
+    assert_eq!(unlisted, Err(("Attribute(\"nsid\")".to_owned(), true)));
+    assert_eq!(
+        reads.replace(0),
+        1,
+        "an entry without the attribute is polled"
+    );
+}
+
+/// The wait `Hand::parted` gives the node's read is what the clock leaves of the parting's end behind the node's resolution. The resolution here moves the clock from 0 to 200 ms ahead of an end 20 s away and hands back a read that blocks, so the parting ends failed some 200 ms later; a wait counted from a reading ahead of the resolution would run 20 s.
+#[test]
+fn a_parting_hand_waits_on_its_node_read_for_what_the_clock_leaves_behind_the_resolution() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::state as files;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+    let _quiet = spawn_quiet();
+    const END: u64 = 20_000_000;
+    const LEFT: Duration = Duration::from_millis(200);
+    const HELD: Duration = Duration::from_secs(30);
+    let handed = Handed::new();
+    let state = &handed.cell.state;
+    let base = handed.cell.inputs("nvme1n1").base();
+    let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+    files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(state, 1, &handed.boot, false).unwrap();
+    let now = AtomicU64::new(0);
+    let (go, held) = mpsc::channel::<()>();
+    let held = std::cell::RefCell::new(Some(held));
+    let (begun, began) = mpsc::channel();
+    let (returned, ended) = mpsc::channel();
+    // `clock` counts its readings after the node's resolution. On the second, which `read_within` takes after the thread's start, `clock` waits up to `HELD` for the read's start signal and records whether it arrived.
+    let readings = std::cell::Cell::new(None::<u32>);
+    let running = std::cell::Cell::new(false);
+    let clock = || {
+        let behind = readings.get().map(|count| count + 1);
+        readings.set(behind);
+        if behind == Some(2) {
+            running.set(began.recv_timeout(HELD).is_ok());
+        }
+        Some(now.load(Ordering::SeqCst))
+    };
+    let resolved_late = |_: &dyn Reads, _: &str, _: &Recorded| {
+        let held = held.borrow_mut().take().expect("one read of the node");
+        let (begun, returned) = (begun.clone(), returned.clone());
+        now.store(
+            END - u64::try_from(LEFT.as_micros()).unwrap(),
+            Ordering::SeqCst,
+        );
+        readings.set(Some(0));
+        let read: NodeRead = Box::new(move || {
+            let _ = begun.send(());
+            let _ = held.recv_timeout(HELD);
+            let _ = returned.send(());
+            Some("ok".to_owned())
+        });
+        Some(read)
+    };
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: LOCAL_SERIAL,
+        binder: &handed.local,
+        early: false,
+        clock: &clock,
+        read: &resolved_late,
+        stop_asked: &|| false,
+        pause: &std::thread::sleep,
+    };
+    let opened = std::time::Instant::now();
+    let parting = (handed.cell.lock(), Some(END));
+    let parted = hand.parted(
+        handed.boot.clone(),
+        &handed.recorded,
+        Stopped::Clean,
+        parting,
+    );
+    let waited = opened.elapsed();
+    assert!(!parted, "a read with no answer at the end");
+    assert_eq!(readings.get(), Some(2), "ahead of the start and behind it");
+    assert!(running.get(), "the read began ahead of the wait");
+    assert!(
+        waited >= LEFT && waited < Duration::from_secs(5),
+        "the owner waited {waited:?} with {LEFT:?} left of its end"
+    );
+    assert!(ended.try_recv().is_err(), "the read is still blocked");
+    go.send(()).unwrap();
+    ended
+        .recv_timeout(HELD)
+        .expect("the read returns once let go");
+}
+
 /// A read of a block node that answers `label` at once.
 fn answering(label: &'static str) -> NodeRead {
     Box::new(move || Some(label.to_owned()))
@@ -2277,6 +2504,8 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
     use super::super::super::measure::kernel_node;
     use super::super::super::state as files;
     let _quiet = spawn_quiet();
+    const END: u64 = 60_000_000;
+    const TICK: u64 = 3_000_000;
     let rows = [
         ("the owner's read", None),
         ("no answer", None),
@@ -2292,7 +2521,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
         taken(state, 1, &handed.boot, false).unwrap();
         let now = std::cell::Cell::new(0u64);
         let clock = || {
-            now.set(now.get() + 100_000);
+            now.set(now.get() + TICK);
             Some(now.get())
         };
         let asked = std::cell::RefCell::new(Vec::new());
@@ -2314,7 +2543,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
             stop_asked: &|| false,
             pause: &std::thread::sleep,
         };
-        let parting = (handed.cell.lock(), Some(1_000_000));
+        let parting = (handed.cell.lock(), Some(END));
         let clean = hand.parted(
             handed.boot.clone(),
             &handed.recorded,
@@ -2336,10 +2565,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
         );
         match answers_at {
             Some(at) => assert_eq!(asked.len(), at, "{row}"),
-            None => assert!(
-                now.get() >= 1_000_000,
-                "{row}: the read ran to the parting's end"
-            ),
+            None => assert!(now.get() >= END, "{row}: the read ran to the parting's end"),
         }
         if row == "no answer" {
             assert!(asked.len() > 1, "{row}: the read is polled");
@@ -2347,7 +2573,7 @@ fn a_parting_hand_reports_a_clean_end_only_behind_a_read_of_the_released_record_
     }
 }
 
-/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`. Each row's read moves the clock to its own reading when it runs, behind the reading at which the hand opens its wait.
+/// After release, `Hand::parted` checks the clock again when the node read answers. It reports a clean end only if that reading precedes `END`. The clock stands at 0 until a row's read runs, on its own thread, and moves it to the row's reading.
 #[test]
 fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_the_parting_s_end() {
     use super::super::super::commands::{Hand, taken};
@@ -2356,11 +2582,10 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
     let _quiet = spawn_quiet();
-    const END: u64 = 1_000_000;
-    const TICK: u64 = 100_000;
+    const END: u64 = 60_000_000;
     let rows = [
-        ("one reading ahead of the end", END - 2 * TICK, true),
-        ("at the end", END - TICK, false),
+        ("one second ahead of the end", END - 1_000_000, true),
+        ("at the end", END, false),
         ("past the end", 2 * END, false),
     ];
     for (row, returns_at, clean) in rows {
@@ -2372,7 +2597,7 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
         files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
         taken(state, 1, &handed.boot, false).unwrap();
         let now = Arc::new(AtomicU64::new(0));
-        let clock = || Some(now.fetch_add(TICK, Ordering::SeqCst) + TICK);
+        let clock = || Some(now.load(Ordering::SeqCst));
         let opened = std::cell::RefCell::new(Vec::new());
         let slow = |_: &dyn Reads, _: &str, _: &Recorded| {
             opened.borrow_mut().push(now.load(Ordering::SeqCst));
@@ -2422,9 +2647,11 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     assert!(shared.contains(own), "{shared}");
     assert!(!shared.contains("one sixteenth"), "{shared}");
     let stated = [
-        "Under these two kinds the owner's release of the device behind its stop, and its read of the returned block node, end one sixteenth of the limit ahead of the unit's stop timeout",
-        "counted from the owner's first reading of the stop request while it serves",
+        "Under these two kinds the owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "The owner admits its release and the read of the returned block node ahead of that end alone and refuses an answer that comes at or behind it; a write in flight at that end returns when the kernel returns it, which can be behind the end.",
         "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
+        "Behind its release the owner also exits 1 where the read of the returned block node gives no answer by that end, returns fewer than 4096 bytes or fails.",
+        "A read with no answer by that end stays in the kernel on a thread of its own: the owner writes its end record, and its process, and so the unit, lasts until the kernel returns that read, which can be past the unit's stop timeout.",
     ];
     for sentence in stated {
         assert!(note.contains(sentence), "{sentence}: {note}");
@@ -2706,12 +2933,79 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
     assert_eq!(paused[0].1, NODE_POLL, "a whole poll ahead of the end");
 }
 
+/// The parting hand reports a clean end only behind a read of the block node that returned one whole block. A short read and a failed read, under the labels `read_label` gives them, end the parting as a failed one behind the release, and the hand reads the node once.
+#[test]
+fn a_parting_hand_reports_a_failed_end_behind_a_short_or_failed_read_of_the_block_node() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::measure::read_label;
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    const END: u64 = 60_000_000;
+    const TICK: u64 = 3_000_000;
+    let failed = std::io::Error::from_raw_os_error(libc::EIO);
+    let rows = [
+        ("a whole block", read_label(Ok(4096)), true),
+        ("a short read", read_label(Ok(512)), false),
+        ("no byte", read_label(Ok(0)), false),
+        ("a failed read", read_label(Err(failed)), false),
+    ];
+    for (row, label, clean) in rows {
+        let handed = Handed::new();
+        assert!(handed.local.parts_by_read());
+        let state = &handed.cell.state;
+        let base = handed.cell.inputs("nvme1n1").base();
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        taken(state, 1, &handed.boot, false).unwrap();
+        let now = std::cell::Cell::new(0u64);
+        let clock = || {
+            now.set(now.get() + TICK);
+            Some(now.get())
+        };
+        let reads = std::cell::Cell::new(0);
+        let labelled = |_: &dyn Reads, _: &str, _: &Recorded| {
+            reads.set(reads.get() + 1);
+            let label = label.clone();
+            let read: NodeRead = Box::new(move || Some(label));
+            Some(read)
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &handed.local,
+            early: false,
+            clock: &clock,
+            read: &labelled,
+            stop_asked: &|| false,
+            pause: &std::thread::sleep,
+        };
+        let parting = (handed.cell.lock(), Some(END));
+        let parted = hand.parted(
+            handed.boot.clone(),
+            &handed.recorded,
+            Stopped::Clean,
+            parting,
+        );
+        assert_eq!(parted, clean, "{row}: a read labelled {label}");
+        assert_eq!(reads.get(), 1, "{row}: one read of the node");
+        assert!(now.get() < END, "{row}: the read answers ahead of the end");
+        let back = handed.device();
+        assert_eq!(
+            (back.0, back.2.as_str()),
+            (None, "\n"),
+            "{row}: the release"
+        );
+    }
+}
+
 /// A read of the block node that is still running at the parting's end ends the parting failed at that end. The hand runs the read on a thread of its own, so the owner's thread stops waiting at the end while the read stays blocked. The read here blocks until the case lets it go, `HELD` at most.
 #[test]
 fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() {
     use super::super::super::commands::{Hand, taken};
     use super::super::super::exercise::{record_name, start_record};
-    use super::super::super::measure::{NodeRead, clock_us};
+    use super::super::super::measure::clock_us;
     use super::super::super::state as files;
     use std::sync::mpsc;
     let _quiet = spawn_quiet();
@@ -2728,9 +3022,21 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
     let held = std::cell::RefCell::new(Some(held));
     let (ran, began) = mpsc::channel();
     let (returned, ended) = mpsc::channel();
+    // `clock` counts its readings after the node's resolution. On the second, which `read_within` takes after the thread's start, `clock` waits up to `HELD` for the read's start signal and keeps the thread id it carries.
+    let readings = std::cell::Cell::new(None::<u32>);
+    let reader = std::cell::Cell::new(None);
+    let clock = || {
+        let behind = readings.get().map(|count| count + 1);
+        readings.set(behind);
+        if behind == Some(2) {
+            reader.set(began.recv_timeout(HELD).ok());
+        }
+        clock_us()
+    };
     let blocking = |_: &dyn Reads, _: &str, _: &Recorded| {
         let held = held.borrow_mut().take().expect("one read of the node");
         let (ran, returned) = (ran.clone(), returned.clone());
+        readings.set(Some(0));
         let read: NodeRead = Box::new(move || {
             let _ = ran.send(std::thread::current().id());
             let _ = held.recv_timeout(HELD);
@@ -2745,7 +3051,7 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
         serial: LOCAL_SERIAL,
         binder: &handed.local,
         early: false,
-        clock: &clock_us,
+        clock: &clock,
         read: &blocking,
         stop_asked: &|| false,
         pause: &std::thread::sleep,
@@ -2766,7 +3072,8 @@ fn a_parting_hand_ends_failed_at_its_end_where_the_node_read_is_still_running() 
         "the owner waited {waited:?} on a read that blocks {HELD:?}, with {SPAN:?} to its end"
     );
     assert!(clock_us().unwrap() >= end, "the wait ran to the end");
-    let reader = began.recv_timeout(SPAN).expect("the read began");
+    assert_eq!(readings.get(), Some(2), "ahead of the start and behind it");
+    let reader = reader.take().expect("the read began ahead of the wait");
     assert_ne!(
         reader,
         std::thread::current().id(),
@@ -3120,11 +3427,7 @@ fn a_release_finishes_where_the_recorded_device_shows_inside_the_limit_behind_it
 fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_of_its_limit() {
     let _quiet = spawn_quiet();
     let named = "release: override failed: the recorded address does not show the recorded device inside the 1000 ms its caller had left behind the release's own bind: the last read answered";
-    let answers = [
-        "NotFound",
-        "Namespaces(0)",
-        "another address, namespace or geometry",
-    ];
+    let answers = ["NotFound", "Namespaces(0)", "another namespace or geometry"];
     let polls = Duration::from_secs(1).as_millis() / NODE_POLL.as_millis();
     let refused_behind = |listed: u32| {
         let handed = Handed::new();
