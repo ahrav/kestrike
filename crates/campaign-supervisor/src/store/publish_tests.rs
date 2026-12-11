@@ -1167,3 +1167,36 @@ fn a_path_creation_refuses_a_directory_that_holds_an_entry_renamed_onto_the_path
     );
     assert_eq!(snapshot(&output), entries);
 }
+
+#[test]
+fn a_vacant_entry_is_refused_where_its_parent_holds_the_name_or_the_path_has_none() {
+    let case = Case::new();
+    let parent = case.root.join("parent");
+    fs::create_dir(&parent).expect("the parent is made");
+    fs::create_dir(parent.join("directory")).expect("a directory takes a name");
+    fs::write(parent.join("file"), b"file").expect("a file takes a name");
+    std::os::unix::fs::symlink(parent.join("absent"), parent.join("dangling"))
+        .expect("a dangling symlink takes a name");
+    for taken in ["directory", "file", "dangling", "directory/"] {
+        let refused = super::vacant_entry(&parent.join(taken)).map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists),
+            "{taken}"
+        );
+    }
+    let nameless = super::vacant_entry(&parent.join("..")).map(drop);
+    assert_eq!(
+        nameless.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::InvalidInput)
+    );
+    let vacant = super::vacant_entry(&parent.join("directory/../new")).expect("a vacant name");
+    assert_eq!(vacant.path(), super::lexical(&parent).join("new"));
+    assert!(!parent.join("new").exists(), "the lookup made an entry");
+    drop(
+        vacant
+            .create_dir()
+            .expect("the name is made in the held parent"),
+    );
+    assert!(parent.join("new").is_dir());
+}
