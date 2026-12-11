@@ -635,11 +635,47 @@ struct Prepared<S, L> {
     storage: Result<Storage<TestPlatform>, Ending>,
 }
 
+fn pooled(
+    arena: &BufferArena<TestPlatform>,
+    storage: &Storage<TestPlatform>,
+) -> Result<(), Ending> {
+    let (pools, chunk) = (arena.config(), storage.record.chunk_len());
+    let receive = pools.pool(PoolKind::ReceiveWrite);
+    if !receive.buffer_len.is_multiple_of(chunk) {
+        let why = format!(
+            "the arena's receive-write buffers of {} bytes hold no whole record chunks of {chunk}",
+            receive.buffer_len
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    let response = pools.pool(PoolKind::ReadResponse).buffer_len;
+    let header = storage.pool.image.largest.header_bytes(0);
+    let read = crate::storage::volume::ReadSpan::new(chunk, response, u32::MAX, header);
+    if !read.holds_header() {
+        let why = format!(
+            "the arena's read-response buffers of {response} bytes fall below the {} a record's \
+             header and first chunk take",
+            read.needed()
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    let retired = arena.report(PoolKind::ReceiveWrite).retired;
+    let buffers = receive.count.saturating_sub(retired);
+    let needed = storage.fill_records.saturating_add(1);
+    if (buffers as usize) < needed {
+        let why = format!(
+            "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    Ok(())
+}
+
 fn prepared(
     gated: &Gated<'_>,
     scope: &Scope<'_>,
     sized: &Sized,
-    (bounds, limits): (Bounds, ReservationLimits),
+    (bounds, limits, arena): (Bounds, ReservationLimits, &BufferArena<TestPlatform>),
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
     match super::super::cell::owner::condemned(lock.state_dir()) {
@@ -684,6 +720,7 @@ fn prepared(
             }
             started(&[], false)?;
             let storage = carried(&sized.layout)?;
+            pooled(arena, &storage)?;
             let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
             started(&seeded, false)?;
             (false, seeded, Some(storage))
@@ -715,7 +752,11 @@ fn prepared(
     }
     let storage = match (built, ours) {
         (Some(storage), _) => Ok(storage),
-        (None, true) => Ok(carried(&recorded.layout)?),
+        (None, true) => {
+            let storage = carried(&recorded.layout)?;
+            pooled(arena, &storage)?;
+            Ok(storage)
+        }
         (None, false) => carried(&sized.layout),
     };
     Ok(Prepared {
@@ -836,6 +877,10 @@ fn carried(
              depth of {depth}"
         ));
     }
+    let pools = arena.config();
+    if let Some(kind) = (PoolKind::STORAGE.into_iter()).find(|kind| pools.pool(*kind).count == 0) {
+        return Err(format!("the arena holds no {kind:?} pool"));
+    }
     let maintenance = arena.report(PoolKind::Maintenance).free;
     if values.metadata_commands > maintenance {
         let needed = values.metadata_commands;
@@ -927,7 +972,7 @@ where
         named,
         seeded,
         storage,
-    } = prepared(&gated, scope, &sized, (bounds, limits))?;
+    } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
     let peers = crate::host::inputs::peers(&holder, &recorded, |_| None).unwrap_or_default();
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);

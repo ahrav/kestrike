@@ -2815,3 +2815,124 @@ fn the_planner_the_preflight_checked_is_the_planner_the_tenure_attaches_under() 
     );
     assert_eq!((rig.plans.get(), drivers.get(), rig.sim.stops), (1, 1, 1));
 }
+
+fn arena_of(
+    (read, read_len): (u32, u32),
+    (receive, receive_len): (u32, u32),
+    maintenance: u32,
+) -> BufferArena<TestPlatform> {
+    use crate::storage::device::{BufferConfig, PoolSpec};
+    let bytes = shape().values().buffer_bytes;
+    let pool = |kind, count, buffer_len| PoolSpec {
+        kind,
+        count,
+        buffer_len,
+    };
+    let pools = [
+        pool(PoolKind::ReadResponse, read, read_len),
+        pool(PoolKind::ReceiveWrite, receive, receive_len),
+        pool(PoolKind::Maintenance, maintenance, bytes),
+        pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+    ];
+    let held: Vec<PoolSpec> = (pools.into_iter()).filter(|spec| spec.count > 0).collect();
+    let config = BufferConfig {
+        hugepage: crate::storage::os::HugepageSize::TwoMiB,
+        nodes: crate::storage::placement::NodeMask::from_nodes(&[0]).unwrap(),
+        pools: &held,
+    };
+    let validated = config.validate().unwrap();
+    BufferArena::initialize(
+        &validated,
+        TestPlatform::heap(4096),
+        &mut EngineBudget::new(usize::MAX),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_arena_the_attach_would_refuse_for_a_storage_pool_is_refused_bounds_ahead_of_the_store() {
+    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    let storage = sizing::storage(&shape(), &sized.layout).unwrap();
+    let (fills, chunk) = (storage.fill_records as u32, storage.record.chunk_len());
+    let bytes = shape().values().buffer_bytes;
+    assert!(bytes.is_multiple_of(chunk) && chunk > IO_UNIT as u32);
+    let absent_pools = [
+        (((0, bytes), (16, bytes), 1), "no ReadResponse pool"),
+        (((8, bytes), (0, bytes), 1), "no ReceiveWrite pool"),
+        (((8, bytes), (16, bytes), 0), "no Maintenance pool"),
+    ];
+    for ((read, receive, maintenance), names) in absent_pools {
+        let setup = owner_setup();
+        let arena = arena_of(read, receive, maintenance);
+        let (mut rig, drivers) = rig(&arena);
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "bounds"),
+            "{names}: {tenured:?}"
+        );
+        assert!(
+            (tenured.reason.as_deref()).is_some_and(|why| why.contains(names)),
+            "{names}: {tenured:?}"
+        );
+        assert!(no_store(&setup) && absent(&setup.state.join("cell-gated.1")));
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    }
+
+    let short_pools = [
+        (
+            ((8, bytes), (fills, bytes), 1),
+            "receive-write buffers fall below",
+        ),
+        (
+            ((8, bytes), (16, IO_UNIT as u32), 1),
+            "no whole record chunks",
+        ),
+        (
+            ((8, IO_UNIT as u32), (16, bytes), 1),
+            "read-response buffers",
+        ),
+    ];
+    for ((read, receive, maintenance), names) in short_pools {
+        let arena = arena_of(read, receive, maintenance);
+        let setup = owner_setup();
+        let (mut rig, drivers) = rig(&arena);
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "bounds"),
+            "{names}: {tenured:?}"
+        );
+        assert!(
+            (tenured.reason.as_deref()).is_some_and(|why| why.contains(names)),
+            "{names}: {tenured:?}"
+        );
+        assert!(store_records(&setup).is_empty(), "{names}");
+        assert_eq!(
+            record(&setup, "cell-gated.1")["seeded"],
+            serde_json::json!([]),
+            "{names}"
+        );
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+        let setup = owner_setup();
+        seeded_for(&setup, |_| {}, true);
+        let before = store_records(&setup);
+        let (mut rig, drivers) = self::rig(&arena);
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        assert_eq!(tenured.code, "bounds", "{names}: {tenured:?}");
+        assert_eq!(store_records(&setup), before, "{names}");
+        assert_eq!(shard_record(&setup).attempts, 0, "{names}");
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    }
+
+    let setup = owner_setup();
+    let arena = arena_of((8, bytes), (fills + 1, bytes), 1);
+    let (mut rig, _) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh"),
+        "one receive-write buffer above the fills: {tenured:?}"
+    );
+}
