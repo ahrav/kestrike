@@ -214,8 +214,9 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. The owner writes its diagnostics
-once the mark stands. The owner installs the mark by a
+writes the mark again each second, and ending it there is a killed owner. The owner's queue holds each Rust
+line sent through `said` until the mark stands. A native library that writes to standard error itself
+bypasses the queue, and a stalled write there can hold the mark. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
