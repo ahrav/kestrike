@@ -414,12 +414,29 @@ impl LaunchedJava {
     /// `end` sends SIGKILL through `descriptor` because the descriptor identifies the launched
     /// Java process across PID reuse, then reaps Java through it. If the kernel refuses that
     /// signal while this process holds Java unreaped, `end` kills and reaps Java through `child`.
+    /// If the kernel takes the signal and its `waitid` takes no process descriptor, as on Linux
+    /// 5.3, `end` reaps the killed Java through `child`.
+    ///
+    /// Each reap through `child` waits by Java's process id. The id names Java while this process
+    /// is Java's only waiter, the premise [`run_case`] states for its caller; `end` checks no
+    /// other waiter.
     ///
     /// # Errors
     ///
     /// Returns the signal's error when the id names no child of this process, an error of the
     /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
     fn end(&mut self) -> io::Result<()> {
+        self.end_by(reap_java)
+    }
+
+    /// `end_by` is [`LaunchedJava::end`] with `reap` as the wait through the descriptor. Where
+    /// `reap` fails as [`wait_unsupported`] reads it, each poll reaps through `child`. Under the
+    /// premise of [`LaunchedJava::end`], Java stands unreaped until that wait, so `child`'s id
+    /// still names it.
+    fn end_by(
+        &mut self,
+        reap: impl Fn(&OwnedFd) -> io::Result<Option<ExitStatus>>,
+    ) -> io::Result<()> {
         match process::killed_through(&self.descriptor) {
             Err(error) if java_ended(&error) => return Ok(()),
             Err(error) => {
@@ -430,9 +447,15 @@ impl LaunchedJava {
             }
             Ok(()) => {}
         }
-        let reaped = || match reap_java(&self.descriptor) {
+        let Self {
+            child, descriptor, ..
+        } = self;
+        let reaped = || match reap(descriptor) {
             Ok(status) => Ok(status.map(drop)),
             Err(error) if java_ended(&error) => Ok(Some(())),
+            Err(error) if wait_unsupported(&error) => {
+                child.try_wait().map(|status| status.map(drop))
+            }
             Err(error) => Err(error),
         };
         process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)?
@@ -485,6 +508,12 @@ fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {
 
 fn java_ended(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ECHILD))
+}
+
+/// `wait_unsupported` holds for the error of a `waitid` that takes no process descriptor:
+/// `EINVAL`, which Linux 5.3 returns for `P_PIDFD`, and `ENOSYS`.
+fn wait_unsupported(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS))
 }
 
 impl Java<'_> {
@@ -753,6 +782,13 @@ pub(super) struct Paths<'a> {
 }
 
 /// `run_case` runs TLC with `model.cfg` only after SANY exits successfully and its output passes the case's parse check.
+///
+/// The caller is the only waiter for the Java children this call starts, a wait for any child
+/// included, and keeps SIGCHLD at its default action or at a handler with `SA_NOCLDWAIT` clear,
+/// from the call to its return. The runner reads the disposition once ahead of each start and
+/// looks for no other waiter. Its cleanup waits for Java by process id on three paths, and the
+/// id names Java only under that premise: a second waiter that reaps Java frees the id for
+/// another child of this process.
 pub fn run_case(
     case: &Case,
     source: &Path,
