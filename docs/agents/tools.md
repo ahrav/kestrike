@@ -1878,7 +1878,7 @@ no site. A member the report lacks prints as `None`. Both exit 0 behind the appe
 `lane-summary: <reason>`, for a report they cannot read or whose form they do not take; the summary then
 gains no line. A command line of another form exits 2 with the usage, and a failed write to a standard
 stream exits 120. The cases `tools::fuzz_credit::tests::each_recorded_judgment_ends_as_the_program_did_and_leaves_its_record`
-and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 76 and 84 rows
+and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 78 and 84 rows
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
 program left. The differences of [The lane's reads](#the-lanes-reads) hold here too, and one more: a run
 of more than 4,300 digits in a count or an operand is refused, where Python 3.9 read it.
