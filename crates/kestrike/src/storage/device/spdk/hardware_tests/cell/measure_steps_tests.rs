@@ -1446,28 +1446,21 @@ fn the_seal_and_the_samples_are_published_in_the_locked_directory_behind_a_re_po
     );
 }
 
+/// The stop mark is installed by a link of a file that has no name, so its write makes no exclusive create of the
+/// staging name. Another writer's file at that name keeps its inode and its bytes, and the first write installs
+/// the mark.
 #[test]
-fn the_stop_mark_is_not_written_again_while_another_entry_stands_at_its_staging_name() {
+fn the_stop_mark_is_written_beside_another_entry_at_its_staging_name_which_stays() {
     use super::binding::RecordStep;
+    use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let dir = scratch.path();
     let staging = dir.join("cell-unstopped.tmp");
-    let (planted, at) = (std::rc::Rc::new(Cell::new(false)), staging.clone());
-    let seen = std::rc::Rc::clone(&planted);
-    let observe = Box::new(move |step| {
-        if step == RecordStep::Create && !seen.replace(true) {
-            std::fs::write(&at, b"another writer's file").unwrap();
-        }
-    });
-    let (pauses, stood) = (Cell::new(0), Cell::new(None));
-    let pause = || {
-        pauses.set(pauses.get() + 1);
-        if pauses.get() == 3 {
-            stood.set(std::fs::read(&staging).ok());
-            std::fs::remove_file(&staging).unwrap();
-        }
-    };
-    let ((), reached) = super::owner_tests::scripted(vec![], observe, || {
+    std::fs::write(&staging, b"another writer's file").unwrap();
+    let planted = std::fs::symlink_metadata(&staging).unwrap().ino();
+    let pauses = Cell::new(0);
+    let pause = || pauses.set(pauses.get() + 1);
+    let ((), reached) = super::owner_tests::scripted(vec![], Box::new(|_| {}), || {
         mark_written(dir, || Some("b1".to_owned()), pause)
     });
     let creates = reached
@@ -1475,13 +1468,18 @@ fn the_stop_mark_is_not_written_again_while_another_entry_stands_at_its_staging_
         .filter(|(step, _)| *step == RecordStep::Create)
         .count();
     assert_eq!(
-        (planted.get(), pauses.get(), creates),
-        (true, 3, 2),
-        "(planted, pauses, exclusive creates of the staging name)"
+        (pauses.get(), creates),
+        (0, 0),
+        "(pauses, exclusive creates of the staging name)"
     );
     assert_eq!(
-        stood.into_inner().as_deref(),
+        std::fs::read(&staging).ok().as_deref(),
         Some(&b"another writer's file"[..])
+    );
+    let stands = std::fs::symlink_metadata(&staging).unwrap().ino();
+    assert_eq!(
+        stands, planted,
+        "the entry at the staging name, by its inode"
     );
     assert_eq!(std::fs::read(dir.join("cell-unstopped")).unwrap(), b"b1");
 }
@@ -2039,6 +2037,56 @@ fn the_admission_claims_and_reads_the_stop_mark_in_the_directory_it_locked() {
     assert_eq!(probed(&inputs.base(), &host, &lock), unmarked);
 }
 
+/// A launch's admission reads and claims the identity record in the directory its start holds. Its base spells that directory as a held descriptor, so where the path the owner lock resolved names another directory behind the admission's check, the claim still lands in the held one and the directory at the path receives no entry.
+#[test]
+fn a_launch_s_admission_claims_its_identity_in_the_directory_its_start_holds() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (path, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    super::owner_tests::private(&path);
+    let inputs = inputs(&path);
+    let user = owner(&path);
+    let held = super::commands::state_held(&path, user).unwrap();
+    let base = super::inputs::Base {
+        state: super::commands::pinned(&held),
+        launch: super::commands_tests::launch_at(&path),
+        ..inputs.base()
+    };
+    let line = identity(&base, "vol0abc", "nvme1n1");
+    let rebinding = |_: &OwnerLock| {
+        std::fs::rename(&path, &aside).unwrap();
+        super::owner_tests::private(&path);
+        Ok(device(&inputs, Binding::Bind))
+    };
+    let claimed_in = std::cell::RefCell::new(None);
+    let claim = |state: &Path, line: &str| {
+        claimed_in.replace(Some(state.to_owned()));
+        claimed(state, line)
+    };
+    let Admitted { lock, left, .. } = admit_by(&base, user, rebinding, claim).unwrap();
+    assert_eq!(left, None);
+    assert_eq!(claimed_in.take(), Some(base.state.clone()));
+    let identity = state::read(&aside, "cell-identity").unwrap();
+    assert_eq!(
+        identity.as_deref(),
+        Some(line.as_str()),
+        "the held directory"
+    );
+    let at_path = std::fs::read_dir(&path).unwrap().count();
+    assert_eq!(at_path, 0, "the directory at the path receives no entry");
+
+    // The probe of a launch reads the stop mark in the held directory too: a mark there refuses the probe
+    // while the directory at the path holds none.
+    let boot = super::binding::BOOT;
+    let host = made_host(&scratch.path().join("host"), "i-0123456789abcdef0", boot);
+    let unmarked = probed(&base, &host, &lock);
+    mark(&aside, boot).unwrap();
+    let refused = probed(&base, &host, &lock).unwrap_err();
+    assert!(refused.contains("unproven in this boot"), "{refused}");
+    assert_ne!(unmarked, Err(refused), "the mark alone refuses the probe");
+    drop(lock);
+}
+
 #[test]
 fn an_identity_left_linked_and_unsynced_ends_through_the_record_with_exit_1_and_no_measure_line() {
     let _quiet = super::binding::spawn_quiet();
@@ -2186,39 +2234,106 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     assert!(!dir.join("cell-unstopped").exists());
 }
 
+/// An early tenure installs its custody mark by a link, which keeps an entry that stands at the name. A mark that another writer puts at the name between the owner's read of the name and its install stays by its inode and its bytes, whether it holds this boot's id, an earlier boot's or no boot's, the owner adds no entry of its own, and the tenure is refused as unmarked.
 #[test]
-fn a_custody_mark_that_another_file_replaced_is_refused_and_left_in_place() {
+fn a_custody_mark_that_arrives_between_the_read_and_the_install_is_kept_and_the_tenure_refused() {
     use super::binding::RecordStep;
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000001";
+    let boot = super::binding::BOOT;
     let rows = [
-        ("b1", "unproven in this boot"),
-        ("another\n", "holds no boot's id"),
+        (boot, Some("unproven in this boot")),
+        ("another\n", Some("holds no boot's id")),
+        (earlier, None),
     ];
     for (bytes, read) in rows {
         let scratch = Scratch::new();
         let dir = scratch.path().to_owned();
         let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
         let planted = Planted::default();
-        let held = std::rc::Rc::clone(&planted);
-        let observe = Box::new(move |at| {
-            if at == RecordStep::Rename {
-                std::fs::remove_file(&staged).unwrap();
-                std::fs::write(&staged, bytes).unwrap();
-                held.set(Some(identity_of(&staged)));
+        let (held, arrival) = (std::rc::Rc::clone(&planted), marker.clone());
+        let arrive = std::rc::Rc::new(move || {
+            if held.get().is_none() {
+                std::fs::write(&arrival, bytes).unwrap();
+                held.set(Some(identity_of(&arrival)));
             }
         });
-        let begin = || custody_begun(&dir, "b1", true);
-        let (begun, reached) = super::owner_tests::scripted(Vec::new(), observe, begin);
-        assert!(reached.iter().any(|(at, _)| *at == RecordStep::Rename));
-        let refused = begun.unwrap_err();
+        // The install's step behind the read: the hook ahead of the link, or a file sync of a record write.
+        let (placing, synced) = (std::rc::Rc::clone(&arrive), arrive);
+        state::PLACING.set(Some(Box::new(move || placing())));
+        let observe = Box::new(move |at| {
+            if at == RecordStep::FileSync {
+                synced();
+            }
+        });
+        let begin = || custody_begun(&dir, boot, true);
+        let (begun, _) = super::owner_tests::scripted(Vec::new(), observe, begin);
+        state::PLACING.take();
+        assert!(planted.get().is_some(), "{bytes:?}: the mark arrived");
+        let refused = begun.expect_err("the tenure begins over another writer's mark");
         assert!(!refused.is_marked(), "{refused:?}");
         assert_eq!(refused.why(), "cell-unstopped: Other", "{bytes:?}");
         let kept = std::fs::read_to_string(&marker).ok();
         assert_eq!(kept.as_deref(), Some(bytes), "the other file is kept");
         let entry = Some(identity_of(&marker));
         assert_eq!(entry, planted.get(), "{bytes:?}: by its inode");
-        let blocked = marked(&dir, "b1").unwrap_err();
-        assert!(blocked.contains(read), "{blocked}");
+        assert!(!staged.exists(), "{bytes:?}: no entry of the owner");
+        match (marked(&dir, boot), read) {
+            (Err(blocked), Some(read)) => assert!(blocked.contains(read), "{blocked}"),
+            (Ok(()), None) => {}
+            (blocked, _) => panic!("{bytes:?}: {blocked:?}"),
+        }
     }
+}
+
+/// A clean end removes the custody mark only where it is the file this owner installed. A mark that another writer put at the name during the tenure, by a rename over the owner's or behind an unlink of it, stays by its inode and its bytes, and the end reads unfinished. An unproven stop behind such a mark of this boot leaves it too, and the mark the owner installed is removed by a clean end, which leaves the directory empty.
+#[test]
+fn a_clean_end_removes_the_owner_s_own_custody_mark_and_leaves_another_writer_s() {
+    let boot = super::binding::BOOT;
+    let clean = || -> Result<((), Stopped), Untenured> { Ok(((), Stopped::Clean)) };
+    let unproven =
+        || -> Result<((), Stopped), Untenured> { Ok(((), Stopped::Unproven("a stop".to_owned()))) };
+    for renamed in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (marker, staged) = (dir.join("cell-unstopped"), dir.join("cell-unstopped.tmp"));
+        assert_eq!(custody_begun(dir, boot, true), Ok(()));
+        match renamed {
+            true => {
+                std::fs::write(dir.join("side"), boot).unwrap();
+                std::fs::rename(dir.join("side"), &marker).unwrap();
+            }
+            false => {
+                std::fs::remove_file(&marker).unwrap();
+                std::fs::write(&marker, boot).unwrap();
+            }
+        }
+        let another = identity_of(&marker);
+        assert_eq!(custody_ended(dir, boot, true, unproven()), unproven());
+        assert_eq!(
+            identity_of(&marker),
+            another,
+            "{renamed}: behind the rewrite"
+        );
+        let ended = custody_ended(dir, boot, true, clean()).unwrap().1;
+        assert_eq!(
+            ended,
+            Stopped::Unfinished("cell-unstopped: Other".to_owned()),
+            "{renamed}"
+        );
+        assert_eq!(identity_of(&marker), another, "{renamed}: by its inode");
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), boot);
+        assert!(!staged.exists(), "{renamed}: no entry of the owner");
+        assert!(
+            marked(dir, boot).is_err(),
+            "{renamed}: the mark still holds"
+        );
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(custody_begun(dir, boot, true), Ok(()));
+    assert_eq!(custody_ended(dir, boot, true, unproven()), unproven());
+    assert_eq!(custody_ended(dir, boot, true, clean()), clean());
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 pub(crate) type Planted = std::rc::Rc<Cell<Option<(u64, u64)>>>;
@@ -2292,7 +2407,7 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     );
     let link = std::fs::symlink_metadata(&marker).unwrap();
     assert!(link.file_type().is_symlink(), "the link is kept");
-    let unread = state::remove_written(&dir, "cell-unstopped", b"b1").unwrap_err();
+    let unread = state::remove_own(&dir, "cell-unstopped").unwrap_err();
     assert!(
         unread
             .to_string()
@@ -2922,6 +3037,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         cpus,
         mut step,
         hugepages,
+        targets: _targets,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -3388,7 +3504,8 @@ fn the_stop_mark_of_a_clean_tenure_is_removed_under_the_tenure_s_lock() {
 
     let seen = seen.borrow();
     let refused = Err(ErrorKind::WouldBlock);
-    assert!(seen.contains(&(RecordStep::Unlink, true, refused)));
+    // The mark has left its name by the removal's rename when the unlink runs.
+    assert!(seen.contains(&(RecordStep::Unlink, false, refused)));
     assert!(seen.contains(&(RecordStep::DirectorySync, false, refused)));
     assert!(seen.iter().all(|(_, _, second)| *second == refused));
     assert!(!marker.exists());

@@ -1,6 +1,7 @@
 //! [`host`] starts `bash scripts/tool.sh peak-rss run true` once for the test executable, as the
 //! workspace lane's step `tool` does, with its record at the null device and up to [`BUILD`] for
-//! the launcher's build, and then reads the pinned stable's host target with `rustc -vV`. The
+//! the launcher's build, and then reads the pinned stable's host target with `rustc -vV`.
+//! [`warmed`] makes that one call for a [`crate::rust_lane::Lane`] ahead of its first lane. The
 //! cases whose lane lines start the tool through the launcher reuse the binary under
 //! `target/tools/<host>/debug/` of this tree. Every start here and in those lines takes
 //! `RUSTUP_HOME` and `CARGO_HOME` from [`homes`], so a lane line under a scratch `HOME` finds the
@@ -131,6 +132,14 @@ fn found() -> Found {
             String::from_utf8_lossy(&probed.stderr)
         )),
     }
+}
+
+/// `warmed` makes the launcher's one call of this test process, where no case has made it yet,
+/// and waits for it: up to [`BUILD`] for a build of the tools' binary. A lane's own limit then
+/// covers no such build, whichever of its lines starts a tool through the launcher first. A
+/// launcher that finds no toolchain, or fails another way, is left to the cases that need it.
+pub(crate) fn warmed() {
+    FOUND.get_or_init(found);
 }
 
 /// `host` is the host target of the tools' binary that the launcher's call built, or `None` with
