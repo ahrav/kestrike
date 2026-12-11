@@ -13,8 +13,6 @@ mod registry;
 
 #[cfg(target_os = "linux")]
 pub use check::{Outcome, check};
-#[cfg(target_os = "linux")]
-pub(crate) use registry::beneath;
 pub(crate) use registry::{REGISTRY, input_paths};
 
 #[cfg(all(test, target_os = "linux"))]

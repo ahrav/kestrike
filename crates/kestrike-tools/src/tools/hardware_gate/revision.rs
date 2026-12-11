@@ -92,22 +92,30 @@ fn appended(path: &OsString, text: &str) -> Result<(), Stop> {
     file.write_all(text.as_bytes()).map_err(failed)
 }
 
-#[cfg(target_os = "linux")]
 fn held(top: &Path, name: &str) -> Result<String, Stop> {
-    let bytes = crate::links::beneath(top, Path::new(name));
-    if let Err(error) = &bytes
-        && matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EXDEV))
-    {
-        return Err(Stop::refused(format!(
-            "{name} stands behind a link, and a revision's file is read through none"
-        )));
-    }
-    crate::tools::json_field::document::decoded(top.join(name).as_os_str(), bytes)
-}
+    use std::io::Read;
 
-#[cfg(not(target_os = "linux"))]
-fn held(_top: &Path, _name: &str) -> Result<String, Stop> {
-    Err(Stop::refused("a revision is read on a Linux host"))
+    use crate::readiness::{Reached, open_beneath};
+    use crate::tools::json_field::document::decoded;
+
+    let shown = top.join(name);
+    let reached = open_beneath(top, &Text::from(name))
+        .map_err(|refusal| Stop::refused(refusal.sentence().to_string()))?;
+    match reached {
+        Reached::Opened(mut file, _) => {
+            let mut bytes = Vec::new();
+            let read = file.read_to_end(&mut bytes).map(|_| bytes);
+            decoded(shown.as_os_str(), read)
+        }
+        Reached::Absent => decoded(
+            shown.as_os_str(),
+            Err(std::io::Error::from_raw_os_error(libc::ENOENT)),
+        ),
+        Reached::Other => Err(Stop::refused(format!(
+            "{name} is no regular file of the revision: a link, another entry or a refused open \
+             stands on its path"
+        ))),
+    }
 }
 
 /// `revision` appends each pin of the revision under `top` as `NAME=VALUE` to the file the

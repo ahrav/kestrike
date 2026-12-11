@@ -2015,15 +2015,16 @@ Both words exit 1 with `hardware-gate: <reason>` where the inline program ended 
 that cannot be read, a jobs document of another form, a job without `name`, `conclusion` or
 `run_attempt`, a workflow without an `env:` block, and an unset `RUN_ATTEMPT`, `GITHUB_ENV`,
 `GITHUB_OUTPUT` or, for the hardware job, `NATIVE_SPDK`. A command line of another form exits 2 with the
-usage. `revision` opens the workflow and the lane script beneath the working directory through
-`openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_SYMLINKS`, the open of the links module
-(`links::beneath`). Where a component of either path is a link, also one whose target lies inside the
-revision, it exits 1 with `hardware-gate: <path> stands behind a link, and a revision's file is read
-through none` and writes neither file; the inline program followed the link. The case
+usage. `revision hardware` and `revision fis` open `.github/workflows/agent-checks.yml`, and
+`revision fis` alone opens `scripts/rust-lane.sh`, each beneath the working directory through
+`readiness::open_beneath`, which opens each component of a path on the descriptor of the directory
+above it with `O_NOFOLLOW`. Where a component of such a path is a link, also one whose target lies
+inside the revision, or the path ends at an entry that is no regular file, the word exits 1 with
+`hardware-gate: <path> is no regular file of the revision: a link, another entry or a refused open
+stands on its path` and writes neither file; the inline program followed the link. The case
 `tools::hardware_gate::tests::a_revision_file_behind_a_link_is_refused_with_its_target_unread` holds
-that for a linked workflow, a linked lane script and a linked `.github`. The open is Linux's: on another
-host `revision` exits 1 with `hardware-gate: a revision is read on a Linux host`, and the recorded rows
-run on Linux. The case
+that for a linked workflow under both words, a linked lane script under `revision fis` and a linked
+`.github`. The case
 `tools::hardware_gate::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
 both words with 88 rows recorded from the workflow's three inline programs under Python 3.9.25, the
 twelve admission rows of the workflow's earlier self-test among them.
