@@ -287,6 +287,9 @@ struct Scan {
     /// Inside an `extern` block, the visitor treats the identifier after `fn` as a name token when
     /// `shape` returns `None`.
     foreign: bool,
+    /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
+    /// names the spawner's type.
+    own: bool,
 }
 
 impl Scan {
@@ -346,7 +349,9 @@ impl Scan {
             return false;
         };
         let last = own.path.segments.last().map(|step| name(&step.ident));
-        last.is_some_and(|last| last == SPAWNER[2] || self.aliases.contains(&last))
+        last.is_some_and(|last| {
+            last == SPAWNER[2] || self.own && last == "Self" || self.aliases.contains(&last)
+        })
     }
 
     fn entries(&mut self, module: &Ident, tree: &syn::UseTree) {
@@ -508,6 +513,7 @@ impl<'ast> Visit<'ast> for Scan {
             };
             let typed = |typed: &str| ends(path, &[typed, &named], false);
             let typed = typed(spawner) || self.aliases.iter().any(|alias| typed(alias));
+            let typed = typed || self.own && ends(path, &["Self", &named], false);
             let own = path.qself.as_ref().is_some_and(|own| self.spawner(&own.ty));
             let entry = ends(path, &[module, ENTRY], false);
             let reports = spawns && (typed || own) || entry;
@@ -600,7 +606,7 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        use syn::Item::{ExternCrate, ForeignMod, Type, Use, Verbatim};
+        use syn::Item::{ExternCrate, ForeignMod, Impl, Type, Use, Verbatim};
         let used = |tree: &TokenTree| matches!(tree, TokenTree::Ident(word) if *word == "use");
         if let Verbatim(tokens) = item
             && tokens.clone().into_iter().any(|tree| used(&tree))
@@ -629,11 +635,12 @@ impl<'ast> Visit<'ast> for Scan {
                 }
             }
         }
-        let (outer, foreign) = (self.strict, self.foreign);
+        let (outer, foreign, own) = (self.strict, self.foreign, self.own);
         self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
         self.foreign = matches!(item, ForeignMod(_));
+        self.own = matches!(item, Impl(item) if self.spawner(&item.self_ty));
         visit::visit_item(self, item);
-        (self.strict, self.foreign) = (outer, foreign);
+        (self.strict, self.foreign, self.own) = (outer, foreign, own);
     }
 
     fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {

@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream};
+use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
 use scan::Start;
 use syn::visit::{self, Visit};
 
@@ -203,6 +203,13 @@ impl Through {
         visit(self);
         (self.function, self.rebound) = (function, outer);
     }
+
+    fn place(&self) -> String {
+        let inside = self.blocks > 0;
+        inside
+            .then(|| format!("{} ", self.function))
+            .unwrap_or_default()
+    }
 }
 
 impl<'ast> Visit<'ast> for Through {
@@ -222,12 +229,22 @@ impl<'ast> Visit<'ast> for Through {
         self.blocks -= 1;
     }
 
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let used = |tree: TokenTree| matches!(tree, TokenTree::Ident(word) if word == "use");
+        if let syn::Item::Verbatim(tokens) = item
+            && tokens.clone().into_iter().any(used)
+        {
+            let item: String = tokens.to_string().split_whitespace().collect();
+            self.paths.push(format!("{}unparsed {item}", self.place()));
+        }
+        visit::visit_item(self, item);
+    }
+
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         let used = tree(&item.tree);
         let word = |sign: char| !(sign.is_alphanumeric() || sign == '_');
         if used.split(word).any(through) {
-            let function = format!("{} ", self.function);
-            let place = if self.blocks > 0 { &function } else { "" };
+            let place = self.place();
             let public = matches!(item.vis, syn::Visibility::Inherited);
             let public = if public { "" } else { "pub " };
             let rooted = item.leading_colon.as_ref().map_or("", |_| "::");
@@ -329,12 +346,20 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
     assert_eq!(read(&text), expected);
     assert_eq!(read(rows::SPAWNER), expected);
     let mut failed = Vec::new();
-    for (held, planted, gained) in rows::SPAWNER_PLANTS {
+    for (held, planted, gained, dropped) in rows::SPAWNER_PLANTS {
         let planted = rows::SPAWNER.replacen(held, planted, 1);
         let mut added = read(&planted);
-        added.retain(|line| !expected.contains(&line.as_str()));
-        if planted == rows::SPAWNER || added != [gained] {
-            failed.push(format!("the plant of {gained}: read {added:?}"));
+        let mut lost = Vec::new();
+        for line in expected {
+            match added.iter().position(|read| read == line) {
+                Some(at) => drop(added.remove(at)),
+                None => lost.push(line),
+            }
+        }
+        if planted == rows::SPAWNER || added != [gained] || lost != dropped {
+            failed.push(format!(
+                "the plant of {gained}: gained {added:?}, lost {lost:?}"
+            ));
         }
     }
     assert_eq!(failed, Vec::<String>::new());
