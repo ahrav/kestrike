@@ -446,11 +446,15 @@ name created during generation and preserves the file already at that name.
 
 The tool `judge-quint` is the Quint judge's one implementation: the Python judge left with the
 change that turned the workflow's join, the `quint` lane's five starts and the receipt verifier's five uses
-to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves twelve words. `trees`,
-`identity`, `shard`, `artifact` and `host-run` are the lane's: `trees --node DIR --modules DIR` and
+to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serves thirteen words. `trees`,
+`identity`, `shard`, `artifact`, `host-run` and `sources` are the lane's: `trees --node DIR --modules DIR` and
 `identity --java PATH --node PATH --apalache DIR --quint PATH --evidence DIR [--shard N]` print nothing at exit
 0, `shard --shard N` prints that shard's case names one a line, `artifact --shard N` the name of the directory a
-join reads the shard from, and `host-run` a host run's name. `judge --evidence DIR [--revision SHA]` writes
+join reads the shard from, and `host-run` a host run's name. `sources --revision SHA` prints nothing at exit 0
+where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
+the root `.cargo/config`, and each file under the paths the lane's two builds read (`BUILT` of
+`crates/kestrike-tools/src/judge_quint/sources.rs`) is tracked, unchanged from the commit and held by an index
+entry Git compares; the lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`
 prints the `cases` entries of a run it credits with the registry's `cases` map unread, or its refusal with the

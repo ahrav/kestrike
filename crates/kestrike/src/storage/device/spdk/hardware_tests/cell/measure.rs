@@ -5,6 +5,7 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
@@ -24,7 +25,7 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{
     Clock, MEASURES, Pinned, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors,
-    sha256_of, sha256_through, taped, until,
+    sha256_of, sha256_through, taped, threaded, until,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -305,7 +306,31 @@ pub(crate) trait Steps: Reads {
         cpus: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured>;
 
-    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String>;
+    /// `release` restores the device of `serial` and removes its record, and checks the standing record against `whole` when given. `left` bounds the wait of a kind that reads the device's identity behind its own kernel-driver bind.
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+    ) -> Result<Recorded, String>;
+}
+
+/// The time a release's caller has left for the release's wait behind its own kernel-driver bind. The release reads it when that wait opens, and a kind whose release reads no identity behind its own bind never calls it.
+pub(crate) type Left<'l> = &'l dyn Fn() -> Duration;
+
+/// `Ahead` returns true while the caller's clock is before its deadline. A release checks `Ahead` before its first driver control write and again before restoring the saved override after binding.
+pub(crate) type Ahead<'a> = &'a dyn Fn() -> bool;
+
+/// `NO_END` permits release writes regardless of the caller's clock.
+pub(crate) const NO_END: Ahead<'static> = &|| true;
+
+/// The time ahead of `limit_us` that a release leaves for the read of the block node behind it: two polls of that read.
+const NODE_RESERVE: Duration = Duration::from_millis(100);
+
+/// `left_of` is what `reading` leaves of `limit_us`, less `NODE_RESERVE`. An unread clock leaves no time.
+pub(crate) fn left_of(reading: Option<u64>, limit_us: u64) -> Duration {
+    let left_us = reading.map_or(0, |now| limit_us.saturating_sub(now));
+    Duration::from_micros(left_us).saturating_sub(NODE_RESERVE)
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Steps>, String>;
@@ -378,7 +403,12 @@ impl Steps for Binder {
         bound(state, binding, boot, cpus)
     }
 
-    fn release(&self, serial: &str, whole: Option<&Recorded>) -> Result<Recorded, String> {
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        _: Left<'_>,
+    ) -> Result<Recorded, String> {
         Binder::release(self, serial, whole)
     }
 }
@@ -1242,25 +1272,61 @@ pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Opti
     controller.sits_at(whole).then_some(controller)
 }
 
-/// `kernel_read` reads only after verifying that the opened block node matches `whole`.
-pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
+/// The read of one block node that `kernel_node` resolved: `None` where no node opens or the opened node is another than the resolved one, else the label of the read. It owns the host's roots, the serial and the record it reads by, so its caller can run it on a thread of its own while the open or the read waits on the device.
+pub(crate) type NodeRead = Box<dyn FnOnce() -> Option<String> + Send>;
+
+/// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read reads only after verifying that the opened block node matches `whole`.
+pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {
     let controller = returned(host, serial, whole)?;
-    node_read(host, controller.namespace(), |rdev| {
-        same_node(host.host().sys(), rdev, serial, whole)
-    })
+    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());
+    let (serial, whole) = (serial.to_owned(), whole.clone());
+    Some(Box::new(move || {
+        node_read(&host, &namespace, |rdev| {
+            same_node(host.sys(), rdev, &serial, &whole)
+        })
+    }))
+}
+
+/// `kernel_read` runs the read of `kernel_node` on the caller's thread.
+pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {
+    kernel_node(host, serial, whole)?()
+}
+
+/// `read_within` runs `read` on a thread of its own and waits `left` for its answer, so that a read the device holds leaves the caller's thread free at the end of `left`. With no time left it starts no read.
+///
+/// # Errors
+///
+/// The words name a thread that did not start, a read that ended with no answer, and a read with no answer inside `left`. That last read stays on its thread, which nothing joins, until the kernel returns it.
+pub(crate) fn read_within(read: NodeRead, left: Duration) -> Result<Option<String>, String> {
+    if left.is_zero() {
+        return Err("the block node's read has no time left and is not started".to_owned());
+    }
+    let (answers, answer) = mpsc::sync_channel(1);
+    let reading = move || drop(answers.send(read()));
+    threaded(Box::new(reading))
+        .map_err(|error| format!("the block node's read: its thread: {:?}", error.kind()))?;
+    match answer.recv_timeout(left) {
+        Ok(read) => Ok(read),
+        Err(RecvTimeoutError::Timeout) => Err(format!(
+            "the block node's read gave no answer inside the {} ms its caller had left",
+            left.as_millis()
+        )),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err("the block node's read ended with no answer".to_owned())
+        }
+    }
 }
 
 /// `unrecorded_read` reads only after verifying that the opened block node shows `serial`.
 pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {
     let controller = host.resolved(serial).ok()?;
-    node_read(host, controller.namespace(), |rdev| {
+    node_read(host.host(), controller.namespace(), |rdev| {
         let sys = host.host().sys();
         shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
     })
 }
 
-fn node_read(kind: &dyn Reads, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
-    let host = kind.host();
+fn node_read(host: &Host, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -1281,13 +1347,13 @@ fn node_read(kind: &dyn Reads, namespace: &str, same: impl FnOnce(u64) -> bool) 
     Some(read_label(file.read_at(block, 0)))
 }
 
-pub(crate) fn released_then<T>(
+pub(crate) fn released_then<T, R>(
     release: impl FnOnce() -> Result<T, String>,
     deadline: impl FnOnce() -> u64,
-    mut read: impl FnMut(&T) -> Option<String>,
+    mut read: impl FnMut(&T) -> Option<R>,
     clock: &mut dyn FnMut() -> Option<u64>,
     pause: impl Fn(),
-) -> Released {
+) -> Result<R, String> {
     let admitted = release()?;
     let limit_us = deadline();
     let read = awaited(|| read(&admitted), clock, limit_us, pause);
@@ -1301,9 +1367,10 @@ pub(crate) fn release(
     deadline: impl FnOnce() -> u64,
 ) -> Released {
     let mut now = clock_us;
+    let limit_us = deadline();
     released_then(
-        || binder.release(serial, whole),
-        deadline,
+        || binder.release(serial, whole, &|| left_of(clock_us(), limit_us)),
+        || limit_us,
         |admitted| kernel_read(binder, serial, admitted),
         &mut now,
         || std::thread::sleep(NODE_POLL),

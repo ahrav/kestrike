@@ -886,12 +886,6 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
             .create(fx.top.join(dir))
             .expect("the directory is made");
     }
-    std::os::unix::fs::OpenOptionsExt::mode(
-        fs::OpenOptions::new().write(true).create_new(true),
-        0o600,
-    )
-    .open(fx.top.join("target/tools/pre-push.lock"))
-    .expect("the lock file is made");
     fx.set("TOOLS_BINARY", BINARY);
     fx.set("TOOLS_TOP", fx.top.clone());
     fx.git(&[
@@ -990,7 +984,9 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.git(&["--git-dir", &origin, "for-each-ref"]), "", "{arm}");
         assert_eq!(fx.worktrees(), 1, "{arm}");
         assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
-        assert_eq!(fx.ran(), [CONTRACT_CHECK], "{arm}: {done}");
+        let runs = if env.is_empty() { 2 } else { 1 };
+        assert_eq!(fx.ran(), vec![CONTRACT_CHECK; runs], "{arm}: {done}");
+        assert!(!fx.top.join("target/tools/pre-push.lock").exists(), "{arm}");
         let place = fs::read_to_string(fx.logged(".where")).expect("the check's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
         let rows = fx.top.join("target/pre-push.d");
