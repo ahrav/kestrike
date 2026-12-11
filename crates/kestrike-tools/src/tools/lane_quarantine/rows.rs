@@ -30,23 +30,46 @@ fn is(value: &Value, word: &str) -> bool {
     matches!(value, Value::String(text) if *text == word)
 }
 
+/// `parsed` returns `Ok(Some(value))` on success and `Ok(None)` for parse errors other than the
+/// depth refusal.
+///
+/// # Errors
+///
+/// `parsed` refuses a text nested deeper than [`json::MAX_DEPTH`].
+pub(super) fn parsed(text: &str) -> Result<Option<Value>, Stop> {
+    match json::parse(text) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.reason() == json::DEPTH_REASON => Err(Stop::refused(error.to_string())),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The quarantined rows of the registry text `listed`, or `None` where the text is no JSON
 /// object whose `rows` are objects that each hold a `class`.
-pub(super) fn quarantined(listed: &str) -> Option<Registry> {
-    let document = json::parse(listed).ok()?;
-    let Value::Object(members) = &document else {
-        return None;
+///
+/// # Errors
+///
+/// `quarantined` returns the refusal of [`parsed`].
+pub(super) fn quarantined(listed: &str) -> Result<Option<Registry>, Stop> {
+    let Some(document) = parsed(listed)? else {
+        return Ok(None);
     };
-    let mut rows = Vec::new();
-    for row in crate::python::iterated(members.get("rows")?)?.iter() {
-        let Value::Object(row_members) = row else {
+    let rows = (|| {
+        let Value::Object(members) = &document else {
             return None;
         };
-        if is(row_members.get("class")?, "flaky-quarantine") {
-            rows.push(row.clone());
+        let mut rows = Vec::new();
+        for row in crate::python::iterated(members.get("rows")?)?.iter() {
+            let Value::Object(row_members) = row else {
+                return None;
+            };
+            if is(row_members.get("class")?, "flaky-quarantine") {
+                rows.push(row.clone());
+            }
         }
-    }
-    Some(Registry { document, rows })
+        Some(rows)
+    })();
+    Ok(rows.map(|rows| Registry { document, rows }))
 }
 
 /// A value that names a row beside another: a list and an object name none.
@@ -153,39 +176,47 @@ pub(super) fn arguments(texts: &[Text]) -> Option<Vec<OsString>> {
 /// `id`, `reported` and `target` whose `reported` is an object, or `None` where the command
 /// does not open with the reproducer's words, the query cannot start, exits nonzero, writes to
 /// standard error, or prints another document than one such object and a line feed.
+///
+/// # Errors
+///
+/// `key` returns the refusal of [`parsed`] for the query's answer.
 pub(super) fn key(
     host: &Host<'_>,
     command: &[Text],
     pinned: &[(String, OsString)],
-) -> Option<Object> {
+) -> Result<Option<Object>, Stop> {
     if command.len() < 3
         || command[..3]
             .iter()
             .zip(REPRODUCER)
             .any(|(word, own)| *word != own)
     {
-        return None;
+        return Ok(None);
     }
     let mut query = command[..3].to_vec();
     query.push(Text::from("--registry-key"));
     query.extend_from_slice(&command[3..]);
-    let words = arguments(&query)?;
-    let ended = (host.start)(&Start {
+    let Some(words) = arguments(&query) else {
+        return Ok(None);
+    };
+    let started = (host.start)(&Start {
         words: &words,
         pinned,
         defaults: false,
-    })
-    .ok()?;
+    });
+    let Ok(ended) = started else {
+        return Ok(None);
+    };
     let stdout = replaced(&ended.stdout);
     if ended.code != 0 || !ended.stderr.is_empty() || !stdout.ends_with("}\n") {
-        return None;
+        return Ok(None);
     }
-    let Ok(Value::Object(key)) = json::parse(&stdout) else {
-        return None;
+    let Some(Value::Object(key)) = parsed(&stdout)? else {
+        return Ok(None);
     };
     let mut names: Vec<&Text> = key.iter().map(|(name, _)| name).collect();
     names.sort();
     let exact =
         names.len() == 3 && names[0] == &"id" && names[1] == &"reported" && names[2] == &"target";
-    (exact && matches!(key.get("reported"), Some(Value::Object(_)))).then_some(key)
+    Ok((exact && matches!(key.get("reported"), Some(Value::Object(_)))).then_some(key))
 }
