@@ -201,13 +201,23 @@ fn create_log(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-// Read the held log through an independent offset once its name identifies the same inode.
 fn read_case_log(log: &File, path: &Path) -> Result<Vec<u8>, String> {
+    read_case_log_then(log, path, || ())
+}
+
+fn read_case_log_then(
+    log: &File,
+    path: &Path,
+    after_identity_check: impl FnOnce(),
+) -> Result<Vec<u8>, String> {
     let held = log.metadata().map_err(|error| at(path, error))?;
     let named = path.symlink_metadata().map_err(|error| at(path, error))?;
     if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
         return Err(at(path, "is not the log opened for this case"));
     }
+    after_identity_check();
+    // Opening through procfs starts a separate file description at offset zero and preserves
+    // the offset shared by the case writers.
     let mut reader = File::open(format!("/proc/self/fd/{}", log.as_raw_fd()))
         .map_err(|error| at(path, error))?;
     let bytes = read_opened(&mut reader, Path::new(LOG_NAME), WORKING_LOG_LIMIT);

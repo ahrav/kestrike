@@ -222,18 +222,68 @@ fn the_deadline_stops_the_leader_and_its_child() {
 
 #[test]
 fn a_zero_deadline_wins_over_a_leader_already_exited_at_the_first_poll() {
-    let run = ran(
-        "exit 0",
-        (Duration::ZERO, SHORT),
-        &Interrupt::new(),
-        &mut |child, _| {
-            let exited =
-                process::leader_left_within(child.id(), Duration::from_secs(10), POLL, &|| false)
-                    .unwrap();
-            assert_eq!(exited, Leader::Exited);
-        },
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, Stdio};
+
+    let mut leader = Command::new("/bin/sh")
+        .args(["-c", "read -r line; exit 0"])
+        .env_clear()
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let id = leader.id();
+    let leader_fd = process::pidfd(id);
+    let mut member = Command::new("/bin/sleep")
+        .arg("60")
+        .env_clear()
+        .process_group(id.try_into().unwrap())
+        .spawn();
+    drop(leader.stdin.take());
+    let fast_exit = process::leader_left_within(id, Duration::from_secs(10), POLL, &|| false);
+    let live = member.as_mut().ok().map(Child::try_wait);
+
+    let ended = bounded(&Interrupt::new(), Duration::ZERO, SHORT, || Ok(leader));
+    let leader_wait = leader_fd.map(|fd| {
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        // SAFETY: The descriptor pins the leader, and the writable result lives through the call.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PIDFD,
+                fd.as_raw_fd().try_into().unwrap(),
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WNOHANG,
+            )
+        };
+        if result == -1 {
+            io::Error::last_os_error().raw_os_error()
+        } else {
+            None
+        }
+    });
+    let mut member = member.unwrap();
+    let member_end = process::exited_within(&mut member, Duration::from_secs(5), None);
+    if !matches!(member_end, Ok(Some(_))) {
+        let _ = member.kill();
+        let _ = process::exited_within(&mut member, Duration::from_secs(5), None);
+    }
+
+    assert_eq!(fast_exit.unwrap(), Leader::Exited);
+    assert!(
+        matches!(live, Some(Ok(None))),
+        "the member starts live: {live:?}"
     );
-    assert_eq!(run.ended, Ok(Bounded::Deadline));
+    assert_eq!(ended.unwrap(), Bounded::Deadline);
+    assert_eq!(
+        leader_wait.unwrap(),
+        Some(libc::ECHILD),
+        "the runner reaps the leader"
+    );
+    let signal = member_end.unwrap().and_then(|status| status.signal());
+    assert!(
+        matches!(signal, Some(libc::SIGTERM | libc::SIGKILL)),
+        "the runner stops the group member: {signal:?}"
+    );
 }
 
 #[test]
@@ -364,6 +414,57 @@ fn a_native_case_closes_inherited_descriptors_before_exec() {
     assert_eq!(end.unwrap(), Bounded::Exited(0));
     assert_eq!(fs::read_to_string(log_path).unwrap(), "closed");
     drop(inherited);
+}
+
+#[test]
+fn an_absent_log_leaf_refuses_even_while_the_case_holds_the_file() {
+    let scratch = Scratch::new("quint-log-absent");
+    let path = scratch.0.join(LOG_NAME);
+    let mut log = create_log(&path).unwrap();
+    log.write_all(b"case output\n").unwrap();
+    fs::remove_file(&path).unwrap();
+
+    let error = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        read_case_log(&log, &path),
+        Err(format!("{}: {error}", path.display()))
+    );
+}
+
+#[test]
+fn a_log_symlink_to_the_held_file_refuses() {
+    let scratch = Scratch::new("quint-log-symlink");
+    let path = scratch.0.join(LOG_NAME);
+    let mut log = create_log(&path).unwrap();
+    log.write_all(b"case output\n").unwrap();
+    fs::rename(&path, scratch.0.join("held")).unwrap();
+    std::os::unix::fs::symlink("held", &path).unwrap();
+
+    assert_eq!(
+        read_case_log(&log, &path),
+        Err(format!(
+            "{}: is not the log opened for this case",
+            path.display()
+        ))
+    );
+}
+
+#[test]
+fn a_log_read_uses_the_held_file_after_the_checked_name_changes() {
+    let scratch = Scratch::new("quint-log-read-held");
+    let path = scratch.0.join(LOG_NAME);
+    let mut log = create_log(&path).unwrap();
+    log.write_all(b"case output\n").unwrap();
+
+    let bytes = read_case_log_then(&log, &path, || {
+        fs::remove_file(&path).unwrap();
+        create_log(&path)
+            .unwrap()
+            .write_all(b"other output\n")
+            .unwrap();
+    });
+    assert_eq!(fs::read(&path).unwrap(), b"other output\n");
+    assert_eq!(bytes.unwrap(), b"case output\n");
 }
 
 #[test]
