@@ -1480,3 +1480,54 @@ fn a_failed_accepted_open_keeps_the_start_record_s_first_observed_turn() {
     let start = record(&setup, "cell-gated.1");
     assert_eq!(start["first_publish"]["turn_us"], firsts[0]);
 }
+
+#[test]
+fn limits_the_rig_s_arena_or_table_cannot_carry_are_refused_bounds_ahead_of_every_store_write() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let cases = [
+        ((8, 3), 8, "leave no slot"),
+        ((8, 3), 16, "free reservation buffers"),
+        ((64, 2), 8, "Report of 64 registrants"),
+        ((8, 2), 7, "burst"),
+    ];
+    for ((registrants, commands), depth, names) in cases {
+        let setup = owner_setup();
+        let (mut rig, drivers) = rig(&arena);
+        rig.depth = depth;
+        let mut doubled = Doubled {
+            limits: ReservationLimits::new(registrants, commands, 1_000_000, 1_000_000).unwrap(),
+            ..Doubled::new()
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+        assert_eq!(
+            (tenured.open, tenured.code.as_str()),
+            (Opened::Refused, "bounds"),
+            "{registrants} {commands} {depth}: {tenured:?}"
+        );
+        assert!(
+            (tenured.reason.as_deref()).is_some_and(|why| why.contains(names)),
+            "{names}: {tenured:?}"
+        );
+        assert!(store_records(&setup).is_empty(), "{names}");
+        assert!(!setup.state.join("cell-gated.1").exists(), "{names}");
+        assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+    }
+
+    let setup = owner_setup();
+    seeded_for(&setup, |_| {}, true);
+    let before = store_records(&setup);
+    let (mut rig, drivers) = rig(&arena);
+    let mut doubled = Doubled {
+        limits: ReservationLimits::new(8, 3, 1_000_000, 1_000_000).unwrap(),
+        ..Doubled::new()
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "bounds"),
+        "{tenured:?}"
+    );
+    assert_eq!(store_records(&setup), before, "the store's records");
+    assert_eq!(shard_record(&setup).attempts, 0);
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+}

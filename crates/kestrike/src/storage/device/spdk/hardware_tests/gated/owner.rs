@@ -678,6 +678,47 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
+    carried(rig, limits, gated.shape).map_err(Ending::named("bounds"))
+}
+
+fn carried<'a, R: CellRig<'a>>(
+    rig: &R,
+    limits: ReservationLimits,
+    shape: &Shape,
+) -> Result<(), String> {
+    let planner = rig.planner();
+    let depth = u32::from(planner.table_depth);
+    let burst = planner.tick.submit_burst.max(planner.tick.terminal_burst);
+    if burst > depth {
+        return Err(format!(
+            "the tick's burst of {burst} commands passes the rig's table depth of {depth}"
+        ));
+    }
+    let values = shape.values();
+    let commands = limits.commands();
+    let shares =
+        u64::from(values.read_commands) + u64::from(values.metadata_commands) + u64::from(commands);
+    if shares >= u64::from(depth) {
+        return Err(format!(
+            "the read, metadata and reservation commands, {shares} in all, leave no slot of the rig's table \
+             depth of {depth}"
+        ));
+    }
+    let pool = rig.arena().report(PoolKind::Reservation);
+    if commands > pool.free {
+        let free = pool.free;
+        return Err(format!(
+            "the limits' {commands} reservation commands pass the arena's {free} free reservation buffers"
+        ));
+    }
+    let (bytes, held) = (limits.report_bytes(), pool.buffer_len);
+    if bytes > held {
+        let registrants = limits.registrants();
+        return Err(format!(
+            "a Report of {registrants} registrants takes {bytes} bytes, above the arena's reservation \
+             buffers of {held} bytes"
+        ));
+    }
     Ok(())
 }
 
