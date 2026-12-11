@@ -666,6 +666,56 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
     );
     assert_eq!(kept, end);
 
+    let foreign = Scratch::new();
+    std::fs::create_dir(foreign.path().join("record.tmp")).unwrap();
+    let (calls, retired) = (Cell::new(0), Cell::new(false));
+    let colliding = |line: &[u8]| {
+        calls.set(calls.get() + 1);
+        state::publish(foreign.path(), "record", line)
+    };
+    let refused = sealed_by(end.clone(), colliding, || retired.set(true));
+    assert_eq!((calls.get(), retired.get(), refused.exit), (1, true, 1));
+    assert!(foreign.path().join("record.tmp").is_dir());
+
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        use super::binding::RecordStep;
+        for (row, at) in [
+            ("a file at the staging name", RecordStep::FileSync),
+            ("a file installed at the record's name", RecordStep::Rename),
+        ] {
+            let typed = Scratch::new();
+            let dir = typed.path();
+            state::publish(dir, "record", b"one\n").unwrap();
+            let staging = dir.join("record.tmp");
+            let (calls, name) = (Cell::new(0), staging.clone());
+            let planting = |line: &[u8]| {
+                calls.set(calls.get() + 1);
+                let (name, mut planted) = (name.clone(), false);
+                let observe = Box::new(move |step| {
+                    if step == at && !std::mem::replace(&mut planted, true) {
+                        std::fs::remove_file(&name).unwrap();
+                        std::fs::write(&name, b"another writer's file").unwrap();
+                    }
+                });
+                let publish = || state::publish(dir, "record", line);
+                super::owner_tests::scripted(vec![], observe, publish).0
+            };
+            let retire = || {
+                let _ = state::remove(dir, "record");
+            };
+            let refused = sealed_by(end.clone(), planting, retire);
+            assert_eq!((calls.get(), refused.exit), (1, 1), "{row}");
+            assert_eq!(state::read(dir, "record").unwrap(), None, "{row}");
+            let staged = std::fs::read(&staging).ok();
+            let kept = at == RecordStep::FileSync;
+            assert_eq!(
+                staged.as_deref() == Some(&b"another writer's file"[..]),
+                kept,
+                "{row}"
+            );
+        }
+    }
+
     let entry = scratch.path().join("cell-record");
     symlink("/nonexistent/record", &entry).unwrap();
     assert_eq!(sealed(&inputs, end.clone(), false).exit, 1);
@@ -1128,6 +1178,29 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
 }
 
 #[test]
+fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    std::fs::create_dir(&state).unwrap();
+    Record::sample().write(&state);
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    Record::sample().write(&state);
+    let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
+    assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
+    assert!(!super::binding::mappings_path(&aside).exists());
+    assert_eq!(
+        std::fs::read(super::binding::mappings_path(&state)).ok(),
+        Some(stand_in)
+    );
+}
+
+#[test]
 fn a_state_directory_under_run_is_refused_with_nothing_created() {
     let scratch = Scratch::new();
     let link = scratch.path().join("link");
@@ -1302,6 +1375,116 @@ fn the_stop_mark_is_written_again_until_a_write_succeeds_under_a_boot_id() {
 }
 
 #[test]
+fn the_seal_and_the_samples_are_published_in_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(state.join("cell-record"), b"the stand-in's record").unwrap();
+    let (lock, digest) = super::measure::published(&state, "samples\n", Some(lock));
+    let lock = lock.unwrap();
+    let sealed_in = super::measure::sealing_inputs(&inputs, Some(&lock));
+    let published = state::publish(&sealed_in.state, "cell-record", b"the sealed record\n");
+    let sealed = std::fs::read(aside.join("cell-record")).ok();
+    let retired = state::remove(&sealed_in.state, "cell-record").is_ok();
+    assert!(published.is_ok());
+    assert_eq!(sealed.as_deref(), Some(&b"the sealed record\n"[..]));
+    assert_eq!(
+        super::measure::sealing_inputs(&inputs, None).state,
+        inputs.state
+    );
+    let behind = super::binding::state_held(Some(&lock), &state);
+    assert_eq!(
+        behind,
+        Err("the state directory's path names another directory than the locked one".to_owned())
+    );
+    assert_eq!(super::binding::state_held(Some(&lock), &aside), Ok(()));
+    assert_eq!(super::binding::state_held(None, &state), Ok(()));
+    let source = include_str!("measure.rs");
+    let judge = concat!(
+        "            binding::state_held(sealing.as_ref(), &inputs.state)?;\n",
+        "            let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;\n",
+        "            binding::state_held(sealing.as_ref(), &inputs.state)?;\n",
+    );
+    assert!(source.contains(judge));
+    assert!(digest.is_some() && retired);
+    assert_eq!(
+        std::fs::read(aside.join("cell-samples")).ok().as_deref(),
+        Some(&b"samples\n"[..])
+    );
+    assert!(!aside.join("cell-record").exists());
+    assert_eq!(
+        std::fs::read(state.join("cell-record")).ok().as_deref(),
+        Some(&b"the stand-in's record"[..])
+    );
+    assert!(!state.join("cell-samples").exists());
+
+    let samples = aside.join("cell-samples");
+    let (name, mut pending) = (aside.join("cell-samples.tmp"), true);
+    let observe = Box::new(move |step| {
+        let renaming = step == super::binding::RecordStep::Rename;
+        if renaming && std::mem::replace(&mut pending, false) {
+            std::fs::remove_file(&name).unwrap();
+            std::fs::write(&name, b"another writer's samples").unwrap();
+        }
+    });
+    let ((lock, replaced), _) = super::owner_tests::scripted(vec![], observe, || {
+        super::measure::published(&state, "later samples\n", Some(lock))
+    });
+    assert!(lock.is_some() && replaced.is_none());
+    assert_eq!(
+        std::fs::read(&samples).ok().as_deref(),
+        Some(&b"another writer's samples"[..]),
+        "the entry another writer installed at the samples' name stays"
+    );
+}
+
+/// The stop mark is installed by a link of a file that has no name, so its write makes no exclusive create of the
+/// staging name. Another writer's file at that name keeps its inode and its bytes, and the first write installs
+/// the mark.
+#[test]
+fn the_stop_mark_is_written_beside_another_entry_at_its_staging_name_which_stays() {
+    use super::binding::RecordStep;
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let staging = dir.join("cell-unstopped.tmp");
+    std::fs::write(&staging, b"another writer's file").unwrap();
+    let planted = std::fs::symlink_metadata(&staging).unwrap().ino();
+    let pauses = Cell::new(0);
+    let pause = || pauses.set(pauses.get() + 1);
+    let ((), reached) = super::owner_tests::scripted(vec![], Box::new(|_| {}), || {
+        mark_written(dir, || Some("b1".to_owned()), pause)
+    });
+    let creates = reached
+        .iter()
+        .filter(|(step, _)| *step == RecordStep::Create)
+        .count();
+    assert_eq!(
+        (pauses.get(), creates),
+        (0, 0),
+        "(pauses, exclusive creates of the staging name)"
+    );
+    assert_eq!(
+        std::fs::read(&staging).ok().as_deref(),
+        Some(&b"another writer's file"[..])
+    );
+    let stands = std::fs::symlink_metadata(&staging).unwrap().ino();
+    assert_eq!(
+        stands, planted,
+        "the entry at the staging name, by its inode"
+    );
+    assert_eq!(std::fs::read(dir.join("cell-unstopped")).unwrap(), b"b1");
+}
+
+#[test]
 fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting() {
     let scratch = Scratch::new();
     let dir = scratch.path();
@@ -1325,10 +1508,10 @@ fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let tail = concat!(
-        "    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());\n",
+        "    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());\n",
         "    if unproven {\n",
         "        let boot = || Some(device.boot.clone());\n",
-        "        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
+        "        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
         "    }\n",
         "    parted(sealing, unstopped);\n",
     );
@@ -2940,6 +3123,64 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     assert!(why.starts_with("mappings: "), "{why}");
     assert_eq!(standing, Standing::None);
     assert!(!mappings_path(&state).exists());
+}
+
+#[test]
+fn a_bind_is_refused_where_the_state_path_was_re_pointed_behind_the_stale_record_s_removal() {
+    use super::binding::{BOOT, Binder, Check, RecordStep, mappings_path};
+    use super::binding_tests::{EBS, planted};
+    use super::measure::bind;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+    let renumbered = "0000:00:1e.0";
+    planted(&host, "nvme1", renumbered, recorded.serial(), EBS);
+    std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
+    let driver = host.sys().join("bus/pci/devices").join(renumbered);
+    symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
+    mappings.write(&state);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let device = probed(&inputs.base(), &host, &lock).unwrap();
+    assert_eq!(device.step, Binding::RemoveThenBind);
+    let binder = Binder::new(host, state.clone());
+    let manifest = mappings.manifest();
+    let mut readings = 0;
+    let mut now = || {
+        readings += 1;
+        Some(readings)
+    };
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let (path, moved, mut pending) = (state.clone(), aside.clone(), true);
+    let observe = Box::new(move |step| {
+        if step == RecordStep::DirectorySync && std::mem::replace(&mut pending, false) {
+            std::fs::rename(&path, &moved).unwrap();
+            super::owner_tests::private(&path);
+        }
+    });
+    let (bound, _) = super::owner_tests::scripted(vec![], observe, || {
+        bind(&device, &manifest, &binder, lock, limit, &inputs.base())
+    });
+    let (why, _) = bound.unwrap_err();
+    assert_eq!(
+        why,
+        "the state directory's path names another directory than the locked one"
+    );
+    assert_eq!(readings, 0, "no clock reading for a bind, and no bind");
+    assert!(
+        !mappings_path(&aside).exists(),
+        "the stale record is removed"
+    );
+    assert!(
+        !mappings_path(&state).exists(),
+        "the stand-in holds no record"
+    );
 }
 
 /// `bind` reads the clock for the bind once, behind the removal of a stale record and the release of the owner lock. A reading at the limit, past it or absent refuses the bind with no bind standing for either step: the reading finds the mappings name empty and the owner lock free.

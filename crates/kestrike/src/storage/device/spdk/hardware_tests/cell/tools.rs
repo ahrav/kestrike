@@ -534,7 +534,7 @@ fn cloexec_above_stderr() -> io::Result<()> {
             libc::SYS_close_range,
             3_i64,
             0xffff_ffff_i64,
-            libc::CLOSE_RANGE_CLOEXEC as i64,
+            libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64,
             0_i64,
             0_i64,
             0_i64,

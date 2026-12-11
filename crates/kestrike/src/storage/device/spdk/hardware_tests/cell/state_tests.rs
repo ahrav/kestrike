@@ -712,3 +712,67 @@ fn only_the_state_module_of_the_cell_names_write_kept_or_write_bytes() {
         assert_eq!(names_a_record_writer(text), names, "{text}");
     }
 }
+
+#[test]
+fn only_the_binding_files_and_the_head_form_s_bodies_name_an_item_of_the_bind_module() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut sources = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut sources);
+    let needles = [concat!("crate::", "bind::"), concat!("crate::", "bind;")];
+    let names = |text: &str| needles.iter().any(|needle| text.contains(needle));
+    let head_only = |path: &str| {
+        matches!(
+            path,
+            "binding.rs" | "binding_start.rs" | "owner_tests/reach.rs"
+        ) || path.starts_with("binding/")
+    };
+    let naming: Vec<&str> = (sources.iter())
+        .filter(|(path, text)| !head_only(path) && names(text))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(
+        naming,
+        Vec::<&str>::new(),
+        "a file the start form compiles names an item of the bind module"
+    );
+    let held: Vec<&str> = (sources.iter())
+        .filter(|(path, text)| head_only(path) && names(text))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert!(
+        held.contains(&"binding.rs"),
+        "the scan finds the name where it stands: {held:?}"
+    );
+}
+
+#[test]
+fn a_removal_whose_directory_sync_reports_not_found_returns_that_error_with_no_second_sync() {
+    use super::binding::{RecordStep, Scripted};
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    publish(dir, "record", b"one\n").unwrap();
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::ENOENT));
+    let (removed, reached) =
+        super::owner_tests::scripted(vec![failed], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(
+        removed.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(
+        reached,
+        [
+            (RecordStep::Unlink, None),
+            (RecordStep::DirectoryOpen, None),
+            (RecordStep::DirectorySync, Some(failed.1)),
+        ]
+    );
+    assert!(!dir.join("record").exists());
+    let (absent, reached) =
+        super::owner_tests::scripted(vec![], Box::new(|_| {}), || remove(dir, "record"));
+    assert_eq!(absent.map_err(|error| error.kind()), Ok(()));
+    assert_eq!(reached.len(), 3, "{reached:?}");
+}

@@ -912,7 +912,8 @@ impl Hand<'_> {
             let boot = || host.instance_and_boot().map(|(_, boot)| boot);
             mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
         };
-        yielded(&self.base.state, custody, stopped, lock, freed, hold)
+        let held = super::binding::held_state(&lock);
+        yielded(&held, custody, stopped, lock, freed, hold)
     }
 }
 
@@ -1067,7 +1068,9 @@ fn held(dir: &Path, name: &str, (pending, line): (&str, &str)) -> Held {
 }
 
 /// `confirmed` writes no diagnostic: it pushes each onto `notes`, in order, for its caller to print once no
-/// driver runs.
+/// driver runs. Behind a refused publication it installs `over` by `state::lodged`, which links a file that has
+/// no name, and its removal unlinks the entry at `name` alone, so a file that stands at the staging name keeps
+/// its bytes.
 fn confirmed(
     dir: &Path,
     name: &str,
@@ -1122,9 +1125,10 @@ pub(crate) fn published(
     let Err(error) = publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    if publish(dir, name, spare.as_bytes()).is_err()
-        && let Err(kept) = state::remove(dir, name)
-    {
+    // The spare's publish would begin by unlinking the staging name, so it is left out behind a publish that left
+    // another file there.
+    let spared = !state::foreign_staging(&error) && publish(dir, name, spare.as_bytes()).is_ok();
+    if !spared && let Err(kept) = state::remove(dir, name) {
         notes.push(format!("{name}'s cleanup: {:?}", kept.kind()));
     }
     Err(error)

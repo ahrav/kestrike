@@ -332,8 +332,7 @@ fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
         Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
         Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
     }
-    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
-        .map_err(|error| format!("the mappings file: {:?}", error.kind()))
+    record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
 }
 
 /// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
@@ -372,8 +371,9 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
 
 pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
     match step {
-        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
-            .map_err(|error| format!("mappings: {:?}", error.kind())),
+        Binding::RemoveThenBind => {
+            record_discarded(lock).map_err(|error| format!("mappings: {:?}", error.kind()))
+        }
         _ => Ok(()),
     }
 }
@@ -497,6 +497,40 @@ pub(crate) fn read_bytes(
 }
 
 pub(crate) type Files = Mappings;
+
+pub(crate) fn staging_refused(_error: &io::Error) -> bool {
+    false
+}
+
+pub(crate) fn install_refused(_error: &io::Error) -> bool {
+    false
+}
+
+pub(crate) fn unstaged(target: &Path) {
+    let mut staged = target.to_owned().into_os_string();
+    staged.push(".tmp");
+    let _ = fs::remove_file(staged);
+}
+
+pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
+    lock.0.state_dir().to_owned()
+}
+
+pub(crate) fn state_held(_lock: Option<&OwnerLock>, _state: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
+    let path = dir.join(name);
+    match Mappings::discard(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Mappings::sync_directory_of(&path),
+        done => done,
+    }
+}
+
+fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
+    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
+}
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()

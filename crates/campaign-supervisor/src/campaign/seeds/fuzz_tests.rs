@@ -382,7 +382,7 @@ fn a_corpus_past_its_bound_is_held_before_any_worker() {
     let script = format!(
         "#!/bin/sh\nprintf x > {}\nexec {} \"$@\"\n",
         noted.display(),
-        Path::new(&worker.program).display()
+        case.root.join("worker.sh").display()
     );
     worker.program = executable(&case, "noting.sh", &script).into();
     let _claimed = claim(&plan.root).unwrap();
@@ -583,7 +583,9 @@ fn the_merge_probe_holds_a_worker_that_cannot_start() {
     let root = case.root.join("fuzz");
     std::fs::create_dir(&root).unwrap();
     let mut worker = worker(&case, "worker.sh", PASSING, COPYING);
-    worker.program = case.root.join("absent").into();
+    let unstartable = case.root.join("unstartable");
+    std::fs::write(&unstartable, "").unwrap();
+    worker.program = unstartable.into();
     let held = merging(&worker, &root, PEN.memory);
     assert!(
         matches!(&held, Err(Error::Held(reason)) if reason.contains("it cannot run")),
@@ -1385,7 +1387,7 @@ fn a_signal_during_the_run_stops_the_workers_and_no_merge_follows() {
 }
 
 /// The byte check covers the archive's canonical path, which the worker
-/// starts from and the merge's shell line receives: an archive reached
+/// reads as its own and the merge's shell line receives: an archive reached
 /// through a symlink to a directory whose name holds a space is refused
 /// before the run takes a number. An archive reached through a symlink to
 /// a run directory of the root, which pruning would remove, is refused

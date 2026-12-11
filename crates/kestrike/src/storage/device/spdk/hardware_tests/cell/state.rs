@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::binding::Files;
+use super::binding::{self, Files};
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
@@ -24,9 +24,13 @@ pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
 
 /// `publish` replaces a regular file in full and returns `AlreadyExists` for any other existing entry. A `NotFound` lookup result allows creation; `publish` propagates all other lookup errors before writing.
 /// It reports success only where the entry at `dir/name` after the rename has the device and inode of the file
-/// it wrote. On a device or inode mismatch, `publish` returns an error and leaves the target entry in place.
-/// Callers use `replaced` to distinguish that mismatch from other `publish` errors. Behind every
-/// other error the writer of the entry at `dir/name` is unknown: the rename may or may not have run.
+/// it wrote. On a device or inode mismatch, seen by the writer behind its rename or by `publish` behind the
+/// writer's return, `publish` returns an error and leaves the target entry in place. Callers use `replaced` to
+/// distinguish that mismatch from other `publish` errors. Behind every other error that `foreign_staging` reads
+/// false for, the writer of the entry at `dir/name` is unknown: the rename may or may not have run.
+///
+/// A failed write leaves no staging file of this call. Where the writer refuses because the staging name links
+/// another file than the one it wrote, that file stays; `foreign_staging` names this refusal.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     match fs::symlink_metadata(&target) {
@@ -39,13 +43,46 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let written = Files::write_kept(&target, bytes).inspect_err(|_| {
-        let mut staged = target.clone().into_os_string();
-        staged.push(".tmp");
-        let _ = fs::remove_file(staged);
-    })?;
+    let written = match Files::write_kept(&target, bytes) {
+        Ok(written) => written,
+        Err(error) => {
+            if binding::install_refused(&error) {
+                return Err(io::Error::other(Replaced(target)));
+            }
+            let foreign =
+                binding::staging_refused(&error) || error.kind() == io::ErrorKind::AlreadyExists;
+            if foreign {
+                return Err(io::Error::new(error.kind(), ForeignStaging(error)));
+            }
+            binding::unstaged(&target);
+            return Err(error);
+        }
+    };
     installed(&target, &written)
 }
+
+/// `foreign_staging` returns true for the refusal of a publish whose staging name linked another file than the
+/// one it wrote. That file stands at the staging name, and a further publish under the same name would begin by
+/// unlinking it.
+pub(crate) fn foreign_staging(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<ForeignStaging>())
+}
+
+pub(crate) fn staged(dir: &Path, name: &str) -> bool {
+    let staging = dir.join(format!("{name}.tmp"));
+    !matches!(fs::symlink_metadata(staging), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+#[derive(Debug)]
+struct ForeignStaging(io::Error);
+
+impl fmt::Display for ForeignStaging {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(text)
+    }
+}
+
+impl std::error::Error for ForeignStaging {}
 
 /// `installed` returns `Ok` where the entry at `path` has the device and inode of `written`, and an error of kind
 /// `Other` that names `path` on a device or inode mismatch. `installed` propagates metadata lookup errors.
@@ -338,10 +375,7 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
 }
 
 pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<()> {
-    match Files::discard(&dir.join(name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => sync_directory(dir),
-        done => done,
-    }
+    binding::removed(dir, name)
 }
 
 pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
