@@ -250,6 +250,30 @@ row to [Rules held twice](#rules-held-twice).
    reader of a regression target in `bash scripts/tool.sh verify-receipts admit` resolves no case id of
    `tools`, so an intake record that names such a test waits for that reader's own change.
 
+A unit test file runs in the library's test executable, a second executable beside `tools`. On Linux
+outside Miri, each process of that executable, a role that a case starts again included, arranges
+three things before `main` (`crates/kestrike-tools/src/restart/watcher.rs`). They hold for every case
+of the executable, whether or not the case uses `Start`:
+
+- The descriptors above 2 that the process was started with close on `exec`, once
+  `CLOSE_RANGE_CLOEXEC` (Linux 5.11) has marked them. A descriptor a case opens later keeps the flag
+  its opener gives it, so a case that hands a descriptor to a program clears the flag in the child, in
+  a `pre_exec` hook.
+- A child that the process forks through the C library's `fork`, which is how the standard library
+  starts a `Command` that carries a `pre_exec` hook, requests SIGKILL at the exit of the thread that
+  forked it, and starts its program once a watcher process holds a process descriptor of it. A case
+  that starts such a child from a helper thread keeps that thread alive for as long as the child must
+  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts.
+- Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
+  later, to the process group the child leads.
+
+A child started through `posix_spawn`, as the standard library starts a `Command` without a hook, a
+process that left its starter's group and a child of a process that forked and ran on without `exec`
+are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
+must outlive the process that starts it, and for a child whose own parent-death setting the case
+observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
+Linux 6.9.
+
 A case that starts a child puts a stand-in in the place of each program the tool starts, so the crate's
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
 starts the host's `rustc` where `PATH` holds one, and prints one line and returns where it holds none. The stand-in is most often a script the case writes in a
@@ -714,7 +738,10 @@ each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
 included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools --test tools` needs a
 user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
-fails, with `systemd-run`'s reason, where no delegated scope opens. The read of which standard streams stood closed at the start
+fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
+`cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
+test executable and Linux 6.9 for the cases of `restart::watcher::tests` that end a role
+([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
 error and exits 1 on another target.

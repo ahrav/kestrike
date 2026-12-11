@@ -1,44 +1,100 @@
-//! The library's test executable limits descriptor inheritance and ends the children that
-//! survive one of its processes, with the process groups those children lead.
+//! Each process of the library's test executable marks the descriptors above 2 that it was
+//! started with close-on-exec. After the test process exits, a watcher process sends SIGKILL to
+//! each registered child and, on kernels that support group signaling, to the process group that
+//! child leads.
 //!
-//! [`arrange`] runs before `main`:
+//! [`arrange`] runs from `.init_array` before `main` and records each setup result in
+//! [`Arranged`]. [`arrange`] assumes the process is single-threaded during setup. A part that
+//! fails leaves its field false, and the process runs on with the other parts.
 //!
-//! - It sets close-on-exec on each inherited descriptor above 2, so a program this process
-//!   starts releases an inherited lock descriptor at `exec`.
-//! - It registers fork handlers. A child that this process forks through the C library's `fork`
-//!   asks the kernel for SIGKILL at the end of the thread that forked it, and reports its id to
-//!   the watcher.
-//! - It starts a watcher to clean up reported children when the test process exits. The watcher
-//!   sends SIGKILL to each reported child it still holds and to the process group that child
-//!   leads. When a stand-in shell leads the group, SIGKILL reaches its descendants that remain
-//!   in that group.
+//! - It sets close-on-exec on each descriptor above 2 that is open at that point. On Linux 5.11
+//!   or later, a successful `CLOSE_RANGE_CLOEXEC` makes `exec` close the marked descriptors, an
+//!   inherited lock descriptor above 2 among them. A descriptor opened later keeps the flag its
+//!   opener gives it.
+//! - It starts a watcher process in a session of its own, which holds a process descriptor of
+//!   this process.
+//! - It registers fork handlers. The handlers act on a child that this process forks through the
+//!   C library's `fork`, as the standard library forks a `Command` that carries a `pre_exec`
+//!   hook. The child requests SIGKILL at the exit of the thread that forked it. The kernel sends
+//!   SIGKILL to the child when the forking thread exits, provided the thread still lives when the
+//!   child requests the signal; `Command::spawn` returns after the child's `exec`, so its
+//!   children meet that condition. The child then opens a process descriptor of itself and sends
+//!   it to the watcher on the record socket. The child continues once the watcher acknowledges
+//!   that it holds the descriptor. If the handoff fails or the acknowledgment deadline of
+//!   [`ANSWER_MS`] expires, the child terminates itself with SIGKILL before `exec`. The child
+//!   requests SIGKILL in either case and attempts the descriptor handoff only if the watcher
+//!   answered at startup.
 //!
-//! Marking descriptors close-on-exec requires `CLOSE_RANGE_CLOEXEC` (Linux 5.11). Signaling a
-//! process group requires `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9).
+//! After this process ends, by any exit, the watcher sends SIGKILL to each child it holds and to
+//! the process group that child leads (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9). The group signal
+//! reaches the descendants of a stand-in shell that stay in the shell's group. The child opened
+//! the descriptor on itself, and the descriptor binds the signal target to the original group
+//! across numeric ID reuse. On a kernel that refuses the group signal, the watcher signals each
+//! child alone.
+//!
+//! The fork handlers cover direct children that this process creates through the C library's
+//! `fork` on threads outside [`exempt`]. Group signaling covers descendants that remain in a
+//! registered child's group.
 
+use std::cell::Cell;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use super::bounded::watch;
+use crate::process::pidfd;
 
 /// The id of the process `arrange` ran in.
 static OWNER: AtomicI32 = AtomicI32::new(0);
 /// The id of the process that last entered `fork`: in a child, its parent at the fork.
 static FORKER: AtomicI32 = AtomicI32::new(0);
-/// The socket a forked child reports its id on, or -1.
+/// The owner's end of the record socket, or -1 until a watcher answers at startup.
 static REPORT: AtomicI32 = AtomicI32::new(-1);
+/// When `SPARE` holds a descriptor, `forked` closes the child's copy, which frees one descriptor
+/// slot for the child's process descriptor.
+static SPARE: AtomicI32 = AtomicI32::new(-1);
+/// Whether the watcher answered [`GROUPED`].
 static GROUPS: AtomicBool = AtomicBool::new(false);
+/// Whether `close_range` marked the descriptors above 2 close-on-exec.
 static WITHHELD: AtomicBool = AtomicBool::new(false);
+/// Whether `pthread_atfork` registered the fork handlers.
 static HANDLED: AtomicBool = AtomicBool::new(false);
 
-const LOOK_MS: libc::c_int = 20;
-const ANSWER_MS: libc::c_int = 10_000;
-const WATCHED: u8 = b'w';
-const GROUPED: u8 = b'g';
+thread_local! {
+    /// Whether the thread runs inside [`exempt`]. The constant initializer and `Cell<bool>`'s
+    /// trivial drop semantics let the fork handler read `EXEMPT` with a plain thread-local load.
+    static EXEMPT: Cell<bool> = const { Cell::new(false) };
+}
 
-/// `grouped` is true when the kernel accepts `PIDFD_SIGNAL_PROCESS_GROUP`; otherwise the watcher
-/// signals each reported child alone.
+/// The pause in milliseconds between two group probes of an ended child.
+const LOOK_MS: libc::c_int = 20;
+/// The bound in milliseconds on the watcher's startup answer and on a forked child's handoff.
+const ANSWER_MS: libc::c_int = 10_000;
+/// The owner's byte that releases the intermediate child of the startup.
+const GO: u8 = b's';
+/// The watcher's startup answer when its group-signal probe fails.
+const WATCHED: u8 = b'w';
+/// The watcher's startup answer when its group-signal probe succeeds.
+const GROUPED: u8 = b'g';
+/// The byte of a handoff record and of its acknowledgment.
+const HANDED: u8 = b'h';
+
+/// One operand of the C library's variadic `syscall`: a long word. Each raw call passes six, the
+/// number musl's `syscall` reads.
+type Word = libc::c_long;
+
+/// A zero operand: an absent `siginfo_t` pointer, an empty flag word, or an operand past those
+/// the kernel's call reads.
+const ZERO: Word = 0;
+
+/// The setup results of [`arrange`] in this process. [`arrange`] continues after a setup step
+/// fails and reports each step's outcome separately.
+///
+/// - `withheld`: `close_range` marked the descriptors above 2 close-on-exec.
+/// - `handled`: `pthread_atfork` registered the fork handlers.
+/// - `watched`: the watcher answered within [`ANSWER_MS`] at startup and the process kept the
+///   record socket. The field records that handshake and stays true if the watcher ends later.
+/// - `grouped`: the watcher answered [`GROUPED`]. `watched` and `grouped` are both false when
+///   the startup handshake failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Arranged {
     pub(crate) withheld: bool,
@@ -56,54 +112,79 @@ pub(crate) fn arranged() -> Arranged {
     }
 }
 
+/// `exempt` runs `start` and makes the fork handlers skip each child that the calling thread
+/// forks inside `start`. Such a child keeps the parent-death setting its starter gives it and
+/// stays unregistered with the watcher, so it can outlive the process that starts it. `exempt`
+/// affects only the calling thread and restores its previous `EXEMPT` value on exit.
+pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
+    struct Restored(bool);
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            EXEMPT.set(self.0);
+        }
+    }
+    let _restored = Restored(EXEMPT.replace(true));
+    start()
+}
+
 extern "C" fn arrange() {
     // SAFETY: `getpid` takes no operand and reads no memory of the caller.
     let own = unsafe { libc::getpid() };
     OWNER.store(own, Ordering::SeqCst);
-    WITHHELD.store(close_range(3, libc::c_uint::MAX, true), Ordering::SeqCst);
-    if let Some((report, answer)) = watched(own) {
+    let marked = close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC);
+    WITHHELD.store(marked, Ordering::SeqCst);
+    if let Some(([report, spare], answer)) = watched(own) {
         REPORT.store(report, Ordering::SeqCst);
+        SPARE.store(spare, Ordering::SeqCst);
         GROUPS.store(answer == GROUPED, Ordering::SeqCst);
     }
-    // SAFETY: both handlers call async-signal-safe functions alone and read and write atomics;
-    // they stay registered for the life of the process.
+    // SAFETY: both handlers call async-signal-safe functions, read and write atomics and read
+    // one thread-local cell. They stay registered for the life of the process.
     let registered = unsafe { libc::pthread_atfork(Some(entering), None, Some(forked)) };
     HANDLED.store(registered == 0, Ordering::SeqCst);
 }
 
-// SAFETY: the C library calls each function of `.init_array` once, on the main thread, before
-// `main`. `arrange` ignores the arguments the C library passes.
+// SAFETY: the C library calls each function of `.init_array` once before `main`. `arrange`
+// ignores the arguments the C library passes. Allocation in the watcher requires an idle
+// allocator at fork. `arrange` assumes the process is single-threaded when it forks the watcher.
 #[used]
 #[unsafe(link_section = ".init_array")]
 static ARRANGE: extern "C" fn() = arrange;
 
-fn close_range(first: libc::c_uint, last: libc::c_uint, on_exec: bool) -> bool {
-    let flags = if on_exec {
-        libc::CLOSE_RANGE_CLOEXEC
-    } else {
-        0
+/// `close_range` applies the kernel's `close_range` to the descriptors `first..=last`. With
+/// `flags` 0 the kernel closes them; with `CLOSE_RANGE_CLOEXEC` it marks them close-on-exec.
+fn close_range(first: libc::c_uint, last: libc::c_uint, flags: libc::c_uint) -> bool {
+    // SAFETY: `close_range` takes three integers by value and reads no memory of the caller. The
+    // call passes six long words for musl's `syscall`; the kernel reads the first three.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            first as Word,
+            last as Word,
+            flags as Word,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
     };
-    // SAFETY: `close_range` takes three integers and reads no memory of the caller.
-    unsafe { libc::syscall(libc::SYS_close_range, first, last, flags) == 0 }
+    done == 0
 }
 
+/// `raised` returns `descriptor` when it is above 2. For a descriptor of 0, 1 or 2 it returns a
+/// close-on-exec copy above 2 and closes the original. The watcher puts the null device on
+/// descriptors 0 to 2, so each descriptor it keeps stands above them.
 fn raised(descriptor: OwnedFd) -> io::Result<OwnedFd> {
     if descriptor.as_raw_fd() > 2 {
         return Ok(descriptor);
     }
-    // SAFETY: `fcntl` with `F_DUPFD_CLOEXEC` takes a descriptor and an integer minimum and reads
-    // no memory of the caller.
-    let copy = unsafe { libc::fcntl(descriptor.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-    if copy < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the call returned a descriptor that this value alone owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+    descriptor.try_clone()
 }
 
+/// `pair` makes the record socket: two connected, close-on-exec sequenced-packet sockets above
+/// descriptor 2, the watcher's end first. The kernel delivers each send as one record.
 fn pair() -> io::Result<[OwnedFd; 2]> {
     let mut ends = [-1; 2];
-    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
     // SAFETY: `socketpair` writes two descriptors into `ends`, which holds two.
     if unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, ends.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
@@ -113,39 +194,78 @@ fn pair() -> io::Result<[OwnedFd; 2]> {
     Ok([raised(reports)?, raised(report)?])
 }
 
-fn watched(own: libc::pid_t) -> Option<(RawFd, u8)> {
+/// `watched` starts the watcher and returns two descriptors of the owner's end of the record
+/// socket, for [`REPORT`] and [`SPARE`], with the watcher's answer, [`WATCHED`] or [`GROUPED`].
+/// `watched` sends [`GO`] only after `own_child`
+/// confirms the descriptor names a child. If `own_child` returns a descriptor and `watched`
+/// receives neither [`WATCHED`] nor [`GROUPED`], `watched` attempts to send SIGKILL through the
+/// descriptor. On any handshake failure, `watched` closes its socket end before reaping the
+/// intermediate.
+fn watched(own: libc::pid_t) -> Option<([RawFd; 2], u8)> {
     let [reports, report] = pair().ok()?;
-    // SAFETY: `fork` takes no operand. The child runs `between`, which ends in `_exit`.
+    // SAFETY: the child allocates after `fork`; `arrange` assumes a single-threaded process at
+    // the fork. The child runs `between`, which ends in `_exit`.
     match unsafe { libc::fork() } {
         -1 => None,
         0 => {
             drop(report);
-            between(own, reports)
+            between(own, &reports)
         }
-        between => {
+        child => {
             drop(reports);
-            let answer = answered(&report);
-            if answer.is_none() {
-                // SAFETY: `kill` takes two integers. `between` is this process's unreaped child.
-                unsafe { libc::kill(between, libc::SIGKILL) };
+            let held = own_child(child);
+            let answer = match &held {
+                Some(_) if said(&report, GO) => answered(&report, ANSWER_MS),
+                _ => None,
+            };
+            let answer = answer.filter(|answer| [WATCHED, GROUPED].contains(answer));
+            if let (None, Some(held)) = (answer, &held) {
+                let _an_ended_child_takes_none = signalled(held, libc::SIGKILL, 0);
             }
-            reaped(between);
-            answer.map(|answer| (report.into_raw_fd(), answer))
+            let Some((answer, spare)) = answer.zip(report.try_clone().ok()) else {
+                drop(report);
+                reaped(child);
+                return None;
+            };
+            reaped(child);
+            Some(([report, spare].map(OwnedFd::into_raw_fd), answer))
         }
     }
 }
 
-fn between(own: libc::pid_t, reports: OwnedFd) -> ! {
-    let parent = watch(own).and_then(raised);
-    // SAFETY: `getppid`, `fork` and `_exit` take integers or nothing and read no memory of the
-    // caller.
+/// `own_child` opens a process descriptor on `id` and returns it when `waitid` on the descriptor
+/// confirms an unreaped child of this process. `waitid` rejects a descriptor for a process
+/// outside the caller's waitable children.
+fn own_child(id: libc::pid_t) -> Option<OwnedFd> {
+    let pin = pidfd(id.unsigned_abs()).ok()?;
+    let named = libc::id_t::try_from(pin.as_raw_fd()).ok()?;
+    let asked = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: all-zero bytes are a valid `siginfo_t`. `waitid` writes into `state`, which
+    // outlives the call, and `WNOWAIT` leaves the child's status for its reaper.
+    let own = unsafe {
+        let mut state: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PIDFD, named, &raw mut state, asked) == 0
+    };
+    own.then_some(pin)
+}
+
+/// `between` is the intermediate child. It waits for the owner's [`GO`], opens a process
+/// descriptor of the owner, forks the watcher and exits. The intermediate is the watcher's
+/// immediate parent, so the test process reaps the intermediate independently of the watcher.
+fn between(own: libc::pid_t, reports: &OwnedFd) -> ! {
+    let released = answered(reports, ANSWER_MS) == Some(GO);
+    let parent = pidfd(own.unsigned_abs()).and_then(raised);
+    // SAFETY: the watcher allocates after this `fork`; `arrange` assumes a single-threaded
+    // process at the first fork, and this child has one thread. Each branch ends in `_exit`.
     unsafe {
         let Ok(parent) = parent else { libc::_exit(1) };
-        if libc::getppid() != own {
+        // If `getppid()` still equals `own` after the open, the owner held that PID throughout
+        // the open and `parent` names the owner.
+        if !released || libc::getppid() != own {
             libc::_exit(1);
         }
         match libc::fork() {
-            0 => watcher(&reports, &parent),
+            0 => watcher(reports, &parent),
             -1 => libc::_exit(1),
             _ => libc::_exit(0),
         }
@@ -160,10 +280,25 @@ fn reaped(child: libc::pid_t) {
     {}
 }
 
-fn answered(report: &OwnedFd) -> Option<u8> {
+/// `said` sends `byte` as one record on `socket` and returns whether the kernel took it.
+fn said(socket: &OwnedFd, byte: u8) -> bool {
+    // SAFETY: `send` reads the one byte of `byte`, which outlives the call.
+    unsafe {
+        libc::send(
+            socket.as_raw_fd(),
+            (&raw const byte).cast(),
+            1,
+            libc::MSG_NOSIGNAL,
+        ) == 1
+    }
+}
+
+/// `answered` waits up to `wait` milliseconds for a one-byte record on `socket`. End-of-stream,
+/// timeout, and read failure yield `None`.
+fn answered(socket: &OwnedFd, wait: libc::c_int) -> Option<u8> {
     let mut answer = [0_u8; 1];
     let mut look = libc::pollfd {
-        fd: report.as_raw_fd(),
+        fd: socket.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
@@ -171,8 +306,8 @@ fn answered(report: &OwnedFd) -> Option<u8> {
         // SAFETY: `poll` reads and writes the one entry `look`, and `recv` writes at most one
         // byte into `answer`, which holds one.
         let got = unsafe {
-            match libc::poll(&raw mut look, 1, ANSWER_MS) {
-                1 => libc::recv(report.as_raw_fd(), answer.as_mut_ptr().cast(), 1, 0),
+            match libc::poll(&raw mut look, 1, wait) {
+                1 => libc::recv(socket.as_raw_fd(), answer.as_mut_ptr().cast(), 1, 0),
                 0 => return None,
                 _ => -1,
             }
@@ -190,69 +325,213 @@ extern "C" fn entering() {
 
 extern "C" fn forked() {
     let owner = OWNER.load(Ordering::SeqCst);
-    // The `FORKER` check restricts parent-death signal setup to children forked by `owner`.
-    if FORKER.load(Ordering::SeqCst) != owner {
+    // A fork-only child retains `OWNER`. Before its next fork, `entering` stores the child's PID
+    // in `FORKER`, so the handler returns here in that child's children.
+    if FORKER.load(Ordering::SeqCst) != owner || EXEMPT.try_with(Cell::get).unwrap_or(false) {
         return;
     }
     // `prctl` reads its four variadic operands as `unsigned long` values.
     let death = libc::c_ulong::from(libc::SIGKILL.unsigned_abs());
     let unused: libc::c_ulong = 0;
-    let report = REPORT.load(Ordering::SeqCst);
-    // SAFETY: `prctl`, `getpid`, `getppid`, `kill` and `send` are async-signal-safe. `send` reads
-    // the bytes of `own`, which outlives the call.
+    let (report, spare) = (REPORT.load(Ordering::SeqCst), SPARE.load(Ordering::SeqCst));
+    // SAFETY: the post-fork handler requires async-signal-safe implementations of `prctl`,
+    // `close`, `getpid`, `getppid`, `kill` and every call in `handed`.
     unsafe {
         libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused);
-        let own = libc::getpid();
-        // The PID check covers the race in which `owner` exits before the child requests its
-        // parent-death signal.
-        if libc::getppid() != owner {
-            libc::kill(own, libc::SIGKILL);
+        if spare >= 0 {
+            libc::close(spare);
         }
-        if report >= 0 {
-            let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
-            libc::send(
-                report,
-                (&raw const own).cast(),
-                size_of::<libc::pid_t>(),
-                flags,
-            );
+        // The parent check covers an owner that exited before the child's request.
+        if libc::getppid() != owner || (report >= 0 && !handed(report, ANSWER_MS)) {
+            libc::kill(libc::getpid(), libc::SIGKILL);
         }
     }
 }
 
+const SLICE_MS: libc::c_int = 20;
+
+/// The watcher acknowledges a handoff with this signal through the child's process descriptor.
+/// The child blocks the signal for the handoff and takes it with `sigtimedwait`.
+const ACK: libc::c_int = libc::SIGURG;
+
+/// `ROOM` includes the control header and alignment padding for one `SCM_RIGHTS` message.
+const ROOM: usize = unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as libc::c_uint) } as usize;
+
+/// The control buffer of one handoff record, aligned for a `cmsghdr`.
+#[repr(C)]
+union Control {
+    header: libc::cmsghdr,
+    room: [u8; ROOM],
+}
+
+/// `handed` registers the calling process with the watcher behind `report`. It blocks [`ACK`],
+/// sends one record that carries a process descriptor of the caller, waits for [`ACK`] and
+/// restores the signal mask. The send retries and the acknowledgment wait share a budget of
+/// `wait / SLICE_MS` tries. `handed` allocates nothing and calls async-signal-safe functions,
+/// so a fork handler may call it.
+fn handed(report: RawFd, wait: libc::c_int) -> bool {
+    let mut left = wait / SLICE_MS;
+    // SAFETY: all-zero bytes are a valid `sigset_t`, and each signal-set call reads or writes a
+    // local set. The musl `syscall` wrapper takes six argument words; for `pidfd_open`, the
+    // kernel reads the first two. `close` takes the descriptor that `pidfd_open` returned.
+    unsafe {
+        let mut wake: libc::sigset_t = std::mem::zeroed();
+        let mut found: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut wake);
+        libc::sigaddset(&raw mut wake, ACK);
+        if libc::sigprocmask(libc::SIG_BLOCK, &raw const wake, &raw mut found) != 0 {
+            return false;
+        }
+        let own = libc::getpid();
+        let own = libc::syscall(
+            libc::SYS_pidfd_open,
+            Word::from(own),
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+            ZERO,
+        );
+        let own = RawFd::try_from(own).unwrap_or(-1);
+        let sent = own >= 0 && sent(report, own, &mut left);
+        if own >= 0 {
+            libc::close(own);
+        }
+        let acknowledged = sent && acknowledged(&wake, &mut left);
+        libc::sigprocmask(libc::SIG_SETMASK, &raw const found, std::ptr::null_mut());
+        acknowledged
+    }
+}
+
+fn again() -> bool {
+    let kind = io::Error::last_os_error().kind();
+    kind == io::ErrorKind::WouldBlock || kind == io::ErrorKind::Interrupted
+}
+
+/// `sent` retries after `EAGAIN`, `EINTR` and `ETOOMANYREFS`, one try of `left` each. For a
+/// sender without `CAP_SYS_RESOURCE`, Linux returns `ETOOMANYREFS` when the user's in-flight
+/// descriptor count exceeds the sender's `RLIMIT_NOFILE`.
+fn sent(report: RawFd, descriptor: RawFd, left: &mut libc::c_int) -> bool {
+    let mut byte = HANDED;
+    let mut text = libc::iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let mut control = Control { room: [0; ROOM] };
+    // SAFETY: all-zero bytes are a valid `msghdr`. `message` points at `text` and `control`,
+    // which outlive the calls. `control` holds `ROOM` bytes, the space of one header with one
+    // descriptor, so `header` and its data lie inside it. `poll` with a count of 0 reads no
+    // entry.
+    unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut text;
+        message.msg_iovlen = 1;
+        message.msg_control = (&raw mut control).cast();
+        message.msg_controllen = ROOM as _;
+        let header = libc::CMSG_FIRSTHDR(&raw const message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as libc::c_uint) as _;
+        libc::CMSG_DATA(header)
+            .cast::<RawFd>()
+            .write_unaligned(descriptor);
+        let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+        loop {
+            if libc::sendmsg(report, &raw const message, flags) == 1 {
+                return true;
+            }
+            let crowded = io::Error::last_os_error().raw_os_error() == Some(libc::ETOOMANYREFS);
+            if !(crowded || again()) || *left <= 0 {
+                return false;
+            }
+            *left -= 1;
+            libc::poll(std::ptr::null_mut(), 0, SLICE_MS);
+        }
+    }
+}
+
+/// The caller must block [`ACK`] in the waiting thread and include it in `wake`. Each wait
+/// attempt consumes one unit of `left`.
+fn acknowledged(wake: &libc::sigset_t, left: &mut libc::c_int) -> bool {
+    loop {
+        if *left <= 0 {
+            return false;
+        }
+        *left -= 1;
+        // SAFETY: all-zero bytes are a valid `timespec`. `sigtimedwait` reads `wake` and `pause`,
+        // which outlive the call, and takes a null pointer for the signal's record.
+        let taken = unsafe {
+            let mut pause: libc::timespec = std::mem::zeroed();
+            pause.tv_nsec = libc::c_long::from(SLICE_MS) * 1_000_000;
+            libc::sigtimedwait(wake, std::ptr::null_mut(), &raw const pause)
+        };
+        if taken == ACK {
+            return true;
+        }
+        if !again() {
+            return false;
+        }
+    }
+}
+
+/// `pin` is the process descriptor the child sent. `ended` marks an exited child the watcher
+/// retains while its process group has a member.
 struct Held {
     pin: OwnedFd,
     ended: bool,
 }
 
+/// `answer` maps the watcher's two probes of its own process descriptor to its startup answer.
+/// A failed direct probe gives `None`: the watcher then exits unanswered. After the direct probe
+/// succeeds, `answer` returns [`GROUPED`] if the group probe succeeds and [`WATCHED`] if it
+/// fails.
+fn answer(direct: &io::Result<()>, group: &io::Result<()>) -> Option<u8> {
+    match (direct, group) {
+        (Err(_), _) => None,
+        (Ok(()), Ok(())) => Some(GROUPED),
+        (Ok(()), Err(_)) => Some(WATCHED),
+    }
+}
+
 fn watcher(reports: &OwnedFd, parent: &OwnedFd) -> ! {
     let alone = secluded([reports.as_raw_fd(), parent.as_raw_fd()]);
-    let refused = |error: io::Error| error.raw_os_error() == Some(libc::EINVAL);
-    let answer = match signalled(parent, 0, true).is_err_and(refused) {
-        true => WATCHED,
-        false => GROUPED,
-    };
-    let flags = libc::MSG_NOSIGNAL;
-    // SAFETY: `send` reads the one byte of `answer`, which outlives the call, and `_exit` takes
-    // an integer.
+    // After `setsid`, the watcher leads its own process group, so the group probe has a member
+    // to reach.
+    let probed = pidfd(std::process::id()).ok().and_then(|own| {
+        let group = signalled(&own, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP);
+        answer(&signalled(&own, 0, 0), &group)
+    });
+    // SAFETY: the watcher allocates in `followed`; `arrange` assumes a single-threaded process
+    // at the first fork, and the watcher has one thread. Each path ends in `_exit`.
     unsafe {
-        if !alone || libc::send(reports.as_raw_fd(), (&raw const answer).cast(), 1, flags) != 1 {
+        let Some(answer) = probed.filter(|_| alone) else {
+            libc::_exit(1)
+        };
+        if !said(reports, answer) {
             libc::_exit(1);
         }
-        if let Some(left) = followed(reports, parent) {
+        if let Some(left) = followed(reports, parent, answer == GROUPED) {
             end(&left);
         }
         libc::_exit(0)
     }
 }
 
-/// The watcher closes descriptors outside `kept` to release its references to test-run locks and
-/// pipes.
+/// `secluded` detaches the watcher from the test run. It returns true once `setsid` has
+/// succeeded and every descriptor numbered 3 or higher outside `kept` is closed.
+///
+/// - `setsid` moves the watcher into a session and group of its own, so a signal to the test
+///   process's group leaves the watcher running.
+/// - `secluded` continues after `chdir` or `setrlimit` fails. If `open` or `dup2` fails for a
+///   standard stream, `secluded` closes that stream.
+/// - The closes release the watcher's copies of the test run's locks and pipes.
 fn secluded(kept: [RawFd; 2]) -> bool {
-    // SAFETY: `setsid` takes no operand; `chdir` and `open` read a C string literal; `dup2` and
-    // `close` take integers. `getrlimit` writes into `limit` and `setrlimit` reads it.
+    // SAFETY: `chdir` and `open` read a C string literal. All-zero bytes are a valid `rlimit`;
+    // `getrlimit` writes into `limit` and `setrlimit` reads it.
     unsafe {
-        libc::setsid();
+        if libc::setsid() == -1 {
+            return false;
+        }
         libc::chdir(c"/".as_ptr());
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
         for stream in 0..3 {
@@ -270,23 +549,29 @@ fn secluded(kept: [RawFd; 2]) -> bool {
         return false;
     };
     let (low, high) = (low.min(high), low.max(high));
-    let between = low.checked_add(1).zip(high.checked_sub(1));
-    let above = high.checked_add(1);
-    (low <= 3 || close_range(3, low - 1, false))
-        && between.is_none_or(|(first, last)| first > last || close_range(first, last, false))
-        && above.is_none_or(|first| close_range(first, libc::c_uint::MAX, false))
+    // Both values come from non-negative `c_int`s, so each `+ 1` stays in range.
+    [
+        (3, low.saturating_sub(1)),
+        (low + 1, high.saturating_sub(1)),
+        (high + 1, libc::c_uint::MAX),
+    ]
+    .into_iter()
+    .all(|(first, last)| first > last || close_range(first, last, 0))
 }
 
-fn followed(reports: &OwnedFd, parent: &OwnedFd) -> Option<Vec<Held>> {
+/// `followed` tracks children reported through `reports` and returns those still held when the
+/// test process ends. `None` means the end of the test process is unknown, and the watcher then
+/// signals nothing.
+fn followed(reports: &OwnedFd, parent: &OwnedFd, grouped: bool) -> Option<Vec<Held>> {
     let look = |descriptor| libc::pollfd {
         fd: descriptor,
         events: libc::POLLIN,
         revents: 0,
     };
-    let (mut held, mut partial, mut open) = (Vec::<Held>::new(), Vec::new(), true);
+    let (mut held, mut open) = (Vec::<Held>::new(), true);
     loop {
-        let reports_or_none = if open { reports.as_raw_fd() } else { -1 };
-        let mut looks = vec![look(parent.as_raw_fd()), look(reports_or_none)];
+        let socket = if open { reports.as_raw_fd() } else { -1 };
+        let mut looks = vec![look(parent.as_raw_fd()), look(socket)];
         let living = |child: &Held| {
             look(if child.ended {
                 -1
@@ -295,87 +580,136 @@ fn followed(reports: &OwnedFd, parent: &OwnedFd) -> Option<Vec<Held>> {
             })
         };
         looks.extend(held.iter().map(living));
-        let pause = if held.iter().any(|child| child.ended) {
-            LOOK_MS
-        } else {
-            -1
-        };
-        let count = libc::nfds_t::try_from(looks.len()).ok()?;
-        // SAFETY: `poll` reads and writes the `count` entries of `looks`.
-        if unsafe { libc::poll(looks.as_mut_ptr(), count, pause) } < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return None;
+        // The leader's descriptor reports leader exit. While the watcher holds an ended leader,
+        // it checks group membership every `LOOK_MS` to detect group exit.
+        let ended = held.iter().any(|child| child.ended);
+        if polled(&mut looks, if ended { LOOK_MS } else { -1 }).is_err() {
+            looks.truncate(2);
+            polled(&mut looks, -1).ok()?;
         }
-        for (child, look) in held.iter_mut().zip(&looks[2..]) {
-            child.ended |= look.revents & libc::POLLIN != 0;
+        for (child, seen) in held.iter_mut().zip(looks.iter().skip(2)) {
+            child.ended |= seen.revents & libc::POLLIN != 0;
         }
         let over = looks[0].revents & libc::POLLIN != 0;
-        if over || looks[1].revents != 0 {
-            open = received(reports, &mut partial, &mut held);
+        // If `reports` remains open when the test process ends, the watcher calls `received` to
+        // collect queued child reports.
+        if open && (over || looks.get(1).is_some_and(|seen| seen.revents != 0)) {
+            open = received(reports, &mut held);
         }
-        held.retain(|child| !child.ended || group_stands(&child.pin));
+        // The group signal goes through the leader's descriptor, so an ended leader stays held
+        // while its group has a member.
+        held.retain(|child| !child.ended || (grouped && group_stands(&child.pin)));
         if over {
             return Some(held);
         }
     }
 }
 
-fn received(reports: &OwnedFd, partial: &mut Vec<u8>, held: &mut Vec<Held>) -> bool {
-    let mut bytes = [0_u8; 4096];
-    let open = loop {
-        let flags = libc::MSG_DONTWAIT;
-        // SAFETY: `recv` writes at most `bytes.len()` bytes into `bytes`.
-        let got = unsafe {
-            libc::recv(
-                reports.as_raw_fd(),
-                bytes.as_mut_ptr().cast(),
-                bytes.len(),
-                flags,
-            )
-        };
-        match usize::try_from(got) {
-            Ok(0) => break false,
-            Ok(count) => partial.extend_from_slice(&bytes[..count]),
-            Err(_) => match io::Error::last_os_error().kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => break true,
-                _ => break false,
-            },
+fn polled(looks: &mut [libc::pollfd], pause: libc::c_int) -> io::Result<()> {
+    loop {
+        let count = looks.len() as libc::nfds_t;
+        // SAFETY: `poll` reads and writes the `count` entries of `looks`.
+        if unsafe { libc::poll(looks.as_mut_ptr(), count, pause) } >= 0 {
+            return Ok(());
         }
-    };
-    let (ids, _) = partial.as_chunks::<{ size_of::<libc::pid_t>() }>();
-    for id in ids.iter().copied().map(libc::pid_t::from_ne_bytes) {
-        if let (true, Ok(pin)) = (id > 1, watch(id)) {
-            let ended = false;
-            held.push(Held { pin, ended });
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
-    let whole = size_of_val(ids);
-    partial.drain(..whole);
-    open
 }
 
-/// With `group`, `signalled` signals the process group that the process of `pin` leads
-/// (`PIDFD_SIGNAL_PROCESS_GROUP`). The kernel resolves the group through `pin`, so the signal
-/// targets only the original group even if another group later reuses its ID.
-fn signalled(pin: &OwnedFd, signal: libc::c_int, group: bool) -> io::Result<()> {
-    let flags = if group {
-        libc::PIDFD_SIGNAL_PROCESS_GROUP
-    } else {
-        0
+/// What one read of the record socket gave. `Handed` carries the process descriptor of a child.
+/// `record` accepts exactly one [`HANDED`] byte with one descriptor. On a format mismatch,
+/// `record` closes the descriptors it receives and returns `Refused`. `Empty` is a socket with
+/// nothing queued, and `Closed` is the end of the socket or a failed read.
+enum Record {
+    Handed(OwnedFd),
+    Refused,
+    Empty,
+    Closed,
+}
+
+/// `received` returns whether the socket stays open. Only `Handed` qualifies for [`ACK`].
+fn received(reports: &OwnedFd, held: &mut Vec<Held>) -> bool {
+    loop {
+        match record(reports) {
+            Record::Handed(pin) => {
+                let _an_ended_child_takes_none = signalled(&pin, ACK, 0);
+                held.push(Held { pin, ended: false });
+            }
+            Record::Refused => {}
+            Record::Empty => return true,
+            Record::Closed => return false,
+        }
+    }
+}
+
+fn record(reports: &OwnedFd) -> Record {
+    let mut bytes = [0_u8; 2];
+    let mut text = libc::iovec {
+        iov_base: bytes.as_mut_ptr().cast(),
+        iov_len: bytes.len(),
     };
-    let none = std::ptr::null::<libc::siginfo_t>();
-    // SAFETY: `pidfd_send_signal` with a null `siginfo_t` takes integers and reads no memory of
-    // the caller.
+    let mut control = Control { room: [0; ROOM] };
+    let mut carried = Vec::new();
+    // SAFETY: all-zero bytes are a valid `msghdr`. `message` points at `text` and `control`,
+    // which outlive the call. The kernel writes each control header and its data inside the
+    // `ROOM` bytes of `control`, and each descriptor it writes there is new and owned by the
+    // value that takes it.
+    let (got, flags) = unsafe {
+        let mut message: libc::msghdr = std::mem::zeroed();
+        message.msg_iov = &raw mut text;
+        message.msg_iovlen = 1;
+        message.msg_control = (&raw mut control).cast();
+        message.msg_controllen = ROOM as _;
+        let taken = libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC;
+        let got = loop {
+            let got = libc::recvmsg(reports.as_raw_fd(), &raw mut message, taken);
+            if got != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break got;
+            }
+        };
+        if got <= 0 {
+            let empty = got == -1 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock;
+            return if empty { Record::Empty } else { Record::Closed };
+        }
+        let mut header = libc::CMSG_FIRSTHDR(&raw const message);
+        while !header.is_null() {
+            if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
+                let room = ((*header).cmsg_len as u64).saturating_sub(libc::CMSG_LEN(0).into());
+                let data = libc::CMSG_DATA(header).cast::<RawFd>();
+                for index in 0..usize::try_from(room).unwrap_or(0) / size_of::<RawFd>() {
+                    carried.push(OwnedFd::from_raw_fd(data.add(index).read_unaligned()));
+                }
+            }
+            header = libc::CMSG_NXTHDR(&raw const message, header);
+        }
+        (got, message.msg_flags)
+    };
+    let whole = got == 1 && bytes[0] == HANDED && flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) == 0;
+    match <[OwnedFd; 1]>::try_from(carried) {
+        Ok([pin]) if whole => Record::Handed(pin),
+        _ => Record::Refused,
+    }
+}
+
+/// `signalled` sends `signal` through the process descriptor `pin`. With `flags` 0 the signal
+/// goes to the process; with `PIDFD_SIGNAL_PROCESS_GROUP` it goes to the process group that the
+/// process leads, which the kernel resolves through `pin`.
+fn signalled(pin: &OwnedFd, signal: libc::c_int, flags: libc::c_uint) -> io::Result<()> {
+    // SAFETY: `pidfd_send_signal` takes its operands by value, with a zero word in the place of
+    // its `siginfo_t` pointer. The call passes six long words for musl's `syscall`; the kernel
+    // reads the first four.
     let sent = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
-            pin.as_raw_fd(),
-            signal,
-            none,
-            flags,
+            Word::from(pin.as_raw_fd()),
+            Word::from(signal),
+            ZERO,
+            flags as Word,
+            ZERO,
+            ZERO,
         )
     };
     match sent {
@@ -384,8 +718,10 @@ fn signalled(pin: &OwnedFd, signal: libc::c_int, group: bool) -> io::Result<()> 
     }
 }
 
+/// `group_stands` probes the group of `pin` with signal 0. `EPERM` counts as a standing group:
+/// the group has a member that the watcher may not signal.
 fn group_stands(pin: &OwnedFd) -> bool {
-    match signalled(pin, 0, true) {
+    match signalled(pin, 0, libc::PIDFD_SIGNAL_PROCESS_GROUP) {
         Ok(()) => true,
         Err(error) => error.raw_os_error() == Some(libc::EPERM),
     }
@@ -393,8 +729,9 @@ fn group_stands(pin: &OwnedFd) -> bool {
 
 fn end(left: &[Held]) {
     for child in left {
-        let _an_ended_child_takes_none = signalled(&child.pin, libc::SIGKILL, false);
-        let _a_child_may_lead_no_group = signalled(&child.pin, libc::SIGKILL, true);
+        let _an_ended_child_takes_none = signalled(&child.pin, libc::SIGKILL, 0);
+        let _a_child_may_lead_no_group =
+            signalled(&child.pin, libc::SIGKILL, libc::PIDFD_SIGNAL_PROCESS_GROUP);
     }
 }
 
