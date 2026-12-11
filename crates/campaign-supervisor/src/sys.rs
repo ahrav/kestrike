@@ -1324,51 +1324,62 @@ mod tests {
         assert_eq!(failed.raw_os_error(), Some(libc::EPERM));
     }
 
-    /// The child runs this case alone, so the number its closed standard
-    /// input frees goes to the case's next open. A file opened at that
-    /// number moves to a number above standard error with the low number
-    /// closed, and a command the moved descriptor is passed to starts the
-    /// file through it with all three of its standard streams redirected.
+    /// `pass` preserves the moved descriptor's number in the selected child.
+    /// The isolated child runs this case alone, so its next open takes each
+    /// closed stream's number.
     #[test]
-    fn a_descriptor_below_standard_error_moves_above_it_and_starts_its_file() {
+    fn a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child() {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
-        const ID: &str =
-            "sys::tests::a_descriptor_below_standard_error_moves_above_it_and_starts_its_file";
+        const ID: &str = "sys::tests::\
+            a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child";
         let _processes = processes();
         if !child::enters(ID, CHILD_DEADLINE) {
             return;
         }
-        // SAFETY: `close` takes an integer, and this process reads its
-        // standard input no more.
-        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
-        let low = std::fs::File::open("/bin/true").unwrap();
-        let premise = "premise: the open took standard input's number";
-        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
         let file = |file: &std::fs::File| {
             let status = file.metadata().unwrap();
-            (status.dev(), status.ino())
+            format!("{}:{}", status.dev(), status.ino())
         };
-        let opened = file(&low);
-        let moved = super::above_stdio(low).unwrap();
-        assert!(moved.as_raw_fd() > libc::STDERR_FILENO);
-        assert_eq!(file(&moved), opened, "the moved descriptor's file");
-        // SAFETY: F_GETFD takes integers and touches no memory.
-        let low = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD) };
-        assert_eq!(low, -1, "the low number stays open");
-        let kept = super::above_stdio(moved).unwrap();
-        let (number, moved) = (kept.as_raw_fd(), std::sync::Arc::new(kept));
-        let mut command = Command::new(format!("/proc/self/fd/{number}"));
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        super::pass(&mut command, std::sync::Arc::clone(&moved));
-        let ran = command.status().unwrap();
-        assert!(ran.success(), "{ran}");
-        // SAFETY: F_GETFD takes integers and touches no memory.
-        let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
-        assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
+        for stream in [libc::STDERR_FILENO, libc::STDIN_FILENO] {
+            // SAFETY: The isolated test child has finished using `stream`
+            // for standard I/O.
+            assert_eq!(unsafe { libc::close(stream) }, 0);
+            let low = std::fs::File::open("/bin/true").unwrap();
+            let premise = "premise: the open took the stream's number";
+            assert_eq!(low.as_raw_fd(), stream, "{premise}");
+            let opened = file(&low);
+            let moved = super::above_stdio(low).unwrap();
+            assert!(moved.as_raw_fd() > libc::STDERR_FILENO, "stream {stream}");
+            assert_eq!(file(&moved), opened, "the moved descriptor's file");
+            // SAFETY: F_GETFD takes integers and touches no memory.
+            let low = unsafe { libc::fcntl(stream, libc::F_GETFD) };
+            assert_eq!(low, -1, "stream {stream}: the low number stays open");
+            let kept = super::above_stdio(moved).unwrap();
+            let (number, moved) = (kept.as_raw_fd(), std::sync::Arc::new(kept));
+            let held = || {
+                let mut command = Command::new("stat");
+                command
+                    .args(["-L", "-c", "%d:%i"])
+                    .arg(format!("/proc/self/fd/{number}"))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                command
+            };
+            let mut passed = held();
+            super::pass(&mut passed, std::sync::Arc::clone(&moved));
+            let passed = passed.output().unwrap();
+            assert!(passed.status.success(), "stream {stream}: {passed:?}");
+            let inherited = String::from_utf8(passed.stdout).unwrap();
+            assert_eq!(inherited.trim_end(), opened, "stream {stream}");
+            let unpassed = held().output().unwrap();
+            let unpassed = String::from_utf8(unpassed.stdout).unwrap();
+            assert_ne!(unpassed.trim_end(), opened, "stream {stream}: unpassed");
+            // SAFETY: F_GETFD takes integers and touches no memory.
+            let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+            assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
+        }
     }
 
     #[test]
