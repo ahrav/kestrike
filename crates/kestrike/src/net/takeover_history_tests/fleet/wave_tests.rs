@@ -1164,6 +1164,10 @@ fn a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw
         let refused = play(&two, || panic!("a draw preceded the refusal"));
         let refusal = Stopped::Shape(Refused::Reconcilers(2));
         assert_eq!(refused.err(), Some(refusal), "{name}");
+        let wide = config.hostile(Plant::WideCap, 0);
+        let refused = play(&wide, || panic!("a draw preceded the refusal"));
+        let refusal = Stopped::Shape(Refused::Reconcilers(2));
+        assert_eq!(refused.err(), Some(refusal), "{name}: WideCap");
     }
     let mut unserved = Config::settle(1);
     unserved.shape.reconcilers = 2;
