@@ -447,6 +447,77 @@ fn assert_ast_rules(report: syntax::Report, expected: &[&str]) {
 }
 
 #[test]
+fn a_multi_name_closure_pattern_replaces_the_older_callable() {
+    let source = r#"fn run() {
+        let inner = |rule| Failure::Violation(0, rule);
+        let ref outer @ ref inner = |_: &str| {};
+        inner("older closure argument");
+    }"#;
+    assert_ast_rules(ast_scan(source), &[]);
+    let source = r#"fn run() {
+        let inner = |_: &str| {};
+        let ref outer @ ref inner = |rule| Failure::Violation(0, rule);
+        inner("unsupported new closure argument");
+    }"#;
+    assert_ast_refusal(&ast_scan(source), "unsupported closure aliases");
+}
+
+#[test]
+fn tuple_struct_assignees_invalidate_locals_but_borrowed_temporaries_do_not() {
+    let source = r#"fn run() {
+        let mut rule = "old text";
+        struct Wrap(&'static str);
+        (Wrap(rule), _) = (Wrap("new text"), ());
+        Failure::Violation(0, rule);
+    }"#;
+    assert_ast_refusal(&ast_scan(source), "rule binding can be changed");
+    let source = r#"fn run() {
+        let rule = "copied text";
+        struct Wrap(&'static str);
+        inspect(&mut Wrap(rule));
+        Failure::Violation(0, rule);
+    }"#;
+    assert_ast_rules(ast_scan(source), &["copied text"]);
+}
+
+#[test]
+fn active_foreign_statics_block_remote_constants() {
+    let remote = "const RULE_TEXT: &str = \"remote text\";";
+    let scanned = |text: &str| ast_fixture(&[("lib.rs", text), ("other.rs", remote)], false).scan();
+    let declaration = r#"unsafe extern "C" { static RULE_TEXT: &str; }"#;
+    let root = format!("{declaration} fn raise() {{ Failure::Violation(0, RULE_TEXT); }}");
+    assert_ast_refusal(&scanned(&root), "unsupported initializer for RULE_TEXT");
+    let local = format!("fn raise() {{ Failure::Violation(0, RULE_TEXT); {declaration} }}");
+    assert_ast_refusal(&scanned(&local), "unsupported named rule source");
+    let disjoint = format!(
+        "fn setup() {{ {declaration} }} fn raise() {{ Failure::Violation(0, RULE_TEXT); }}"
+    );
+    assert_ast_rules(scanned(&disjoint), &["remote text"]);
+    for declaration in [
+        format!("#[cfg(any())] {declaration}"),
+        r#"unsafe extern "C" { #[cfg(any())] static RULE_TEXT: &str; }"#.into(),
+    ] {
+        let source = format!("{declaration} fn raise() {{ Failure::Violation(0, RULE_TEXT); }}");
+        assert_ast_rules(scanned(&source), &["remote text"]);
+    }
+}
+
+#[test]
+fn named_block_imports_mask_enclosing_rule_bindings() {
+    for import in ["TEXT as rule", "rule"] {
+        let source = format!(
+            r#"mod actual {{ pub const TEXT: &str = "import"; pub const rule: &str = "import"; }}
+               fn emit(rule: &str) {{ {{ Failure::Violation(0, rule); use crate::actual::{import}; }} }}
+               fn run() {{ emit("argument hidden by import"); }}"#,
+        );
+        assert_ast_refusal(&ast_scan(&source), "cannot resolve imported rule binding");
+    }
+    let source = r#"fn send(rule: &str) { Failure::Violation(0, rule); }
+        mod child { fn run() { use super::send; send("imported helper"); } }"#;
+    assert_ast_rules(ast_scan(source), &["imported helper"]);
+}
+
+#[test]
 fn named_statics_and_import_aliases_block_remote_constant_credit() {
     let remote = "const RULE_TEXT: &str = \"remote\";";
     for declaration in [

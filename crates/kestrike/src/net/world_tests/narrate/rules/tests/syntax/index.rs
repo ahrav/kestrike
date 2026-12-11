@@ -597,11 +597,16 @@ impl Index {
             changed: false,
             returns: Vec::new(),
         });
-        self.closure(closure, Some(id));
+        self.closure(closure, Some(id), false);
         id
     }
 
-    fn closure(&mut self, closure: &syn::ExprClosure, id: Option<usize>) {
+    fn closure(
+        &mut self,
+        closure: &syn::ExprClosure,
+        id: Option<usize>,
+        unsupported_aliases: bool,
+    ) {
         let saved_return = std::mem::replace(&mut self.observing_return, false);
         for attr in &closure.attrs {
             self.visit_attribute(attr);
@@ -626,6 +631,9 @@ impl Index {
                 }
                 (Some(_), Some([])) => {
                     Binding::rule(Value::Unknown("conditional rule parameter slot"))
+                }
+                (None, _) if unsupported_aliases => {
+                    Binding::rule(Value::Unknown("unsupported closure aliases"))
                 }
                 (None, _) => Binding::rule(Value::Unbound(name(ident), previous)),
                 _ => Binding::rule(Value::Unknown("unsupported closure parameter")),
@@ -816,6 +824,13 @@ impl<'ast> Visit<'ast> for Index {
         if self.active(attrs!(node, ForeignItem, Fn, Static, Type, Macro)) {
             visit::visit_foreign_item(self, node);
         }
+    }
+
+    fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
+        if self.scopes.is_empty() || !self.macro_names.is_empty() {
+            self.unavailable(&item.ident);
+        }
+        visit::visit_foreign_item_static(self, item);
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
@@ -1124,7 +1139,14 @@ impl<'ast> Visit<'ast> for Index {
                 self.bind(ident, Binding::Callable(id, false));
                 return;
             }
-            self.visit_expr(&init.expr);
+            if let Expr::Closure(closure) = peel(&init.expr)
+                && bindings::has_at_pattern(&local.pat)
+                && self.active(&closure.attrs)
+            {
+                self.closure(closure, None, true);
+            } else {
+                self.visit_expr(&init.expr);
+            }
             if let Some((_, diverge)) = &init.diverge {
                 self.visit_expr(diverge);
             }
@@ -1177,7 +1199,7 @@ impl<'ast> Visit<'ast> for Index {
     }
 
     fn visit_expr_closure(&mut self, closure: &'ast syn::ExprClosure) {
-        self.closure(closure, None);
+        self.closure(closure, None, false);
     }
 
     fn visit_ident(&mut self, ident: &'ast Ident) {
@@ -1462,7 +1484,24 @@ impl Index {
                     ),
                 );
             }
+            UseTree::Rename(alias) => self.mask_imported_local(&alias.rename),
+            UseTree::Name(leaf) if leaf.ident != "self" => self.mask_imported_local(&leaf.ident),
             _ => {}
+        }
+    }
+
+    fn mask_imported_local(&mut self, ident: &Ident) {
+        if matches!(
+            self.lookup(&name(ident)),
+            Some(Binding::Rule(_, false) | Binding::Callable(_, false))
+        ) {
+            self.bind(
+                ident,
+                Binding::item(
+                    Value::Unknown("cannot resolve imported rule binding"),
+                    self.block,
+                ),
+            );
         }
     }
 
@@ -1580,6 +1619,15 @@ impl Index {
                 }
                 Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
                     self.unavailable(&item.ident)
+                }
+                Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
+                    for node in &item.items {
+                        if let syn::ForeignItem::Static(item) = node
+                            && self.active(&item.attrs)
+                        {
+                            self.unavailable(&item.ident);
+                        }
+                    }
                 }
                 Stmt::Item(Item::Fn(item)) => {
                     let Some(attrs) = self.checked_attrs(&item.attrs) else {
@@ -1736,7 +1784,7 @@ impl Index {
 
     fn mark_expr_write(&mut self, expr: &Expr) {
         match expr {
-            Expr::Assign(assign) => self.mark_written(&assign.left),
+            Expr::Assign(assign) => self.mark_place(&assign.left, true),
             Expr::Binary(binary) if compound_write(&binary.op) => self.mark_written(&binary.left),
             Expr::RawAddr(reference)
                 if matches!(reference.mutability, syn::PointerMutability::Mut(_)) =>
@@ -1766,6 +1814,10 @@ impl Index {
     }
 
     fn mark_written(&mut self, expr: &Expr) {
+        self.mark_place(expr, false);
+    }
+
+    fn mark_place(&mut self, expr: &Expr, assignee: bool) {
         match peel(expr) {
             Expr::Path(path) => match path
                 .path
@@ -1781,17 +1833,22 @@ impl Index {
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {
-                    self.mark_written(part);
+                    self.mark_place(part, assignee);
                 }
             }
             Expr::Array(array) => {
                 for part in &array.elems {
-                    self.mark_written(part);
+                    self.mark_place(part, assignee);
                 }
             }
             Expr::Struct(node) => {
                 for field in &node.fields {
-                    self.mark_written(&field.expr);
+                    self.mark_place(&field.expr, assignee);
+                }
+            }
+            Expr::Call(call) if assignee && matches!(peel(&call.func), Expr::Path(_)) => {
+                for arg in &call.args {
+                    self.mark_place(arg, true);
                 }
             }
             Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => {

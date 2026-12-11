@@ -13,11 +13,29 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
 }
 
 pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
+    fn wildcard(pat: &Pat) -> bool {
+        match pat {
+            Pat::Paren(pat) => wildcard(&pat.pat),
+            Pat::Wild(_) => true,
+            _ => false,
+        }
+    }
     match pat {
-        Pat::Ident(pat) => Some(&pat.ident),
+        Pat::Ident(pat) if pat.subpat.as_ref().is_none_or(|(_, pat)| wildcard(pat)) => {
+            Some(&pat.ident)
+        }
         Pat::Paren(pat) => single_name(&pat.pat),
         Pat::Type(pat) => single_name(&pat.pat),
         _ => None,
+    }
+}
+
+pub(super) fn has_at_pattern(pat: &Pat) -> bool {
+    match pat {
+        Pat::Ident(pat) => pat.subpat.is_some(),
+        Pat::Paren(pat) => has_at_pattern(&pat.pat),
+        Pat::Type(pat) => has_at_pattern(&pat.pat),
+        _ => false,
     }
 }
 
