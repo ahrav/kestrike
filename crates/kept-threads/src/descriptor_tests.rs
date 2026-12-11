@@ -19,9 +19,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::{ExactChild, Outcome, READERS, credited, entered, is_child, report, run};
 use super::*;
 use crate::descriptor::{
-    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, bounded, check_proc, child_of, in_own_namespace,
-    in_proc, kind, names_pid, names_process, of_child, of_process, open_descriptor, opened, owned,
-    parented, proc_numbers_caller, proc_root, record, regular, returned, seen,
+    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, bounded, check_proc, child_of, identifies,
+    in_own_namespace, in_proc, kind, names_pid, names_process, of_child, of_process,
+    open_descriptor, opened, parented, proc_numbers_caller, proc_root, record, regular, returned,
+    seen,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -1181,8 +1182,8 @@ fn a_record_is_a_regular_files_text_within_the_bound() {
         let read = |path: &Path| {
             let name = CString::new(path.as_os_str().as_bytes()).unwrap();
             opened(&dir, &name).and_then(|file| {
-                regular(file)?;
-                bounded(file, FDINFO_LIMIT)
+                regular(file.as_raw_fd())?;
+                bounded(file.as_raw_fd(), FDINFO_LIMIT)
             })
         };
         let text = |error: io::Error| (error.kind(), error.to_string());
@@ -2123,21 +2124,27 @@ fn same_pipe(held: RawFd, write: &mut io::PipeWriter, was: (u64, u64)) -> bool {
     read == 0 && (found.st_dev, found.st_ino) == was && sent && got == 1 && byte == *b"p"
 }
 
+/// Whether no descriptor stands at `number`.
+fn closed(number: RawFd) -> bool {
+    // SAFETY: `F_GETFD` takes a descriptor number by value and returns
+    // `EBADF` for an unassigned one.
+    let flags = unsafe { libc::fcntl(number, libc::F_GETFD, 0) };
+    flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+}
+
+/// The module owns the number an open returns ahead of its checks, so a
+/// number that reads as another file than the opened name is closed with
+/// the refusal. A listener answers the open of a record, and then the
+/// open of `/proc`, with the number of a pipe the case holds: each
+/// refusal names the number and leaves no descriptor at it.
+///
 /// Each listener's filter stays on the thread, so the test exercises
 /// `openat2` before installing the `openat` filter.
 #[test]
-fn an_open_answered_with_a_held_number_leaves_that_number_open() {
-    let id =
-        "child::tests::descriptor::an_open_answered_with_a_held_number_leaves_that_number_open";
+fn an_open_answered_with_a_held_number_is_refused_and_that_number_closed() {
+    use std::os::fd::IntoRawFd;
+    let id = "child::tests::descriptor::an_open_answered_with_a_held_number_is_refused_and_that_number_closed";
     run(id, DEADLINE, || {
-        let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
-        let held = read.as_raw_fd();
-        let was = {
-            use std::os::unix::fs::MetadataExt;
-            let pipe = fs::File::from(OwnedFd::from(read.try_clone().unwrap()));
-            let pipe = pipe.metadata().unwrap();
-            (pipe.dev(), pipe.ino())
-        };
         check_proc().expect("premise: `/proc` numbers the case");
         let root_flags = (libc::BPF_JEQ, u32::try_from(ROOT_FLAGS).unwrap());
         let mut root_open = comparison(
@@ -2152,6 +2159,8 @@ fn an_open_answered_with_a_held_number_leaves_that_number_open() {
             (libc::SYS_openat, ""),
         ];
         for (call, reading) in answers {
+            let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+            let held = read.into_raw_fd();
             let listener = if call == libc::SYS_openat {
                 listener(&mut root_open)
             } else {
@@ -2159,6 +2168,7 @@ fn an_open_answered_with_a_held_number_leaves_that_number_open() {
             };
             let forger = answering(listener, call, 1, move |_| Ok(Some(value(i64::from(held)))));
             let refused = check_proc().expect_err("a pipe passes as an entry of `/proc`");
+            let left = closed(held);
             forger.join().unwrap().unwrap();
             assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
             let text = refused.to_string();
@@ -2169,8 +2179,8 @@ fn an_open_answered_with_a_held_number_leaves_that_number_open() {
                 "{text}"
             );
             assert!(
-                same_pipe(held, &mut write, was),
-                "the refusal of call {call}'s answer closed or replaced the held pipe"
+                left,
+                "the refusal of call {call}'s answer left the returned number {held} open"
             );
         }
     });
@@ -2287,6 +2297,74 @@ fn a_refused_status_of_the_name_fails_an_open_before_any_descriptor() {
     });
 }
 
+/// The filter answers each `statx` of an empty path with `EPERM`, except
+/// through descriptor `kept`, and allows every other system call: the
+/// status of a name passes, and so does the status of `kept`.
+fn refuses_status_of_numbers_but(kept: RawFd) {
+    let jump = |k: u32, jt: u8, jf: u8| libc::sock_filter {
+        jt,
+        jf,
+        ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
+    };
+    // `seccomp_data` holds each argument as 8 bytes from offset 16. A
+    // big-endian target stores an argument's low word 4 bytes further.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let load = |index: u32| {
+        statement(
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            16 + 8 * index + low,
+        )
+    };
+    let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        jump(u32::try_from(libc::SYS_statx).unwrap(), 0, 5),
+        load(2),
+        jump(u32::try_from(libc::AT_EMPTY_PATH).unwrap(), 0, 3),
+        load(0),
+        jump(kept.cast_unsigned(), 1, 0),
+        statement(libc::BPF_RET, refusal),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+    ];
+    install(&mut filter);
+}
+
+/// A refused status call of the number an open returned closes that
+/// number. The filter refuses the `statx` of an empty path alone, so each
+/// open of a record and of `/proc` passes the status of its name, opens,
+/// and fails at the status of the opened number.
+#[test]
+fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
+    let id =
+        "child::tests::descriptor::a_refused_status_of_an_opened_number_leaves_no_descriptor_open";
+    run(id, DEADLINE, || {
+        let root = proc();
+        refuses_status_of_numbers_but(root.as_raw_fd());
+        seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)
+            .expect("premise: the held root reads its status");
+        seen(libc::AT_FDCWD, c"/proc", libc::AT_SYMLINK_NOFOLLOW)
+            .expect("premise: the status of a name passes");
+        let before = held_numbers();
+        for _ in 0..ROUNDS {
+            let read = record(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+                .expect_err("a record passes a refused status of its number");
+            assert_eq!(read.kind(), io::ErrorKind::PermissionDenied, "{read}");
+            let checked =
+                check_proc().expect_err("an open of `/proc` passes a refused status of its number");
+            assert_eq!(checked.kind(), io::ErrorKind::PermissionDenied, "{checked}");
+            assert!(
+                checked.to_string().starts_with("check `/proc`: "),
+                "{checked}"
+            );
+        }
+        assert_eq!(
+            held_numbers(),
+            before,
+            "{ROUNDS} refused status calls of opened numbers left descriptors open"
+        );
+    });
+}
+
 #[test]
 fn an_unwritten_status_leaves_a_held_number_unowned() {
     let id = "child::tests::descriptor::an_unwritten_status_leaves_a_held_number_unowned";
@@ -2299,20 +2377,19 @@ fn an_unwritten_status_leaves_a_held_number_unowned() {
             .expect("premise: the held `/proc` reads its status");
         answered(&[libc::SYS_statx], libc::SECCOMP_RET_ERRNO);
         let unwritten = "`statx` returned 0 and wrote no file type and inode";
-        let adoptions = [
-            owned(held, libc::AT_FDCWD, c"/proc", None),
-            owned(
+        let checks = [
+            identifies(held, libc::AT_FDCWD, c"/proc", None),
+            identifies(
                 held,
                 root.as_raw_fd(),
                 c"thread-self/status",
                 Some(&beneath),
             ),
         ];
-        for adopted in adoptions {
-            let adopted = adopted.map(std::mem::forget);
-            let adopted = adopted.expect_err("two unwritten status records pass as one file");
+        for checked in checks {
+            let checked = checked.expect_err("two unwritten status records pass as one file");
             assert_eq!(
-                (adopted.kind(), adopted.to_string()),
+                (checked.kind(), checked.to_string()),
                 (io::ErrorKind::InvalidData, unwritten.to_owned())
             );
             assert!(
@@ -2356,11 +2433,10 @@ fn a_record_name_behind_a_mount_leaves_a_held_number_unowned() {
                 was,
                 "premise: the name gives the held file behind the mount"
             );
-            let adopted = owned(held.as_raw_fd(), root.as_raw_fd(), name, Some(&beneath));
-            let adopted = adopted.map(std::mem::forget);
-            let adopted = adopted.expect_err("a number passes on a name behind a mount");
+            let checked = identifies(held.as_raw_fd(), root.as_raw_fd(), name, Some(&beneath));
+            let checked = checked.expect_err("a number passes on a name behind a mount");
             assert_eq!(
-                (adopted.kind(), adopted.to_string()),
+                (checked.kind(), checked.to_string()),
                 (
                     io::ErrorKind::InvalidData,
                     format!("the name {name:?} stands on another mount than the held `/proc`")

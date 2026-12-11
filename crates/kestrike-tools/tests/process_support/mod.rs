@@ -209,32 +209,25 @@ fn looked_up(from: libc::c_int, name: &CStr) -> io::Result<Identity> {
     written(&found)
 }
 
-/// `owned` takes ownership only when `returned` is a positive descriptor whose device and inode
-/// match a second lookup of `name` from `from`. The returned `File` closes the descriptor when
-/// the caller drops the `File`.
+/// `adopted` owns the positive descriptor an open returned as `returned`, ahead of every status
+/// call on it: the returned `File` closes the descriptor when it drops, so a refusal of a later
+/// check leaves no descriptor open.
 ///
 /// A seccomp filter, a user-notification listener or a tracer can answer an open with 0 or with
-/// the number of a descriptor the process already holds. `owned` refuses 0 ahead of any call on
-/// the number, and a positive number that names another file than `name` stays open and
-/// unowned. A descriptor the process already holds for the same file passes the
-/// device-and-inode comparison.
-///
-/// When `device` is given, `owned` requires the file named by the descriptor to reside on the
-/// held root's device. A bind mount of the same file system has the root's device and passes
-/// this comparison.
+/// the number of a descriptor the process already holds. `adopted` refuses 0 and neither owns
+/// nor closes it. It owns a positive number as the kernel's answer, so a number such an answer
+/// gives is closed with the `File`, whatever it names.
 ///
 /// # Errors
 ///
-/// `owned` returns the open's OS error when `returned` is negative. It returns `InvalidData`
-/// for 0, for a result outside the descriptor range and for a number that names another file
-/// than `name`. A failed `fstat` or lookup returns its error kind and leaves the number unowned.
-fn owned(
-    call: &str,
-    returned: libc::c_long,
-    from: libc::c_int,
-    name: &CStr,
-    device: Option<libc::dev_t>,
-) -> io::Result<fs::File> {
+/// `adopted` returns the open's OS error when `returned` is negative, and `InvalidData` for 0
+/// and for a result outside the descriptor range.
+///
+/// # Safety
+///
+/// `returned` is the value [`raw`] gave for the open `call` names, with no other use of the
+/// value between that call and this one.
+unsafe fn adopted(call: &str, returned: libc::c_long) -> io::Result<fs::File> {
     if returned < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -247,36 +240,59 @@ fn owned(
             format!("`{call}` returned {returned}, which is refused as a descriptor number"),
         )
     })?;
+    // SAFETY: the caller's contract makes `number` the descriptor the open returned, which
+    // this value alone owns where the kernel answered the open.
+    Ok(unsafe { fs::File::from_raw_fd(number) })
+}
+
+/// `identifies` checks that the descriptor `number`, which the open `call` returned, and a
+/// lookup of `name` from `from` give one device and inode. A descriptor the process already
+/// holds for the same file passes the comparison. The check reads the status of both and
+/// leaves the ownership of `number` as it is.
+///
+/// When `device` is given, `identifies` requires the file named by the descriptor to reside on
+/// the held root's device. A bind mount of the same file system has the root's device and
+/// passes this comparison.
+///
+/// # Errors
+///
+/// `InvalidData` for a number that stands on another device than `device` or that names
+/// another file than `name`. A failed `fstat` or lookup returns its error kind.
+fn identifies(
+    call: &str,
+    number: libc::c_int,
+    from: libc::c_int,
+    name: &CStr,
+    device: Option<libc::dev_t>,
+) -> io::Result<()> {
     let shown = name.to_string_lossy();
-    let unowned = |kind: io::ErrorKind, what: &str| {
+    let refused = |kind: io::ErrorKind, what: &str| {
         io::Error::new(
             kind,
-            format!("`{call}` of {shown} returned {number}, which stays unowned: {what}"),
+            format!("`{call}` of {shown} returned {number}, which is refused: {what}"),
         )
     };
     let opened = identity(number)
-        .map_err(|error| unowned(error.kind(), &format!("its `fstat` failed: {error}")))?;
+        .map_err(|error| refused(error.kind(), &format!("its `fstat` failed: {error}")))?;
     if device.is_some_and(|device| device != opened.0) {
-        return Err(unowned(
+        return Err(refused(
             io::ErrorKind::InvalidData,
             "it stands on another device than the held root",
         ));
     }
     let named = looked_up(from, name).map_err(|error| {
-        unowned(
+        refused(
             error.kind(),
             &format!("the lookup of the name failed: {error}"),
         )
     })?;
     if opened != named {
-        return Err(unowned(
+        return Err(refused(
             io::ErrorKind::InvalidData,
             "it names another file than a lookup of that name",
         ));
     }
-    // SAFETY: `from_raw_fd` requires exclusive ownership of `number`. `number` names the file a
-    // lookup of `name` gives.
-    Ok(unsafe { fs::File::from_raw_fd(number) })
+    Ok(())
 }
 
 /// `InvalidData` unless `fstatfs` reports the process file system for `file`.
@@ -299,8 +315,8 @@ fn in_proc(file: &fs::File) -> io::Result<()> {
 /// Opens `/proc` as a path and requires a directory of the process file system. The type
 /// `fstatfs` reports does not authenticate the mount.
 ///
-/// The `File` returned by [`owned`] closes the `/proc` descriptor if the directory check or the
-/// file-system check fails.
+/// The `File` returned by [`adopted`] closes the `/proc` descriptor if [`identifies`], the
+/// directory check or the file-system check fails.
 fn proc_root() -> io::Result<fs::File> {
     let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     looked_up(libc::AT_FDCWD, c"/proc")?;
@@ -318,7 +334,9 @@ fn proc_root() -> io::Result<fs::File> {
             ],
         )
     };
-    let root = owned("openat", root, libc::AT_FDCWD, c"/proc", None)?;
+    // SAFETY: `root` is the value `raw` returned for the `openat` above, unused since.
+    let root = unsafe { adopted("openat", root) }?;
+    identifies("openat", root.as_raw_fd(), libc::AT_FDCWD, c"/proc", None)?;
     if !root.metadata()?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -331,7 +349,8 @@ fn proc_root() -> io::Result<fs::File> {
 
 /// Reads the record `name` beneath `root` under [`CONFINED`] and returns its bytes and its device:
 /// a regular file of the process file system that holds at most `bound` bytes. `O_NONBLOCK` lets
-/// a FIFO open without a writer.
+/// a FIFO open without a writer. The `File` returned by [`adopted`] closes the record's
+/// descriptor on each refusal behind the open.
 fn proc_record(root: &fs::File, name: &str, bound: u64) -> io::Result<(Vec<u8>, u64)> {
     use std::os::unix::fs::MetadataExt;
     let refused =
@@ -360,7 +379,15 @@ fn proc_record(root: &fs::File, name: &str, bound: u64) -> io::Result<(Vec<u8>, 
             ],
         )
     };
-    let file = owned("openat2", file, root.as_raw_fd(), &path, Some(device))?;
+    // SAFETY: `file` is the value `raw` returned for the `openat2` above, unused since.
+    let file = unsafe { adopted("openat2", file) }?;
+    identifies(
+        "openat2",
+        file.as_raw_fd(),
+        root.as_raw_fd(),
+        &path,
+        Some(device),
+    )?;
     let status = file.metadata()?;
     if !status.is_file() {
         return Err(refused("is no regular file"));
@@ -1313,20 +1340,28 @@ fn continued() -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp { flags, ..value(0) }
 }
 
-fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_long {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+fn statement(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,
-        jf: 0,
+        jf,
         k,
-    };
+    }
+}
+
+fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_long {
     let call = u32::try_from(call).expect("a system call number");
     let mut filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, action),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, 0, call),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, 0, action),
     ];
+    installed(&mut filter, flags)
+}
+
+/// Installs `filter` on the calling thread and returns what `seccomp` returns.
+fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_long {
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("the filter's length fits"),
         filter: filter.as_mut_ptr(),
@@ -1349,6 +1384,36 @@ fn status_answered(errno: libc::c_int) {
         let installed = filtered(call, action, 0);
         assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
     }
+}
+
+/// Installs on the calling thread a filter that answers the status call of a descriptor number
+/// with `EPERM`: each `fstat`, and each `newfstatat` of an empty path, except through the
+/// descriptor `kept`. It allows every other system call, the status of a name among them.
+fn number_status_refused(kept: libc::c_int) {
+    let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
+    // `seccomp_data` holds each argument as 8 bytes from offset 16. A big-endian target stores
+    // an argument's low word 4 bytes further.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let load = |index: u32| {
+        let at = 16 + 8 * index + low;
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
+    };
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let empty = u32::try_from(libc::AT_EMPTY_PATH).expect("the flag fits");
+    let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        statement(equal, 3, 0, number(libc::SYS_fstat)),
+        statement(equal, 0, 5, number(libc::SYS_newfstatat)),
+        load(3),
+        statement(equal, 0, 3, empty),
+        load(0),
+        statement(equal, 1, 0, kept.cast_unsigned()),
+        statement(libc::BPF_RET, 0, 0, refusal),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let installed = installed(&mut filter, 0);
+    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
 }
 
 /// `answering` installs on the calling thread a filter that reports each call of number `call`
@@ -1435,10 +1500,20 @@ fn open_descriptors() -> usize {
     (0..1024).filter(open).count()
 }
 
+/// Whether no descriptor stands at `number`.
+fn closed(number: libc::c_int) -> bool {
+    // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
+    let flags = unsafe { libc::fcntl(number, libc::F_GETFD, 0) };
+    flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+}
+
+/// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case
+/// holds. The reader owns that number ahead of its checks, so the refusal of a number that
+/// names another file than the opened name closes it.
 #[test]
-fn an_answered_open_that_names_a_held_pipe_leaves_the_pipe_open() {
-    use std::io::Write;
-    let name = "an_answered_open_that_names_a_held_pipe_leaves_the_pipe_open";
+fn an_answered_open_that_names_a_held_pipe_is_refused_and_closes_that_number() {
+    use std::os::fd::IntoRawFd;
+    let name = "an_answered_open_that_names_a_held_pipe_is_refused_and_closes_that_number";
     let Some(leg) = leg(name, &["root", "record"]) else {
         return;
     };
@@ -1447,39 +1522,25 @@ fn an_answered_open_that_names_a_held_pipe_leaves_the_pipe_open() {
     } else {
         libc::SYS_openat2
     };
-    let (reader, mut writer) = piped();
-    let held = reader.as_raw_fd();
-    // SAFETY: `F_SETFD` takes the descriptor and its flags by value.
-    let inherited = unsafe { libc::fcntl(held, libc::F_SETFD, 0) };
-    assert_eq!(inherited, 0, "premise: the pipe's flags are cleared");
-    let before = identity(held).expect("premise: the pipe's read end reads");
+    let (reader, _writer) = piped();
+    let held = reader.into_raw_fd();
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     let answers = answering(call, move |index| match index {
         0 => value(held.into()),
         _ => continued(),
     });
     let refused = opened(own);
+    let left = closed(held);
     let answered = answers.recv_timeout(Duration::from_secs(10));
-    let after = identity(held);
-    // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
-    let flags = unsafe { libc::fcntl(held, libc::F_GETFD, 0) };
-    let wrote = writer.write_all(b"k");
-    let mut byte = [0_u8; 1];
-    // SAFETY: `read` writes at most one byte into `byte`, which lives through the call.
-    let read = unsafe { libc::read(held, byte.as_mut_ptr().cast(), 1) };
     assert!(answered.is_ok(), "premise: the listener answered the open");
-    assert_eq!(
-        after.map_err(|error| error.to_string()),
-        Ok(before),
-        "{leg}: the refused open closed or replaced the held pipe {held}: {refused:?}"
-    );
-    assert_eq!(flags, 0, "{leg}: the refused open changed the pipe's flags");
-    assert!(wrote.is_ok(), "{leg}: the pipe takes a byte: {wrote:?}");
-    assert_eq!((read, byte), (1, *b"k"), "{leg}: the number reads the pipe");
-    let refused = refused.expect_err("an open answered with a held number is owned");
+    let refused = refused.expect_err("an open answered with a held number passes");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
-    let told = format!("returned {held}, which stays unowned");
+    let told = format!("returned {held}, which is refused");
     assert!(refused.to_string().contains(&told), "{leg}: {refused}");
+    assert!(
+        left,
+        "{leg}: the refused open left the returned number {held} open"
+    );
 }
 
 #[test]
@@ -1495,8 +1556,8 @@ fn a_status_call_that_writes_nothing_leaves_a_held_pipe_open() {
     let seen = |file: &fs::File| file.metadata().map(|status| (status.dev(), status.ino()));
     let before = seen(&reader).expect("premise: the pipe's read end reads");
     status_answered(0);
-    let refused = owned("openat", held.into(), libc::AT_FDCWD, c"/proc", None);
-    let refused = refused.map(drop).map_err(|error| error.kind());
+    let refused = identifies("openat", held, libc::AT_FDCWD, c"/proc", None);
+    let refused = refused.map_err(|error| error.kind());
     let after = seen(&reader).map_err(|error| error.to_string());
     let wrote = writer.write_all(b"k");
     let mut byte = [0_u8; 1];
@@ -1513,7 +1574,7 @@ fn a_status_call_that_writes_nothing_leaves_a_held_pipe_open() {
 }
 
 #[test]
-fn a_record_number_on_another_device_than_the_root_stays_open() {
+fn a_number_on_another_device_than_the_root_fails_the_check_and_stands() {
     let mut scratch = Scratch::made("device");
     scratch.file("record", b"record").expect("a file is made");
     let top = scratch.top.as_raw_fd();
@@ -1526,18 +1587,46 @@ fn a_record_number_on_another_device_than_the_root_stays_open() {
     let before = identity(number).expect("premise: the file reads");
     let root = proc_root().expect("premise: /proc opens");
     let (device, _) = identity(root.as_raw_fd()).expect("premise: the root reads");
-    let refused = owned("openat2", number.into(), top, c"record", Some(device));
-    let refused = refused
-        .map(std::mem::forget)
-        .map_err(|error| error.to_string());
+    let refused = identifies("openat2", number, top, c"record", Some(device));
+    let refused = refused.map_err(|error| error.to_string());
     let after = identity(number).map_err(|error| error.to_string());
     drop(file);
     let removed = scratch.removed().map_err(|error| error.to_string());
     assert_ne!(before.0, device, "premise: the file stands outside /proc");
-    let told = refused.expect_err("a number on another device is owned");
+    let told = refused.expect_err("a number on another device passes the check");
     assert!(told.contains("another device than the held root"), "{told}");
     assert_eq!(after, Ok(before), "the number {number} stands");
     assert_eq!(removed, Ok(()), "the guard removes what it made");
+}
+
+/// A refused status call of the number an open returned closes that number. The filter refuses
+/// the status of a descriptor number alone, so each open of a record and of `/proc` passes the
+/// status of its name, opens, and fails at the status of the opened number.
+#[test]
+fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
+    let name = "a_refused_status_of_an_opened_number_leaves_no_descriptor_open";
+    if leg(name, &["status"]).is_none() {
+        return;
+    }
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+    let root = proc_root().expect("premise: /proc opens");
+    number_status_refused(root.as_raw_fd());
+    let kept = identity(root.as_raw_fd()).map(drop);
+    let named = looked_up(libc::AT_FDCWD, c"/proc").map(drop);
+    let before = open_descriptors();
+    let refusals: Vec<_> = (0..64)
+        .flat_map(|_| {
+            let record = proc_record(&root, "thread-self/status", STATUS_BOUND).map(drop);
+            [record, opened(own).map(drop)]
+        })
+        .map(|refused| refused.map_err(|error| error.kind()))
+        .collect();
+    let after = open_descriptors();
+    let kind = io::ErrorKind::PermissionDenied;
+    assert!(kept.is_ok(), "premise: the held root reads: {kept:?}");
+    assert!(named.is_ok(), "premise: a name's status passes: {named:?}");
+    assert_eq!(refusals, vec![Err(kind); 128], "each open is refused");
+    assert_eq!(after, before, "the refused status calls left numbers open");
 }
 
 #[test]

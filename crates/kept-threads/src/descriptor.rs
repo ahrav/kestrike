@@ -26,22 +26,24 @@
 //! nor closes the value and sends no signal through it, so an open
 //! process descriptor can remain unowned in the caller.
 //!
-//! The module takes ownership of a `/proc` root or record descriptor once
-//! `owned` verifies that the descriptor and the opened name identify the
-//! same file by device and inode. The module leaves any other number open
-//! and unowned, including 0, because a substituted return value can name
-//! a descriptor the process already holds. The module closes each owned
-//! root or record after its later checks pass or fail, so repeated
-//! refusals release all owned `/proc` descriptors.
+//! The module owns the positive number an open of `/proc` or of a record
+//! returns as soon as the open returns, ahead of every status call on it,
+//! and never owns or closes 0. `identifies` then checks that the
+//! descriptor and the opened name identify the same file by device and
+//! inode, and the later checks read through the owned descriptor. The
+//! module closes each owned root or record once its checks pass or fail,
+//! a refused status call among them, so repeated refusals leave no
+//! `/proc` descriptor open.
 //!
 //! The checks show what the value names and do not show that it is new: a
 //! positive value that the process already held as a process descriptor
-//! of the same process passes every check, and so does a number the
-//! process already held on `/proc` or on the opened record. The
-//! ownership of a returned
-//! descriptor rests on no code of the process, the caller included,
-//! holding one for that process at the call while another party answers
-//! `pidfd_open` in the kernel's place.
+//! of the same process passes every check. The ownership of a returned
+//! process descriptor rests on no code of the process, the caller
+//! included, holding one for that process at the call while another party
+//! answers `pidfd_open` in the kernel's place. The ownership of a root or
+//! a record rests on the kernel answering its open: where another party
+//! answers the open with a positive number the process already holds, the
+//! module owns that number and closes it, whatever file it names.
 //!
 //! The checks rest on two premises they do not establish. `/proc` is the
 //! kernel's process file system: the type `fstatfs` reports does not
@@ -485,23 +487,24 @@ pub(crate) fn seen(dir: RawFd, name: &CStr, flags: libc::c_int) -> io::Result<Se
     })
 }
 
-/// `owned` takes ownership of `number` when the descriptor and the entry
-/// at `dir`/`name` have the same device and inode and the entry passes
-/// the `root` check. For `Some(root)`, `owned` requires matching mount IDs
-/// when both are available and matching devices otherwise. The name
-/// lookup inspects the final symlink itself.
+/// `identifies` checks that descriptor `number` and the entry at
+/// `dir`/`name` have the same device and inode and that the entry passes
+/// the `root` check. For `Some(root)`, `identifies` requires matching
+/// mount IDs when both are available and matching devices otherwise. The
+/// name lookup inspects the final symlink itself. The check reads the
+/// status of both and leaves the ownership of `number` as it is.
 ///
 /// # Errors
 ///
-/// `owned` returns the error of either status call, and `InvalidData`
-/// when the two calls identify different files. On error, `owned` leaves
-/// descriptor ownership unchanged.
-pub(crate) fn owned(
+/// `identifies` returns the error of either status call, and
+/// `InvalidData` when the name stands on another mount than `root` or
+/// the two calls identify different files.
+pub(crate) fn identifies(
     number: RawFd,
     dir: RawFd,
     name: &CStr,
     root: Option<&Seen>,
-) -> io::Result<File> {
+) -> io::Result<()> {
     let found = seen(number, c"", libc::AT_EMPTY_PATH)?;
     let named = seen(dir, name, libc::AT_SYMLINK_NOFOLLOW)?;
     let crossed = root.is_some_and(|root| match (root.mount, named.mount) {
@@ -523,10 +526,26 @@ pub(crate) fn owned(
             ),
         ));
     }
-    // SAFETY: `statx` read `number` as an open descriptor of the file that
-    // `name` identifies. The comparison establishes file identity. The
-    // caller must retain exclusive ownership of `number` from the
-    // successful open until `File::from_raw_fd` takes ownership.
+    Ok(())
+}
+
+/// `adopted` owns the descriptor an open returned as `result`, once
+/// [`returned`] admits it as a descriptor number: the returned `File`
+/// closes it on drop. A failed open and a result of 0 own nothing.
+///
+/// # Safety
+///
+/// `result` must be the value `raw` returned for a system call, named by
+/// `call`, that opens a descriptor, with no other use of that value
+/// between the call and this one, so that a positive `result` the kernel
+/// gave is a new descriptor with no other owner.
+unsafe fn adopted(call: &str, result: libc::c_long) -> io::Result<File> {
+    let number = returned(call, result)?;
+    // SAFETY: the caller's contract makes `number` the descriptor the
+    // open returned, which this value alone owns where the kernel
+    // answered the open. Where another party answered in the kernel's
+    // place with a number the process already holds, this value owns and
+    // closes that descriptor; the module states that limit.
     Ok(unsafe { File::from_raw_fd(number) })
 }
 
@@ -535,14 +554,15 @@ pub(crate) fn owned(
 /// for which `fstatfs` reports the process file system's type, provided
 /// the file contains at most `limit` bytes. It returns `InvalidData` if
 /// `fstatfs` reports another type, for a file of another kind, or if the
-/// read reaches `limit + 1` bytes. Each such error leaves the raw
-/// descriptor closed.
+/// read reaches `limit + 1` bytes. [`opened`] owns the descriptor of the
+/// open, so each error behind the open, of [`identifies`] included,
+/// leaves that descriptor closed.
 pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record> {
     let name = CString::new(name.as_os_str().as_bytes())?;
     let held = seen(root.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
     seen(root.as_raw_fd(), &name, libc::AT_SYMLINK_NOFOLLOW)?;
-    let number = opened(root, &name)?;
-    let read = owned(number, root.as_raw_fd(), &name, Some(&held))?;
+    let read = opened(root, &name)?;
+    identifies(read.as_raw_fd(), root.as_raw_fd(), &name, Some(&held))?;
     let device = regular(read.as_raw_fd())?;
     in_proc(read.as_raw_fd())?;
     let bytes = bounded(read.as_raw_fd(), limit)?;
@@ -552,6 +572,10 @@ pub(crate) fn record(root: &File, name: &Path, limit: u64) -> io::Result<Record>
 pub(crate) const ROOT_FLAGS: libc::c_int =
     libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
+/// `proc_root` opens `/proc` as a path, owns the descriptor of the open
+/// at once, and returns it once [`identifies`] reads it as the file the
+/// name gives, a directory, on the process file system. Each refusal
+/// behind the open leaves that descriptor closed.
 pub(crate) fn proc_root() -> io::Result<File> {
     const PROC: &CStr = c"/proc";
     seen(libc::AT_FDCWD, PROC, libc::AT_SYMLINK_NOFOLLOW)?;
@@ -569,10 +593,13 @@ pub(crate) fn proc_root() -> io::Result<File> {
             ],
         )
     };
-    let fd = returned("openat", fd)
+    // SAFETY: `fd` is the value `raw` returned for the `openat` above, and
+    // no call has used it since.
+    let root = unsafe { adopted("openat", fd) }
         .map_err(|error| io::Error::new(error.kind(), format!("open `/proc`: {error}")))?;
-    let root = owned(fd, libc::AT_FDCWD, PROC, None)?;
+    identifies(root.as_raw_fd(), libc::AT_FDCWD, PROC, None)?;
     if kind(root.as_raw_fd())?.0 != libc::S_IFDIR {
+        let fd = root.as_raw_fd();
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("the open of `/proc` returned {fd}, which is no directory"),
@@ -587,10 +614,11 @@ pub(crate) fn proc_root() -> io::Result<File> {
 pub(crate) const CONFINED: u64 =
     libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_XDEV;
 
-/// `opened` resolves `name` beneath `root` under [`CONFINED`]. `O_NONBLOCK`
-/// lets a FIFO open without a writer. `openat2` needs Linux 5.6 or later
-/// and fails with `ENOSYS` on an earlier kernel.
-pub(crate) fn opened(root: &File, name: &CStr) -> io::Result<RawFd> {
+/// `opened` resolves `name` beneath `root` under [`CONFINED`] and owns the
+/// descriptor of the open. `O_NONBLOCK` lets a FIFO open without a
+/// writer. `openat2` needs Linux 5.6 or later and fails with `ENOSYS` on
+/// an earlier kernel.
+pub(crate) fn opened(root: &File, name: &CStr) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_NOCTTY;
     // SAFETY: All-zero bytes form a valid `open_how` because every field
     // has an integer type.
@@ -613,7 +641,9 @@ pub(crate) fn opened(root: &File, name: &CStr) -> io::Result<RawFd> {
             ],
         )
     };
-    returned("openat2", fd)
+    // SAFETY: `fd` is the value `raw` returned for the `openat2` above,
+    // and no call has used it since.
+    unsafe { adopted("openat2", fd) }
 }
 
 /// `in_proc` returns `InvalidData` unless `fstatfs` reports
