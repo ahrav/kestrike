@@ -220,69 +220,88 @@ fn the_deadline_stops_the_leader_and_its_child() {
     assert!(pids.into_iter().all(gone));
 }
 
-#[test]
-fn a_zero_deadline_wins_over_a_leader_already_exited_at_the_first_poll() {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
+fn pipe_child(group: libc::pid_t) -> io::Result<Child> {
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let mut leader = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
         .args(["-c", "read -r line; exit 0"])
         .env_clear()
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let id = leader.id();
-    let leader_fd = process::pidfd(id);
-    let mut member = Command::new("/bin/sleep")
-        .arg("60")
-        .env_clear()
-        .process_group(id.try_into().unwrap())
-        .spawn();
-    drop(leader.stdin.take());
-    let fast_exit = process::leader_left_within(id, Duration::from_secs(10), POLL, &|| false);
-    let live = member.as_mut().ok().map(Child::try_wait);
+        .process_group(group)
+        .stdin(Stdio::piped());
+    crate::bounded_start::closed_above_2(&mut command);
+    command.spawn()
+}
 
-    let ended = bounded(&Interrupt::new(), Duration::ZERO, SHORT, || Ok(leader));
-    let leader_wait = leader_fd.map(|fd| {
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
-        // SAFETY: The descriptor pins the leader, and the writable result lives through the call.
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PIDFD,
-                fd.as_raw_fd().try_into().unwrap(),
-                info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOHANG,
-            )
-        };
-        if result == -1 {
-            io::Error::last_os_error().raw_os_error()
-        } else {
-            None
-        }
+fn collect_fixture_child(child: &mut Child) -> io::Result<Option<std::process::ExitStatus>> {
+    if let Some(status) = child.try_wait()? {
+        return Ok(Some(status));
+    }
+    child.kill()?;
+    process::exited_within(child, Duration::from_secs(5), None)
+}
+
+#[test]
+fn a_zero_deadline_wins_over_a_leader_already_exited_at_the_first_poll() {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::ExitStatusExt;
+
+    use rustix::io::Errno;
+    use rustix::process::{Pid, WaitId, WaitIdOptions, WaitOptions, waitid, waitpid};
+
+    process::refuse_ignored_sigchld().unwrap();
+    let mut leader = pipe_child(0).unwrap();
+    let id = leader.id();
+    let group = Pid::from_child(&leader);
+    let leader_fd = process::pidfd(id).unwrap_or_else(|error| {
+        panic!(
+            "pin the leader: {error}; cleanup: {:?}",
+            collect_fixture_child(&mut leader)
+        );
     });
-    let mut member = member.unwrap();
-    let member_end = process::exited_within(&mut member, Duration::from_secs(5), None);
-    if !matches!(member_end, Ok(Some(_))) {
-        let _ = member.kill();
-        let _ = process::exited_within(&mut member, Duration::from_secs(5), None);
+    let mut member = pipe_child(group.as_raw_nonzero().get()).unwrap_or_else(|error| {
+        panic!(
+            "start the member: {error}; cleanup: {:?}",
+            collect_fixture_child(&mut leader)
+        );
+    });
+    let released = leader.stdin.take().map(|mut pipe| pipe.write_all(b"\n"));
+    let fast_exit = process::leader_left_within(id, Duration::from_secs(10), POLL, &|| false);
+    let live = member.try_wait();
+    if !matches!(released, Some(Ok(())))
+        || !matches!(fast_exit, Ok(Leader::Exited))
+        || !matches!(live, Ok(None))
+    {
+        let leader_cleanup = collect_fixture_child(&mut leader);
+        let member_cleanup = collect_fixture_child(&mut member);
+        panic!(
+            "fixture release: {released:?}; leader: {fast_exit:?}; member: {live:?}; cleanup: {leader_cleanup:?}, {member_cleanup:?}"
+        );
     }
 
-    assert_eq!(fast_exit.unwrap(), Leader::Exited);
-    assert!(
-        matches!(live, Some(Ok(None))),
-        "the member starts live: {live:?}"
+    let ended = bounded(&Interrupt::new(), Duration::ZERO, SHORT, || Ok(leader));
+    let leader_wait = waitid(
+        WaitId::PidFd(leader_fd.as_fd()),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
     );
+    // The unreaped member keeps the group ID reserved through a fallback wait by ID.
+    let leader_cleanup = match leader_wait {
+        Err(error) if error != Errno::CHILD => Some(waitpid(Some(group), WaitOptions::NOHANG)),
+        _ => None,
+    };
+    let member_end = process::exited_within(&mut member, Duration::from_secs(5), None);
+    let member_cleanup = matches!(member_end, Ok(None)).then(|| collect_fixture_child(&mut member));
+
     assert_eq!(ended.unwrap(), Bounded::Deadline);
-    assert_eq!(
-        leader_wait.unwrap(),
-        Some(libc::ECHILD),
-        "the runner reaps the leader"
+    assert!(
+        matches!(leader_wait, Err(Errno::CHILD)),
+        "the runner reaps the leader: {leader_wait:?}; cleanup: {leader_cleanup:?}"
     );
     let signal = member_end.unwrap().and_then(|status| status.signal());
     assert!(
         matches!(signal, Some(libc::SIGTERM | libc::SIGKILL)),
-        "the runner stops the group member: {signal:?}"
+        "the runner stops the group member: {signal:?}; cleanup: {member_cleanup:?}"
     );
 }
 
