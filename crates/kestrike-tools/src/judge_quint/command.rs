@@ -29,6 +29,7 @@ use super::result::RunnerView;
 use super::roster::roster;
 use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
+use super::sources::sources;
 use super::view::NativeView;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, unrecognized};
 use crate::environ::{self, Environ};
@@ -47,7 +48,7 @@ const STREAM_FAILED: u8 = 120;
 /// Git has 60 seconds to read the checkout's revision.
 const GIT_LIMIT: Duration = Duration::from_secs(60);
 
-const WORDS: [&str; 12] = [
+const WORDS: [&str; 13] = [
     "trees",
     "identity",
     "judge",
@@ -60,16 +61,17 @@ const WORDS: [&str; 12] = [
     "blocked-cases",
     "outcomes",
     "properties",
+    "sources",
 ];
 
 const HELP: &str = concat!(
     "usage: judge-quint [-h] [--shard {0,1}] [--java JAVA] [--node NODE]\n",
     "                   [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n",
     "                   [--evidence EVIDENCE] [--revision REVISION]\n",
-    "                   {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties}\n\n",
+    "                   {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "Pin the Quint installation and judge the Quint models' cases.\n\n",
     "positional arguments:\n",
-    "  {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties}\n\n",
+    "  {trees,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
     "  --shard {0,1}\n",
@@ -202,7 +204,8 @@ pub(crate) fn command(
         b"blocked-cases" => blocked(top),
         b"outcomes" => outcomes(top),
         b"properties" => properties(top, &model),
-        _ => unreachable!("parse admits the twelve words of WORDS alone"),
+        b"sources" => sources(top, given("--revision"), environ).map(|()| Done::Quiet),
+        _ => unreachable!("parse admits the thirteen words of WORDS alone"),
     };
     match done {
         Ok(Done::Quiet) => 0,
@@ -277,6 +280,9 @@ fn parse(reader: &Reader, args: &[OsString]) -> Parsed<(crate::args::Values, Str
             "--shard selects a shard, names its artifact or records its producer identity"
                 .to_owned(),
         );
+    }
+    if word == "sources" && values.get("--revision").is_none() {
+        return reader.refuse(format!("{named} needs --revision"));
     }
     if needs(word.as_bytes())
         .iter()
