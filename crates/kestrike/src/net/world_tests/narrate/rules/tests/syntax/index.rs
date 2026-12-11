@@ -329,6 +329,13 @@ impl Index {
             .find_map(|scope| scope.locals.get(name).or_else(|| scope.items.get(name)))
     }
 
+    fn block_item(&self, name: &str) -> Option<&Binding> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.items.get(name))
+    }
+
     fn register(&mut self, sig: &Signature, visible: bool, associated: bool) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
@@ -729,7 +736,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         if self.scopes.is_empty() {
-            self.renamed_bindings(&item.tree);
+            self.renamed_bindings(&item.tree, false);
         }
         let mut prefix = item
             .leading_colon
@@ -1198,19 +1205,31 @@ impl Index {
         }
     }
 
-    fn renamed_bindings(&mut self, tree: &syn::UseTree) {
+    fn renamed_bindings(&mut self, tree: &syn::UseTree, bare: bool) {
         use syn::UseTree;
         match tree {
-            UseTree::Path(path) => self.renamed_bindings(&path.tree),
+            UseTree::Path(path) => self.renamed_bindings(&path.tree, false),
             UseTree::Group(group) => {
                 for tree in &group.items {
-                    self.renamed_bindings(tree);
+                    self.renamed_bindings(tree, bare);
                 }
             }
             UseTree::Rename(alias)
                 if name(&alias.ident) != name(&alias.rename) && rule_name(&name(&alias.rename)) =>
             {
                 self.unavailable(&alias.rename)
+            }
+            UseTree::Rename(alias)
+                if bare
+                    && matches!(
+                        self.block_item(&name(&alias.ident)),
+                        Some(Binding::Callable(_, true) | Binding::ConditionalFunction)
+                    ) =>
+            {
+                self.bind(
+                    &alias.rename,
+                    Binding::item(Value::Unknown("unsupported block function alias")),
+                );
             }
             _ => {}
         }
@@ -1257,10 +1276,7 @@ impl Index {
                         false,
                     );
                     let local = if path.len() == 1 {
-                        self.scopes
-                            .iter()
-                            .rev()
-                            .find_map(|scope| scope.items.get(&path[0]))
+                        self.block_item(&path[0])
                     } else {
                         None
                     };
@@ -1330,9 +1346,6 @@ impl Index {
                 Stmt::Item(Item::Static(item)) if self.active(&item.attrs) => {
                     self.unavailable(&item.ident)
                 }
-                Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
-                    self.renamed_bindings(&item.tree)
-                }
                 Stmt::Item(Item::Fn(item)) => {
                     let Some(attrs) = self.checked_attrs(&item.attrs) else {
                         continue;
@@ -1349,6 +1362,13 @@ impl Index {
                     self.bind(&item.sig.ident, binding);
                 }
                 _ => {}
+            }
+        }
+        for stmt in &block.stmts {
+            if let Stmt::Item(Item::Use(item)) = stmt
+                && self.active(&item.attrs)
+            {
+                self.renamed_bindings(&item.tree, item.leading_colon.is_none());
             }
         }
         if let Some((last, preceding)) = block.stmts.split_last() {

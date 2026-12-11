@@ -1803,6 +1803,22 @@ fn renamed_helper_imports_preserve_the_source_path() {
 }
 
 #[test]
+fn a_block_function_alias_cannot_credit_a_module_namesake() {
+    for import in ["ordinary as alias", "{ordinary as alias}"] {
+        let source = format!(
+            r#"fn alias(rule: &str) {{ Failure::Violation(0, rule); }}
+               fn run() {{
+                   alias("not a rule");
+                   use {import};
+                   fn ordinary(_: &str) {{}}
+               }}
+               fn outside() {{ alias("module argument"); }}"#,
+        );
+        assert_ast_rules(ast_scan(&source), &["module argument"]);
+    }
+}
+
+#[test]
 fn block_function_identity_rejects_namesake_credit() {
     let source = r#"
         fn run() {
