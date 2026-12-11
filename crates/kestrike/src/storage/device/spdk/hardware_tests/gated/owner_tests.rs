@@ -491,6 +491,14 @@ fn a_shard_record_of_another_host_is_refused_waits_and_a_fixture_draw_follows_a_
     seeded_for(&setup, |record| record.owner = Host::new(2).unwrap(), true);
     refused_with_no_driver(&setup, Run::of(1), "Recovery::Waits");
 
+    let setup = owner_setup();
+    let elsewhere = |record: &mut ShardRecord| {
+        record.owner = Host::new(2).unwrap();
+        record.page_cap = std::num::NonZeroU32::new(64).unwrap();
+    };
+    seeded_for(&setup, elsewhere, true);
+    refused_with_no_driver(&setup, Run::of(1), "Recovery::Waits");
+
     let mut setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -783,6 +791,15 @@ fn the_admission_takes_the_whole_pair_of_the_fencing_proof_and_refuses_any_other
         Ok(gate_fixture::own())
     );
     assert_eq!(admitted(&agreeing, own()), refused);
+    let token = gate_fixture::own();
+    let keyed = Pair {
+        key: foreign.key,
+        ..token
+    };
+    let mut key_only = ServingAuthority::fixture();
+    gate_fixture::pend(&mut key_only, keyed);
+    assert_eq!(admitted(&key_only, token), refused);
+    assert_eq!(admitted(&key_only, keyed), refused);
 }
 
 fn copied(setup: &Setup) -> DeviceLock {
@@ -878,6 +895,22 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (Opened::Refused, "binding")
     );
     assert!(store_in(other.0.state_dir()).is_empty() && untouched(&rig));
+    let landed = std::fs::read_to_string(other.0.state_dir().join("cell-open.1")).unwrap();
+    assert!(landed.contains("\"reason_code\":\"binding\""), "{landed}");
+
+    let mut moved = crate::bind::mappings_tests::sample(None);
+    moved.instance = "i-0fedcba9876543210".to_owned();
+    std::fs::remove_file(&mappings).unwrap();
+    moved.write(&mappings).unwrap();
+    let local = FreshRecords {
+        lock: &other.0,
+        ..owner_records(&setup)
+    };
+    let refused = direct().binds(&rig, &local);
+    assert!(
+        refused.is_err_and(|why| why.contains("i-0fedcba9876543210")),
+        "another instance in the locked mappings"
+    );
 }
 
 #[test]
@@ -919,6 +952,8 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
             "{pair:?}"
         );
         assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+        let name = format!("cell-open.{ordinal}");
+        assert!(held.0.state_dir().join(&name).is_file() && !setup.state.join(&name).exists());
     }
 
     let mut rig = device(&held, &env, &arena, own());
@@ -1144,16 +1179,20 @@ fn a_failed_turn_clock_advances_each_reading_past_the_patience_and_raises_the_st
         (reads.get() == 1).then_some(5_000_000)
     };
     let stop = AtomicBool::new(false);
-    let turns = super::owner::Turns::new(&rig, &platform, &ticks, 10, &stop);
-    assert_eq!(turns.read(), Some(5_000));
-    let mut last = 5_000;
-    for _ in 0..3 {
+    for patience in [10, 0] {
+        reads.set(0);
+        stop.store(false, Ordering::Release);
+        let turns = super::owner::Turns::new(&rig, &platform, &ticks, patience, &stop);
+        assert_eq!(turns.read(), Some(5_000));
         assert_eq!(turns.read(), None);
-        let now = turns.now();
-        assert!(now > last + 10, "{now} after {last}");
-        last = now;
+        assert!(turns.failed() && stop.load(Ordering::Acquire));
+        let mut last = 5_000 + patience + 1;
+        for _ in 0..3 {
+            let now = turns.now();
+            assert_eq!(now, last + patience + 1, "{now} after {last}");
+            last = now;
+        }
     }
-    assert!(turns.failed() && stop.load(Ordering::Acquire));
 }
 
 #[test]
@@ -1335,11 +1374,15 @@ fn the_start_and_open_records_stand_in_the_owner_lock_s_directory_and_in_no_othe
     let (setup, other) = (owner_setup(), owner_setup());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
-    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
-    assert_eq!(tenured.open, Opened::Cold);
+    let run = Run {
+        local: Some(owner_records(&other)),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     for name in ["cell-gated.1", "cell-open.1"] {
-        assert!(setup.lock.state_dir().join(name).is_file(), "{name}");
-        assert!(!other.state.join(name).exists(), "{name}");
+        assert!(other.lock.state_dir().join(name).is_file(), "{name}");
+        assert!(!setup.state.join(name).exists(), "{name}");
     }
 }
 
@@ -1999,4 +2042,42 @@ fn the_driver_goes_back_to_the_rig_ahead_of_the_store_lane_s_end() {
     super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
     assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
     assert_eq!(*order.borrow(), ["stop", "lane"]);
+}
+
+#[test]
+fn a_stored_page_past_its_cap_or_another_page_count_is_refused_sizing_pages_with_no_driver() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    assert_eq!(
+        tenure_of(&mut rig, &mut Doubled::new(), &setup, 1).open,
+        Opened::Cold
+    );
+    let cap = shard_record(&setup).page_cap.get() as usize;
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client
+        .read::<crate::failover::records::CoveragePage>(Key::Page(shard, 0))
+        .unwrap();
+    let long = crate::failover::records::CoveragePage {
+        saturated: false,
+        entries: vec![0; cap],
+        ..read.value().clone()
+    };
+    assert!(long.encoded_len() > cap && long.encoded_len() <= crate::storage::store::ITEM_LIMIT);
+    client.replace(&read, long).unwrap();
+    drop(client);
+    let tenured = refused_with_no_driver(&setup, Run::of(2), "sizing-pages");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("saturated false")),
+        "{tenured:?}"
+    );
+
+    let setup = owner_setup();
+    let two = |record: &mut ShardRecord| record.pages = std::num::NonZeroU16::new(2).unwrap();
+    seeded_for(&setup, two, true);
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "sizing-pages");
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.contains("2 pages")),
+        "{tenured:?}"
+    );
 }
