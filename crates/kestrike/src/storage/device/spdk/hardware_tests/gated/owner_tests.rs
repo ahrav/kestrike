@@ -3091,7 +3091,10 @@ fn a_writer_that_panics_outside_its_publisher_ends_the_tenure_refused_with_one_s
         (Opened::Refused, "Exit::Fault", Recorded::Written),
         "{tenured:?}"
     );
-    assert_eq!(tenured.reason.as_deref(), Some("open record Other"));
+    assert_eq!(
+        tenured.reason.as_deref(),
+        Some("open record writer panicked")
+    );
     assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
     assert_eq!(rig.stops, 1);
 }

@@ -1211,7 +1211,7 @@ where
                 (scope.start(named, seeded_here, first))
                     .and_then(|()| scope.accepted(open, code_here, session))
             });
-            let panicked = || record_error(&io::Error::other("the writer panicked"));
+            let panicked = || "open record writer panicked".to_owned();
             let written = written.unwrap_or_else(|_| Err(panicked()));
             drop(report.send(written));
         };
