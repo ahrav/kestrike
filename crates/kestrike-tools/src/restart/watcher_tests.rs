@@ -399,13 +399,21 @@ fn a_child_started_inside_exempt_outlives_the_thread_that_forked_it() {
     });
     let (mut spared, mut covered) = forking.join().expect("the forking thread ends");
     let status = ended(&mut covered, "the covered sleeper of an ended thread");
-    let runs_on = sleeps(spared.id());
+    let begun = Instant::now();
+    let outlived = loop {
+        match spared.try_wait() {
+            Ok(None) if sleeps(spared.id()) => break Ok(()),
+            Ok(None) if begun.elapsed() < BOUND => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => break Err(format!("did not sleep in {BOUND:?}")),
+            Ok(Some(status)) => break Err(format!("ended with that thread: {status}")),
+            Err(error) => break Err(format!("{UNWAITED}: {error}")),
+        }
+    };
     let _the_case_ends_its_sleeper = spared.kill().and_then(|()| spared.wait());
     assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
-    assert!(
-        runs_on,
-        "the exempt sleeper ended with the thread that forked it"
-    );
+    if let Err(read) = outlived {
+        panic!("the exempt sleeper of an ended thread {read}");
+    }
 }
 
 #[test]
