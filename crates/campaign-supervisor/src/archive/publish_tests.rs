@@ -1316,6 +1316,82 @@ fn a_substitute_at_the_output_s_path_is_replaced(mode: u32, locked: bool) {
 }
 
 #[test]
+fn a_publication_returns_no_archive_that_took_the_output_s_path_behind_its_record() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = case.root.join("archive");
+    let substitute = case.root.join("substitute");
+    let aside = case.root.join("aside");
+    let built = built();
+    let (clean, steps) = scripted([], || publish(&output, &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication succeeds"
+    );
+    let (closed, closing) = scripted([], || {
+        let mut archive = Archive::load(&output)?;
+        archive.verify().map(drop)
+    });
+    assert!(
+        closed.expect("the run returns").is_ok(),
+        "premise: the published archive loads and verifies"
+    );
+    fs::remove_dir_all(&output).expect("the probe's archive is removed");
+    let load = steps.len() - closing.len();
+    assert_eq!(
+        &steps[load..],
+        &closing[..],
+        "premise: the publication ends with its closing load and verification"
+    );
+    let recorded = steps[..load].iter().rposition(|step| *step == Step::Rename);
+    let recorded = recorded.expect("premise: a rename publishes the build record");
+    for behind in recorded + 1..=load {
+        publish(&substitute, &built)
+            .map(drop)
+            .expect("premise: the substitute is a valid archive");
+        let before = crate::store::fixture::snapshot(&substitute);
+        let mut reached = 0_usize;
+        let (from, onto, away) = (substitute.clone(), output.clone(), aside.clone());
+        let result = observed(
+            move |_| {
+                if reached == behind {
+                    fs::rename(&onto, &away).expect("the output moves aside");
+                    fs::rename(&from, &onto).expect("the substitute takes the output's path");
+                }
+                reached += 1;
+            },
+            || publish(&output, &built).map(drop),
+        );
+        assert!(
+            aside.is_dir(),
+            "premise: the swap at step {behind} ran inside the publication"
+        );
+        let failed = match result {
+            Err(failed) => failed,
+            Ok(()) => panic!("step {behind}: the publication returned the substitute archive"),
+        };
+        assert_eq!(
+            failed.exit(),
+            crate::exit::Sim::Incomplete,
+            "step {behind}: {failed}"
+        );
+        if behind == load {
+            assert!(
+                failed.to_string().contains(&Invalid::Changed.to_string()),
+                "the closing load names another reason: {failed}"
+            );
+        }
+        assert_eq!(
+            crate::store::fixture::snapshot(&output),
+            before,
+            "step {behind}: the publication changed the substitute"
+        );
+        fs::remove_dir_all(&output).expect("the substitute is removed");
+        fs::remove_dir_all(&aside).expect("the moved output is removed");
+    }
+}
+
+#[test]
 fn a_refused_output_stays_in_place_and_the_error_names_it() {
     let _processes = processes();
     let case = Case::new();

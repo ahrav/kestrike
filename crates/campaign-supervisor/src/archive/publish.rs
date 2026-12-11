@@ -226,7 +226,7 @@ fn publish_scoped(
     drop(store);
     let incomplete =
         |invalid: Invalid| Error::Incomplete(format!("the published archive: {invalid}"));
-    let mut archive = Archive::load(&output).map_err(incomplete)?;
+    let mut archive = Archive::load_as(&output, made.identity()).map_err(incomplete)?;
     // The verification is the command's check after its writes; the
     // command runs nothing from the archive, so no use follows it.
     archive.verify().map(drop).map_err(incomplete)?;
