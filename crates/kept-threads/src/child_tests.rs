@@ -3815,11 +3815,8 @@ fn a_handoff_whose_wait_stalls_leaves_the_list_to_other_threads() {
 
 const NAMES: u32 = 0xC040_FF0B;
 
-#[test]
-fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() {
-    let id =
-        "child::tests::a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one";
-    run(id, DEADLINE, || {
+fn misnamed_start(id: &'static str, refused_poll: bool) {
+    run(id, DEADLINE, move || {
         let stalled = control("stall");
         let (other, held) = (stalled.id(), descriptor(&stalled).as_raw_fd());
         let before = (open_descriptors(), signals_sent());
@@ -3894,6 +3891,17 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
             "a start whose descriptor word stands is not credited: {unwritten:?}"
         );
         rewrites.store(true, Ordering::SeqCst);
+        if refused_poll {
+            let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+            answered(POLLS, refusal);
+            // SAFETY: `ppoll` takes a null array beside a count of 0.
+            let polled = unsafe { raw(libc::SYS_ppoll, [0; 6]) };
+            assert_eq!(
+                (polled, io::Error::last_os_error().raw_os_error()),
+                (-1, Some(libc::EPERM)),
+                "premise: the filter refuses the case's `ppoll`"
+            );
+        }
         let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
         assert_eq!(attended.ended(), Ok(()));
         let Err(error) = started else {
@@ -3950,7 +3958,7 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
         send(written.as_raw_fd(), libc::SIGKILL)
             .expect("premise: the case kills the created child");
         let mut left = Unreaped {
-            case: "a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one",
+            case: id,
             pid: created,
             status: None,
         };
@@ -3960,6 +3968,22 @@ fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() 
             "premise: the case reaps the created child: {reaped:?}"
         );
     });
+}
+
+#[test]
+fn a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one() {
+    misnamed_start(
+        "child::tests::a_start_owns_no_descriptor_that_names_another_child_than_the_reporting_one",
+        false,
+    );
+}
+
+#[test]
+fn a_start_whose_first_poll_is_refused_owns_no_descriptor_that_names_another_child() {
+    misnamed_start(
+        "child::tests::a_start_whose_first_poll_is_refused_owns_no_descriptor_that_names_another_child",
+        true,
+    );
 }
 
 #[cfg(target_env = "gnu")]

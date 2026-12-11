@@ -1044,6 +1044,13 @@ fn confirmed(
         )
     };
     let told = libc::pid_t::from_ne_bytes(thread);
+    let misnamed = || {
+        let (process, group) = named(descriptor).filter(|named| *named != (pid, pid))?;
+        Some(refused(
+            io::ErrorKind::InvalidData,
+            format!("which names process {process} of thread group {group}"),
+        ))
+    };
     match read {
         Ok(Some(count)) if count == thread.len() && u32::try_from(told) == Ok(pid) => {}
         Ok(Some(count)) if count == thread.len() => {
@@ -1067,6 +1074,9 @@ fn confirmed(
             ));
         }
         Err(error) => {
+            if let Some(misnamed) = misnamed() {
+                return Err(misnamed);
+            }
             let failed = refused(
                 error.kind(),
                 format!("and the read of its child's thread ID failed: {error}"),
@@ -1086,13 +1096,8 @@ fn confirmed(
     }
     // Where the kernel or a seccomp policy refuses the request, `named`
     // returns `None` and the launch rests on the thread ID report alone.
-    if let Some((process, group)) = named(descriptor)
-        && (process, group) != (pid, pid)
-    {
-        return Err(refused(
-            io::ErrorKind::InvalidData,
-            format!("which names process {process} of thread group {group}"),
-        ));
+    if let Some(misnamed) = misnamed() {
+        return Err(misnamed);
     }
     // SAFETY: `OwnedFd::from_raw_fd` requires exclusive ownership of the
     // open descriptor. `create` read `descriptor` from the word that
