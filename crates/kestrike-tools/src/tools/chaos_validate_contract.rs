@@ -38,15 +38,20 @@ static CLOSED: [AtomicBool; 3] = [
 #[cfg(target_os = "linux")]
 extern "C" fn record() {
     for (fd, closed) in (0..).zip(&CLOSED) {
-        // SAFETY: `fcntl` with `F_GETFD` takes a descriptor number and reads no memory of the
-        // caller.
-        let absent = unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1
+        // SAFETY: `fcntl` with `F_GETFD` queries the flags of descriptor `fd` by its number alone.
+        // musl's variadic `fcntl` reads the third operand as `c_ulong`.
+        let absent = unsafe { libc::fcntl(fd, libc::F_GETFD, 0 as libc::c_ulong) } == -1
             && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
         closed.store(absent, Ordering::Relaxed);
     }
 }
 
 /// On Linux, `.init_array` schedules `record` before Rust initializes the standard descriptors.
+// SAFETY: the C library calls each function of `.init_array` once, on the main thread, ahead of
+// `main`, in each Linux executable that keeps this entry. `record` ignores the arguments the C
+// library passes. Its whole effect is three calls of `fcntl`, a read of the calling thread's
+// `errno` where a call returns `-1`, and one store in each atomic of `CLOSED`, `true` for
+// `EBADF` alone.
 #[cfg(target_os = "linux")]
 #[used]
 #[unsafe(link_section = ".init_array")]
