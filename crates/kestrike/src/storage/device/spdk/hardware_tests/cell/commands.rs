@@ -1023,7 +1023,7 @@ thread_local! {
 
 /// `lodged` returns `true` where `dir/name` holds the synced file it wrote. An entry that stands at `dir/name` when
 /// `lodged` links its file there stays in place, and `lodged` returns `false`.
-fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
+pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
     let (target, staged) = (dir.join(name), dir.join(format!("{name}.tmp")));
     let _ = std::fs::remove_file(&staged);
@@ -1039,7 +1039,11 @@ fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<bool> {
         between();
     }
     let linked = written.and_then(|()| std::fs::hard_link(&staged, &target));
-    let unstaged = std::fs::remove_file(&staged);
+    let unstaged = match state::installed(&staged, &file) {
+        Ok(()) => std::fs::remove_file(&staged),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(foreign) => Err(foreign),
+    };
     let own = match linked {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         linked => linked.map(|()| true)?,

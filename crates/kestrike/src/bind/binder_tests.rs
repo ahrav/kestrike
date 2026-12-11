@@ -2172,6 +2172,183 @@ fn an_own_state_path_re_pointed_at_a_listed_peer_leaves_the_bind_s_and_the_relea
     );
 }
 
+#[test]
+fn a_bind_refuses_a_link_at_its_own_record_s_name_and_a_lookup_of_it_that_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    let root = unsafe { libc::geteuid() } == 0;
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for row in [
+        "a dangling link",
+        "a link to another record",
+        "a directory without search permission",
+    ] {
+        if root && row == "a directory without search permission" {
+            use std::io::Write;
+            let _written = writeln!(
+                io::stderr(),
+                "not run: root looks an entry up in a directory of mode 0o600"
+            );
+            continue;
+        }
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let metadata = FakeMetadata::new();
+        let own = fixture.state_dir();
+        let record = mappings_path(&own);
+        let other = fixture.root.join("owner-2");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(mappings_path(&other), b"another record").unwrap();
+        let planted = match row {
+            "a dangling link" => symlink(fixture.root.join("no-record"), &record).is_ok(),
+            "a link to another record" => symlink(mappings_path(&other), &record).is_ok(),
+            _ => true,
+        };
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (ran, dir) = (std::rc::Rc::clone(&closed), own.clone());
+        let ahead = (row == "a directory without search permission").then(|| {
+            super::replay_control::ahead_of("bindPreflight", move || {
+                ran.set(fs::set_permissions(&dir, fs::Permissions::from_mode(0o600)).is_ok());
+            })
+        });
+        let result = bind_eni(&binder, None, &metadata);
+        drop(ahead);
+        let reopened =
+            !closed.get() || fs::set_permissions(&own, fs::Permissions::from_mode(0o700)).is_ok();
+        let refusal = match &result {
+            Err(BindError::Mappings(MappingsError::Io(error))) => Some(error.raw_os_error()),
+            _ => None,
+        };
+        let linked = fs::symlink_metadata(&record).is_ok_and(|meta| meta.is_symlink());
+        let errno = match row {
+            "a directory without search permission" => libc::EACCES,
+            _ => libc::ELOOP,
+        };
+        seen.push((
+            row,
+            (planted, reopened),
+            refusal,
+            linked,
+            untouched(&binder),
+            format!("{result:?}"),
+        ));
+        expected.push((
+            row,
+            (true, true),
+            Some(Some(errno)),
+            row != "a directory without search permission",
+            true,
+        ));
+    }
+    let shown: Vec<_> = seen
+        .iter()
+        .map(|(row, premise, refusal, linked, untouched, _)| {
+            (*row, *premise, *refusal, *linked, *untouched)
+        })
+        .collect();
+    assert_eq!(
+        shown, expected,
+        "(row, (planted, the directory reopened), the mappings refusal's errno, a link at the record's name, no driver write): {seen:?}"
+    );
+}
+
+#[test]
+fn a_second_bind_is_refused_at_the_owner_lock_while_a_bind_s_staging_file_stands() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new(4096);
+    let (first, second) = (new_binder(&fixture), new_binder(&fixture));
+    let state = fixture.state_dir();
+    let staging = state.join("mappings.tmp");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (log, at, dir) = (std::rc::Rc::clone(&seen), staging.clone(), state.clone());
+    let observe = Box::new(move |step| {
+        if step != RecordStep::Rename || log.borrow().is_some() {
+            return;
+        }
+        let inode = |path: &Path| fs::symlink_metadata(path).ok().map(|meta| meta.ino());
+        let standing = inode(&at);
+        let metadata = FakeMetadata::new();
+        let manifest = Fixture::manifest_of(&second.host);
+        let refused = match second.bind(&request(false, true, &metadata, &manifest, &[])) {
+            Err(BindError::Lock(error)) => Some(error.kind()),
+            _ => None,
+        };
+        let direct = OwnerLock::acquire(&dir).err().map(|error| error.kind());
+        *log.borrow_mut() = Some((standing.is_some(), refused, direct, inode(&at) == standing));
+    });
+    SCRIPT.set(Some(Script {
+        outcomes: Vec::new(),
+        reached: Vec::new(),
+        observe,
+    }));
+    let bound = bind_eni(&first, None, &FakeMetadata::new()).is_ok();
+    SCRIPT.take();
+    let would_block = Some(io::ErrorKind::WouldBlock);
+    assert_eq!(
+        (bound, *seen.borrow()),
+        (true, Some((true, would_block, would_block, true))),
+        "(the first bind, at its rename (a staging file stands, the second bind's lock refusal, a direct acquire, the staging file's inode unchanged))"
+    );
+    assert!(!staging.exists());
+}
+
+#[test]
+fn a_release_refuses_a_record_whose_original_driver_no_bind_writes_and_keeps_the_record() {
+    let mut seen = Vec::new();
+    for (row, field, volume) in [
+        ("the controller", "nvme.original_driver", true),
+        ("the ENI", "eni.original_driver", false),
+    ] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let metadata = FakeMetadata::new();
+        let manifest = Fixture::manifest_of(&fixture.host);
+        let bound = binder
+            .bind(&request(volume, !volume, &metadata, &manifest, &[]))
+            .is_ok();
+        let path = mappings_path(&fixture.state_dir());
+        let text = fs::read_to_string(&path).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(field))
+            .unwrap()
+            .to_owned();
+        let forged = text.replace(&line, &format!("{field}=vfio-pci"));
+        fs::write(&path, &forged).unwrap();
+        let writes = binder.kernel.writes.borrow().len();
+        let released = binder.release(&[]);
+        let refused = matches!(
+            &released,
+            Err(BindError::Mappings(MappingsError::Format(
+                "original_driver"
+            )))
+        );
+        let kept = fs::read_to_string(&path).ok().as_ref() == Some(&forged);
+        let wrote = binder.kernel.writes.borrow().len() != writes;
+        fs::write(&path, &text).unwrap();
+        let restored = binder.release(&[]).is_ok();
+        seen.push((
+            row,
+            (bound, restored),
+            (refused, kept, wrote),
+            format!("{released:?}"),
+        ));
+    }
+    let shown: Vec<_> = seen
+        .iter()
+        .map(|(row, premise, answer, _)| (*row, *premise, *answer))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("the controller", (true, true), (true, true, false)),
+            ("the ENI", (true, true), (true, true, false)),
+        ],
+        "(row, (bound, the true record releases), (the refusal, the record kept, a driver write)): {seen:?}"
+    );
+}
+
 /// If the first lookup of another owner's record returns an error other than
 /// `NotFound` and the reader then answers `NotFound`, the bind refuses with
 /// the lookup's error.

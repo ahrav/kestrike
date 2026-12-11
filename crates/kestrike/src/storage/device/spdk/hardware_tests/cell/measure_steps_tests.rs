@@ -1336,6 +1336,45 @@ fn the_stop_mark_is_written_again_until_a_write_succeeds_under_a_boot_id() {
 }
 
 #[test]
+fn the_seal_and_the_samples_are_published_in_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let scratch = Scratch::new();
+    let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    let lock = lock.unwrap();
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(state.join("cell-record"), b"the stand-in's record").unwrap();
+    let (lock, digest) = super::measure::published(&state, "samples\n", Some(lock));
+    let lock = lock.unwrap();
+    let sealed_in = super::measure::sealing_inputs(&inputs, Some(&lock));
+    let published = state::publish(&sealed_in.state, "cell-record", b"the sealed record\n");
+    let sealed = std::fs::read(aside.join("cell-record")).ok();
+    let retired = state::remove(&sealed_in.state, "cell-record").is_ok();
+    assert!(published.is_ok());
+    assert_eq!(sealed.as_deref(), Some(&b"the sealed record\n"[..]));
+    assert_eq!(
+        super::measure::sealing_inputs(&inputs, None).state,
+        inputs.state
+    );
+    assert!(digest.is_some() && retired);
+    assert_eq!(
+        std::fs::read(aside.join("cell-samples")).ok().as_deref(),
+        Some(&b"samples\n"[..])
+    );
+    assert!(!aside.join("cell-record").exists());
+    assert_eq!(
+        std::fs::read(state.join("cell-record")).ok().as_deref(),
+        Some(&b"the stand-in's record"[..])
+    );
+    assert!(!state.join("cell-samples").exists());
+}
+
+#[test]
 fn the_stop_mark_is_not_written_again_while_another_entry_stands_at_its_staging_name() {
     use super::binding::RecordStep;
     let scratch = Scratch::new();
@@ -1399,10 +1438,10 @@ fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting
     let command = &source[source.find("fn command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let tail = concat!(
-        "    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());\n",
+        "    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());\n",
         "    if unproven {\n",
         "        let boot = || Some(device.boot.clone());\n",
-        "        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
+        "        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
         "    }\n",
         "    parted(sealing, unstopped);\n",
     );

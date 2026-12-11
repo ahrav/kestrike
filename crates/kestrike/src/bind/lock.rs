@@ -127,13 +127,20 @@ impl OwnerLock {
         } else {
             state_dir
         };
-        let named = state_dir.to_owned();
+        let named = std::path::absolute(state_dir)?;
         let state_dir = fs::canonicalize(state_dir)?;
         let directory = HeldDirectory::open_nofollow(&state_dir)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK;
         let file = locked(directory.entry(OsStr::new(LOCK_NAME), flags, 0o666)?)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockLook");
+        if !directory.links(OsStr::new(LOCK_NAME), &file)? {
+            return Err(io::Error::other(
+                "the lock entry was replaced while its lock was taken",
+            ));
+        }
         Ok(Self {
             _file: file,
             directory,
@@ -151,9 +158,9 @@ impl OwnerLock {
         &self.named
     }
 
-    pub(crate) fn reached_by(mut self, named: &Path) -> Self {
-        named.clone_into(&mut self.named);
-        self
+    pub(crate) fn reached_by(mut self, named: &Path) -> io::Result<Self> {
+        self.named = std::path::absolute(named)?;
+        Ok(self)
     }
 
     pub(crate) fn directory(&self) -> &HeldDirectory {

@@ -858,3 +858,62 @@ fn a_receipt_addressed_through_a_retargeted_link_to_the_state_directory_is_refus
     assert_eq!(kept, Some(b"the stand-in's record".to_vec()));
     assert_eq!(created, Some(std::io::ErrorKind::NotFound));
 }
+
+#[test]
+fn a_receipt_whose_created_entry_is_replaced_behind_the_create_is_refused() {
+    let state = state("receipt-created-replaced");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let (receipt, aside) = (
+        state.with_extension("receipt"),
+        state.with_extension("receipt-aside"),
+    );
+    let (at, moved) = (receipt.clone(), aside.clone());
+    BEHIND_CREATE.set(Some(Box::new(move || {
+        fs::rename(&at, &moved).unwrap();
+        fs::write(&at, b"another file").unwrap();
+    })));
+    let refused = open_receipt(&receipt, &lock).err();
+    let replaced = BEHIND_CREATE.take().is_none();
+    let standing = fs::read(&receipt).ok();
+    drop(lock);
+    fs::remove_file(&receipt).unwrap();
+    fs::remove_file(&aside).unwrap();
+    remove(&state);
+    assert!(replaced, "the premise: the created entry was replaced");
+    assert_eq!(
+        refused.as_deref().map(|error| error.starts_with(MOVED)),
+        Some(true),
+        "{refused:?}"
+    );
+    assert_eq!(standing, Some(b"another file".to_vec()));
+}
+
+#[test]
+fn a_receipt_in_a_directory_the_user_cannot_read_is_refused_and_creates_no_file() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        use std::io::Write;
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: root reads a directory of mode 0o300"
+        );
+        return;
+    }
+    let state = state("receipt-unreadable-parent");
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let parent = state.with_extension("receipts");
+    fs::DirBuilder::new().mode(0o300).create(&parent).unwrap();
+    let receipt = parent.join("receipt");
+    let refused = open_receipt(&receipt, &lock).err();
+    drop(lock);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    let created = lookup(&receipt);
+    fs::remove_dir_all(&parent).unwrap();
+    remove(&state);
+    assert_eq!(
+        refused,
+        Some(format!("{} cannot be created", receipt.display()))
+    );
+    assert_eq!(created, Some(std::io::ErrorKind::NotFound));
+}

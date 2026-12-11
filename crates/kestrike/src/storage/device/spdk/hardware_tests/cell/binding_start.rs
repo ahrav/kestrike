@@ -494,6 +494,10 @@ pub(crate) fn unstaged(target: &Path) {
     let _ = fs::remove_file(staged);
 }
 
+pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
+    lock.0.state_dir().to_owned()
+}
+
 pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
     let path = dir.join(name);
     match Mappings::discard(&path) {

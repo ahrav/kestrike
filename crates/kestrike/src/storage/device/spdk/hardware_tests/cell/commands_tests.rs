@@ -1347,6 +1347,26 @@ fn an_end_whose_clean_line_is_refused_for_another_file_at_the_staging_name_leave
     }
 }
 
+#[test]
+fn a_failed_line_lodged_behind_a_replaced_staging_entry_leaves_that_entry() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let staging = dir.join("record.tmp");
+    let at = staging.clone();
+    super::commands::PLACING.set(Some(Box::new(move || {
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, b"another writer's file").unwrap();
+    })));
+    let lodged = super::commands::lodged(dir, "record", b"failed\n");
+    let placed = super::commands::PLACING.take().is_none();
+    assert!(placed, "the premise: the staging entry was replaced");
+    assert!(lodged.is_err(), "{lodged:?}");
+    assert_eq!(
+        std::fs::read(&staging).ok().as_deref(),
+        Some(&b"another writer's file"[..])
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unrecorded {
     Arrives,

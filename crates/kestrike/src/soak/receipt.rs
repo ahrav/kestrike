@@ -53,6 +53,10 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
                 .map_err(|_| cannot())?;
+            #[cfg(test)]
+            if let Some(pause) = BEHIND_CREATE.take() {
+                pause();
+            }
             (file, true)
         }
         Err(_) => return Err(cannot()),
@@ -66,9 +70,7 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
             }
             alias(state, &own)?;
             still_named(state)?;
-            if !created {
-                still_target(path, &own)?;
-            }
+            still_target(path, &own)?;
             Ok(own)
         });
     let own = match checked {
@@ -98,13 +100,19 @@ pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
 /// `Entry` anchors receipt opens and cleanup to the same opened directory.
 struct Entry<'p> {
     directory: HeldDirectory,
+    readable: File,
     name: &'p OsStr,
 }
 
 impl<'p> Entry<'p> {
     fn of(path: &'p Path) -> io::Result<Self> {
         let (directory, name) = HeldDirectory::containing(path)?;
-        Ok(Self { directory, name })
+        let readable = directory.readable()?;
+        Ok(Self {
+            directory,
+            readable,
+            name,
+        })
     }
 
     /// The record an absent entry of this name would stand for: a reserved name in `state`, or any name in the soak
@@ -157,8 +165,7 @@ impl<'p> Entry<'p> {
             );
         }
         self.directory.unlink(self.name).map_err(failed)?;
-        (self.directory.readable())
-            .and_then(|directory| directory.sync_all())
+        (self.readable.sync_all())
             .map_err(|error| format!("syncing the receipt's directory: {error}"))
     }
 }
@@ -300,6 +307,7 @@ fn reserved(name: &[u8]) -> bool {
 thread_local! {
     static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

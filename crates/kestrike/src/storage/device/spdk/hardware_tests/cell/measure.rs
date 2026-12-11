@@ -1297,6 +1297,14 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
     sealed_by(ended, publish, retire)
 }
 
+pub(crate) fn sealing_inputs(inputs: &Inputs, lock: Option<&OwnerLock>) -> Inputs {
+    let state = lock.map_or_else(|| inputs.state.clone(), binding::held_state);
+    Inputs {
+        state,
+        ..inputs.clone()
+    }
+}
+
 pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut impl Write) -> i32 {
     let ended = sealed(inputs, ended, locked);
     let printed = (ended.measures.iter())
@@ -1322,9 +1330,10 @@ pub(crate) fn published(
 ) -> (Option<OwnerLock>, Option<String>) {
     let lock = held.or_else(|| OwnerLock::acquire(state).ok());
     let name = super::record::SAMPLES;
-    let written = (lock.as_ref()).map(|_| state::publish(state, name, text.as_bytes()));
-    if matches!(written, Some(Err(_))) {
-        let _ = state::remove(state, name);
+    let held = lock.as_ref().map(binding::held_state);
+    let written = (held.as_ref()).map(|held| state::publish(held, name, text.as_bytes()));
+    if let (Some(held), Some(Err(_))) = (&held, &written) {
+        let _ = state::remove(held, name);
     }
     let digest = matches!(written, Some(Ok(()))).then(|| sha256_of(text.as_bytes()));
     (lock, digest)
@@ -1838,7 +1847,7 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         teardown,
         unstopped,
         unproven,
-    } = match begun(&inputs.state, &device, left)
+    } = match begun(&binding::held_state(&lock), &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;
@@ -1915,10 +1924,11 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
         provenance,
     );
     let locked = sealing.is_some();
-    let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
+    let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());
     if unproven {
         let boot = || Some(device.boot.clone());
-        mark_written(&inputs.state, boot, || std::thread::sleep(MARK_PAUSE));
+        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
     }
     parted(sealing, unstopped);
     drop(tools);

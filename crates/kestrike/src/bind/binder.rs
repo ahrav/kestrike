@@ -687,8 +687,14 @@ impl<K: Kernel> Binder<K> {
             .map_err(BindError::Lock)?;
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
-            if lock.directory().target_metadata(record).is_ok() {
-                return Err(BindError::AlreadyBound);
+            match lock.directory().link_metadata(record) {
+                Ok(entry) if entry.file_type().is_symlink() => {
+                    let link = io::Error::from_raw_os_error(libc::ELOOP);
+                    return Err(BindError::Mappings(MappingsError::Io(link)));
+                }
+                Ok(_) => return Err(BindError::AlreadyBound),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
             }
             if (request.device.is_none() && request.eni.is_none())
                 || request
@@ -1341,6 +1347,19 @@ impl<K: Kernel> Binder<K> {
         self.host
             .check_wc_running(&mappings.wc)
             .map_err(BindError::Wc)?;
+        let nvme = mappings
+            .nvme
+            .iter()
+            .map(|n| (&n.original_driver, KERNEL_DRIVER));
+        let eni = mappings
+            .eni
+            .iter()
+            .map(|e| (&e.original_driver, ENA_DRIVER));
+        if nvme.chain(eni).any(|(recorded, bound)| recorded != bound) {
+            return Err(BindError::Mappings(MappingsError::Format(
+                "original_driver",
+            )));
+        }
         // Release requires a host identity row matching both the recorded
         // controller kind and PCI ID pair.
         let rows = self.host.identity_rows();

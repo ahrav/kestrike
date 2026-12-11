@@ -883,6 +883,10 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "\n",
             "pub(crate) fn unstaged(_target: &Path) {}\n",
             "\n",
+            "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
+            "    lock.0.directory().anchored()\n",
+            "}\n",
+            "\n",
             "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
             "    Mappings::remove_in(&bind::HeldDirectory::open(dir)?, name.as_ref())\n",
             "}\n",
@@ -904,6 +908,10 @@ const REPLACEMENTS: [(&str, &str, &str); 44] = [
             "    let mut staged = target.to_owned().into_os_string();\n",
             "    staged.push(\".tmp\");\n",
             "    let _ = fs::remove_file(staged);\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {\n",
+            "    lock.0.state_dir().to_owned()\n",
             "}\n",
             "\n",
             "pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {\n",
@@ -7397,6 +7405,10 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
     let _quiet = spawn_quiet();
     let elsewhere = "release: override failed: the write names another address than the record's";
     let unfit = "release: override failed: the override does not fit the driver link of the recorded address";
+    let forged = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => unfit,
+        false => "release: Mappings(Format(\"original_driver\"))",
+    };
     let rows = [
         (
             "the directory removed",
@@ -7426,7 +7438,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another original driver, which holds the function",
             Swap::Fields(&[("nvme.original_driver", "uio_pci_generic")]),
-            unfit,
+            forged,
             "uio_pci_generic",
         ),
         (
@@ -7435,7 +7447,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
                 ("nvme.original_driver", "uio_pci_generic"),
                 ("nvme.original_override", "nvme"),
             ]),
-            unfit,
+            forged,
             "uio_pci_generic",
         ),
     ];

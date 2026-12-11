@@ -45,6 +45,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `window_open` | the soak's record-window check | `true` |
 | `staging_refused`, `install_refused` | the typed cause of the record writer's refusal: the staging name, or the record's name, links another file than the one written | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`, which the measure's seal and the merge publish and remove through | the lock's state path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
 | `head_form!` | expands its tokens | expands to nothing |

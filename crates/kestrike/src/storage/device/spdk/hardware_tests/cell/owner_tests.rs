@@ -1522,45 +1522,80 @@ fn a_publish_whose_file_sync_fails_behind_a_replaced_staging_entry_leaves_that_e
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
     }
+    for (at, kept) in [
+        (RecordStep::FileSync, "one\n"),
+        (RecordStep::DirectorySync, "two\n"),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        state::publish(dir, "record", b"one\n").unwrap();
+        let staging = dir.join("record.tmp");
+        let (planted, name) = (
+            std::rc::Rc::new(std::cell::Cell::new(None)),
+            staging.clone(),
+        );
+        let seen = std::rc::Rc::clone(&planted);
+        let observe = Box::new(move |step| {
+            if step == at && seen.get().is_none() {
+                let _ = std::fs::remove_file(&name);
+                std::fs::write(&name, b"another writer's file").unwrap();
+                seen.set(Some(std::fs::metadata(&name).unwrap().ino()));
+            }
+        });
+        let failed = (at, Scripted::Errno(libc::EIO));
+        let (published, reached) = scripted(vec![failed], observe, || {
+            state::publish(dir, "record", b"two\n")
+        });
+        assert_eq!(
+            published.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EIO)),
+            "{at:?}"
+        );
+        assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))), "{at:?}");
+        assert!(planted.get().is_some(), "{at:?}: the file was planted");
+        assert_eq!(
+            (
+                std::fs::read(&staging).ok(),
+                std::fs::symlink_metadata(&staging)
+                    .ok()
+                    .map(|meta| meta.ino())
+            ),
+            (Some(b"another writer's file".to_vec()), planted.get()),
+            "{at:?}"
+        );
+        assert_eq!(
+            state::read(dir, "record").unwrap().as_deref(),
+            Some(kept),
+            "{at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_retirement_refused_for_another_entry_at_the_owner_file_s_staging_name_publishes_no_more_while_it_stands()
+ {
     let scratch = Scratch::new();
     let dir = scratch.path();
-    state::publish(dir, "record", b"one\n").unwrap();
-    let staging = dir.join("record.tmp");
-    let (planted, at) = (
-        std::rc::Rc::new(std::cell::Cell::new(None)),
-        staging.clone(),
-    );
-    let seen = std::rc::Rc::clone(&planted);
-    let observe = Box::new(move |step| {
-        if step == RecordStep::FileSync && seen.get().is_none() {
-            std::fs::remove_file(&at).unwrap();
-            std::fs::write(&at, b"another writer's file").unwrap();
-            seen.set(Some(std::fs::metadata(&at).unwrap().ino()));
-        }
-    });
-    let failed = (RecordStep::FileSync, Scripted::Errno(libc::EIO));
-    let (published, reached) = scripted(vec![failed], observe, || {
-        state::publish(dir, "record", b"two\n")
-    });
+    let device = dir.join("device");
+    private(&device);
+    state::publish(dir, state::OWNER, b"an owner\n").unwrap();
+    let staging = dir.join(format!("{}.tmp", state::OWNER));
+    std::fs::create_dir(&staging).unwrap();
+    let mut marks = super::owner::Marks::new(dir, (&device, "vol0abc"));
+    let first = marks.retire();
+    std::fs::remove_dir(&staging).unwrap();
+    std::fs::write(&staging, b"another writer's file").unwrap();
+    let second = marks.retire();
+    let stood = std::fs::read(&staging).ok();
+    std::fs::remove_file(&staging).unwrap();
+    let third = marks.retire();
+    let exists = std::io::ErrorKind::AlreadyExists;
     assert_eq!(
-        published.map_err(|error| error.raw_os_error()),
-        Err(Some(libc::EIO))
+        (first, second, third, marks.retired()),
+        (Err(exists), Err(exists), Ok(()), true)
     );
-    assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))));
-    assert!(planted.get().is_some(), "the premise: the file was planted");
-    assert_eq!(
-        (
-            std::fs::read(&staging).ok(),
-            std::fs::symlink_metadata(&staging)
-                .ok()
-                .map(|meta| meta.ino())
-        ),
-        (Some(b"another writer's file".to_vec()), planted.get())
-    );
-    assert_eq!(
-        state::read(dir, "record").unwrap().as_deref(),
-        Some("one\n")
-    );
+    assert_eq!(stood.as_deref(), Some(&b"another writer's file"[..]));
+    assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
 }
 
 #[test]

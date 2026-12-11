@@ -1227,6 +1227,7 @@ pub(crate) struct Effects<'e> {
 
 struct Closing<'c, 'e> {
     given: &'c Given,
+    state: &'c Path,
     publish: &'c mut Publish<'e>,
     remove: &'c mut Remove<'e>,
     written: Value,
@@ -1238,7 +1239,7 @@ struct Closing<'c, 'e> {
 
 impl Closing<'_, '_> {
     fn discard(&mut self, name: &str) -> bool {
-        match (self.remove)(&self.given.state, name) {
+        match (self.remove)(self.state, name) {
             Ok(()) => true,
             Err(error) => {
                 let kind = error.kind();
@@ -1287,14 +1288,14 @@ impl Closing<'_, '_> {
         if self.foreign {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let put = (self.publish)(&self.given.state, RECORD, line.as_bytes());
+        let put = (self.publish)(self.state, RECORD, line.as_bytes());
         self.foreign = put.as_ref().is_err_and(state::foreign_staging);
         put
     }
 
     fn stands(&self) -> bool {
         let line = format!("{}\n", self.written);
-        let read = read_text(&self.given.state, RECORD);
+        let read = read_text(self.state, RECORD);
         read.is_ok_and(|read| read.as_deref() == Some(line.as_bytes()))
     }
 
@@ -1349,7 +1350,8 @@ pub(crate) fn command(
             ));
         }
     };
-    if let Err(why) = unmarked(&given.state).and_then(|()| cleared(&given.state, remove)) {
+    let held = super::binding::held_state(&lock);
+    if let Err(why) = unmarked(&held).and_then(|()| cleared(&held, remove)) {
         return usage(&why);
     }
     let ruled = (given.units.iter().enumerate())
@@ -1365,6 +1367,7 @@ pub(crate) fn command(
     };
     let mut closing = Closing {
         given: &given,
+        state: &held,
         publish,
         remove,
         written: Value::Null,
@@ -1374,7 +1377,7 @@ pub(crate) fn command(
         foreign: false,
     };
     let (phases, samples_sha256) = match outcome {
-        Ok((text, phases)) => match (closing.publish)(&given.state, SAMPLES, text.as_bytes()) {
+        Ok((text, phases)) => match (closing.publish)(&held, SAMPLES, text.as_bytes()) {
             Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
             Err(error) => {
                 closing.discard(SAMPLES);

@@ -245,3 +245,50 @@ fn a_state_path_re_pointed_while_the_owner_lock_is_taken_locks_the_entry_of_the_
         "((act runs, re-pointed), acquire, a lock entry in the stand-in, the opened directory's entry locked, a second acquire of the opened directory, an acquire of it after the release)"
     );
 }
+
+#[test]
+fn a_lock_entry_replaced_behind_its_open_refuses_the_owner_lock() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let entry = state.join("bind.lock");
+    fs::write(&entry, "").unwrap();
+    let acted = std::rc::Rc::new(std::cell::Cell::new((0_usize, false)));
+    let (ran, at) = (std::rc::Rc::clone(&acted), entry.clone());
+    let ahead = super::replay_control::ahead_of("ownerLockLook", move || {
+        let (runs, _) = ran.get();
+        let replaced = fs::remove_file(&at).is_ok() && fs::write(&at, "").is_ok();
+        ran.set((runs + 1, replaced));
+    });
+    let refused = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(ahead);
+    let replacement_free = !locked(&entry);
+    let later = OwnerLock::acquire(&state)
+        .map(drop)
+        .map_err(|error| error.kind());
+    drop(fixture);
+    assert_eq!(
+        (acted.get(), refused, replacement_free, later),
+        ((1, true), Err(io::ErrorKind::Other), true, Ok(())),
+        "((act runs, replaced), acquire, the replacement unlocked, a later acquire)"
+    );
+}
+
+#[test]
+fn the_owner_lock_keeps_the_path_it_was_taken_with_as_an_absolute_path_that_resolves_no_link() {
+    let fixture = Fixture::new(4096);
+    let state = state_dir(&fixture);
+    let link = fixture.root.join("link-to-owner");
+    symlink(&state, &link).unwrap();
+    let lock = OwnerLock::acquire(&link).unwrap();
+    let taken = (lock.named().to_owned(), lock.state_dir().to_owned());
+    let relative = lock
+        .reached_by(Path::new("relative/state"))
+        .map(|lock| lock.named().to_owned());
+    let canonical = fs::canonicalize(&state).unwrap();
+    let joined = std::env::current_dir().unwrap().join("relative/state");
+    drop(fixture);
+    assert_eq!(taken, (link, canonical));
+    assert_eq!(relative.ok(), Some(joined));
+}

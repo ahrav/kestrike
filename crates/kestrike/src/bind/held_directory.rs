@@ -78,6 +78,11 @@ impl HeldDirectory {
         self.0.metadata()
     }
 
+    #[cfg(test)]
+    pub(crate) fn anchored(&self) -> std::path::PathBuf {
+        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+    }
+
     pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
         component(name).map(drop)
     }

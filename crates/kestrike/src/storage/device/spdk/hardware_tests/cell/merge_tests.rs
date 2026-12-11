@@ -1476,6 +1476,48 @@ fn a_record_refused_for_another_entry_at_its_staging_name_is_removed_and_not_pub
 }
 
 #[test]
+fn a_merge_clears_and_publishes_in_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let aside = run.with_extension("aside");
+    let (path, moved) = (run.to_owned(), aside.clone());
+    let mut re_pointing = move |state: &Path| {
+        let lock = OwnerLock::acquire(state)?;
+        std::fs::rename(&path, &moved)?;
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join(RECORD), b"the stand-in's record")?;
+        std::fs::write(path.join(CELL_SAMPLES), b"the stand-in's samples")?;
+        Ok(lock)
+    };
+    let effects = Effects {
+        placed: &super::merge::identity,
+        lock: &mut re_pointing,
+        publish: &mut state::publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let (_exit, _printed) = merging_with(run, &units, None, effects);
+    let stand_in = (read(run, RECORD), read(run, CELL_SAMPLES));
+    let locked = read(&aside, RECORD).is_some();
+    std::fs::remove_dir_all(run).unwrap();
+    std::fs::rename(&aside, run).unwrap();
+    assert_eq!(
+        stand_in,
+        (
+            Some("the stand-in's record".to_owned()),
+            Some("the stand-in's samples".to_owned())
+        )
+    );
+    assert!(locked, "the merge's record stands in the locked directory");
+}
+
+#[test]
 fn a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal() {
     use std::cell::Cell;
     use std::io::{Error, ErrorKind};
