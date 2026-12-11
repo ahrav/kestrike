@@ -586,7 +586,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "e0ec0be4d8e013dd0ed167316f57df6663a9b7ddef8e063e9435a718738825bc"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "9c8837fa9bab085a9fb8ebe0ce70c78b5f26ee816ea71bf64d80b44cf80ef365"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],
@@ -847,7 +847,8 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/reconcile.rs", "quote": "pub fn supersede(", "digest": "02244a58303135b0ac430f26db1f7ecbb26cda9abde0c02ef0b8a755530da14a"},
         {"path": "crates/kestrike/src/failover/loss.rs", "quote": "pub fn single_reach(", "digest": "a6a022de4ed2c2ff9e27100834c230741726d505b5571aed69241cb3968c1d17"},
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "d7afc03ed87a63bedf073b1aec8edacb1852ef1a3f84665928f7c218e7d1b37c"}
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
       "note": "`Reconciler::supersede` reads the shard record and applies `single_reach` to it; a `Provision` is the model's read while a next generation exists (`flip::next_generation`), and the rule holds at the last one. The model lets a decider read at any time; the code decides only on one of three evidence forms, which is outside what the model checks; the lost-volume form provisions only where its judgement was made beside the record's generation, owner and attempts."
     },
@@ -856,7 +857,8 @@
       "anchors": [
         {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub fn superseded(", "digest": "2ed959356eefdc36689ba41d0f3f8f1be95ca971c6ff9748adfb1a8bce294e5a"},
         {"path": "crates/kestrike/src/storage/store/client.rs", "quote": "pub(crate) fn supersede(", "digest": "e58cb83d6d25b78f96cba95fc474730240bc26c8670ea41bfaf7cbe479d4230f"},
-        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "d7afc03ed87a63bedf073b1aec8edacb1852ef1a3f84665928f7c218e7d1b37c"}
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn next_generation(", "digest": "1150d9393f93790e0c227abe1cc1cfb42c5a0710c2294e9e923d5016aa08e5c8"},
+        {"path": "crates/kestrike/src/failover/flip.rs", "quote": "pub(crate) fn follows(", "digest": "04d537da50b47d52bd9d6fa0817695e60a82282776c376348b2ab344c489c88a"}
       ],
       "note": "`superseded` computes the record of the next generation, which `flip::next_generation` bounds, with the label, the binding, the checkpoint, the cut and the ancestry cleared, and `Client::supersede` writes it at the exact version of the decider's read. The model's record holds the generation, the label and the version; the cleared label stands for the saved-state names. The model leaves an owner that is at its open across `Succeed`, and that open can then draw under `g + 1` with no new attach; in the code such an open loses its bump or its exact-version label write and starts again. The states the carried open reaches are those a fresh attach of the same mount reaches behind the write, so the checked predicates read the same. Behind a successor write whose reply is unknown, `settle_successor` writes the read record back at the read's version; that write changes the store's version and no field of the record, and the model has no step for it: each step of the model that raises the version, `Draw`, `Commit` or `Succeed`, also changes the label or the generation, so the model check covers no interleaving with the write-back."
     },

@@ -294,54 +294,111 @@ fn a_unit_is_a_start_s_own_only_with_its_state_directory_and_ordinal_in_its_envi
     let state = Path::new("/var/lib/cell");
     let environment = "KESTRIKE_CELL_RUN=made-run-1 KESTRIKE_CELL_STATE=/var/lib/cell \
                        KESTRIKE_CELL_ORDINAL=3\n";
-    assert!(own_unit(environment, state, 3));
-    assert!(!own_unit(environment, state, 31), "another ordinal");
-    assert!(!own_unit(environment, Path::new("/var/lib/cel"), 3));
-    assert!(!own_unit(environment, Path::new("/var/lib/cell/2"), 3));
-    assert!(!own_unit("KESTRIKE_CELL_ORDINAL=3\n", state, 3), "no state");
-    assert!(!own_unit("", state, 3), "a unit with no environment");
+    assert!(own_unit(environment, state, 3, None));
+    assert!(!own_unit(environment, state, 31, None), "another ordinal");
+    assert!(!own_unit(environment, Path::new("/var/lib/cel"), 3, None));
+    assert!(!own_unit(
+        environment,
+        Path::new("/var/lib/cell/2"),
+        3,
+        None
+    ));
+    assert!(
+        !own_unit("KESTRIKE_CELL_ORDINAL=3\n", state, 3, None),
+        "no state"
+    );
+    assert!(!own_unit("", state, 3, None), "a unit with no environment");
     let quoted = "KESTRIKE_CELL_STATE=/var/lib/other \
                   \"KESTRIKE_CELL_WORKLOAD=/w/a KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3 b\" \
                   KESTRIKE_CELL_ORDINAL=4\n";
     assert!(
-        !own_unit(quoted, state, 3),
+        !own_unit(quoted, state, 3, None),
         "assignments inside a quoted value"
     );
-    assert!(own_unit(quoted, Path::new("/var/lib/other"), 4));
+    assert!(own_unit(quoted, Path::new("/var/lib/other"), 4, None));
     let twice = format!("KESTRIKE_CELL_STATE=/var/lib/other {environment}");
-    assert!(!own_unit(&twice, state, 3), "two state entries");
+    assert!(!own_unit(&twice, state, 3, None), "two state entries");
     let twice = format!("{} KESTRIKE_CELL_ORDINAL=3", environment.trim_end());
-    assert!(!own_unit(&twice, state, 3), "two ordinal entries");
+    assert!(!own_unit(&twice, state, 3, None), "two ordinal entries");
     let escaped = "\"KESTRIKE_CELL_STATE=/var/lib/cell\" \"KESTRIKE_CELL_X=a \\\" KESTRIKE_CELL_ORDINAL=9\" \
                    KESTRIKE_CELL_ORDINAL=3\n";
     assert!(
-        own_unit(escaped, state, 3),
+        own_unit(escaped, state, 3, None),
         "an escaped quote stays in its entry"
     );
     let printed = "\"KESTRIKE_CELL_STATE=/var/lib/ce\\$ll\" KESTRIKE_CELL_ORDINAL=3\n";
     assert!(
-        own_unit(printed, Path::new("/var/lib/ce$ll"), 3),
+        own_unit(printed, Path::new("/var/lib/ce$ll"), 3, None),
         "a state path the service manager prints quoted"
     );
     let open = "KESTRIKE_CELL_STATE=/var/lib/cell \"KESTRIKE_CELL_ORDINAL=3\n";
-    assert!(!own_unit(open, state, 3), "a quote that never closes");
+    assert!(!own_unit(open, state, 3, None), "a quote that never closes");
 }
 
 #[test]
 fn a_unit_s_environment_splits_at_space_tab_newline_and_carriage_return_alone() {
     let state = Path::new("/var/lib/cell");
     let each = "KESTRIKE_CELL_RUN=r\tKESTRIKE_CELL_STATE=/var/lib/cell\rKESTRIKE_CELL_ORDINAL=3\n";
-    assert!(own_unit(each, state, 3));
+    assert!(own_unit(each, state, 3, None));
     for wide in ['\u{a0}', '\u{85}', '\u{2003}', '\u{3000}', '\u{b}', '\u{c}'] {
         assert!(wide.is_whitespace());
         let joined = format!("KESTRIKE_CELL_STATE=/var/lib/cell{wide}KESTRIKE_CELL_ORDINAL=3\n");
-        assert!(!own_unit(&joined, state, 3), "{wide:?} ends no entry");
+        assert!(!own_unit(&joined, state, 3, None), "{wide:?} ends no entry");
         let held = format!(
             "KESTRIKE_CELL_X=a{wide}KESTRIKE_CELL_ORDINAL=9 KESTRIKE_CELL_STATE=/var/lib/cell \
              KESTRIKE_CELL_ORDINAL=3\n"
         );
-        assert!(own_unit(&held, state, 3), "{wide:?} stays in its value");
+        assert!(
+            own_unit(&held, state, 3, None),
+            "{wide:?} stays in its value"
+        );
     }
+}
+
+/// A shown unit is a start's own only where its environment states the start's launch beside its path and ordinal: one entry of the launch's identifier and one of the held directory's identity, each with the launch's value. A unit of another identifier, of another directory identity, of no launch or of two entries of one variable is another start's, and a start with no launch owns no unit that states one.
+#[test]
+fn a_shown_unit_is_a_start_s_own_only_where_it_states_the_start_s_launch() {
+    use super::inputs::Launch;
+    let state = Path::new("/var/lib/cell");
+    let launch = Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: (5, 7),
+    };
+    let stated = "KESTRIKE_CELL_STATE=/var/lib/cell KESTRIKE_CELL_ORDINAL=3";
+    let (id, held) = ("KESTRIKE_CELL_LAUNCH", "KESTRIKE_CELL_STATE_ID");
+    let own = format!("{stated} {id}={} {held}=5:7\n", launch.id);
+    assert!(own_unit(&own, state, 3, Some(&launch)));
+    assert!(!own_unit(&own, state, 4, Some(&launch)), "another ordinal");
+    let other = "fedcba9876543210fedcba9876543210";
+    let rows = [
+        (
+            "another identifier",
+            format!("{stated} {id}={other} {held}=5:7"),
+        ),
+        (
+            "another directory",
+            format!("{stated} {id}={} {held}=5:8", launch.id),
+        ),
+        ("no launch", stated.to_owned()),
+        (
+            "an identifier alone",
+            format!("{stated} {id}={}", launch.id),
+        ),
+        ("a directory alone", format!("{stated} {held}=5:7")),
+        (
+            "two identifiers",
+            format!("{own} {id}={other}").replace('\n', ""),
+        ),
+        (
+            "two directories",
+            format!("{own} {held}=5:7").replace('\n', ""),
+        ),
+    ];
+    for (what, environment) in rows {
+        assert!(!own_unit(&environment, state, 3, Some(&launch)), "{what}");
+    }
+    assert!(own_unit(stated, state, 3, None), "a start with no launch");
+    assert!(!own_unit(&own, state, 3, None), "a unit of some launch");
 }
 
 #[test]
@@ -366,9 +423,9 @@ fn the_runner_of_systemd_names_a_launch_it_never_made_unstarted_and_holds_a_show
     assert_eq!(body("\n    fn run("), run);
     assert_eq!(literals("\n    fn run("), ["systemd-run", "systemd-run"]);
     let shows = concat!(
-        "fnshows(&mutself,unit:&str,state:&Path,ordinal:u64)->Result<bool,String>{",
+        "fnshows(&mutself,unit:&str,state:&Path,ordinal:u64,launch:Option<&Launch>,)->Result<bool,String>{",
         "matchself.ran(\"\",&show_words(unit),(true,u64::MAX))?{",
-        "(status,text)ifstatus.success()=>Ok(own_unit(&text,state,ordinal)),",
+        "(status,text)ifstatus.success()=>Ok(own_unit(&text,state,ordinal,launch)),",
         "(status,_)=>Err(format!(\"\")),}",
     );
     assert_eq!(body("\n    fn shows("), shows);
@@ -637,6 +694,55 @@ fn the_pinned_record_lines_read_back() {
     assert_eq!(ready_record(&base, 1, &digest), confirmed);
     std::fs::write(dir.join(record_name("ready", 1)), confirmed).unwrap();
     assert_eq!(ready_digest(dir, 1, &base), Ok(Some(digest)));
+}
+
+/// A start's wait admits the ready record and the open record of its own launch alone. A ready record of another launch, or one of no launch, ends the wait with an error that names the ready record, and so does an open record of another launch or of none beside a ready record of the launch. A reader of no launch reads the records of every launch.
+#[test]
+fn a_start_s_wait_admits_the_ready_and_open_records_of_its_own_launch_alone() {
+    use super::inputs::{Base, Launch};
+    let launched = |id: &str, base: &Base| Base {
+        launch: Some(Launch {
+            id: id.repeat(32),
+            state: (1, 2),
+        }),
+        ..base.clone()
+    };
+    let ready = "cell-ready.1 is no ready record of this launch";
+    let open = "cell-open.1 is no open record of this launch";
+    for (ready_of, open_of, refused) in [
+        (Some("a"), Some("a"), None),
+        (Some("b"), Some("a"), Some(ready)),
+        (None, Some("a"), Some(ready)),
+        (Some("a"), Some("b"), Some(open)),
+        (Some("a"), None, Some(open)),
+    ] {
+        let scratch = Scratch::new();
+        let (dir, plain) = (scratch.path(), base(scratch.path()));
+        let own = launched("a", &plain);
+        let of = |id: Option<&str>| id.map_or(plain.clone(), |id| launched(id, &plain));
+        let opened = open_record(&of(open_of), 1, &record(Opened::Cold));
+        publish(dir, "open", 1, &opened);
+        publish(dir, "ready", 1, &ready_record(&of(ready_of), 1, SNAPSHOT));
+        let stated = |id: Option<&str>| id.map(|id| format!("\"launch\":\"{}\"", id.repeat(32)));
+        let holds = |line: &str, id: Option<&str>| match stated(id) {
+            Some(member) => line.contains(&member),
+            None => !line.contains("\"launch\""),
+        };
+        assert!(holds(&opened, open_of), "{opened}");
+        let at = (dir, &own, 1);
+        let waited = awaited(at, SNAPSHOT, &mut Fake::default(), (&mut clock(), u64::MAX));
+        match refused {
+            None => {
+                let (found, line) = waited.unwrap().expect("the open record of the launch");
+                assert_eq!((found.open, line), (Opened::Cold, opened.clone()));
+            }
+            Some(why) => assert_eq!(waited, Err(why.to_owned()), "{ready_of:?} {open_of:?}"),
+        }
+        let digest = ready_digest(dir, 1, &plain);
+        assert_eq!(digest, Ok(Some(SNAPSHOT.to_owned())), "{ready_of:?}");
+        let read = opening(dir, 1, &plain).map(|read| read.map(|(_, line)| line));
+        assert_eq!(read, Ok(Some(opened)), "{open_of:?}");
+    }
 }
 
 #[test]
