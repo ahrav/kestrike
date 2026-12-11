@@ -375,11 +375,15 @@ impl Scope<'_> {
         format!("{value}\n")
     }
 
-    fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> io::Result<()> {
+    fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
         let line = self.line(open, code, Some(session));
         let spare = self.line(Opened::Refused, "record", None);
         let mut publish = |dir: &Path, name: &str, bytes: &[u8]| (self.publish)(dir, name, bytes);
-        commands::published(self.dir, &self.name(), (&line, &spare), &mut publish)
+        let mut notes = Vec::new();
+        let published = (line.as_str(), spare.as_str());
+        commands::published(self.dir, &self.name(), published, &mut publish, &mut notes).map_err(
+            |error| (notes.iter()).fold(record_error(&error), |why, note| format!("{why}, {note}")),
+        )
     }
 
     fn refused(&self, code: &str) -> Result<(), String> {
@@ -956,7 +960,7 @@ where
     let mut observed: Option<u64> = None;
     let (exit, released, write, named_at_end) = std::thread::scope(|threads| {
         let (submit, submitted) = mpsc::channel::<u64>();
-        let (report, reported) = mpsc::channel::<io::Result<()>>();
+        let (report, reported) = mpsc::channel::<Result<(), String>>();
         let (seeded_here, code_here) = (&seeded, &code);
         threads.spawn(move || {
             let Ok(turn_us) = submitted.recv() else {
@@ -965,9 +969,11 @@ where
             let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
             let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 (scope.start(named, seeded_here, first))
+                    .map_err(|error| record_error(&error))
                     .and_then(|()| scope.accepted(open, code_here, session))
             }));
-            let written = written.unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
+            let panicked = || record_error(&io::Error::other("the writer panicked"));
+            let written = written.unwrap_or_else(|_| Err(panicked()));
             drop(report.send(written));
         });
         let lane = CpuSet::current()
@@ -1113,7 +1119,7 @@ enum Write {
 impl Write {
     fn polled(
         &self,
-        reported: &mpsc::Receiver<io::Result<()>>,
+        reported: &mpsc::Receiver<Result<(), String>>,
         wait: bool,
     ) -> Option<Result<(), String>> {
         let received = match wait {
@@ -1123,7 +1129,7 @@ impl Write {
             false => reported.try_recv(),
         };
         match received {
-            Ok(written) => Some(written.map_err(|error| record_error(&error))),
+            Ok(written) => Some(written),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err("open record writer".to_owned())),
         }

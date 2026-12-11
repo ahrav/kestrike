@@ -743,7 +743,9 @@ fn the_uname_stand_in_prints_its_machine_for_dash_m_and_runs_its_host_otherwise(
 /// `isa_lane` starts `bash scripts/rust-lane.sh <name>` in `root` of `lane`'s scratch directory,
 /// which serves one run, under a `uname -m` of `machine` in the support's `bin/`. The copy
 /// of the script reads the run's `cpuinfo`, and its `qualified` writes `qualified <name>` to the
-/// evidence's `qualified.txt`, so the step's verdict rests on the host check alone.
+/// evidence's `qualified.txt`, so the step's verdict rests on the host check alone. `root` links
+/// the checkout's inventory and its launcher, through which the lane reads the declared
+/// architecture and features with the tool `lane-read`.
 fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> Run {
     let root = lane.path("root");
     new_file(&lane.path("cpuinfo"), cpuinfo.as_bytes());
@@ -755,8 +757,9 @@ fn isa_lane(lane: &Lane, name: &str, cpuinfo: &str, machine: &str) -> Run {
         &root,
         &[("/proc/cpuinfo", "../cpuinfo"), (dispatch, &stood_in)],
     );
-    let inventory = "scripts/test-inventory.json";
-    symlink(top().join(inventory), root.join(inventory)).expect("the link is made");
+    for linked in ["scripts/test-inventory.json", "scripts/tool.sh"] {
+        symlink(top().join(linked), root.join(linked)).expect("the link is made");
+    }
     uname(&lane.bin(), machine);
     let command = lane.lane(&root, Path::new(SCRIPT), &[name]);
     lane.run_within(command, ISA_LIMIT)

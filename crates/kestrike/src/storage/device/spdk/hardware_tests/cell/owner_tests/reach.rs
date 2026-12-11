@@ -30,6 +30,7 @@ fn a_single_reach_device_opens_cold_through_the_soak_s_composition_and_serves_fi
         reach: Reach::Instance,
         records: None,
         failed: None,
+        closed: 0,
         turn: None,
     });
     let storages = Storages::default();
@@ -84,6 +85,7 @@ fn single_reach<'a>(
         reach: crate::failover::records::Reach::Instance,
         records: None,
         failed: None,
+        closed: 0,
         turn: None,
     });
     rig
@@ -680,6 +682,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             reach: Reach::Instance,
             records: None,
             failed: None,
+            closed: 0,
             turn: Some(Box::new(move |volume, records| {
                 let label = records.enrolled().and_then(|read| read.value().label);
                 noted.set(Some((volume.format_id(), label)));
@@ -993,5 +996,50 @@ fn a_deferred_draw_is_not_taken_from_a_store_whose_removal_ended_behind_its_mark
     let refused = Some(Refused::new("store"));
     assert_eq!(refusals(&mut sessions), [refused.clone(), refused]);
     assert_eq!(records(), before, "a take wrote the marked store");
+}
+
+/// While the soak store answers each due shard-record read as unavailable, the record window stays closed and no read renews it. The rig counts those reads and fails its read step at the soak's bound of consecutive closed reads, so the exercise owner's serving loop ends with that failure inside a few turns, well ahead of the stop the case would request, and with the driver stopped.
+#[test]
+fn a_store_unavailable_for_the_closed_read_bound_ends_the_owner_s_serving_loop() {
+    use std::os::unix::fs::PermissionsExt;
+    const REQUESTED_AT: usize = 256;
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    let _gated = crate::storage::gated();
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let shard = setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut sim = single_reach(&mut setup, &arena, scratch.path(), false);
+    let storages = Storages::default();
+    let (first, tenure) = opened(&mut sim, scratch.path(), &storages);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let time = Time::default();
+    sim.reach.as_mut().unwrap().turn = Some(Box::new(move |volume, _| {
+        held(volume, &time);
+        time.set(time.get() + READ_DUE_US);
+    }));
+    let turns = std::cell::Cell::new(0);
+    let requested = || {
+        turns.set(turns.get() + 1);
+        turns.get() > REQUESTED_AT
+    };
+    let served = super::super::exercise::serve(
+        &mut sim,
+        scratch.path(),
+        (&shape(), SEED),
+        (super::super::sim::RUN, super::super::sim::CYCLE),
+        tenure,
+        requested,
+        (|| Some(0), || true, 60),
+    );
+    std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let cut = served.expect_err("the serving loop ran to the requested stop");
+    let bound = crate::soak::CLOSED_READS;
+    let reads = format!(" reads: {bound}, ");
+    let unrenewed = cut.what.starts_with("read-step Unrenewed ") && cut.what.contains(&reads);
+    assert!(unrenewed, "{cut:?}");
+    assert!(turns.get() < 32, "the loop ended at turn {}", turns.get());
+    assert!(!sim.attached(), "the driver is stopped");
 }
 }

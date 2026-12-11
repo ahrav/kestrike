@@ -605,10 +605,10 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
         (Opened::Refused, "Exit::Fault")
     );
     assert!(
-        tenured
-            .reason
-            .as_deref()
-            .is_some_and(|why| why.starts_with("open record"))
+        tenured.reason.as_deref().is_some_and(|why| {
+            why.starts_with("open record") && why.ends_with(", cell-open.1's cleanup: IsADirectory")
+        }),
+        "{tenured:?}"
     );
     assert_eq!(tenured.stopped, Stopped::Clean);
     assert!(
@@ -800,6 +800,7 @@ fn device<'a, 'l>(
         pair,
         records: None,
         failed: None,
+        closed: 0,
         serial: String::new(),
         run: "device".to_owned(),
         cycle: 1,
