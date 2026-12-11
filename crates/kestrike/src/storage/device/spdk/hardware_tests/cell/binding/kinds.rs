@@ -723,7 +723,11 @@ volume (kind hdd): run its own ignored case in place of the case that text names
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::binding::kinds::<case> --nocapture
 with that text's variables and two of its own:
   KESTRIKE_CELL_VOLUME       the cache's name under nvme, the volume ID under hdd
-  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd";
+  KESTRIKE_CELL_SERIAL       the disk's serial under nvme; unset under hdd
+Under these two kinds the owner's release of the device behind its stop, and its read of the returned block
+node, end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading
+of the stop request while it serves. Where that end has passed or is unread, or the stop was requested before
+the owner serves, the owner makes no device step, keeps the record for stop's release and exits 1.";
 
 fn told(line: std::fmt::Arguments<'_>) {
     let mut err = io::stderr().lock();

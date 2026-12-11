@@ -2400,6 +2400,23 @@ fn a_parting_hand_reports_a_failed_end_where_the_node_read_answers_at_or_past_th
     }
 }
 
+#[test]
+fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
+    let folded = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (shared, note) = (folded(super::USAGE), folded(super::NOTE));
+    let own = "The owner's release of the device behind its stop has no deadline of its own";
+    assert!(shared.contains(own), "{shared}");
+    assert!(!shared.contains("one sixteenth"), "{shared}");
+    let stated = [
+        "Under these two kinds the owner's release of the device behind its stop, and its read of the returned block node, end one sixteenth of the limit ahead of the unit's stop timeout",
+        "counted from the owner's first reading of the stop request while it serves",
+        "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
+    ];
+    for sentence in stated {
+        assert!(note.contains(sentence), "{sentence}: {note}");
+    }
+}
+
 /// Between node reads, `Hand::parted` pauses for the smaller of `NODE_POLL` and the time remaining until the parting deadline.
 #[test]
 fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
