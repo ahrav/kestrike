@@ -462,10 +462,11 @@ fn seed<S: Store, L: WatermarkLog>(
     (record, volume): (ShardRecord, VolumeRecord),
 ) -> Result<Vec<String>, Ending> {
     let refused = |error: StoreError| Ending::clean(store_code(&error));
-    let seeded = vec![
-        format!("shard-{}", record.shard.get()),
-        format!("volume-{}", volume.volume.as_str()),
-    ];
+    let shard = record.shard.get();
+    let pages = (0..record.pages.get()).map(|page| format!("page-{shard}-{page}"));
+    let seeded = (pages.chain([format!("shard-{shard}")]))
+        .chain([format!("volume-{}", volume.volume.as_str())])
+        .collect();
     client.create_shard(record).map_err(refused)?;
     client
         .create(Key::Volume(volume.volume), volume)
@@ -569,8 +570,12 @@ fn prepared(
     };
     let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
         .map_err(|error| Ending::clean(store_code(&error)))?;
-    sizing::carried(&recorded.layout, &sized.layout).map_err(Ending::named("sizing-carried"))?;
-    if record.pages != sized.pages || record.page_cap < sized.page_cap {
+    let ours = record.active == holder.volume && record.owner == holder.host;
+    if ours {
+        sizing::carried(&recorded.layout, &sized.layout)
+            .map_err(Ending::named("sizing-carried"))?;
+    }
+    if ours && (record.pages != sized.pages || record.page_cap < sized.page_cap) {
         let why = format!(
             "pattern: the shard record's {} pages of {} bytes carry no tenure that needs {} of {}",
             record.pages, record.page_cap, sized.pages, sized.page_cap

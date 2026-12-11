@@ -323,7 +323,7 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     let expected = serde_json::json!({
         "form": 1, "run": "simulated", "cycle": 1, "ordinal": 1, "owner": "gated",
         "why": super::owner::WHY, "checkpoint_named": false,
-        "seeded": ["shard-1", "volume-vol-0123456789abcdef0"],
+        "seeded": ["page-1-0", "shard-1", "volume-vol-0123456789abcdef0"],
         "played": ["attachment-listing"], "first_publish": start["first_publish"],
     });
     assert_eq!(start, expected);
@@ -446,6 +446,15 @@ fn a_shard_record_of_another_volume_beside_the_bound_volume_s_record_ends_retire
     let setup = owner_setup();
     let elsewhere = VolumeId::new("vol-0fedcba9876543210").unwrap();
     seeded_for(&setup, |record| record.active = elsewhere, true);
+    refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
+
+    let setup = owner_setup();
+    let small = std::num::NonZeroU32::new(64).unwrap();
+    let paged = |record: &mut ShardRecord| {
+        record.active = elsewhere;
+        record.page_cap = small;
+    };
+    seeded_for(&setup, paged, true);
     refused_with_no_driver(&setup, Run::of(1), "Exit::Retired");
 }
 
@@ -1291,4 +1300,34 @@ fn the_start_and_open_records_stand_in_the_owner_lock_s_directory_and_in_no_othe
         assert!(setup.lock.state_dir().join(name).is_file(), "{name}");
         assert!(!other.state.join(name).exists(), "{name}");
     }
+}
+
+#[test]
+fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_record() {
+    let setup = owner_setup();
+    let order = std::sync::Mutex::new(Vec::new());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        let named = names_a_publish(name, bytes);
+        order.lock().unwrap().push((name.to_owned(), named));
+        state::publish(dir, name, bytes)
+    };
+    let run = Run {
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(tenured.open, Opened::Cold);
+    let order = order.into_inner().unwrap();
+    let at = |wanted: &str, named: bool| {
+        (order.iter()).position(|(name, publish)| name == wanted && *publish == named)
+    };
+    let (first, open) = (at("cell-gated.1", true), at("cell-open.1", false));
+    assert!(first.is_some() && first < open, "{order:?}");
+    let opens = order
+        .iter()
+        .filter(|(name, _)| name == "cell-open.1")
+        .count();
+    assert_eq!(opens, 1, "{order:?}");
 }
