@@ -1570,7 +1570,13 @@ fn a_held_book_refuses_room_and_append_where_the_ledgers_name_is_unread() {
 #[test]
 fn a_held_book_refuses_room_and_append_while_its_file_is_of_another_length_than_its_rows_left() {
     let _quiet = spawn_quiet();
-    for change in ["one byte more", "one byte less", "no byte"] {
+    let row = b"{\"seq\":1,\"op\":\"fill\",\"key\":9,\"version\":1,\"session\":12884901890}\n";
+    for change in [
+        "one whole row more",
+        "one byte more",
+        "one byte less",
+        "no byte",
+    ] {
         let scratch = Scratch::new();
         let dir = scratch.path().join("state");
         std::fs::create_dir(&dir).unwrap();
@@ -1581,6 +1587,7 @@ fn a_held_book_refuses_room_and_append_while_its_file_is_of_another_length_than_
         let len = standing.len() as u64;
         let other = OpenOptions::new().write(true).open(&path).unwrap();
         match change {
+            "one whole row more" => other.write_all_at(row, len).unwrap(),
             "one byte more" => other.write_all_at(b"x", len).unwrap(),
             "one byte less" => other.set_len(len - 1).unwrap(),
             _ => other.set_len(0).unwrap(),
