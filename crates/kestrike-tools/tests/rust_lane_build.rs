@@ -232,15 +232,19 @@ fn fresh(path: &Path, text: &str) {
 }
 
 /// The lane's sentence for a selection whose packages `differ` from those of `test --workspace`.
-fn other_features(step: &str, differ: &str) -> String {
+fn other_features(step: &str, listing: &str, differ: &str) -> String {
     format!(
-        "the selection of {step} gives these packages other features than `test --workspace`: {differ}; name the \
-         features in a member the step keeps, or change the members it excludes\n"
+        "the selection of {step} gives these packages other features than `test --workspace`: {differ}; see \
+         {step}-{listing}.txt in the evidence, and name the features in a member the step keeps, or change the \
+         members it excludes\n"
     )
 }
 
 #[test]
 fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_package() {
+    if tool::host().is_none() {
+        return;
+    }
     let program = features_program(
         "same_features workspace\nsame_features build-library --exclude member\necho reached\n",
     );
@@ -248,7 +252,7 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
     executable(&lane.bin().join("cargo"), FEATURES_CARGO);
     let whole = "a v1 [x]\nb v2 (/checkout/b) [y,z]\n\nb v2 (/checkout/b) [y,z] (*)\nc v3 (proc-macro) []\n";
     let waiting = "    Blocking waiting for file lock on package cache\n";
-    let no_package = "the listing of build-library's selection holds no package; see build-library-features.txt in the evidence\n";
+    let no_package = "the listing of build-library's selection is not compared with the whole selection's: the listing names no package; see build-library-features.txt in the evidence\n";
     let rows: [(&str, &str, &str, &str, Option<String>); 7] = [
         (
             "the selection's packages are packages of the whole, a repeated one too",
@@ -271,6 +275,7 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
             "0",
             Some(other_features(
                 "build-library",
+                "features",
                 "b v2 (/checkout/b) [y]; c v3 []",
             )),
         ),
@@ -293,7 +298,7 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
             "",
             "a v1 [x]\n",
             "0",
-            Some(other_features("build-library", "a v1 [x]")),
+            Some(other_features("build-library", "features", "a v1 [x]")),
         ),
         (
             "a listing Cargo fails",
@@ -316,6 +321,8 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
         let mut command = bash(&lane, &program);
         command
             .current_dir(top())
+            .envs(tool::homes())
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .env("FEATURES_STATE", &state)
             .env("EVIDENCE", &evidence)
             .env(
@@ -330,16 +337,27 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
                 assert_eq!(ran.code, Some(0), "{shown}");
                 assert!(ran.stdout.ends_with("\nreached\n"), "{shown}");
                 assert!(absent(&failure), "{shown}");
-                assert_eq!(
-                    lane.read(&format!("evidence-{at}/build-library-features.txt")),
-                    part,
-                    "{shown}"
-                );
+                for listing in ["features", "target-features"] {
+                    assert_eq!(
+                        lane.read(&format!("evidence-{at}/workspace-{listing}.txt")),
+                        whole,
+                        "{shown}"
+                    );
+                    assert_eq!(
+                        lane.read(&format!("evidence-{at}/build-library-{listing}.txt")),
+                        part,
+                        "{shown}"
+                    );
+                }
             }
             Some(reason) => {
                 assert_eq!(ran.code, Some(1), "{shown}");
                 assert!(!ran.stdout.contains("reached"), "{shown}");
                 assert_eq!(lane.read_path(&failure), reason, "{shown}");
+                assert!(
+                    absent(&evidence.join("build-library-target-features.txt")),
+                    "the lane stops at the first listing that fails: {shown}"
+                );
             }
         }
     }
@@ -386,7 +404,13 @@ fn pinned_stable() -> String {
 /// `compared` runs `lines` behind the lane's `same_features` in `directory`. The `cargo` and the
 /// `rustc` of the lane's `PATH` start `cargo` and the `rustc` beside it, so the pinned stable's
 /// Cargo asks its own compiler for the host.
-fn compared(lane: &Lane, cargo: &Path, directory: &Path, name: &str, lines: &str) -> Run {
+fn compared(
+    lane: &Lane,
+    (stable, cargo): (&str, &Path),
+    directory: &Path,
+    name: &str,
+    lines: &str,
+) -> Run {
     if absent(&lane.path("pinned")) {
         fresh(&lane.path("pinned"), "");
         for program in [cargo.to_owned(), cargo.with_file_name("rustc")] {
@@ -402,10 +426,16 @@ fn compared(lane: &Lane, cargo: &Path, directory: &Path, name: &str, lines: &str
             );
         }
     }
+    let launcher = directory.join("scripts/tool.sh");
+    if absent(&launcher) {
+        made(&directory.join("scripts"));
+        symlink(top().join("scripts/tool.sh"), &launcher).expect("the launcher is linked");
+    }
     let mut command = bash(lane, &features_program(lines));
     command
         .current_dir(directory)
         .envs(tool::homes())
+        .env("STABLE", stable)
         .env("RUSTUP_AUTO_INSTALL", "0")
         .env("EVIDENCE", lane.path(name))
         .env("GITHUB_STEP_SUMMARY", lane.path(&format!("{name}.md")));
@@ -423,6 +453,7 @@ fn workspace_of(root: &Path, aligned: bool) {
     );
     let with =
         "\n[dev-dependencies]\nshared = { path = \"../shared\", features = [\"process\"] }\n";
+    let built = format!("{with}\n[build-dependencies]\nshared = {{ path = \"../shared\" }}\n");
     let rows = [
         (
             "kernel",
@@ -431,7 +462,7 @@ fn workspace_of(root: &Path, aligned: bool) {
         ),
         ("monitor", if aligned { with } else { "" }, aligned),
         ("shared", "\n[features]\nprocess = []\n", false),
-        ("tools", with, true),
+        ("tools", built.as_str(), true),
     ];
     let mut lock = "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\n\
                     version = 4\n"
@@ -441,6 +472,9 @@ fn workspace_of(root: &Path, aligned: bool) {
         made(&package);
         made(&package.join("src"));
         fresh(&package.join("src/lib.rs"), "");
+        if name == "tools" {
+            fresh(&package.join("build.rs"), "fn main() {}\n");
+        }
         fresh(
             &package.join("Cargo.toml"),
             &format!(
@@ -459,57 +493,96 @@ fn workspace_of(root: &Path, aligned: bool) {
 
 #[test]
 fn the_pinned_cargo_s_listings_fail_a_selection_whose_excluded_member_alone_enables_a_feature() {
+    let stable = pinned_stable();
     let Some((cargo, _)) = pinned_cargo(
-        &pinned_stable(),
+        &stable,
         "the case lists a fixture workspace with the pinned stable's Cargo",
     ) else {
         return;
     };
+    if tool::host().is_none() {
+        return;
+    }
     let lane = Lane::new();
     let lines =
         "same_features workspace\nsame_features build-library --exclude tools\necho reached\n";
     let drifted = lane.path("drifted");
     workspace_of(&drifted, false);
-    let ran = compared(&lane, &cargo, &drifted, "drifted-evidence", lines);
+    let ran = compared(
+        &lane,
+        (&stable, &cargo),
+        &drifted,
+        "drifted-evidence",
+        lines,
+    );
     let shown = format!("{}{}", ran.stdout, ran.stderr);
     assert_eq!(ran.code, Some(1), "{shown}");
     let failure = lane.read("drifted-evidence/failure.txt");
     let package = r"shared v0\.0\.0 \([^)\n]*/drifted/shared\) \[\]";
     let differ = first(
-        &format!(r"other features than `test --workspace`: ({package}); name "),
+        &format!(r"other features than `test --workspace`: ({package}); see "),
         &failure,
     )[1]
     .to_owned();
-    assert_eq!(failure, other_features("build-library", &differ), "{shown}");
-    first(
-        r"(?m)^shared v0\.0\.0 \([^)\n]*/drifted/shared\) \[process\]$",
-        &lane.read("drifted-evidence/workspace-features.txt"),
+    assert_eq!(
+        failure,
+        other_features("build-library", "target-features", &differ),
+        "{shown}"
     );
+    let listed = |name: &str, features: &str| {
+        let text = lane.read(&format!("drifted-evidence/{name}.txt"));
+        regex::Regex::new(&format!(
+            r"(?m)^shared v0\.0\.0 \([^)\n]*/drifted/shared\) \[{features}\]$"
+        ))
+        .expect("the pattern compiles")
+        .is_match(&text)
+    };
+    for (name, with, without) in [
+        ("workspace-features", true, true),
+        ("workspace-target-features", true, false),
+        ("build-library-features", false, true),
+        ("build-library-target-features", false, true),
+    ] {
+        assert_eq!(listed(name, "process"), with, "{name} and `process`");
+        assert_eq!(listed(name, ""), without, "{name} and no feature");
+    }
     let aligned = lane.path("aligned");
     workspace_of(&aligned, true);
-    let ran = compared(&lane, &cargo, &aligned, "aligned-evidence", lines);
+    let ran = compared(
+        &lane,
+        (&stable, &cargo),
+        &aligned,
+        "aligned-evidence",
+        lines,
+    );
     let shown = format!("{}{}", ran.stdout, ran.stderr);
     assert_eq!(ran.code, Some(0), "{shown}");
     assert!(ran.stdout.ends_with("\nreached\n"), "{shown}");
-    let listed = lane.read("aligned-evidence/build-library-features.txt");
-    first(
-        r"(?m)^shared v0\.0\.0 \([^)\n]*/aligned/shared\) \[process\]$",
-        &listed,
-    );
-    assert!(
-        !listed.contains("tools v0.0.0"),
-        "the listing leaves the excluded member out: {listed}"
-    );
+    for name in ["build-library-features", "build-library-target-features"] {
+        let listed = lane.read(&format!("aligned-evidence/{name}.txt"));
+        first(
+            r"(?m)^shared v0\.0\.0 \([^)\n]*/aligned/shared\) \[process\]$",
+            &listed,
+        );
+        assert!(
+            !listed.contains("tools v0.0.0"),
+            "{name} leaves the excluded member out: {listed}"
+        );
+    }
 }
 
 #[test]
 fn each_build_step_that_excludes_members_selects_packages_with_the_workspace_s_features() {
+    let stable = pinned_stable();
     let Some((cargo, _)) = pinned_cargo(
-        &pinned_stable(),
+        &stable,
         "the case lists this checkout's selections with the pinned stable's Cargo",
     ) else {
         return;
     };
+    if tool::host().is_none() {
+        return;
+    }
     let script = lane_script();
     let lines = first(
         r"(?s)\n(  library=\(.*?\n  same_features build-tools-library [^\n]*\n)",
@@ -524,7 +597,7 @@ fn each_build_step_that_excludes_members_selects_packages_with_the_workspace_s_f
     let lane = Lane::new();
     let ran = compared(
         &lane,
-        &cargo,
+        (&stable, &cargo),
         top(),
         "checkout-evidence",
         &format!("{lines}echo reached\n"),
@@ -533,26 +606,45 @@ fn each_build_step_that_excludes_members_selects_packages_with_the_workspace_s_f
     assert_eq!(ran.code, Some(0), "{shown}");
     assert!(ran.stdout.ends_with("\nreached\n"), "{shown}");
     let member = |listing: &str, name: &str| {
-        let text = lane.read(&format!("checkout-evidence/{listing}-features.txt"));
+        let text = lane.read(&format!("checkout-evidence/{listing}.txt"));
         regex::Regex::new(&format!(r"(?m)^{name} v\d[^\n]* \[[^\]\n]*\]$"))
             .expect("the pattern compiles")
             .is_match(&text)
     };
-    for (listing, tools) in [
+    for (selection, tools) in [
         ("workspace", true),
         ("build-library", false),
         ("build-tools-library", true),
     ] {
-        assert!(
-            member(listing, "kestrike"),
-            "{listing} lists the kernel crate"
-        );
-        assert_eq!(
-            member(listing, "kestrike-tools"),
-            tools,
-            "{listing} and the tools crate"
-        );
+        for edges in ["features", "target-features"] {
+            let listing = format!("{selection}-{edges}");
+            assert!(
+                member(&listing, "kestrike"),
+                "{listing} lists the kernel crate"
+            );
+            assert_eq!(
+                member(&listing, "kestrike-tools"),
+                tools,
+                "{listing} and the tools crate"
+            );
+        }
     }
+}
+
+fn feature_listings(script: &str) -> Vec<String> {
+    let kinds = first(
+        r"\n  for kind in ([a-z -]+); do\n",
+        body(script, "same_features"),
+    )[1]
+    .to_owned();
+    ["workspace", "build-library", "build-tools-library"]
+        .iter()
+        .flat_map(|selection| {
+            kinds
+                .split(' ')
+                .map(move |kind| format!("{selection}-{kind}"))
+        })
+        .collect()
 }
 
 fn listing_limits(script: &str) -> (String, u64) {
@@ -730,10 +822,18 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
 }
 
 fn stable_calls(builds: &[&str], listings: &[&str]) -> Vec<String> {
-    FEATURES
-        .iter()
-        .chain(builds)
-        .chain(listings)
+    let listed = "tree --locked --workspace --prefix none --format {p} [{f}]";
+    let features = FEATURES.iter().flat_map(|call| {
+        let rest = call
+            .strip_prefix(listed)
+            .unwrap_or_else(|| panic!("{call:?} opens with the listing's words"));
+        [
+            (*call).to_owned(),
+            format!("{listed} -e no-build,no-proc-macro{rest}"),
+        ]
+    });
+    features
+        .chain(builds.iter().chain(listings).map(|call| (*call).to_owned()))
         .map(|call| format!("+1.99.0 {call}"))
         .collect()
 }
@@ -781,10 +881,11 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
         format!("{printed}{finished}"),
     ];
     assert_eq!(later, expected);
-    for step in ["workspace", "build-library", "build-tools-library"] {
+    for name in feature_listings(&lane_script()) {
         assert_eq!(
-            listed.evidence(&format!("{step}-features.txt")),
-            "member v0.1.0 (/checkout/member) [default]\n"
+            listed.evidence(&format!("{name}.txt")),
+            "member v0.1.0 (/checkout/member) [default]\n",
+            "{name}"
         );
     }
     for step in [
@@ -905,13 +1006,25 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
     limits.push(("ignored".to_owned(), minutes * LISTING_MINUTE));
     // The listings of `same_features` keep their seconds: the cut lines scale minutes alone.
     let listing: u64 = first(
-        r#"\n  step "\$name-features" deadline (\d+)s "#,
+        r#"\n    step "\$name-\$kind" deadline (\d+)s "#,
         body(&lane_script(), "same_features"),
     )[1]
     .parse()
     .expect("a count");
-    for name in ["workspace", "build-library", "build-tools-library"] {
-        limits.push((format!("{name}-features"), listing));
+    let features = feature_listings(&lane_script());
+    assert_eq!(
+        features,
+        [
+            "workspace-features",
+            "workspace-target-features",
+            "build-library-features",
+            "build-library-target-features",
+            "build-tools-library-features",
+            "build-tools-library-target-features",
+        ]
+    );
+    for name in &features {
+        limits.push((name.clone(), listing));
     }
     let limit = |name: &str| {
         limits
@@ -935,21 +1048,21 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
             (found[1].to_owned(), count(2), count(3))
         })
         .collect();
-    let order = [
-        "tool",
-        "workspace-features",
-        "build-library-features",
-        "build-tools-library-features",
-        "build-worker",
-        "build-net",
-        "build-failover",
-        "build-storage",
-        "build-library",
-        "build-tools-library",
-        "build",
-        "list",
-        "ignored",
-    ];
+    let order: Vec<&str> = ["tool"]
+        .into_iter()
+        .chain(features.iter().map(String::as_str))
+        .chain([
+            "build-worker",
+            "build-net",
+            "build-failover",
+            "build-storage",
+            "build-library",
+            "build-tools-library",
+            "build",
+            "list",
+            "ignored",
+        ])
+        .collect();
     let named: Vec<(String, u64)> = took
         .iter()
         .map(|(name, _, limit)| (name.clone(), *limit))

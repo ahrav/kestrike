@@ -772,20 +772,20 @@ compiler_bound() {
 # empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
 # the lock on the package cache.
 same_features() {
-  local name=$1 differ
+  local name=$1 kind differ
+  local -a edges
   shift
-  step "$name-features" deadline 10s "${STABLE_CARGO[@]}" tree --locked --workspace --prefix none \
-    --format '{p} [{f}]' "$@"
-  [ "$name" != workspace ] || return 0
-  differ=$(awk '{ sub(/ \(\*\)$/, "") }
-    $0 !~ /^[^ ]+ v[^ ]+ (\([^)]*\) )*\[[^]]*\]$/ { next }
-    FILENAME == ARGV[1] { whole[$0]; next }
-    { lines++ }
-    !($0 in whole) && !($0 in shown) { shown[$0]; printf "%s%s", sep, $0; sep = "; " }
-    END { exit lines ? 0 : 1 }' "$EVIDENCE/workspace-features.txt" "$EVIDENCE/$name-features.txt") \
-    || fail "the listing of $name's selection holds no package; see $name-features.txt in the evidence"
-  [ -z "$differ" ] \
-    || fail "the selection of $name gives these packages other features than \`test --workspace\`: $differ; name the features in a member the step keeps, or change the members it excludes"
+  for kind in features target-features; do
+    edges=()
+    [ "$kind" = features ] || edges=(-e no-build,no-proc-macro)
+    step "$name-$kind" deadline 5s "${STABLE_CARGO[@]}" tree --locked --workspace --prefix none \
+      --format '{p} [{f}]' "${edges[@]}" "$@"
+    [ "$name" != workspace ] || continue
+    differ=$(bash scripts/tool.sh lane-read other-features "$EVIDENCE/workspace-$kind.txt" "$EVIDENCE/$name-$kind.txt") \
+      || fail "the listing of $name's selection is not compared with the whole selection's: $differ; see $name-$kind.txt in the evidence"
+    [ -z "$differ" ] \
+      || fail "the selection of $name gives these packages other features than \`test --workspace\`: $differ; see $name-$kind.txt in the evidence, and name the features in a member the step keeps, or change the members it excludes"
+  done
 }
 
 workspace() {

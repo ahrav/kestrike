@@ -213,14 +213,26 @@ Pull requests and pushes to `main` run, in dependency order:
    test compiler beside the tools library's is more than a runner's
    memory. So the lane lists, ahead of the build steps, the packages and
    features of `test --workspace` and of each of the two selections with
-   `cargo tree` (`same_features`, into `workspace-features.txt`,
-   `build-library-features.txt` and `build-tools-library-features.txt`
-   in the evidence) and fails where a package of a selection has other
-   features there than in the whole, with the package and its features.
+   `cargo tree`, each selection twice: over every edge into
+   `<name>-features.txt` in the evidence, and over the normal and dev
+   edges alone (`-e no-build,no-proc-macro`) into
+   `<name>-target-features.txt`, under the names `workspace`,
+   `build-library` and `build-tools-library` (`same_features`). The tool
+   `lane-read other-features` compares each listing of a step with the
+   whole selection's listing of the same edges, and the lane fails where
+   a package line of the step's listing is absent from the whole
+   selection's, with the package and its features.
    The fix names the feature in the dev-dependencies of a member the
    step keeps, as `crates/campaign-monitor/Cargo.toml` does, or changes
    the members the step excludes. The comparison reads what `cargo tree`
-   resolves for the host's target, and no check compares the hashes
+   resolves for the host's target, line by line: a line names a package,
+   its version and its features and carries no mark of the copy it
+   lists, so a step's line passes where any copy of that package in the
+   whole selection's listing of the same edges has those features. The
+   listing over every edge holds the copies that build scripts and
+   procedural macros use beside the target's, and the listing over normal
+   and dev edges holds the tree of a member that is a procedural macro.
+   No check compares the hashes
    themselves: on a runner with an empty target directory `build.txt`
    shows a unit a step built under another hash, since the artifact
    message of the kernel library's or the tools library's test target
@@ -265,8 +277,11 @@ Pull requests and pushes to `main` run, in dependency order:
    lane, with no lint ahead of the steps.
    Each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. Each of the three listings
-   of `same_features` took under a second and has 10 seconds. The step `tool`, between
+   and clippy hold above four times theirs. Each of the six listings
+   of `same_features` has 5 seconds: in the lane's frame the three over
+   every edge took at most one second each, and on an aarch64 host of 32
+   CPUs outside that frame each of the six took under 0.1 second in three
+   runs with the registry read. The step `tool`, between
    clippy and the build steps, runs
    `bash scripts/tool.sh peak-rss run true` with its record at the null
    device, so the launcher's build of the tools fails in a step of its
@@ -279,7 +294,7 @@ Pull requests and pushes to `main` run, in dependency order:
    runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
    60 seconds of the unheld case's step, the 30 seconds of the probe
-   of the suite's hold and the 30 seconds of the three listings of
+   of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 218 minutes, and the
    workflow's step for the lane, 223 minutes, holds them with the five
    minutes of margin the lane's self-test asks and no more, so a step

@@ -1141,7 +1141,17 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         calls, 3,
         "the lane lists the whole selection and each of the two selections that exclude members"
     );
-    seconds.extend(std::iter::repeat_n(int(&listed[0][1]), calls));
+    let kinds = find_all(
+        r"\n  for kind in ([a-z -]+); do\n",
+        function(&script, "same_features"),
+    );
+    assert_eq!(
+        kinds,
+        ["features target-features"],
+        "same_features lists each selection once for each kind of its one loop"
+    );
+    let listings = calls * kinds[0].split(' ').count();
+    seconds.extend(std::iter::repeat_n(int(&listed[0][1]), listings));
     assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
     let (_, contract) = lane
         .split_once("  step contract ")
