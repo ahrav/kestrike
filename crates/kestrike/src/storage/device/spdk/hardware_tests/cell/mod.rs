@@ -33,6 +33,7 @@ mod phases_tests;
 pub(super) mod record;
 pub(super) mod rules;
 mod rules_tests;
+pub(super) mod said;
 pub(super) mod samples;
 pub(super) mod shape;
 mod shape_tests;

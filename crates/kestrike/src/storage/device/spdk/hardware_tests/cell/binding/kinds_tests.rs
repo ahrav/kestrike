@@ -528,8 +528,14 @@ fn a_bind_refused_ahead_of_the_driver_move_leaves_the_device_on_its_kernel_drive
         changed(&record, |nvme| nvme.pci = (0x1d0f, 0xcd02)),
     ];
     for other in others {
-        let why = "the bound record is not of the stated parts".to_owned();
-        assert_eq!(parts(Ok(other.0)), Err((why, false, false)));
+        let why =
+            "the bound record is not of the stated parts; release: the mappings file: mappings";
+        assert_eq!(parts(Ok(other.0)), Err((why.to_owned(), false, false)));
+        assert_eq!(
+            unmoved(),
+            before,
+            "no record stands, and the release moves nothing"
+        );
     }
     let failed = || BindError::Unrestored(Box::new((BindError::Changed, BindError::Posture)));
     assert_eq!(
@@ -548,6 +554,99 @@ fn a_bind_refused_ahead_of_the_driver_move_leaves_the_device_on_its_kernel_drive
     assert!(kinded.starts_with("the controller: KindModel"), "{kinded}");
     assert_eq!(ebs.record(), None);
     assert_eq!((ebs.driver(), std::fs::read(&attribute).unwrap()), stood);
+}
+
+/// A bind whose record is of another stated part is refused, and the refusal releases the record the bind wrote
+/// through that record's own parts: the mappings file is removed and the saved override is restored. The rows
+/// vary the part that differs: the record's cache name, the command's kind, its serial and its PCI pair. A mappings
+/// file that differs from the bind's record in a device field or in its manifest stays, and so does a record of
+/// another original driver, each with the device as it stood.
+#[test]
+fn a_bind_whose_record_is_of_another_stated_part_releases_the_whole_record_it_wrote() {
+    let _quiet = spawn_quiet();
+    let refused = "the bound record is not of the stated parts";
+    let renamed = |record: &Record| {
+        changed(record, |nvme| {
+            nvme.volume = "vol-0123456789abcdef1".to_owned()
+        })
+    };
+    let own = |record: &Record| record.clone();
+    let spare = || read_stated(&var(&[(VOLUME, CACHE_NAME), (SERIAL, SPARE_SERIAL)])).unwrap();
+    let paired = || Stated {
+        pci: (0x1d0f, 0xcd02),
+        ..nvme()
+    };
+    type Row<'r> = (
+        &'r str,
+        &'r dyn Fn() -> Stated,
+        &'r dyn Fn(&Record) -> Record,
+        &'r dyn Fn(&Record) -> Record,
+        Option<&'r str>,
+    );
+    let replaced = "release: the mappings file: mappings-replaced";
+    let rows: [Row<'_>; 7] = [
+        ("another cache name", &nvme, &renamed, &own, None),
+        ("a command of kind hdd", &hdd, &own, &own, None),
+        ("a command of another serial", &spare, &own, &own, None),
+        ("a command of another PCI pair", &paired, &own, &own, None),
+        (
+            "a standing record of another capacity",
+            &nvme,
+            &renamed,
+            &|wrote| changed(wrote, |nvme| nvme.capacity += 4096),
+            Some(replaced),
+        ),
+        (
+            "a standing record of another manifest",
+            &nvme,
+            &renamed,
+            &|wrote| wrote.of_another_manifest(),
+            Some(replaced),
+        ),
+        (
+            "a record of another original driver",
+            &nvme,
+            &|record| record.restored_to("vfio-pci"),
+            &own,
+            Some("release: the mappings file: mappings"),
+        ),
+    ];
+    for (what, stated, returned, stands, kept) in rows {
+        let sample = Record::local();
+        let cell = Planted::new(&sample, LOCAL_SERIAL, INSTANCE_STORAGE);
+        let wrote = returned(&sample.approved_on(&cell.host));
+        stands(&wrote).write(&cell.state);
+        let attribute = on_driver(&cell.host, BDF, "nvme");
+        let local = cell.local(stated());
+        let stood = || {
+            let attribute = std::fs::read_to_string(&attribute).unwrap();
+            (cell.record(), cell.driver(), attribute)
+        };
+        let before = stood();
+        assert!(before.0.is_some(), "{what}");
+        let bound = freed(|| {
+            let bound = local.bound_as(Ok(wrote.0.clone()));
+            bound.map_err(|unbound| {
+                assert!(!unbound.unrestored && !unbound.manifest, "{unbound:?}");
+                unbound.why
+            })
+        });
+        let why = bound.unwrap_err();
+        match kept {
+            None => {
+                let handed = format!("{refused}: its release handed the device back");
+                assert_eq!(why, handed, "{what}");
+                let after = stood();
+                assert_eq!((after.0, after.2.as_str()), (None, "\n"), "{what}");
+                assert_eq!(after.1, before.1, "{what}: the kernel driver's link");
+            }
+            Some(kept) => {
+                assert_eq!(why, format!("{refused}; {kept}"), "{what}");
+                assert_eq!(stood(), before, "{what}");
+            }
+        }
+        assert!(!cell.state.join(HANDOFF).exists(), "{what}");
+    }
 }
 
 struct Handed {
