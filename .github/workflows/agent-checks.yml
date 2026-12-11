@@ -77,14 +77,14 @@ jobs:
         env:
           SCAN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
         run: bash scripts/ci-scan-weakened-tests.sh --base "$SCAN_BASE"
-      # The range of a pull request is its test merge, judged against its first
-      # parent; the range of a push is the commits the push adds to `main`.
-      # On any other event the range starts at `origin/main`.
-      - name: Python rise
+      # The tree of the checkout's head, a pull request's test merge, holds no
+      # Python, by the rule the hooks and the build script of `crates/no-python`
+      # hold their trees to.
+      - name: No Python
         env:
-          RISE_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
+          NO_PYTHON_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
           RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
-        run: bash scripts/tool.sh python-rise --base "$RISE_BASE"
+        run: bash scripts/tool.sh no-python --commit HEAD --since "$NO_PYTHON_BASE"
 
   lane-script:
     if: >-
@@ -161,7 +161,7 @@ jobs:
   workspace:
     needs: preflight
     runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-vm-build' || 'kestrike-ci-heavy' }}"]
-    timeout-minutes: 232
+    timeout-minutes: 243
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -177,7 +177,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
         run: >-
-          exec timeout --kill-after=60s 212m
+          exec timeout --kill-after=60s 223m
           bash scripts/rust-lane.sh workspace
       - name: Summary
         if: always()
@@ -387,7 +387,7 @@ jobs:
       github.event_name == 'workflow_dispatch')
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, arm64, kestrike-isa-aarch64]
-    timeout-minutes: 175
+    timeout-minutes: 201
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       # The AArch64 host keeps its native install; the portable install is
@@ -405,14 +405,14 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 70m
           bash scripts/rust-lane.sh isa-aarch64
-      # The 50-minute timeout covers the lane's build (26 minutes), run
-      # (16 minutes), and control (3 minutes) deadlines.
+      # The 76-minute timeout covers the lane's build and listing (26 minutes
+      # each), run (16 minutes), and control (3 minutes) deadlines.
       - name: ThreadSanitizer run and planted race
         if: ${{ !cancelled() }}
         env:
           EVIDENCE: ${{ github.workspace }}/evidence/tsan
         run: >-
-          exec timeout --kill-after=60s 50m
+          exec timeout --kill-after=60s 76m
           bash scripts/rust-lane.sh tsan
       # The litmus lane writes to `evidence/litmus` to keep its results
       # separate from qualification evidence.
@@ -606,7 +606,7 @@ jobs:
       github.event_name == 'workflow_dispatch'
     needs: [preflight, workspace]
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 295
+    timeout-minutes: 326
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
       SPDK_PKG_CONFIG_PATH: /opt/spdk-v25.05.1-asan/lib/pkgconfig
@@ -618,12 +618,12 @@ jobs:
         run: >-
           exec timeout --kill-after=60s 10m
           bash scripts/rust-lane.sh toolchains
-      # The step holds the deadlines of the two build steps the measurement's first run held (63 minutes each), of
-      # the third, `build-failover` (21, four times its measured 312 s), of both listings (2 each) and of the run
-      # (119), with five minutes beyond their sum of 270.
+      # The 306-minute timeout covers the lane's four build deadlines (63, 63,
+      # 21 and 31 minutes), its two listing deadlines (2 minutes each) and its
+      # run deadline (119 minutes), with five minutes beyond their sum of 301.
       - name: Address-sanitized library tests
         run: >-
-          exec timeout --kill-after=60s 275m
+          exec timeout --kill-after=60s 306m
           bash scripts/rust-lane.sh asan
       - name: Summary
         if: always()

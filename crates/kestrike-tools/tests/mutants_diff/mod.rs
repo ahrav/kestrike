@@ -1113,7 +1113,7 @@ fn the_default_names_each_unit_test_target_of_the_inventory() {
     let Value::Object(package) = get(ordinary, "kestrike") else {
         panic!("ordinary.kestrike is an object");
     };
-    let mut names = strings(get(package, "unit_tests"));
+    let names = strings(get(package, "unit_tests"));
     let named: Vec<&str> = fixture::DEFAULT_TESTS
         .into_iter()
         .take_while(|word| *word != "--")
@@ -1123,8 +1123,10 @@ fn the_default_names_each_unit_test_target_of_the_inventory() {
         named,
         "the default names each unit-test target scripts/test-inventory.json lists for kestrike"
     );
-    names.push("storage_unit".to_owned());
-    assert_ne!(selectors(&names), named);
+    assert_eq!(
+        selectors(&["kestrike".to_owned(), "other_unit".to_owned()]),
+        ["--lib", "--test", "other_unit"]
+    );
 }
 
 #[test]
