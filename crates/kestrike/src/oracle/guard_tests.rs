@@ -51,8 +51,8 @@ pub(crate) fn is_pattern_space(c: char) -> bool {
     )
 }
 
-/// Raw string lexemes include their `r`, `br` or `cr` prefix. Closed string
-/// and character lexemes include their suffix.
+/// A closed literal span starts at its prefix or opening delimiter and
+/// ends after its suffix. String prefixes are `b`, `c`, `r`, `br` and `cr`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lexeme {
     /// A whitespace run ends after its first newline, so a line's first
@@ -65,7 +65,7 @@ pub(crate) enum Lexeme {
     Comment,
     /// A closed string with the byte offset past its closing delimiter.
     Str { delimiter_end: usize },
-    /// A character literal from its first tick.
+    /// A character literal spans its `b` prefix when present.
     Char,
     /// A string that stays open at the source's end.
     Unclosed,
@@ -88,13 +88,13 @@ pub(crate) enum Lexeme {
 /// # Panics
 ///
 /// `lexeme` panics if `at >= source.len()` or `at` falls inside a UTF-8
-/// code point.
+/// code point. Each returned end is a UTF-8 boundary after `at`.
 pub(crate) fn lexeme(source: &str, at: usize) -> (Lexeme, usize) {
     let first = char_at(source, at).expect("a lexeme starts inside the source");
     let second = || source.as_bytes().get(at + 1);
-    match first {
+    let (kind, end) = match first {
         c if is_pattern_space(c) => (Lexeme::Space, space_end(source, at)),
-        c if c.is_ascii_digit() || c == '_' || is_xid_start(c) => word(source, at),
+        c if c.is_ascii_digit() || identifier_start(c) => word(source, at),
         '"' => cooked(source, at),
         '\'' => ticked(source, at),
         '/' if second() == Some(&b'/') => {
@@ -104,7 +104,12 @@ pub(crate) fn lexeme(source: &str, at: usize) -> (Lexeme, usize) {
         '/' if second() == Some(&b'*') => (Lexeme::Comment, block_comment_end(source, at)),
         ':' if second() == Some(&b':') => (Lexeme::Punct, at + 2),
         c => (Lexeme::Punct, at + c.len_utf8()),
-    }
+    };
+    assert!(
+        at < end && source.is_char_boundary(end),
+        "lexeme at byte {at} ends at byte {end}"
+    );
+    (kind, end)
 }
 
 fn char_at(source: &str, at: usize) -> Option<char> {
@@ -125,6 +130,21 @@ fn space_end(source: &str, mut at: usize) -> usize {
     }
 }
 
+fn identifier_start(c: char) -> bool {
+    c == '_' || is_xid_start(c)
+}
+
+pub(crate) fn is_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(identifier_start) && chars.all(is_xid_continue)
+}
+
+pub(crate) fn ends_in_name(tokens: &[&str]) -> bool {
+    tokens.split_last().is_some_and(|(&last, before)| {
+        before.last() != Some(&"'") && !KEYWORDS.contains(&last) && is_identifier(last)
+    })
+}
+
 fn ident_end(source: &str, mut at: usize) -> usize {
     loop {
         match char_at(source, at) {
@@ -136,7 +156,7 @@ fn ident_end(source: &str, mut at: usize) -> usize {
 
 fn suffix_end(source: &str, at: usize) -> usize {
     match char_at(source, at) {
-        Some(c) if c == '_' || is_xid_start(c) => ident_end(source, at + c.len_utf8()),
+        Some(c) if identifier_start(c) => ident_end(source, at + c.len_utf8()),
         _ => at,
     }
 }
@@ -363,14 +383,12 @@ fn violations(file: &str, source: &str) -> Vec<String> {
         }
         if token == "::" && !matches!(next, "std" | "core" | "alloc") {
             let previous = at(i.wrapping_sub(1));
-            let continues = i > 0
-                && !KEYWORDS.contains(&previous)
-                && (previous == ">" || previous.chars().all(is_xid_continue));
+            let continues = previous == ">" || ends_in_name(&tokens[..i]);
             if !continues {
                 found.push(format!("{file}: absolute path `::{next}`"));
             }
         }
-        if next == "::" && EXTERNAL_CRATES.contains(&token) {
+        if next == "::" && EXTERNAL_CRATES.contains(&token) && ends_in_name(&tokens[..=i]) {
             found.push(format!("{file}: external crate `{token}`"));
         }
         if token == "super" {
@@ -752,6 +770,10 @@ fn a_quote_behind_a_suffix_or_a_lifetimes_name_starts_an_ordinary_string() {
         (r##"r#"a"#r"\"" x"##, vec!["\"\"", "\"\"", "x"]),
         (r#""a"br"\"" x"#, vec!["\"\"", "\"\"", "x"]),
         (r#"'a'r"\"" x"#, vec!["''", "\"\"", "x"]),
+        (
+            r##"r#"a"#tag "b"é 'c'x z"##,
+            vec!["\"\"", "\"\"", "''", "z"],
+        ),
         (r#"'r"a\"b" x"#, vec!["'", "r", "\"\"", "x"]),
         (r##"r#r#r"\" x"##, vec!["r", "#", "\"\"", "x"]),
         (
@@ -768,11 +790,65 @@ fn a_quote_behind_a_suffix_or_a_lifetimes_name_starts_an_ordinary_string() {
 }
 
 #[test]
+fn cooked_prefixes_share_a_lexeme_and_project_a_separate_token() {
+    for (text, kind, mark, placeholder) in [
+        (
+            "b\"word\"suffix",
+            Lexeme::Str { delimiter_end: 7 },
+            "b",
+            "\"\"",
+        ),
+        ("c\"x\"tag", Lexeme::Str { delimiter_end: 4 }, "c", "\"\""),
+        ("b'x'tag", Lexeme::Char, "b", "''"),
+    ] {
+        assert_eq!(lexeme(text, 0), (kind, text.len()), "{text}");
+        assert_eq!(tokens(text), [mark, placeholder], "{text}");
+    }
+}
+
+#[test]
 fn pattern_whitespace_separates_source_tokens() {
     assert_eq!(
         tokens("use\u{200e}std::mem;\u{200f}next"),
         ["use", "std", "::", "mem", ";", "next"]
     );
+}
+
+#[test]
+fn an_unclosed_string_produces_only_the_unterminated_finding() {
+    assert_eq!(
+        violations("row.rs", "let _ = ::fixture::Thing;"),
+        ["row.rs: absolute path `::fixture`"]
+    );
+    for text in [
+        r##"let _ = r#"::fixture::Thing"##,
+        r#"let _ = "::fixture::Thing"#,
+    ] {
+        assert_eq!(
+            violations("row.rs", text),
+            [format!("row.rs: {UNTERMINATED}")]
+        );
+    }
+}
+
+#[test]
+fn a_label_or_number_supplies_no_path_prefix() {
+    assert!(violations("row.rs", "let _ = a\u{301}::Thing;").is_empty());
+    assert!(violations("row.rs", "break 'libc ::std::mem::drop(value);").is_empty());
+    assert_eq!(
+        violations("row.rs", "let _ = libc::Thing;"),
+        ["row.rs: external crate `libc`"]
+    );
+    for text in [
+        "marker!(1 ::fixture::Thing);",
+        "break 'a\u{301} ::fixture::Thing;",
+    ] {
+        assert_eq!(
+            violations("row.rs", text),
+            ["row.rs: absolute path `::fixture`"],
+            "{text}"
+        );
+    }
 }
 
 #[test]

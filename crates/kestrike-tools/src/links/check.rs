@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path};
 
-use super::anchor::{Across, anchor, line_path, resolved_under};
+use super::anchor::{Across, anchor, line_path};
 use super::next;
 use super::registry::End;
 use super::registry::lease::{live, settled};
@@ -62,11 +62,16 @@ fn judge(
     stop: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<Text>, End> {
     live(stop)?;
+    let root_valid = crate::paths::root(root.as_os_str().as_encoded_bytes()) == "/"
+        && !root.components().any(|part| part == Component::ParentDir)
+        && root.canonicalize().map_err(|error| {
+            End::Line(text!("the root cannot be resolved: ", error.to_string()))
+        })? == root;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
-        let Some((name, file)) = inside(root, path)? else {
+        let Some((name, file)) = root_valid.then(|| inside(path)).flatten() else {
             refusals.push(outside(path));
             continue;
         };
@@ -214,26 +219,13 @@ fn model_text(
         .map_err(|error| unread_model(cited, &error))
 }
 
-fn inside(root: &Path, path: &Text) -> Result<Option<(Text, OsString)>, End> {
-    inside_with(root, path, resolved_under)
-}
-
-pub(super) fn inside_with(
-    root: &Path,
-    path: &Text,
-    resolve: impl FnOnce(&Path, &Text) -> std::io::Result<Option<PathBuf>>,
-) -> Result<Option<(Text, OsString)>, End> {
+fn inside(path: &Text) -> Option<(Text, OsString)> {
     let (head, name) = path.rpartition(b'/');
     if head != "tla" || name.is_empty() || name == "." {
-        return Ok(None);
+        return None;
     }
-    if !resolve(root, path)
-        .map_err(|error| unread_model(path, &error.to_string()))?
-        .is_some_and(|resolved| resolved.starts_with(root))
-    {
-        return Ok(None);
-    }
-    Ok(path.to_os().map(|file| (name, file)))
+    let file = path.to_os()?;
+    (!file.as_encoded_bytes().contains(&0)).then_some((name, file))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);

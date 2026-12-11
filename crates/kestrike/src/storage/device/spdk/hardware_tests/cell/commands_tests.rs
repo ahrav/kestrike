@@ -14,13 +14,13 @@ use super::binding_tests::{
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
-    announced, answering, blank, ceased, ceasing, check_as, checked, custody_exit, custody_held,
-    end_published, end_published_by, entered, exit_told, fill_as, filled, held_beside, held_last,
-    last_open, lifecycle, mark_cleared, open_published, opened_by, outside_state, owned, owner_as,
-    patterned, peer, peer_rows, prelaunch, readied, refused_cleared, released_by, relinquished,
-    remote, returned, ruled, ruled_by, settle_of, settle_step, settled_by, start_as, state_held,
-    still_last, stop_run, stopped, taken, unit_env, untaken, unwound, within, within_state,
-    yielded,
+    announced, answering, blank, ceased, ceasing, check_as, checked, chosen, custody_exit,
+    custody_held, end_published, end_published_by, entered, exit_told, fill_as, filled,
+    held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
+    outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
+    refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
+    settle_step, settled_by, start_as, state_held, still_last, stop_run, stopped, taken, unit_env,
+    untaken, unwound, within, within_state, yielded,
 };
 use super::exercise::{
     Ended, Exercise, SNAPSHOTS, end_record, end_status, open_record, pending_end_record,
@@ -74,6 +74,14 @@ impl Units for Fake {
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
+}
+
+/// `launch_data` sets the two variables `start` gives its owner beside the starter's own: the ordinal 1 and the
+/// SHA-256 of `workload`, the bytes `start` chose the owner by.
+pub(crate) fn launch_data(vars: &mut HashMap<String, String>, workload: &[u8]) {
+    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let chosen = super::tools::sha256_of(workload);
+    vars.insert("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), chosen);
 }
 
 fn vars(state: &std::path::Path) -> HashMap<String, String> {
@@ -217,11 +225,25 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
     ] {
         starter.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
     }
+    starter.insert("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), changed_digest());
     let started = Exercise::read(&|name| starter.get(name).map(std::ffi::OsString::from)).unwrap();
-    let env: HashMap<String, String> =
-        unit_env(&|name| starter.get(name).map(std::ffi::OsString::from), 5)
-            .into_iter()
-            .collect();
+    let chosen = loaded_digest();
+    let passed = unit_env(
+        &|name| starter.get(name).map(std::ffi::OsString::from),
+        5,
+        &chosen,
+    );
+    let names = passed.iter().map(|(name, _)| name.as_str());
+    let named = |name: &str| names.clone().filter(|passed| *passed == name).count();
+    assert_eq!(
+        (
+            named("KESTRIKE_CELL_ORDINAL"),
+            named("KESTRIKE_CELL_WORKLOAD_SHA256")
+        ),
+        (1, 1),
+        "{passed:?}"
+    );
+    let env: HashMap<String, String> = passed.into_iter().collect();
     let owned = Exercise::read(&|name| env.get(name).map(std::ffi::OsString::from)).unwrap();
     assert_eq!(
         (&owned.base, &owned.workload, owned.seed, owned.keys),
@@ -231,6 +253,12 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
     assert_eq!(
         env.get("KESTRIKE_CELL_ORDINAL").map(String::as_str),
         Some("5")
+    );
+    assert_eq!(
+        env.get("KESTRIKE_CELL_WORKLOAD_SHA256"),
+        Some(&chosen),
+        "the digest start chose the owner by travels beside the ordinal, and a digest in the starter's own \
+         environment does not"
     );
 }
 
@@ -1635,11 +1663,11 @@ fn the_owner_s_input_check_refuses_a_short_limit_a_workload_in_the_state_directo
 fn the_owner_s_input_check_on_low_cpus() {
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let (scratch, mut vars) = launchable_in(private_scratch());
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
+    let (scratch, mut vars) = launchable_in(private_scratch());
     let state = scratch.path().join("state");
     let base = {
         let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
@@ -1649,7 +1677,7 @@ fn the_owner_s_input_check_on_low_cpus() {
     state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
     state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
-    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let workload = include_str!("fixtures/workload.json");
     let owner = |vars: &HashMap<String, String>| {
         let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
@@ -1724,7 +1752,7 @@ fn a_parent_change_on_low_cpus() {
     let second = first.replace("[1, 3]", "[3, 1]");
     std::fs::create_dir(at("other")).unwrap();
     std::fs::write(at("other").join("workload.json"), &second).unwrap();
-    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let exercise = Exercise::read(&var).unwrap();
     let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
@@ -1801,7 +1829,7 @@ fn a_parent_swap_on_low_cpus() {
     std::fs::create_dir(state.join("held")).unwrap();
     std::fs::write(state.join("held/workload.json"), first).unwrap();
     std::os::unix::fs::symlink(state.join("held"), at("inputs")).unwrap();
-    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let exercise = Exercise::read(&var).unwrap();
     let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
@@ -1875,13 +1903,13 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     assert_eq!((&held[..], body.matches("cpus()").count()), (&set[..], 1));
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
-    let (scratch, mut vars) = launchable_in(private_scratch());
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
+    let (scratch, mut vars) = launchable_in(private_scratch());
     let state = scratch.path().join("state");
-    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let base = super::inputs::Reader(&var).base().unwrap();
     let identity = super::record::identity(&base, "vol-held", "nvme1n1");
@@ -1923,6 +1951,252 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
         "the served pair's owner is a CPU of the serving thread's mask and its recovery the mask's other CPUs: {pair:?}"
     );
     assert!(!pair.recovery().is_empty(), "{pair:?}");
+}
+
+/// `chosen` admits the digest `start` passed where it equals the digest of the bytes the owner admitted. An unset
+/// value and each malformed one are refused with the variable's name, and a well-formed digest of other bytes with
+/// the name and the reason.
+#[test]
+fn the_owner_s_digest_check_names_its_variable_for_an_unset_a_malformed_and_another_value() {
+    use std::os::unix::ffi::OsStringExt;
+    const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
+    let loaded = loaded_digest();
+    let held = |value: Option<&[u8]>| {
+        let var = |asked: &str| {
+            assert_eq!(asked, NAME, "the check reads its own variable alone");
+            value.map(|value| std::ffi::OsString::from_vec(value.to_vec()))
+        };
+        chosen(&var, 1, &loaded)
+    };
+    assert_eq!(held(Some(loaded.as_bytes())), Ok(()), "start's own digest");
+    let upper = loaded.to_ascii_uppercase();
+    assert_ne!(upper, loaded, "the digest holds a letter");
+    let lettered = loaded.replacen(|digit: char| digit.is_ascii_digit(), "g", 1);
+    let rows = [
+        (None, "unset"),
+        (Some(String::new()), "empty"),
+        (Some(upper), "upper-case digits"),
+        (Some(loaded[..63].to_owned()), "one digit short"),
+        (Some(format!("{loaded}0")), "one digit long"),
+        (Some(format!("{loaded}\n")), "a line feed behind the digits"),
+        (Some(format!(" {}", &loaded[1..])), "a space among 64 bytes"),
+        (Some(lettered), "a letter past f among 64 bytes"),
+    ];
+    for (value, row) in rows {
+        let refused = held(value.as_ref().map(|value| value.as_bytes()));
+        assert_eq!(refused, Err(NAME.to_owned()), "{row}");
+    }
+    let mut torn = loaded.clone().into_bytes();
+    torn[0] = 0xff;
+    assert_eq!(held(Some(&torn)), Err(NAME.to_owned()), "no UTF-8 text");
+    let other = changed_digest();
+    let another =
+        format!("{NAME}: the owner of start 1 admitted another workload than start chose it by");
+    assert_eq!(held(Some(other.as_bytes())), Err(another));
+}
+
+/// The fixture workload and a second valid one of its kind and capacity. The second's larger class gives its shape
+/// a longer metadata prefix, so an open for it finds the first's owner file misplaced and removes the file ahead of
+/// its cold attach.
+fn of_one_kind_and_capacity() -> (&'static str, String) {
+    let first = include_str!("fixtures/workload.json");
+    let second = first.replace("[4096, 200000]", "[4096, 1000000]").replace(
+        "\"large_object_bytes\": 200000",
+        "\"large_object_bytes\": 1000000",
+    );
+    (first, second)
+}
+
+/// `start` chooses its owner by the first of two valid workloads of one kind and capacity, and passes that
+/// snapshot's digest as launch data. An owner that reads the second exits 2 ahead of its entry: its kind's factory
+/// and its serve are not reached, the state directory with the standing owner file is as it stood, and the medium
+/// holds the bytes it held. So does an owner whose launch data holds no digest or a malformed one. An owner that
+/// reads the workload `start` chose reaches its serve, whose open is warm over the standing owner file.
+#[test]
+fn the_owner_refuses_another_workload_than_start_chose_it_by_ahead_of_its_entry_and_any_device_act()
+{
+    let source = include_str!("commands.rs");
+    let (_, body) = source.split_once("\npub(crate) fn owner_by(").unwrap();
+    let (body, _) = body.split_once("\n}\n").unwrap();
+    let body = crate::oracle::guard_tests::tokens(body).concat();
+    let order = [
+        "letworkload=admitted_workload(&exercise)?;",
+        "letloaded=sha256_of(&workload);",
+        "chosen(var,ordinal,&loaded)?;",
+        "let(word,_,mutshape)=exercise.kinded(&workload)?;",
+        "letbinder=kind(binder(&exercise.base),Some(&word))?;",
+    ];
+    let places: Vec<usize> = (order.iter())
+        .map(|step| {
+            assert_eq!(body.matches(step).count(), 1, "{step}: {body}");
+            body.find(step).unwrap()
+        })
+        .collect();
+    assert!(places.is_sorted(), "{places:?}: {body}");
+    on_low_cpus(the_owner_s_digest_check_on_low_cpus)
+}
+
+fn the_owner_s_digest_check_on_low_cpus() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, owner_by, start_by};
+    use super::owner::{Shape, Storages, clean_stop, open, stop};
+    use crate::storage::owner_fixture::TestPlatform;
+    const NAME: &str = "KESTRIKE_CELL_WORKLOAD_SHA256";
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: start's and the owner's guards need the host's PID namespace");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, mut vars) = launchable_in(private_scratch());
+    vars.insert("KESTRIKE_CELL_KEYS".to_owned(), KEYS.to_string());
+    let state = scratch.path().join("state");
+    let path = scratch.path().join("inputs/workload.json");
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let (first, second) = of_one_kind_and_capacity();
+    let kinded = |text: &str| {
+        let (word, _, shape) = exercise.kinded(text.as_bytes()).unwrap();
+        (word, shape)
+    };
+    // The medium is a simulated disk of 64 MiB, so each open takes the admitted workload's keys and classes at
+    // that capacity.
+    let scaled = |shape: &Shape| Shape {
+        bytes: 64 << 20,
+        cpus: None,
+        ..shape.clone()
+    };
+    let ((word, shape), (other_word, other)) = (kinded(first), kinded(&second));
+    assert_eq!(
+        (&word, shape.bytes),
+        (&other_word, other.bytes),
+        "one kind and capacity"
+    );
+    let prefix = |shape: &Shape| scaled(shape).prefix().unwrap();
+    assert_ne!(prefix(&shape), prefix(&other), "two metadata prefixes");
+    let digest = |text: &str| super::tools::sha256_of(text.as_bytes());
+
+    let arena = scaled(&other).arena(TestPlatform::heap(4096));
+    let mut rig = super::sim::Sim::new(&arena, scaled(&shape).bytes);
+    rig.run.clone_from(&exercise.base.run);
+    rig.cycle = exercise.base.cycle;
+    let identity = super::record::identity(&exercise.base, &rig.serial, "nvme1n1");
+    state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&exercise.base, 1, BOOT, (1_000_000, None, None), true);
+    state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, &state, &scaled(&shape), &storages, &mut || Ok(()));
+    assert_eq!(record.open, Opened::Cold, "{record:?}");
+    clean_stop(&mut rig, tenure.unwrap(), &mut || Ok(())).unwrap();
+    assert!(state.join(state::OWNER).is_file(), "a standing owner file");
+    let (media, rig) = (std::rc::Rc::clone(&rig.media), std::cell::RefCell::new(rig));
+    let stood = (tree(&state), media.borrow().clone());
+
+    let made = std::cell::Cell::new(0);
+    let opens = std::cell::RefCell::new(Vec::new());
+    // While set, the owner's read of its digest variable, which follows its workload read, writes the second
+    // workload at the path.
+    let replaced = std::cell::Cell::new(false);
+    let owner = |env: &HashMap<String, String>| {
+        let var = |name: &str| {
+            if name == NAME && replaced.take() {
+                std::fs::write(&path, &second).unwrap();
+            }
+            env.get(name).map(std::ffi::OsString::from)
+        };
+        let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+            made.set(made.get() + 1);
+            Ok(Box::new(binder))
+        };
+        let caller = (euid(), (0, &host));
+        owner_by(&var, caller, &kind, |_, (_, (_, loaded), shape), _| {
+            let rig = &mut *rig.borrow_mut();
+            let storages = Storages::default();
+            let (record, tenure) = open(rig, &state, &scaled(shape), &storages, &mut || Ok(()));
+            let of = match loaded == digest(first) {
+                true => "the workload start chose",
+                false => "another workload than start chose",
+            };
+            opens
+                .borrow_mut()
+                .push((of, record.open, record.reason_code));
+            if let Some(tenure) = tenure {
+                stop(rig, tenure).unwrap();
+            }
+            0
+        })
+    };
+    let ebs = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        Ok(Box::new(binder))
+    };
+    // `start` reads the first workload, and the owner's read finds `read` under launch data that `passed` changed.
+    let started = |read: &str, passed: &dyn Fn(&mut HashMap<String, String>)| {
+        std::fs::write(&path, first).unwrap();
+        let (made_before, opened_before) = (made.get(), opens.borrow().len());
+        let exit = start_by(
+            &var,
+            (euid(), (0, &host)),
+            &ebs,
+            |_| Counted(0),
+            |_, _, _, _, workload_sha256| {
+                assert_eq!(workload_sha256, digest(first), "start's snapshot");
+                let mut env: HashMap<String, String> =
+                    unit_env(&var, 1, workload_sha256).into_iter().collect();
+                passed(&mut env);
+                std::fs::write(&path, read).unwrap();
+                owner(&env)
+            },
+        );
+        let opened = opens.borrow()[opened_before..].to_vec();
+        let unchanged = (tree(&state) == stood.0, *media.borrow() == stood.1);
+        (exit, made.get() - made_before, opened, unchanged)
+    };
+    let refused = (2, 0, Vec::new(), (true, true));
+    assert_eq!(
+        started(&second, &|_| ()),
+        refused,
+        "an owner that reads another workload than start chose it by: its exit, its kind's factory calls, its \
+         opens, and whether the state directory and the medium stand unchanged"
+    );
+    assert_eq!(
+        started(first, &|env| drop(env.remove(NAME))),
+        refused,
+        "no digest"
+    );
+    let chosen = digest(first);
+    let malformed = [
+        String::new(),
+        chosen.to_ascii_uppercase(),
+        chosen[..63].to_owned(),
+        format!("{chosen}0"),
+        format!("{chosen}\n"),
+    ];
+    for value in malformed {
+        let passed =
+            |env: &mut HashMap<String, String>| drop(env.insert(NAME.to_owned(), value.clone()));
+        assert_eq!(
+            started(first, &passed),
+            refused,
+            "a malformed digest: {value:?}"
+        );
+    }
+    replaced.set(true);
+    let (exit, factories, opened, _) = started(first, &|_| ());
+    assert_eq!(
+        (exit, factories, opened),
+        (
+            0,
+            1,
+            vec![("the workload start chose", Opened::Warm, "Open".to_owned())]
+        ),
+        "equal digests: the owner serves the bytes it checked"
+    );
+    assert!(!replaced.get(), "the owner read its digest variable");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        second,
+        "the path holds the second workload behind the owner's check"
+    );
 }
 
 const UNIT: &str = "made-run-1-4-1";
@@ -3207,7 +3481,7 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
         let input = |name: &str| inputs.join(name).to_str().unwrap().to_owned();
         vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), input("workload.json"));
         vars.insert("KESTRIKE_CELL_WC_MANIFEST".to_owned(), input("wc"));
-        vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+        launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
         vars
     };
     let exercise = {
@@ -3371,6 +3645,14 @@ fn state_guard_aliases_have_distinct_names_in_one_process() {
 
 struct Unlinked(std::path::PathBuf);
 
+impl Unlinked {
+    /// `removed` attempts to unlink the path exactly once, even on error.
+    fn removed(self) -> std::io::Result<()> {
+        let mut held = std::mem::ManuallyDrop::new(self);
+        std::fs::remove_file(std::mem::take(&mut held.0))
+    }
+}
+
 impl Drop for Unlinked {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -3407,6 +3689,7 @@ fn each_command_forwards_the_process_s_own_identity_to_its_guard() {
         let ended = child_of(&case, |child| {
             child.arg("--ignored").envs(&vars);
             child.env("KESTRIKE_CELL_ORDINAL", "1");
+            child.env("KESTRIKE_CELL_WORKLOAD_SHA256", loaded_digest());
             child.stderr(std::fs::File::create_new(&written).unwrap());
         });
         let said = std::fs::read_to_string(&written).unwrap();
@@ -3571,6 +3854,17 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
     assert!(!scratch.path().join("missing").exists());
     assert!(!scratch.path().join("state").exists());
+
+    let (scratch, mut vars) = launchable();
+    let state = scratch.path().join("missing/../fresh");
+    let named = state.to_str().unwrap().to_owned();
+    vars.insert("KESTRIKE_CELL_STATE".to_owned(), named);
+    let read = Exercise::read(&|name| vars.get(name).map(std::ffi::OsString::from)).unwrap();
+    assert_eq!(read.base.state, state);
+    let refused = ruled_by(&read.base, euid()).unwrap_err();
+    assert_eq!(refused, "KESTRIKE_CELL_STATE: a path with no parent step");
+    assert!(!scratch.path().join("missing").exists());
+    assert!(!scratch.path().join("fresh").exists());
 }
 
 #[test]
@@ -4980,7 +5274,9 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
     let stop = "storage::device::spdk::hardware_tests::cell::commands::stop";
     let scratch = Scratch::new();
     for (row, case) in [super::units::OWNER_CASE, stop].into_iter().enumerate() {
-        let words = super::units::cased_words("unit", 1, &[], executable.to_str().unwrap(), case);
+        let launch = (&[][..], &[][..]);
+        let words =
+            super::units::cased_words("unit", 1, launch, executable.to_str().unwrap(), case);
         let named = executable.display().to_string();
         let lane = &words[words.iter().position(|word| *word == named).unwrap() + 1..];
         assert!(lane.iter().any(|word| word == "--nocapture"), "{lane:?}");
@@ -5264,15 +5560,23 @@ fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_noth
         "nothing written"
     );
     let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
-    if super::binding::private_state_dir(&run, euid()).is_ok() {
-        let why = refused(run.clone());
-        assert!(why.contains("outside /run"), "{why}");
+    if let Err(shared) = super::binding::private_state_dir(&run, euid()) {
+        eprintln!(
+            "skipped: a place under /run and a link under it to a directory outside it, for no private {} \
+             stands: {}",
+            run.display(),
+            shared.display()
+        );
+        return;
     }
-    let alias = run.join(format!("cell-alias-{}", std::process::id()));
+    let why = refused(run.clone());
+    assert!(why.contains("outside /run"), "{why}");
+    let alias = state_guard_alias(&run, &scratch);
     match std::os::unix::fs::symlink(scratch.path(), &alias) {
         Ok(()) => {
+            let unlinked = Unlinked(alias.clone());
             let through = ruled_by(&base(&alias.join("state")), euid());
-            std::fs::remove_file(&alias).unwrap();
+            unlinked.removed().unwrap();
             let why = through.unwrap_err();
             assert!(why.contains("outside /run"), "a link under /run: {why}");
         }
@@ -8730,20 +9034,38 @@ fn scratch_admitted(root: &Path) -> Result<(), String> {
 }
 
 pub(super) fn private_scratch() -> Scratch {
-    let scratch = Scratch::new();
-    let temporary = match scratch_admitted(scratch.path()) {
-        Ok(()) => return scratch,
-        Err(why) => format!("{}: {why}", scratch.path().display()),
+    let temporary = match admitted(Scratch::new()) {
+        Ok(scratch) => return scratch,
+        Err(why) => why,
     };
     let executable = std::env::current_exe().unwrap();
-    let beside = Scratch::under(executable.parent().unwrap());
-    scratch_admitted(beside.path()).unwrap_or_else(|why| {
-        panic!(
-            "no usable scratch directory: temporary {temporary}; beside executable {}: {why}",
-            beside.path().display()
-        )
-    });
-    beside
+    match admitted(Scratch::under(executable.parent().unwrap())) {
+        Ok(beside) => beside,
+        Err(why) => {
+            panic!("no usable scratch directory: temporary {temporary}; beside executable {why}")
+        }
+    }
+}
+
+fn admitted(candidate: Scratch) -> Result<Scratch, String> {
+    match scratch_admitted(candidate.path()) {
+        Ok(()) => Ok(candidate),
+        Err(why) => Err(format!("{}: {why}", candidate.path().display())),
+    }
+}
+
+#[test]
+fn a_private_scratch_candidate_the_admission_refuses_is_removed_with_its_tree_and_no_link_followed()
+{
+    let candidate = Scratch::new();
+    let root = candidate.path().to_owned();
+    std::fs::set_permissions(&root, Permissions::from_mode(0o770)).unwrap();
+    let refused = || {
+        let premise = "premise: the admission refuses the candidate";
+        let why = admitted(candidate).err().expect(premise);
+        assert!(why.starts_with(root.to_str().unwrap()), "{why}");
+    };
+    super::device_tests::unlinked(&root, refused);
 }
 
 #[test]
@@ -8755,6 +9077,24 @@ fn private_scratch_reserves_room_for_the_longest_matrix_socket() {
     assert!(SocketAddr::from_pathname(root.join("state").join(SOCKET)).is_ok());
     let why = matrix_socket_room(&root).expect_err("the longest matrix socket must fit");
     assert!(why.contains(MATRIX_PARENT_STEP), "{why}");
+
+    // A socket address takes a path of 107 bytes. The longest matrix socket adds a separator, the parent step, a
+    // separator and the socket's name to its root.
+    let suffix = 1 + MATRIX_PARENT_STEP.len() + 1 + SOCKET.len();
+    let rooted = |bytes: usize| Path::new("/").join("x".repeat(bytes - 1));
+    let fits = rooted(107 - suffix);
+    assert_eq!(matrix_socket_room(&fits), Ok(()), "a socket of 107 bytes");
+    let over = rooted(108 - suffix);
+    let longest = over.join(MATRIX_PARENT_STEP).join(SOCKET);
+    assert_eq!(longest.as_os_str().len(), 108);
+    let (cut, _) = SOCKET.split_at(SOCKET.len() - 1);
+    let shorter = over.join(MATRIX_PARENT_STEP).join(cut);
+    assert!(
+        SocketAddr::from_pathname(&shorter).is_ok(),
+        "the root has room for all but the last byte of the socket's name"
+    );
+    let why = matrix_socket_room(&over).expect_err("a socket of 108 bytes");
+    assert!(why.contains(longest.to_str().unwrap()), "{why}");
 }
 
 #[test]
@@ -8853,6 +9193,35 @@ fn host_pid_namespace_skip_keeps_the_four_caller_refusals() {
     let start =
         body("start_refuses_each_input_ahead_of_its_units_and_launches_behind_an_idle_cycle_alone");
     assert!(start.find(skip).unwrap() < start.find("private_scratch()").unwrap());
+}
+
+/// A case of this file that tests the host's PID namespace and ends outside it, and that selects a private scratch,
+/// tests the namespace first: outside the host's namespace it ends before any scratch is selected. Three named
+/// cases are the exceptions: they run rows on the scratch ahead of that test and select it first. The scan reads
+/// the direct spelling of the test in each function's own body.
+#[test]
+fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every_site() {
+    let source = include_str!("commands_tests.rs");
+    let rows_ahead = [
+        "a_parent_change_on_low_cpus",
+        "a_parent_swap_on_low_cpus",
+        "each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_or_state_path",
+    ];
+    let mut sites = Vec::new();
+    for item in source.split("\nfn ").skip(1) {
+        let name = item.split(['(', '<']).next().unwrap();
+        let body = item.split_once("\n}\n").map_or(item, |(body, _)| body);
+        let body = crate::oracle::guard_tests::tokens(body).concat();
+        let skip = body.find(".in_initial_pid_namespace().ok()!=Some(true){eprintln!(");
+        if let (Some(skip), Some(selected)) = (skip, body.find("private_scratch()")) {
+            assert_eq!(skip < selected, !rows_ahead.contains(&name), "{name}");
+            sites.push(name);
+        }
+    }
+    assert_eq!(sites.len(), 18, "{sites:?}");
+    for name in rows_ahead {
+        assert!(sites.contains(&name), "{name}");
+    }
 }
 
 #[test]
@@ -9258,9 +9627,11 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     assert_eq!(launched.matches("workload_sha256").count(), 2, "{launched}");
     assert_eq!(
         submitted.matches("workload_sha256").count(),
-        2,
+        3,
         "{submitted}"
     );
+    let passed = "letmutenv=unit_env(var,ordinal,workload_sha256);";
+    assert_eq!(submitted.matches(passed).count(), 1, "{submitted}");
     for forwarded in [&made, &started, &launched, &submitted] {
         for read in [
             "snapshot(",
@@ -9358,17 +9729,108 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
     );
 }
 
+/// When a symlink loop makes the device directory unreadable, `stop_as` calls `kind` and uses `Units` for a separate state path. If the state path traverses the sibling `.device.staging.7` symlink, `stop_as` exits 2 before calling either factory.
+#[test]
+fn stop_goes_on_behind_an_unread_device_directory_and_refuses_a_staging_name_beside_it() {
+    use super::binding::{Binder, Host};
+    use super::commands::{Owner, stop_as};
+    use super::inputs::Reader;
+    use super::owner::{Overlap, overlap};
+    struct Tallied<'c>(&'c std::cell::Cell<u32>);
+    impl Units for Tallied<'_> {
+        fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Vec::new())
+        }
+
+        fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
+            self.0.set(self.0.get() + 1);
+            Ok(Stopped::Ended)
+        }
+    }
+    let scratch = private_scratch();
+    let root = scratch.path();
+    let device = root.join("device");
+    std::os::unix::fs::symlink(&device, &device).unwrap();
+    let looping = std::fs::metadata(&device).unwrap_err().kind();
+    let placed = |state: &Path| overlap(state, &device);
+    let leading = root.join(".device.staging.7");
+    std::os::unix::fs::symlink(root.join("elsewhere"), &leading).unwrap();
+    let (apart, staged) = (root.join("state"), leading.join("state"));
+    assert_eq!(placed(&apart), Overlap::DeviceUnread(looping), "premise");
+    let host = Host::system();
+    let stated = |state: &Path| {
+        let mut vars = vars(state);
+        vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+        vars
+    };
+    for state in [&apart, &root.join("elsewhere/state")] {
+        std::fs::create_dir_all(state).unwrap();
+        std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+        let vars = stated(state);
+        let reader = Reader(&|name| vars.get(name).map(std::ffi::OsString::from));
+        let held = reader.stop_base_by(&placed).unwrap();
+        if let Err(why) = ruled(&held, euid(), (0, &host)) {
+            eprintln!("skipped: a stop past its guard needs a caller the guard admits: {why}");
+            return;
+        }
+        let identity = super::record::identity(&held, SERIAL, "nvme1n1");
+        state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    }
+    let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (made, built, acts) = (
+        std::cell::Cell::new(0),
+        std::cell::Cell::new(0),
+        std::cell::Cell::new(0),
+    );
+    let kind = |binder: Binder, _: Option<&str>| -> Result<Box<dyn Owner>, String> {
+        made.set(made.get() + 1);
+        let told = Told(binder, Ok(None), steps.clone(), Seams::default());
+        Ok(Box::new(told))
+    };
+    let stop = |state: &Path| {
+        let vars = stated(state);
+        let units = |_: &super::inputs::Base| {
+            built.set(built.get() + 1);
+            Tallied(&acts)
+        };
+        let exit = stop_as(
+            &|name| vars.get(name).map(std::ffi::OsString::from),
+            &placed,
+            (euid(), (0, &host)),
+            &kind,
+            units,
+            &mut stepping(100_000),
+        );
+        (exit, made.take(), built.take(), acts.take() > 0)
+    };
+    assert_eq!(
+        stop(&apart),
+        (1, 1, 1, true),
+        "an unread device directory: the stop ends its units, and no node returns inside the settle's window"
+    );
+    assert_eq!(
+        stop(&staged),
+        (2, 0, 0, false),
+        "a linked staging name beside the unread device directory"
+    );
+}
+
 #[test]
 fn stop_settles_its_release_through_the_value_its_kind_s_factory_returns() {
     use super::binding::{Binder, Host};
     use super::commands::{Owner, stop_by};
+    let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: stop's guard needs the host's PID namespace");
+        return;
+    }
     let scratch = private_scratch();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let mut base = base(&state);
     base.limit_s = 1;
-    let host = Host::system();
     if let Err(why) = ruled(&base, euid(), (0, &host)) {
         eprintln!("skipped: an accepted factory needs a caller the guard admits: {why}");
         return;
@@ -9418,13 +9880,17 @@ fn stop_releases_a_mapping_of_the_current_boot_on_the_value_its_kind_s_factory_r
     use super::binding::{Binder, Host, mappings_path};
     use super::commands::{Owner, stop_by};
     let _quiet = super::binding::spawn_quiet();
+    let system = Host::system();
+    if system.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: stop's guard needs the host's PID namespace");
+        return;
+    }
     let scratch = private_scratch();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let mut base = base(&state);
     base.limit_s = 1;
-    let system = Host::system();
     if let Err(why) = ruled(&base, euid(), (0, &system)) {
         eprintln!("skipped: an accepted factory needs a caller the guard admits: {why}");
         return;
@@ -9559,13 +10025,17 @@ fn stop_s_release_polls_the_node_on_the_clock_stop_is_handed() {
     use super::commands::{Owner, stop_by};
     use super::measure_steps_tests::made_host;
     let _quiet = super::binding::spawn_quiet();
+    let system = Host::system();
+    if system.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: stop's guard needs the host's PID namespace");
+        return;
+    }
     let scratch = private_scratch();
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
     let mut base = base(&state);
     base.limit_s = 1;
-    let system = Host::system();
     if let Err(why) = ruled(&base, euid(), (0, &system)) {
         eprintln!("skipped: an accepted factory needs a caller the guard admits: {why}");
         return;
@@ -9773,6 +10243,238 @@ fn launched_on<'h>(
     (exit, units)
 }
 
+/// A kind whose own variables hold the names of the launch data, whole and as the part of a name ahead of an `=`,
+/// launches a unit with one ordinal and one workload digest, the ones `start` set, and with the kind's variables
+/// of other names.
+#[test]
+fn a_kind_s_variables_replace_no_launch_data_of_start_in_the_unit_s_environment() {
+    use super::commands::{kind_env, submit_bound};
+    const UNSET: [&str; 4] = [
+        "KESTRIKE_CELL_KEYS",
+        "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_PEER_OPEN",
+        "KESTRIKE_CELL_PEER_LEDGER",
+    ];
+    const ALLOWANCE: &str = "KESTRIKE_ALLOW_NO_IOMMU";
+    const TAKEN: [(&str, &str); 15] = [
+        ("KESTRIKE_CELL_WORKLOAD_SHA256", "kind"),
+        ("KESTRIKE_CELL_ORDINAL", "9"),
+        ("KESTRIKE_CELL_WORKLOAD_SHA256=kind", "tail"),
+        ("KESTRIKE_CELL_STATE", "/var/lib/kind"),
+        (UNSET[0], "7"),
+        ("KESTRIKE_CELL_KEYS=7", "tail"),
+        (UNSET[1], "successor"),
+        ("KESTRIKE_CELL_EVENT=successor", "tail"),
+        (UNSET[2], "/var/lib/kind/open"),
+        ("KESTRIKE_CELL_PEER_OPEN=/var/lib/kind/open", "tail"),
+        (UNSET[3], "/var/lib/kind/ledger"),
+        ("KESTRIKE_CELL_PEER_LEDGER=/var/lib/kind/ledger", "tail"),
+        (ALLOWANCE, "1"),
+        ("KESTRIKE_ALLOW_NO_IOMMU=1", "tail"),
+        ("KESTRIKE_CELL_PAIRED_A", "first"),
+    ];
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, binding) = admitted_on(&bound);
+    let vars = vars(&bound.state);
+    let held: Vec<_> = UNSET.iter().filter_map(|name| vars.get(*name)).collect();
+    assert!(held.is_empty(), "the starter sets none of {UNSET:?}");
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let seams = Seams {
+        passed: &TAKEN,
+        case: Some(PAIRED_CASE),
+        ..Seams::default()
+    };
+    let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
+    let launch = || Ok(());
+    let mut units = Recording::new(&launch);
+    let chosen = changed_digest();
+    let given = (&base, 1, EXECUTABLE, chosen.as_str());
+    let now = std::cell::Cell::new(0);
+    let unopened = submit_bound(&var, &binder, given, &binding, &mut units, &|| {
+        stepped(&now)
+    });
+    assert!(
+        unopened.is_err(),
+        "the wait ends with an absent open record"
+    );
+    let ahead = options(&units);
+    let named = |name: &str| ahead.iter().filter(|word| word.starts_with(name)).count();
+    let whole = |word: &str| ahead.iter().filter(|given| *given == word).count();
+    let digest = format!("--setenv=KESTRIKE_CELL_WORKLOAD_SHA256={chosen}");
+    assert_eq!(
+        (
+            named("--setenv=KESTRIKE_CELL_WORKLOAD_SHA256"),
+            whole(&digest)
+        ),
+        (1, 1),
+        "{ahead:?}"
+    );
+    assert_eq!(
+        (
+            named("--setenv=KESTRIKE_CELL_ORDINAL"),
+            whole("--setenv=KESTRIKE_CELL_ORDINAL=1")
+        ),
+        (1, 1),
+        "{ahead:?}"
+    );
+    let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
+    assert_eq!(
+        (named("--setenv=KESTRIKE_CELL_STATE"), whole(&stated)),
+        (1, 1),
+        "{ahead:?}"
+    );
+    let allowed = usize::from(super::device::no_iommu_allowed());
+    let counted = |name: &&str| named(&format!("--setenv={name}"));
+    let words: Vec<usize> = UNSET.iter().chain([&ALLOWANCE]).map(counted).collect();
+    assert_eq!(
+        (words, whole("--setenv=KESTRIKE_ALLOW_NO_IOMMU=1")),
+        (vec![0, 0, 0, 0, allowed], allowed),
+        "the unit's words of each name that the starter leaves unset, then of the allowance, which stands once \
+         where the starter holds it: {ahead:?}"
+    );
+    assert_eq!(
+        whole("--setenv=KESTRIKE_CELL_PAIRED_A=first"),
+        1,
+        "a variable of the kind's own name: {ahead:?}"
+    );
+
+    const OWNED: [&str; 16] = [
+        "KESTRIKE_CELL_RUN",
+        "KESTRIKE_CELL_CYCLE",
+        "KESTRIKE_CELL_DEVICE",
+        "KESTRIKE_CELL_BYTES",
+        "KESTRIKE_CELL_STATE",
+        "KESTRIKE_CELL_LIMIT_S",
+        "KESTRIKE_CELL_WC_MANIFEST",
+        "KESTRIKE_CELL_WORKLOAD",
+        "KESTRIKE_CELL_SEED",
+        "KESTRIKE_CELL_KEYS",
+        "KESTRIKE_CELL_ORDINAL",
+        "KESTRIKE_CELL_WORKLOAD_SHA256",
+        "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_PEER_OPEN",
+        "KESTRIKE_CELL_PEER_LEDGER",
+        "KESTRIKE_ALLOW_NO_IOMMU",
+    ];
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    for owned in OWNED {
+        let near = [
+            pair(&format!("{owned}_X"), "1"),
+            pair(&owned[..owned.len() - 1], "2"),
+            pair(&owned.to_lowercase(), "3"),
+            pair("", "4"),
+        ];
+        let passed = vec![
+            near[0].clone(),
+            pair(owned, "kind"),
+            near[1].clone(),
+            pair(&format!("{owned}=kind"), "tail"),
+            near[2].clone(),
+            pair(&format!("{owned}="), ""),
+            near[3].clone(),
+        ];
+        assert_eq!(
+            kind_env(passed),
+            near,
+            "{owned}: the kind's other names, in the kind's order"
+        );
+    }
+}
+
+#[test]
+fn start_unsets_in_the_unit_each_name_it_owns_and_leaves_unset() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    use super::commands::submit_bound;
+    const UNSET: &str = "--property=UnsetEnvironment=";
+    const WITHHELD: [&str; 3] = [
+        "KESTRIKE_CELL_EVENT",
+        "KESTRIKE_CELL_PEER_OPEN",
+        "KESTRIKE_CELL_PEER_LEDGER",
+    ];
+    let _quiet = super::binding::spawn_quiet();
+    let allowance = (!super::device::no_iommu_allowed()).then_some("KESTRIKE_ALLOW_NO_IOMMU");
+    let launched = |change: &dyn Fn(&mut HashMap<String, OsString>)| {
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let starter = vars(&bound.state).into_iter();
+        let mut vars: HashMap<_, _> = starter.map(|(name, value)| (name, value.into())).collect();
+        change(&mut vars);
+        let var = |name: &str| vars.get(name).cloned();
+        let seams = Seams {
+            passed: &PAIRED,
+            case: Some(PAIRED_CASE),
+            ..Seams::default()
+        };
+        let binder = Told(bound.binder(), Ok(None), Steps::default(), seams);
+        let launch = || Ok(());
+        let mut units = Recording::new(&launch);
+        let digest = loaded_digest();
+        let given = (&base, 1, EXECUTABLE, digest.as_str());
+        let now = std::cell::Cell::new(0);
+        let unopened = submit_bound(&var, &binder, given, &binding, &mut units, &|| {
+            stepped(&now)
+        });
+        assert!(
+            unopened.is_err(),
+            "the wait ends with an absent open record"
+        );
+        options(&units)
+    };
+    let read = |ahead: &[String], unset: &[&str], row: &str| {
+        let mut named: Vec<_> = (ahead.iter())
+            .filter_map(|word| word.strip_prefix(UNSET))
+            .collect();
+        named.sort_unstable();
+        let owned = unset.iter().copied().chain(WITHHELD).chain(allowance);
+        let mut owned: Vec<_> = owned.collect();
+        owned.sort_unstable();
+        assert_eq!(
+            named, owned,
+            "{row}: one property for each name that start owns and leaves unset: {ahead:?}"
+        );
+        let set = |name: &str| {
+            let set = format!("--setenv={name}=");
+            ahead.iter().any(|word| word.starts_with(&set))
+        };
+        let both: Vec<_> = named.iter().filter(|name| set(name)).collect();
+        assert!(both.is_empty(), "{row}: {both:?} unset and set: {ahead:?}");
+        for (name, value) in PAIRED {
+            let kind = format!("--setenv={name}={value}");
+            let stands = ahead.iter().filter(|word| **word == kind).count();
+            assert_eq!(stands, 1, "{row}: {kind}: {ahead:?}");
+        }
+    };
+    let whole = |ahead: &[String], word: &str| ahead.iter().filter(|given| *given == word).count();
+
+    let ahead = launched(&|_| ());
+    read(
+        &ahead,
+        &["KESTRIKE_CELL_KEYS"],
+        "the key count left to its default",
+    );
+
+    let ahead = launched(&|vars| {
+        vars.insert("KESTRIKE_CELL_KEYS".to_owned(), "7".into());
+        vars.remove("KESTRIKE_CELL_SEED").unwrap();
+    });
+    read(&ahead, &["KESTRIKE_CELL_SEED"], "a key count and no seed");
+    assert_eq!(
+        whole(&ahead, "--setenv=KESTRIKE_CELL_KEYS=7"),
+        1,
+        "{ahead:?}"
+    );
+
+    let ahead = launched(&|vars| {
+        let seed = OsString::from_vec(vec![0xff]);
+        vars.insert("KESTRIKE_CELL_SEED".to_owned(), seed).unwrap();
+    });
+    let unset = ["KESTRIKE_CELL_KEYS", "KESTRIKE_CELL_SEED"];
+    read(&ahead, &unset, "a seed that is no UTF-8 text");
+}
+
 fn options(units: &Recording<'_>) -> Vec<String> {
     lane(&units.ran, PAIRED_CASE)
 }
@@ -9841,8 +10543,9 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     assert_eq!(count(&format!("--unit={LAUNCHED}")), 1, "{ahead:?}");
     let starter = vars(&bound.state).into_iter();
     let ordinal = ("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    let chosen = ("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), loaded_digest());
     let paired = PAIRED.map(|(name, value)| (name.to_owned(), value.to_owned()));
-    for (name, value) in starter.chain([ordinal]).chain(paired) {
+    for (name, value) in starter.chain([ordinal, chosen]).chain(paired) {
         assert_eq!(count(&format!("--setenv={name}={value}")), 1, "{ahead:?}");
         assert_eq!(named(&format!("--setenv={name}=")), 1, "{ahead:?}");
     }
@@ -9912,8 +10615,11 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
         let named = count("--setenv=KESTRIKE_ALLOW_NO_IOMMU=");
         assert_eq!(named, entries, "{allowed:?}: {words:?}");
         assert_eq!(count("--unit="), 1, "{allowed:?}: {words:?}");
+        let unset = "--property=UnsetEnvironment=KESTRIKE_ALLOW_NO_IOMMU";
+        let unset = words.iter().filter(|word| **word == unset);
+        assert_eq!(unset.count(), 1 - entries, "{allowed:?}: {words:?}");
         let stated = words.iter().filter(|word| word.contains("ALLOW_NO_IOMMU"));
-        assert_eq!(stated.count(), entries, "{allowed:?}: {words:?}");
+        assert_eq!(stated.count(), 1, "{allowed:?}: {words:?}");
         assert!(ended.success(), "{allowed:?}: {ended}");
     }
 }
@@ -9921,7 +10627,7 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
 #[test]
 fn start_accepts_an_open_record_read_ahead_of_the_runner_s_deadline_alone() {
     let _quiet = super::binding::spawn_quiet();
-    for (from, accepted) in [(7_000_000, true), (8_000_000, false)] {
+    for (from, accepted) in [(7_000_000, true), (8_000_000, false), (9_000_000, false)] {
         let bound = Bound::on("nvme");
         let steps = Steps::default();
         let (exit, shown, stopped) = owner_confirmed(&bound, &steps, &loaded_digest(), from);
@@ -9934,7 +10640,7 @@ fn start_accepts_an_open_record_read_ahead_of_the_runner_s_deadline_alone() {
                 assert!(bound.record().is_some(), "the owner keeps the record");
             }
             false => {
-                assert_eq!(exit, 1, "the record stands at the deadline");
+                assert_eq!(exit, 1, "the record stands at or past the deadline");
                 assert_eq!(stopped, [LAUNCHED], "{from}");
                 assert_eq!(released, ["release whole"], "{:?}", steps.borrow());
                 assert_eq!(bound.record(), None, "{from}");
@@ -10011,8 +10717,17 @@ fn confirmed_in_child(case: &str, loaded: &str) -> Option<(String, String, Strin
 }
 
 fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
+    digest_child_beside(loaded, released).0
+}
+
+/// The result line of a digest child, with the device and inode of the directory its bound fixture's scratch
+/// stands in, read while the fixture stands.
+fn digest_child_beside(loaded: &str, released: &dyn Fn()) -> (String, (u64, u64)) {
+    use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
     let (bound, steps) = (Bound::on("nvme"), Steps::default());
+    let beside = bound.state.parent().and_then(Path::parent).unwrap();
+    let beside = beside.metadata().unwrap();
     let (now, marked) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
     let clock = || {
         if !marked.get() && !released_steps(&steps).is_empty() {
@@ -10024,7 +10739,8 @@ fn digest_child_ended(loaded: &str, released: &dyn Fn()) -> String {
     let (exit, shown, stopped) = owner_confirmed_on(&bound, &steps, loaded, &clock);
     let released = released_steps(&steps);
     let standing = bound.record().is_some();
-    format!("{exit} {shown} {stopped:?} {released:?} {standing}")
+    let ended = format!("{exit} {shown} {stopped:?} {released:?} {standing}");
+    (ended, (beside.dev(), beside.ino()))
 }
 
 #[test]
@@ -10094,7 +10810,19 @@ fn confirmed_in_child_beside(
             Some(Err(why)) => panic!("{DIGEST_LAUNCH}: inspect scratch directory {root:?}: {why}"),
             _ => panic!("{DIGEST_LAUNCH}: expected an absolute scratch directory, got {root:?}"),
         }
-        let ended = digest_child_ended(loaded, &|| ());
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::env::temp_dir(),
+            root,
+            "the digest child's temporary directory is the scratch its parent made for it"
+        );
+        let (ended, stood) = digest_child_beside(loaded, &|| ());
+        let made = root.metadata().unwrap();
+        assert_eq!(
+            stood,
+            (made.dev(), made.ino()),
+            "the digest child's bound fixture stood in the scratch its parent made for it"
+        );
         super::measure::tagged(&mut std::io::stdout().lock(), ENDED, &ended).unwrap();
         return None;
     }
@@ -10112,12 +10840,24 @@ fn confirmed_in_child_beside(
     let created = created.read(true).write(true).create_new(true);
     let err = created.open(held.at("err")).unwrap();
     let kept = err.try_clone().unwrap();
+    // The child's temporary directory is a scratch of this case's own that no row substitutes, so the child's
+    // fixtures stand in a directory this case removes.
+    let fixtures = Scratch::new();
     let (status, out) = child_read(
         case,
         |child| {
-            child.env(DIGEST_LAUNCH, scratch.path()).stderr(err);
+            child.env(DIGEST_LAUNCH, fixtures.path()).stderr(err);
+            child.env("TMPDIR", fixtures.path());
         },
         true,
+    );
+    let left: Vec<std::ffi::OsString> = std::fs::read_dir(fixtures.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{case}: the child that ended with {status} left fixtures in its scratch: {left:?}"
     );
     if planted != Planted::Nothing {
         for (name, decoy) in [("ended", "0 0 [] [] true"), ("err", "")] {
@@ -10207,7 +10947,11 @@ fn released_ahead_of_a_stalled_diagnostic(case: &str, env: (&str, &Path)) -> (St
     let mut created = std::fs::OpenOptions::new();
     let created = created.read(true).append(true).create_new(true);
     let printed = created.open(env.1.join("out")).unwrap();
-    let kept = printed.try_clone().unwrap();
+    // The poll reads through a second open of the created file, reached through the first descriptor in this
+    // thread's table, so its rewinds move an offset of its own. `handed` shares the offset of the child's
+    // standard output.
+    let kept = std::fs::File::open(within(&printed)).unwrap();
+    let handed = printed.try_clone().unwrap();
     let read = || {
         let (mut kept, mut text) = (&kept, String::new());
         kept.rewind()?;
@@ -10220,7 +10964,16 @@ fn released_ahead_of_a_stalled_diagnostic(case: &str, env: (&str, &Path)) -> (St
     };
     let (err, ended) = stalled_with(case, env, printed.into(), released);
     assert!(ended.success(), "{case}: {ended}");
-    (read().unwrap(), err)
+    let out = read().unwrap();
+    (&kept).rewind().unwrap();
+    let written = u64::try_from(out.len()).unwrap();
+    assert!(written > 0, "{case}: the child printed its marks");
+    assert_eq!(
+        (&handed).stream_position().unwrap(),
+        written,
+        "{case}: the poll's rewind leaves the offset of the child's output at its end"
+    );
+    (out, err)
 }
 
 const STALLED_MISMATCH: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
@@ -10552,7 +11305,7 @@ fn owner_cleanup(blocked_end: bool) -> String {
     state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
     state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
-    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let (took, end) = (record_name("took", 1), record_name("end", 1));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let bound = Bound::on("nvme");
@@ -10770,21 +11523,21 @@ fn the_owner_s_read_through_its_kind_on_low_cpus() {
     use super::commands::{Kind, Owner, owner_by};
     const SERIAL: &str = "vol0123456789abcdef0";
     let host = Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's guard needs the host's PID namespace");
+        return;
+    }
     let scratch = private_scratch();
     let root = scratch.path();
     let state = root.join("state");
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
-    if host.in_initial_pid_namespace().ok() != Some(true) {
-        eprintln!("skipped: the owner's guard needs the host's PID namespace");
-        return;
-    }
     let workload = root.join("workload.json");
     std::fs::write(&workload, include_str!("fixtures/workload.json")).unwrap();
     let mut vars = vars(&state);
     let workload = workload.to_str().unwrap().to_owned();
     vars.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), workload);
-    vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
+    launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let held = super::inputs::Reader(&var).base().unwrap();
     let identity = super::record::identity(&held, SERIAL, "nvme1n1");
@@ -11496,6 +12249,13 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     assert!(
         stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
         "{stop}"
+    );
+    let reread = &source[source.find("\npub(crate) fn ebs_stop(").unwrap()..];
+    let reread =
+        crate::oracle::guard_tests::tokens(&reread[..reread.find("\n}\n").unwrap()]).concat();
+    assert!(
+        reread.contains("letbase=Reader(var).stop_base()?;"),
+        "the ebs stop reads its base as stop_as does, over an unread device directory: {reread}"
     );
 }
 

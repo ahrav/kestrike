@@ -3,10 +3,8 @@
 //! received beside itself and prints the case's document.
 
 use std::fs;
-use std::io::Write;
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
 
 use super::checker::{
     Checker, CheckerJudges, checker_declaration, checker_inputs, kani_declaration,
@@ -20,21 +18,7 @@ const BRIEF: Limit = Limit::new(NonZeroU32::new(5).unwrap(), 1 << 16);
 
 const JUDGE: &str = "#!/bin/sh\nprintf '[%s]' \"$@\" > \"$0.words\"\ncat \"$0.printed\"\n";
 
-/// `executable` writes `text` through a child process, so the test process holds no descriptor
-/// open for writing on a file that a parallel case's child could inherit while this case starts
-/// it.
-fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the writer starts");
-    let mut input = writer.stdin.take().expect("a pipe");
-    input.write_all(text.as_bytes()).expect("the text is sent");
-    drop(input);
-    assert!(writer.wait().expect("the writer is reaped").success());
-}
+use crate::stand_in::executable;
 
 struct Checkout {
     scratch: Scratch,
