@@ -1445,6 +1445,194 @@ fn a_record_whose_publication_fails_is_retracted_ahead_of_the_samples_file_s_rem
 }
 
 #[test]
+fn a_record_refused_for_another_entry_at_its_staging_name_is_removed_and_not_published_again() {
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let staging = run.join(format!("{RECORD}.tmp"));
+    let mut records = 0;
+    let mut colliding = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name == RECORD {
+            records += 1;
+            if records == 1 {
+                std::fs::create_dir(dir.join(format!("{RECORD}.tmp"))).unwrap();
+            }
+        }
+        state::publish(dir, name, bytes)
+    };
+    let (exit, printed) = merging_through(run, &units, None, &mut colliding);
+    assert_eq!((exit, records), (1, 1), "{printed}");
+    assert_eq!(
+        printed["refusal"],
+        format!("{RECORD}: AlreadyExists").as_str()
+    );
+    assert!(staging.is_dir());
+    assert_eq!(read(run, RECORD), None);
+    assert_eq!(read(run, CELL_SAMPLES), None);
+}
+
+#[test]
+fn a_merge_clears_and_publishes_in_the_locked_directory_behind_a_re_pointed_state_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let aside = run.with_extension("aside");
+    let (path, moved) = (run.to_owned(), aside.clone());
+    let mut re_pointing = move |state: &Path| {
+        let lock = OwnerLock::acquire(state)?;
+        std::fs::rename(&path, &moved)?;
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join(RECORD), b"the stand-in's record")?;
+        std::fs::write(path.join(CELL_SAMPLES), b"the stand-in's samples")?;
+        Ok(lock)
+    };
+    let effects = Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut re_pointing,
+        publish: &mut state::publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let (_exit, _printed) = merging_with(run, &units, None, effects);
+    let stand_in = (read(run, RECORD), read(run, CELL_SAMPLES));
+    let locked = read(&aside, RECORD).is_some();
+    std::fs::remove_dir_all(run).unwrap();
+    std::fs::rename(&aside, run).unwrap();
+    assert_eq!(
+        stand_in,
+        (
+            Some("the stand-in's record".to_owned()),
+            Some("the stand-in's samples".to_owned())
+        )
+    );
+    assert!(locked, "the merge's record stands in the locked directory");
+}
+
+#[test]
+fn a_merge_reads_a_unit_from_the_directory_its_lock_holds_behind_a_re_pointed_unit_path() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let whole = merging_through(run, &units, None, &mut state::publish);
+    let (unit, aside) = (units[0].to_owned(), units[0].with_extension("aside"));
+    let (path, moved) = (unit.clone(), aside.clone());
+    super::merge::UNIT_LOCKED.set(Some(Box::new(move || {
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+    })));
+    let again = merging_through(run, &units, None, &mut state::publish);
+    let re_pointed = super::merge::UNIT_LOCKED.take().is_none();
+    std::fs::remove_dir_all(&unit).unwrap();
+    std::fs::rename(&aside, &unit).unwrap();
+    assert!(re_pointed, "the premise: the unit's path was re-pointed");
+    assert_eq!(whole.0, 0, "the control: the units merge");
+    assert_eq!(
+        again, whole,
+        "the unit is read from the directory its lock holds"
+    );
+}
+
+#[test]
+fn a_record_or_samples_file_replaced_behind_its_rename_is_neither_published_again_nor_removed() {
+    for replaced in [RECORD, CELL_SAMPLES] {
+        let pair = Pair::golden();
+        let (run, units) = (
+            pair.run.path(),
+            [pair.units[0].path(), pair.units[1].path()],
+        );
+        let other = run.join("another-file");
+        std::fs::write(&other, b"").unwrap();
+        let other = std::fs::File::open(&other).unwrap();
+        let mut puts = 0;
+        let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != replaced {
+                return state::publish(dir, name, bytes);
+            }
+            puts += 1;
+            state::publish(dir, name, bytes)?;
+            state::installed(&dir.join(name), &other)
+        };
+        let (exit, printed) = merging_through(run, &units, None, &mut replacing);
+        assert_eq!((exit, puts), (1, 1), "{replaced}: {printed}");
+        assert_eq!(
+            read(run, CELL_SAMPLES).is_some(),
+            replaced == CELL_SAMPLES,
+            "{replaced}: the samples file stays where it was the replaced entry"
+        );
+    }
+}
+
+#[test]
+fn a_record_replaced_behind_its_rename_whose_removal_fails_keeps_its_samples_file() {
+    use std::cell::Cell;
+    use std::io::{Error, ErrorKind};
+    let pair = Pair::golden();
+    let (run, units) = (
+        pair.run.path(),
+        [pair.units[0].path(), pair.units[1].path()],
+    );
+    let other = run.join("another-file");
+    std::fs::write(&other, b"").unwrap();
+    let other = std::fs::File::open(&other).unwrap();
+    let (publishing, mut puts) = (Cell::new(false), 0);
+    let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
+        publishing.set(true);
+        if name != RECORD {
+            return state::publish(dir, name, bytes);
+        }
+        puts += 1;
+        state::publish(dir, name, bytes)?;
+        state::installed(&dir.join(name), &other)
+    };
+    let mut removals = Vec::new();
+    let mut kept = |dir: &Path, name: &str| {
+        if publishing.get() {
+            removals.push(name.to_owned());
+        }
+        match publishing.get() && name == RECORD {
+            true => Err(Error::from(ErrorKind::PermissionDenied)),
+            false => state::remove(dir, name),
+        }
+    };
+    let effects = Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut OwnerLock::acquire,
+        publish: &mut replacing,
+        remove: &mut kept,
+        told: &mut super::merge::told,
+    };
+    let (exit, printed) = merging_with(run, &units, None, effects);
+    assert_eq!((exit, puts), (1, 1), "{printed}");
+    assert_eq!(printed["exit"], json!(1));
+    assert_eq!(removals, [RECORD]);
+    let stored = read(run, RECORD).map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    assert_eq!(
+        stored.map(|stored| stored["exit"].clone()),
+        Some(json!(0)),
+        "the premise: the record that stands is the exit 0 line of the one publication"
+    );
+    assert_eq!(
+        read(run, CELL_SAMPLES).as_deref(),
+        Some(MERGED),
+        "the samples file stays beside a record that is not the exit 1 line"
+    );
+}
+
+#[test]
 fn a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal() {
     use std::cell::Cell;
     use std::io::{Error, ErrorKind};

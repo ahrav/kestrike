@@ -1531,7 +1531,7 @@ fn a_handoff_copy_replaced_or_removed_ahead_of_the_product_s_read_keeps_the_reco
         (
             "another original driver, which holds the function",
             Some(|nvme| nvme.original_driver = "uio_pci_generic".to_owned()),
-            unshown,
+            "release: Mappings(Format(\"original_driver\"))",
             "uio_pci_generic",
         ),
     ];

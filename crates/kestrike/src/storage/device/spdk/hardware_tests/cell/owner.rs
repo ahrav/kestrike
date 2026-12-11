@@ -532,16 +532,18 @@ pub(crate) struct Marks {
     device: PathBuf,
     serial: String,
     retired: bool,
+    foreign: bool,
     pub(crate) feed: u64,
 }
 
 impl Marks {
-    fn new(dir: &Path, (device, serial): (&Path, &str)) -> Self {
+    pub(super) fn new(dir: &Path, (device, serial): (&Path, &str)) -> Self {
         Self {
             dir: dir.to_owned(),
             device: device.to_owned(),
             serial: serial.to_owned(),
             retired: false,
+            foreign: false,
             feed: 0,
         }
     }
@@ -556,7 +558,12 @@ impl Marks {
 
     pub(super) fn retire(&mut self) -> Result<(), std::io::ErrorKind> {
         if !self.retired {
-            retire_owner((&self.device, &self.serial), &self.dir).map_err(|error| error.kind())?;
+            if self.foreign && state::staged(&self.dir, state::OWNER) {
+                return Err(std::io::ErrorKind::AlreadyExists);
+            }
+            let retired = retire_owner((&self.device, &self.serial), &self.dir);
+            self.foreign = retired.as_ref().is_err_and(state::foreign_staging);
+            retired.map_err(|error| error.kind())?;
             self.retired = true;
         }
         Ok(())
