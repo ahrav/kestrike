@@ -79,3 +79,22 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
         assert_eq!(refused, Err(Stop::exit(2, USAGE)), "{words:?}");
     }
 }
+
+/// The command word is the first argument as it stands: a first argument that is no UTF-8 is
+/// no word the tool serves, whatever word stands behind it.
+#[test]
+fn a_first_argument_that_is_no_utf_8_is_refused_with_the_usage() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let odd = OsString::from_vec(vec![0xff]);
+    for behind in [
+        &["loom-modules"][..],
+        &["test-executable"],
+        &["isa", "tsan"],
+    ] {
+        let mut args = vec![odd.clone()];
+        args.extend(behind.iter().map(OsString::from));
+        let refused = answer(&args, OsStr::new("absent.json"));
+        assert_eq!(refused, Err(Stop::exit(2, USAGE)), "{behind:?}");
+    }
+}

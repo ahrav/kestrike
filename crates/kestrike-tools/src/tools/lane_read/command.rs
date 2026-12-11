@@ -28,8 +28,10 @@ usage: lane-read loom-modules | miri-controls
 /// `answer` returns exit 2 with the usage for a word it does not serve or a word with another
 /// count of operands, and the read's own ending.
 pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
-    let words: Vec<&str> = args.iter().filter_map(|word| word.to_str()).collect();
-    let word = words.first().copied().unwrap_or_default();
+    let word = args
+        .first()
+        .and_then(|word| word.to_str())
+        .unwrap_or_default();
     match (word, &args[1.min(args.len())..]) {
         ("loom-modules", []) => loom_modules(inventory),
         ("miri-controls", []) => miri_controls(inventory),
