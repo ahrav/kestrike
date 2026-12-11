@@ -729,7 +729,9 @@ variables.
 Under these two kinds the owner's release of the device behind its stop, and its read of the returned block
 node, end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading
 of the stop request while it serves. Where that end has passed or is unread, or the stop was requested before
-the owner serves, the owner makes no device step, keeps the record for stop's release and exits 1.";
+the owner serves, the owner makes no device step, keeps the record for stop's release and exits 1. Behind its
+release the owner also exits 1 where the read of the returned block node is still running at that end, returns
+less than one whole block or fails.";
 
 fn told(line: std::fmt::Arguments<'_>) {
     let mut err = io::stderr().lock();

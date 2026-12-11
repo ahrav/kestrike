@@ -1172,9 +1172,12 @@ pub(crate) fn node_serial(sys: &Path, rdev: u64) -> PathBuf {
     node_entry(sys, rdev).join("device/serial")
 }
 
+/// The label `read_label` gives a read that returned one whole block.
+pub(crate) const WHOLE_READ: &str = "ok";
+
 pub(crate) fn read_label(read: io::Result<usize>) -> String {
     match read {
-        Ok(BLOCK) => "ok".to_owned(),
+        Ok(BLOCK) => WHOLE_READ.to_owned(),
         Ok(short) => format!("Short {short}"),
         Err(error) => match error.raw_os_error() {
             Some(code) => format!("{:?} errno {code}", error.kind()),

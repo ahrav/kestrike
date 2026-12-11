@@ -21,9 +21,9 @@ use super::ledger::{
 };
 use super::measure::{
     Admitted, IDENTITY_UNSYNCED, Left, MARK_PAUSE, NODE_POLL, NodeRead, Reads, Standing, Steps,
-    Stopped, Untenured, bind, clock_us, collides, custody_begun, custody_ended, handed_back,
-    handed_serial, held_to, inside, kernel_node, kernel_read, left_of, mark_written, marked,
-    placed, read_within, released_then, state_rule, tagged, unrecorded_read,
+    Stopped, Untenured, WHOLE_READ, bind, clock_us, collides, custody_begun, custody_ended,
+    handed_back, handed_serial, held_to, inside, kernel_node, kernel_read, left_of, mark_written,
+    marked, placed, read_within, released_then, state_rule, tagged, unrecorded_read,
 };
 use super::owner::{FORM, OpenRecord, Opened, Refused, Shape, Storages, cpus, open, startable};
 use super::pattern::Pattern;
@@ -963,7 +963,8 @@ impl Hand<'_> {
     /// `parts_by_read` the read of the released record's block node ends at it too. The hand runs that read on a
     /// thread of its own and waits for its answer what the clock leaves of `until`, so a read that the device holds
     /// leaves the owner's thread free at `until`. A node that is unread at `until`, or whose read is still running
-    /// then, ends the parting as a failed one.
+    /// then, ends the parting as a failed one, and so does a read that returned less than one whole block or an
+    /// error: the parting's words then hold that read's label.
     pub(crate) fn parted(
         &self,
         boot: String,
@@ -996,9 +997,13 @@ impl Hand<'_> {
                     };
                     let pause = || (self.pause)(NODE_POLL.min(left()));
                     let late = "the block node's read returned at or past the parting's end";
+                    let whole = |label: String| match label == WHOLE_READ {
+                        true => ahead(late),
+                        false => Err(format!("the block node's read answered {label}")),
+                    };
                     released_then(release, || until_us, read, &mut now, pause)
                         .and_then(|read| read)
-                        .and_then(|_| ahead(late))
+                        .and_then(whole)
                 }
             };
             freed.map_err(|error| format!("release: {error}"))

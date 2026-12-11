@@ -2419,6 +2419,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
         "Under these two kinds the owner's release of the device behind its stop, and its read of the returned block node, end one sixteenth of the limit ahead of the unit's stop timeout",
         "counted from the owner's first reading of the stop request while it serves",
         "Where that end has passed or is unread, or the stop was requested before the owner serves, the owner makes no device step",
+        "Behind its release the owner also exits 1 where the read of the returned block node is still running at that end, returns less than one whole block or fails.",
     ];
     for sentence in stated {
         assert!(note.contains(sentence), "{sentence}: {note}");
@@ -2538,6 +2539,74 @@ fn a_parting_hand_pauses_no_longer_than_its_end_leaves() {
     let cut = |(_, length): &(u64, Duration)| !length.is_zero() && *length < NODE_POLL;
     assert!(paused.iter().any(cut), "a pause the end cut: {paused:?}");
     assert_eq!(paused[0].1, NODE_POLL, "a whole poll ahead of the end");
+}
+
+/// The parting hand reports a clean end only behind a read of the block node that returned one whole block. A short read and a failed read, under the labels `read_label` gives them, end the parting as a failed one behind the release, and the hand reads the node once.
+#[test]
+fn a_parting_hand_reports_a_failed_end_behind_a_short_or_failed_read_of_the_block_node() {
+    use super::super::super::commands::{Hand, taken};
+    use super::super::super::exercise::{record_name, start_record};
+    use super::super::super::measure::read_label;
+    use super::super::super::state as files;
+    let _quiet = spawn_quiet();
+    let failed = std::io::Error::from_raw_os_error(libc::EIO);
+    let rows = [
+        ("a whole block", read_label(Ok(4096)), true),
+        ("a short read", read_label(Ok(512)), false),
+        ("no byte", read_label(Ok(0)), false),
+        ("a failed read", read_label(Err(failed)), false),
+    ];
+    for (row, label, clean) in rows {
+        let handed = Handed::new();
+        assert!(handed.local.parts_by_read());
+        let state = &handed.cell.state;
+        let base = handed.cell.inputs("nvme1n1").base();
+        let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
+        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        taken(state, 1, &handed.boot, false).unwrap();
+        let now = std::cell::Cell::new(0u64);
+        let clock = || {
+            now.set(now.get() + 100_000);
+            Some(now.get())
+        };
+        let reads = std::cell::Cell::new(0);
+        let labelled = |_: &dyn Reads, _: &str, _: &Recorded| {
+            reads.set(reads.get() + 1);
+            let label = label.clone();
+            let read: NodeRead = Box::new(move || Some(label));
+            Some(read)
+        };
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: LOCAL_SERIAL,
+            binder: &handed.local,
+            early: false,
+            clock: &clock,
+            read: &labelled,
+            stop_asked: &|| false,
+            pause: &std::thread::sleep,
+        };
+        let parting = (handed.cell.lock(), Some(1_000_000));
+        let parted = hand.parted(
+            handed.boot.clone(),
+            &handed.recorded,
+            Stopped::Clean,
+            parting,
+        );
+        assert_eq!(parted, clean, "{row}: a read labelled {label}");
+        assert_eq!(reads.get(), 1, "{row}: one read of the node");
+        assert!(
+            now.get() < 1_000_000,
+            "{row}: the read answers ahead of the end"
+        );
+        let back = handed.device();
+        assert_eq!(
+            (back.0, back.2.as_str()),
+            (None, "\n"),
+            "{row}: the release"
+        );
+    }
 }
 
 /// A read of the block node that is still running at the parting's end ends the parting failed at that end. The hand runs the read on a thread of its own, so the owner's thread stops waiting at the end while the read stays blocked. The read here blocks until the case lets it go, `HELD` at most.
