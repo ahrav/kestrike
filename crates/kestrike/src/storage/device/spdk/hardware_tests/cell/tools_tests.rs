@@ -208,9 +208,15 @@ fn launcher_s_signals() -> io::Result<()> {
 
 /// Each launch starts with a fresh case environment: `launcher` clears both spellings of the inherited child marker and the `KESTRIKE_CELL_CASE_` settings.
 fn launcher(id: &str, said: &Path) -> Command {
+    let mut launched = fresh(said);
+    launched.args(["--exact", id, "--test-threads=1"]);
+    launched
+}
+
+/// `fresh` is the test executable with no word, its standard error the new file `said`, and a case environment that holds neither spelling of the child marker and no `KESTRIKE_CELL_CASE_` setting.
+fn fresh(said: &Path) -> Command {
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
-        .args(["--exact", id, "--test-threads=1"])
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
@@ -242,6 +248,121 @@ fn error_stream(said: &Path) -> String {
     match std::fs::read(said) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => format!("the case's error stream: {error}"),
+    }
+}
+
+/// Cases that reach the writers of the cell's lines on a thread of libtest: the commands' diagnostics with their `OPEN` and `RELEASE` lines, the merge's and the measure's diagnostics, and an owner that a case starts as its child.
+const TELLING: [&str; 6] = [
+    FULL_LAUNCH,
+    "storage::device::spdk::hardware_tests::cell::commands_tests::check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket",
+    "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds",
+    "storage::device::spdk::hardware_tests::cell::extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
+    "storage::device::spdk::hardware_tests::cell::merge_tests::a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal",
+    "storage::device::spdk::hardware_tests::cell::device_tests::a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_and_one_whose_pair_equals_it_reaches_the_registration",
+];
+
+/// `selected` runs `TELLING` in one process of the test executable, selected by name and four at a time, with `flag` as a further word. It returns what the process wrote to its standard output and to its standard error.
+///
+/// # Panics
+///
+/// `selected` panics where the process is unfinished at its limit or a case of it fails.
+fn selected(scratch: &Path, flag: Option<&str>) -> (String, String) {
+    let said = scratch.join(flag.unwrap_or("captured"));
+    let mut harness = fresh(&said);
+    harness.args(TELLING).arg("--test-threads=4").args(flag);
+    harness.env_remove("RUST_TEST_NOCAPTURE");
+    let mut clock = super::measure::clock_us;
+    let cases = u64::try_from(TELLING.len()).unwrap();
+    let limit = clock().unwrap() + (cases * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
+    let ran = super::units::ran("the selection", harness, true, (&mut clock, limit));
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = format!("test result: ok. {cases} passed; 0 failed; 0 ignored;");
+    let passed = status.success() && printed.contains(&passed);
+    assert!(passed, "{status:?}\n{printed}\n{said}");
+    (printed, said)
+}
+
+/// Each entry is selected by its name as a filter, with neither `--exact` nor `--nocapture`, and with no variable of the cell: it exits 2 and its usage text stands on the error stream of its process.
+#[test]
+fn a_command_entry_started_by_a_filter_alone_writes_its_usage_to_its_own_error_stream() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let both_forms = [
+        ("commands::stop", "cell: ", "commands::<case>"),
+        ("measure::measure", "measure: ", "measure::measure"),
+        ("merge::merge", "merge: ", "merge::merge"),
+    ];
+    let other_kinds = [
+        ("binding::kinds::stop", "cell: ", "binding::kinds::stop"),
+        (
+            "binding::kinds::measure",
+            "measure: ",
+            "binding::kinds::measure",
+        ),
+    ];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let entries = (both_forms.into_iter()).chain(other_kinds.into_iter().filter(|_| head_form));
+    for (row, (entry, by, usage)) in entries.enumerate() {
+        let said = scratch.path().join(format!("stderr-{row}"));
+        let mut command = fresh(&said);
+        let cell = "storage::device::spdk::hardware_tests::cell";
+        let case = format!("{cell}::{entry}");
+        command.args(["--ignored", &case, "--test-threads=1"]);
+        command.env_remove("RUST_TEST_NOCAPTURE");
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_") {
+                command.env_remove(name);
+            }
+        }
+        let mut clock = super::measure::clock_us;
+        let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+        let ran = super::units::ran(&case, command, true, (&mut clock, limit));
+        let said = error_stream(&said);
+        let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+        assert_eq!(status.code(), Some(2), "{entry}:\n{printed}\n{said}");
+        assert!(said.starts_with(by), "{entry}: {said}");
+        let run = format!("  <test executable> --ignored --exact {cell}::{usage} --nocapture\n");
+        assert!(said.contains(&run), "{entry}: {said}");
+    }
+}
+
+/// The run under `--nocapture` is the control: there the same cases put the cell's lines on both streams of their process, so the first run's streams are quiet because libtest's capture holds those lines.
+#[test]
+fn a_harness_of_a_selection_writes_libtest_s_lines_alone_to_its_two_streams() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let (printed, said) = selected(scratch.path(), None);
+    assert_eq!(said, "", "the harness's standard error");
+    let running = format!("running {} tests", TELLING.len());
+    let outcome = |(name, rest): (&str, &str)| {
+        let slow = "has been running for over 60 seconds";
+        TELLING.contains(&name) && (rest == "... ok" || rest == slow)
+    };
+    let own = |line: &str| {
+        let case = line.strip_prefix("test ");
+        let case = case.and_then(|rest| rest.split_once(' '));
+        let summary = line.starts_with("test result: ok. ");
+        line.is_empty() || line == running || summary || case.is_some_and(outcome)
+    };
+    let foreign: Vec<&str> = printed.lines().filter(|line| !own(line)).collect();
+    assert_eq!(foreign, Vec::<&str>::new(), "the harness's standard output");
+    for name in TELLING {
+        let whole = format!("test {name} ... ok");
+        let outcomes = printed.lines().filter(|line| *line == whole).count();
+        assert_eq!(outcomes, 1, "{name}:\n{printed}");
+    }
+    let (printed, said) = selected(scratch.path(), Some("--nocapture"));
+    let told = [
+        "cell: the owner of start 1 has ended with status 0\n",
+        "\nmerge: ",
+        "\nmeasure: ",
+    ];
+    for line in told {
+        assert!(said.contains(line), "the error stream lacks {line:?}");
+    }
+    for tag in ["\nRELEASE {", "\nOPEN {"] {
+        assert!(printed.contains(tag), "{tag:?}:\n{printed}");
     }
 }
 
@@ -396,6 +517,7 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         assert_eq!(children_awaited(), Ok(()));
         let mut outliving = Command::new("/bin/sh");
         outliving.args(["-c", "sleep 2; exit 3"]);
+        outliving.stderr(Stdio::null());
         let mut clock = super::measure::clock_us;
         let limit = clock().unwrap() + 30_000_000;
         let ran = super::units::ran("the outliving child", outliving, false, (&mut clock, limit));
@@ -870,6 +992,7 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
         let quiet = super::binding::spawn_quiet();
         let mut child = std::process::Command::new("/bin/sh")
             .args(exits)
+            .stderr(Stdio::null())
             .stdout(Stdio::null())
             .spawn();
         drop(quiet);
@@ -1580,6 +1703,7 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let spawned = Command::new("/bin/sh")
         .args(["-c", ":"])
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .stdout(Stdio::null())
         .spawn();
     drop(quiet);
@@ -1657,6 +1781,7 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     let child = || {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &body]).stdin(Stdio::null());
+        command.stderr(Stdio::null());
         let quiet = super::binding::spawn_quiet();
         let spawned = command.stdout(out).spawn();
         drop(quiet);

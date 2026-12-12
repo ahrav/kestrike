@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
+use super::super::said::kept;
 use crate::native::Environment;
 
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -63,14 +64,18 @@ impl Drop for HeldLog {
                 sys::spdk_sys_log_take(part.as_mut_ptr().cast(), part.len(), &raw mut counted)
             };
             refused = refused.saturating_add(counted);
-            let _ = err.write_all(&part[..taken]);
+            let text = &part[..taken];
+            if !kept(format_args!("{}", String::from_utf8_lossy(text))) {
+                let _ = err.write_all(text);
+            }
             // A short take emptied the buffer.
             if taken < part.len() {
                 break;
             }
         }
-        if refused > 0 {
-            let _ = writeln!(err, "cell: SPDK's log buffer refused {refused} lines");
+        let lost = format_args!("cell: SPDK's log buffer refused {refused} lines\n");
+        if refused > 0 && !kept(lost) {
+            let _ = err.write_fmt(lost);
         }
         let _ = err.flush();
         LIVE.store(false, Ordering::Release);
