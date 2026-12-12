@@ -13,6 +13,7 @@
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
 //! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
 //!   result.
+//! - DRAIN-BEFORE-STOP: A clean stop requires zero in-flight operations and an idle suffix.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -25,12 +26,16 @@ use serde_json::{Value, json};
 
 use super::super::super::disk::SpdkDisk;
 use super::super::cell::cap::Capped;
+use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands;
 use super::super::cell::device::Spdk;
+use super::super::cell::exercise::{CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S};
 use super::super::cell::measure::Stopped;
+use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, variant};
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
+use super::ops::{Memory, Wire};
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
@@ -106,10 +111,10 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
-        uncertified: 16,
+        uncertified: 64,
     },
-    step: 2,
-    margin: 1,
+    step: 64,
+    margin: 32,
 };
 
 /// `Inside` adapts the rig's capped driver for the cache and reports the reservation pair, volume binding, and stop
@@ -210,10 +215,17 @@ pub(crate) struct Gated<'g> {
     pub(crate) local: FreshRecords<'g>,
     pub(crate) shape: &'g Shape,
     pub(crate) pattern: Pattern,
+    pub(crate) seed: u64,
+    /// When `requested` is set, the owner closes request intake, drains pending work, then sets `stop`.
+    pub(crate) requested: &'g AtomicBool,
     pub(crate) stop: &'g AtomicBool,
+    /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
+    pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
     pub(crate) opened: &'g dyn Fn(),
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
+    pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
+    pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
 }
 
@@ -1002,7 +1014,9 @@ where
         false => ending,
     };
     let entries = crate::net::owner_tests::entries();
-    let (_near, owner_end, _net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let memory = Memory::new().map_err(Ending::named("wire"))?;
+    let pool = memory.pool().map_err(Ending::named("wire"))?;
+    let (near, owner_end, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
@@ -1133,7 +1147,9 @@ where
         &mut budget,
         None,
         || {
-            if gated.stop.load(Ordering::Acquire) && !withdrawn.replace(true) {
+            let stopping =
+                gated.stop.load(Ordering::Acquire) || gated.requested.load(Ordering::Acquire);
+            if stopping && !withdrawn.replace(true) {
                 storage.withdraw();
             }
             turns.now()
@@ -1246,6 +1262,19 @@ where
                 .capturing(policy, EngineBudget::unlimited())
                 .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
         });
+        let wire = Wire::new(
+            (&memory, &pool),
+            (near, net),
+            shard,
+            (gated.seed, &gated.shape.classes),
+        );
+        let mut serving = wire.map(|wire| Serving {
+            wire,
+            server: None,
+            ended: Vec::with_capacity(1),
+            drain: None,
+            cut: None,
+        });
         let mut recovery = Vec::new();
         let served = crate::host::serve(
             &gate,
@@ -1257,10 +1286,17 @@ where
                     Ok(duties) => duties,
                     Err(why) => return Some(Exit::Fault(why.clone())),
                 };
+                let serving = match &mut serving {
+                    Ok(serving) => serving,
+                    Err(why) => return Some(Exit::Fault(why.clone())),
+                };
                 if let Write::Done(Err(why)) = &write {
                     return Some(Exit::Fault(why.clone()));
                 }
                 let exit = duties.turn(owner, now);
+                if let Err(why) = serving.turn(&gated, storage, now) {
+                    return Some(turned(exit, why));
+                }
                 match write {
                     Write::Idle => {
                         let checkpoint = (duties.open() == Open::Opened)
@@ -1268,7 +1304,7 @@ where
                             .flatten()
                             .and_then(|entry| entry.checkpoint);
                         let named = checkpoint.is_some_and(|named| named.session == session.1);
-                        if named && !turns.failed() {
+                        if named && !turns.failed() && serving.wire.ready() {
                             observed = Some(now);
                             write = match submit.send(now) {
                                 Ok(()) => Write::Running,
@@ -1281,6 +1317,9 @@ where
                             let faulted = done.as_ref().err().cloned();
                             write = Write::Done(done);
                             if let Some(why) = faulted {
+                                return Some(turned(exit, why));
+                            }
+                            if let Err(why) = serving.listen(scope, session.1) {
                                 return Some(turned(exit, why));
                             }
                             (gated.opened)();
@@ -1303,6 +1342,10 @@ where
                 ending,
                 kept: owner,
             } => (ending, kept(&rig, owner, "shutdown")),
+        };
+        let released = match serving.ok().and_then(|serving| serving.cut) {
+            Some(cut) => Err(Cut::new(cut).behind(released)),
+            None => released,
         };
         let client = duties.ok().map(|duties| {
             LANE_ENDS.with(|ends| {
@@ -1369,6 +1412,111 @@ enum Write {
     Idle,
     Running,
     Done(Result<(), String>),
+}
+
+/// `Serving` turns the operations behind `Duties::turn` and answers the channel once [`Serving::listen`] bound it.
+/// A stop request closes the channel's intake; the drain then waits for the operation in flight and an idle suffix
+/// inside its window, and raises the serving loop's stop.
+struct Serving<'m, 'c> {
+    wire: Wire<'m, 'c>,
+    server: Option<Server>,
+    ended: Vec<(u64, Outcome)>,
+    drain: Option<Drain>,
+    cut: Option<String>,
+}
+
+impl Serving<'_, '_> {
+    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<(), String> {
+        let desk = Desk::new(&scope.run, scope.cycle, session);
+        let bound = Server::bind(scope.dir, desk);
+        self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
+        Ok(())
+    }
+
+    fn turn(
+        &mut self,
+        gated: &Gated<'_>,
+        storage: &Storage<TestPlatform>,
+        now: u64,
+    ) -> Result<(), String> {
+        self.wire.at(now);
+        self.wire.poll();
+        if let Some(failure) = self.wire.failed() {
+            return Err(format!("operations {failure}"));
+        }
+        let at_us = (gated.clock_us)();
+        self.wire.settle(&mut self.ended);
+        for (_, outcome) in self.ended.drain(..) {
+            let verified = self.wire.take_verified();
+            let stamp = (at_us.filter(|_| verified.is_some())).map(|at_us| Stamp {
+                at_us,
+                host_time: (gated.timed)(),
+            });
+            if let Some(server) = self.server.as_mut() {
+                server.ended(outcome, verified, stamp);
+            }
+        }
+        if self.drain.is_none() && gated.requested.load(Ordering::Acquire) {
+            self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
+        }
+        let Some(drain) = &self.drain else {
+            let Some(server) = self.server.as_mut() else {
+                return Ok(());
+            };
+            let listened = server.turn(&mut self.wire);
+            return listened.map_err(|error| format!("socket {:?}", error.kind()));
+        };
+        if gated.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
+        if let Some(drained) = drain.step((gated.clock_us)(), self.wire.in_flight(), idle) {
+            self.cut = drained.err();
+            gated.stop.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+/// The drain window and the checkpoint deadline, counted on the cell's clock from the stop request's reading.
+struct Drain {
+    drain_us: Option<u64>,
+    checkpoint_us: Option<u64>,
+}
+
+impl Drain {
+    fn from(seen: Option<u64>, limit_s: u64) -> Self {
+        let end = |us_per_limit_s: u64| {
+            let window = limit_s.checked_mul(us_per_limit_s);
+            (window.zip(seen)).and_then(|(window, seen)| seen.checked_add(window))
+        };
+        Self {
+            drain_us: end(DRAIN_US_PER_LIMIT_S),
+            checkpoint_us: end(CHECKPOINT_US_PER_LIMIT_S),
+        }
+    }
+
+    /// `None` while the drain waits. A reading at or past the drain window, or an unknown one, ends the drain with
+    /// its cut; an empty drain over an idle suffix admits the stop's checkpoint step only below the checkpoint
+    /// deadline.
+    fn step(&self, now: Option<u64>, in_flight: usize, idle: bool) -> Option<Result<(), String>> {
+        if !(self.drain_us.zip(now)).is_some_and(|(end, now)| now < end) {
+            let cut = match (in_flight, idle) {
+                (0, false) => "the suffix stayed open",
+                (0, true) => "the drain's deadline passed or is unknown",
+                _ => "an operation stayed in flight",
+            };
+            return Some(Err(cut.to_owned()));
+        }
+        if in_flight > 0 || !idle {
+            return None;
+        }
+        Some(match (self.checkpoint_us, now) {
+            (None, _) => Err("the checkpoint's deadline is unknown".to_owned()),
+            (Some(end), Some(now)) if now < end => Ok(()),
+            (Some(_), _) => Err("the checkpoint's deadline passed".to_owned()),
+        })
+    }
 }
 
 fn polled(reported: &mpsc::Receiver<Result<(), String>>) -> Option<Result<(), String>> {

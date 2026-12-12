@@ -11,7 +11,10 @@ use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
-use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig};
+use crate::storage::{
+    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    VolumeWatermarks,
+};
 
 const GUARD_LIMIT: usize = 1 << 26;
 /// The layout reserves two checkpoint entries per key.
@@ -137,7 +140,7 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         .filter(|&guard| guard <= GUARD_LIMIT)
         .ok_or("bytes: the warm load's guard")?;
     recovery.input_bytes = recovery.input_bytes.max(guard);
-    let config = StorageConfig {
+    let mut config = StorageConfig {
         page_size: 4096,
         engine_budget: ENGINE_BUDGET,
         body_cap: (shape.classes.iter())
@@ -155,9 +158,7 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         reader_limit: 2,
         volume,
     };
-    let validated = config
-        .validate()
-        .map_err(|error| format!("storage config: {error:?}"))?;
+    let validated = watermarked(&mut config, (record_units * 2).max(1))?;
     let limits = [slots; SHARDS];
     let fills = [shape.concurrency.max(1) as usize; SHARDS];
     let index = IndexConfig {
@@ -184,4 +185,24 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
     let placement = PlacementConfig { control_home: 0 };
     Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
         .map_err(|failure| format!("storage: {:?}", failure.error))
+}
+
+fn watermarked(config: &mut StorageConfig, retired_units: u64) -> Result<ValidatedConfig, String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let marks = |low_units| {
+        Some(VolumeWatermarks {
+            low_units,
+            min_free_slots: 1,
+            retired_units,
+        })
+    };
+    config.volume.maintenance = None;
+    let ceiling = config.validate().map_err(refused)?.placeable_ceiling();
+    config.volume.maintenance = marks(ceiling);
+    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let floor = (config.validate().map_err(refused)?)
+        .structural_floor(puts)
+        .map_err(refused)?;
+    config.volume.maintenance = marks(floor);
+    config.validate().map_err(refused)
 }

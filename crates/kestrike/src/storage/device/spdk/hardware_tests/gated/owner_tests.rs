@@ -47,7 +47,7 @@ enum Unstopped {
     AtConnect,
 }
 
-struct Doubled {
+pub(super) struct Doubled {
     registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
@@ -56,7 +56,7 @@ struct Doubled {
 }
 
 impl Doubled {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             registry: registry(),
             limits: ReservationLimits::new(8, 2, 1_000_000, 1_000_000).unwrap(),
@@ -107,7 +107,7 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     }
 }
 
-fn shape() -> Shape {
+pub(super) fn shape() -> Shape {
     Shape {
         bytes: 64 << 20,
         keys: 24,
@@ -127,7 +127,7 @@ fn shape() -> Shape {
     }
 }
 
-const PATTERN: Pattern = Pattern {
+pub(super) const PATTERN: Pattern = Pattern {
     fills: 24,
     invalidations: 8,
 };
@@ -164,7 +164,7 @@ impl Drop for Flag {
     }
 }
 
-fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
+pub(super) fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     let mut rig = Sim::new(arena, shape().bytes);
     let drivers = Rc::new(Cell::new(0));
     let counted = Rc::clone(&drivers);
@@ -176,52 +176,69 @@ fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     (rig, drivers)
 }
 
-struct Run<'r> {
-    ordinal: u64,
-    pair: Pair,
-    pattern: Pattern,
-    stopped: bool,
-    patience_us: u64,
-    opened: &'r dyn Fn(&Setup),
-    ticks_ns: &'r dyn Fn() -> Option<u64>,
-    publish: &'r Publisher<'r>,
-    shape: Shape,
-    stop: Option<&'r AtomicBool>,
-    local: Option<FreshRecords<'r>>,
-    stops_at_open: bool,
+pub(super) struct Run<'r> {
+    pub(super) ordinal: u64,
+    pub(super) pair: Pair,
+    pub(super) pattern: Pattern,
+    pub(super) seed: u64,
+    pub(super) stopped: bool,
+    pub(super) patience_us: u64,
+    pub(super) limit_s: u64,
+    pub(super) opened: &'r dyn Fn(&Setup),
+    pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
+    pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
+    pub(super) publish: &'r Publisher<'r>,
+    pub(super) shape: Shape,
+    pub(super) stop: Option<&'r AtomicBool>,
+    pub(super) requested: Option<&'r AtomicBool>,
+    pub(super) local: Option<FreshRecords<'r>>,
+    pub(super) stops_at_open: bool,
 }
 
+pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
+pub(super) const LIMIT_S: u64 = 60;
+
 impl Run<'_> {
-    fn of(ordinal: u64) -> Self {
+    pub(super) fn of(ordinal: u64) -> Self {
         Self {
             ordinal,
             pair: own(),
             pattern: PATTERN,
+            seed: SEED,
             stopped: false,
             patience_us: 10_000_000,
+            limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
+            clock_us: &super::super::cell::measure::clock_us,
             publish: &state::publish,
             shape: shape(),
             stop: None,
+            requested: None,
             local: None,
             stops_at_open: true,
         }
     }
 }
 
-fn tenured_by<'a, R, W>(rig: &mut R, doubled: &mut W, setup: &Setup, run: Run<'_>) -> Tenured
+pub(super) fn tenured_by<'a, R, W>(
+    rig: &mut R,
+    doubled: &mut W,
+    setup: &Setup,
+    run: Run<'_>,
+) -> Tenured
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
 {
-    let owned = AtomicBool::new(run.stopped);
+    let (owned, asked) = (AtomicBool::new(run.stopped), AtomicBool::new(false));
     let stop = run.stop.unwrap_or(&owned);
+    let requested = run.requested.unwrap_or(&asked);
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
     let opened = || {
         (run.opened)(setup);
         if run.stops_at_open {
-            stop.store(true, Ordering::Release);
+            requested.store(true, Ordering::Release);
         }
     };
     let shape = run.shape.clone();
@@ -232,6 +249,7 @@ where
             while !done.load(Ordering::Acquire) {
                 if started.elapsed() > WATCHDOG {
                     fired.store(true, Ordering::Release);
+                    requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
                     return;
                 }
@@ -247,10 +265,15 @@ where
                 local: run.local.unwrap_or_else(|| owner_records(setup)),
                 shape: &shape,
                 pattern: run.pattern,
+                seed: run.seed,
+                requested,
                 stop,
+                limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,
                 ticks_ns: run.ticks_ns,
+                clock_us: run.clock_us,
+                timed: &|| true,
                 publish: run.publish,
             },
         );
@@ -268,7 +291,7 @@ fn tenure_of(rig: &mut Sim<'_>, doubled: &mut Doubled, setup: &Setup, ordinal: u
     tenured_by(rig, doubled, setup, Run::of(ordinal))
 }
 
-fn record(setup: &Setup, name: &str) -> serde_json::Value {
+pub(super) fn record(setup: &Setup, name: &str) -> serde_json::Value {
     let text = state::read(&setup.state, name).unwrap().expect(name);
     serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap()
 }
@@ -313,7 +336,7 @@ fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-fn shard_record(setup: &Setup) -> ShardRecord {
+pub(super) fn shard_record(setup: &Setup) -> ShardRecord {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     *client
         .read::<ShardRecord>(Key::Shard(shard))
