@@ -673,13 +673,20 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   capacity leaves the receipt's layout two payload units or more, and the volume's one `kestrike:layout` tag
   states that layout. The layout's four fields are `units`, `slots`, `slot_units` and `entries`, and the tag
   states them as four decimal numbers joined by `/`, in that order (`LAYOUT_TAG` in
-  `crates/kestrike-aws/src/ec2/actions.rs`). `units` counts 4096-byte units, and `Size` counts GiB of 262,144
+  `crates/kestrike-aws/src/ec2/actions.rs`). Each number stands as plain digits, with no sign, blank or leading
+  zero, so the tag's `Value` equals that text character for character, and each item of `Tags` shows one `Key`
+  as text. `units` counts 4096-byte units, and `Size` counts GiB of 262,144
   such units each, so the capacity passes where `Size` times 262,144, less `units`, is 2 or more: for a `Size`
-  of 4, where 1,048,576 less `units` is 2 or more. A reply whose capacity leaves fewer than 2 by that count,
-  another layout in the tag, several such tags or
-  none, and a read that fails or shows no `Size`, stop exit B: retain the active volume and escalate to
+  of 4, where 1,048,576 less `units` is 2 or more. The rule's other checks read the layout alone
+  (`Layout::check_created`), and the receipt's issue write followed them (`create_at` in
+  `failover/reconcile.rs`). A reply whose capacity leaves fewer than 2 by that count, a tag `Value` that differs
+  from that text, several such tags or none, an item of `Tags` that shows no `Key` as text, and a read that
+  fails or shows no `Size`, stop exit B: retain the active volume and escalate to
   `{escalation_owner}` with the receipt and the reply. `flip_for` reads no listing and no tag, so this check is
-  the operator's too, and a reply that passes it shows the volume as listed at that read alone. For an exit B that step 3 chose on a loss, repeat
+  the operator's too, and a reply that passes it shows the volume as listed at that read alone. The CLI prints
+  the tags as its parser took the reply, so this read does not show an item whose key the reply holds twice or
+  nested, which the loop reads as no stated layout; the release command's own listing, which the Action states,
+  applies the loop's reading. For an exit B that step 3 chose on a loss, repeat
   now as well the list of
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) and apply
   step 3's rule on the loss to it. The list is whole, with a value for every volume of its set and a count in
