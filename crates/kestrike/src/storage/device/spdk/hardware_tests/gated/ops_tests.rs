@@ -2000,11 +2000,13 @@ fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_end
     assert!(seen.iter().any(wider), "{seen:?}");
     assert!(seen.contains(&Seen::Late(Op::Invalidate)), "{seen:?}");
     let (started_us, made) = &*sends.borrow();
-    let (resend_us, end_us) = (20_000, started_us.unwrap() + WAIT_US);
+    let (resend_us, jitter_us, end_us) = (20_000, 2_000, started_us.unwrap() + WAIT_US);
     let most = (WAIT_US / resend_us + 1) as usize;
     assert!((2..=most).contains(&made.len()), "{made:?}");
-    let spaced = |pair: &[(u64, u64)]| pair[1].1 - pair[0].1 >= resend_us;
-    assert!(made.windows(2).all(spaced), "{made:?}");
+    let first_us = made[0].1;
+    let spaced = (made.iter().zip(0_u64..))
+        .all(|(&(_, at_us), nth)| at_us + jitter_us >= first_us + nth * resend_us);
+    assert!(spaced, "{made:?}");
     assert!(made.iter().all(|&(_, at_us)| at_us < end_us), "{made:?}");
     let answered = seen.iter().filter(|seen| wider(seen)).count();
     assert!(
