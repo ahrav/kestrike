@@ -1011,3 +1011,50 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
          gets the name's second null back as the scan's memory fault"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_stands() {
+    use crate::heap::{limit_address_space, with_retries_refusing};
+    use crate::tools::chaos_validate_contract::{fallible, reserve, short};
+
+    const ROLE: &str = "KESTRIKE_DECODE_LIMIT_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_stands",
+            ROLE,
+        );
+        return;
+    }
+    let place = 4 * size_of::<Open>();
+    let deep = nested(Shape::Arrays, MAX_DEPTH, "?");
+    let found = || (Some(Fault::Decode(VALUE, MAX_DEPTH)), (1, [place, 0]));
+    let scanned = |mapped: bool| {
+        if mapped {
+            reserve();
+        }
+        let scan = || fallible(|| fault(&deep, MAX_DEPTH));
+        let found = with_retries_refusing(place, scan).expect("the thread stands in no scope");
+        (found, short())
+    };
+    limit_address_space(libc::RLIM_INFINITY);
+    assert_eq!(
+        scanned(true),
+        (found(), false),
+        "with no limit the second reading runs with the reserve mapped"
+    );
+    limit_address_space(1 << 40);
+    assert_eq!(
+        scanned(true),
+        (found(), true),
+        "under a limit of 2^40 bytes the place is refused once, with no retry, and the \
+         reserve is released ahead of the second reading"
+    );
+    assert_eq!(
+        scanned(false),
+        (found(), false),
+        "under the limit with no reserve mapped the flag stays clear"
+    );
+}

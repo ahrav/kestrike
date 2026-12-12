@@ -1709,6 +1709,44 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
     );
 }
 
+#[test]
+fn a_refused_place_under_an_address_space_limit_files_the_judge_fault_for_a_deep_text() {
+    const ROLE: &str = "KESTRIKE_JUDGE_LIMIT_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_under_an_address_space_limit_files_the_judge_fault_for_a_deep_text",
+            ROLE,
+        );
+        return;
+    }
+    let every = Some(crate::heap::Plant {
+        size: 288,
+        left: usize::MAX,
+    });
+    let deep = format!("{}?{}", "[".repeat(900), "]".repeat(900));
+    let words = "sweep-status.json is unreadable: JSONDecodeError: Expecting value: line 1 \
+                 column 901 (char 900)";
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    assert_eq!(
+        status_judged(&deep, every),
+        status_filed(words, (1, [288, 0])),
+        "with no limit the judge files the second reading's verdict"
+    );
+    crate::heap::limit_address_space(1 << 40);
+    assert_eq!(
+        status_judged(&deep, every),
+        status_filed(STATUS_FAULT, (1, [288, 0])),
+        "under a limit of 2^40 bytes the place is refused once and the judge files the fault"
+    );
+    assert_eq!(
+        status_judged(&deep, None),
+        status_filed(words, (0, [0; 2])),
+        "under the limit with no refusal the judge files the reading's verdict"
+    );
+}
+
 /// Under Python 3.9.25 with an address space limit below the 2^28 + 1 bytes that `read_regular`
 /// asks for, `chaos/judges/core/validity.py` printed `judge fault: MemoryError: ` behind the row,
 /// wrote the receipt and exited 2. With a limit that refused the read of an evidence file for the
