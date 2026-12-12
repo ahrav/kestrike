@@ -11,7 +11,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
@@ -21,6 +21,7 @@ use super::files::sha256;
 use super::halt::Halt;
 use super::pins::{LIBRARY_TEST_UNITS, Pins, UNITS, lane_env, overlay, pin, workflow_pins};
 use crate::environ::set;
+use crate::genmc::configuration::{NotTable, projected};
 use crate::genmc::correspondence::check_correspondence;
 use crate::genmc::evidence::{Roots, check_config};
 use crate::genmc::input::listed;
@@ -33,11 +34,12 @@ use crate::orderings::sources::{Reader, Unread, kernel_texts, message_literals, 
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
-use crate::process::{Environment, Interrupt, captured};
+use crate::process::{Environment, Interrupt};
 use crate::python::{hexdigest, returncode, truthy};
 use crate::red_green::tree::{Malformed, SUBMODULE, named_entries, tree_difference};
 use crate::shell::join;
 use crate::text::{newlines, text};
+use crate::tools::cargo_config::{LIMIT, printed};
 
 /// The run of a test's command, `(exit code, seconds)`, as [`super::execute::execute`] gives it.
 pub(super) type Execute = fn(
@@ -514,11 +516,15 @@ impl Runner<'_> {
     /// `check_configs` stops the run where the merged Cargo configuration that a selected lane builds
     /// under holds an entry that shapes a build, as the GenMC judge reads one: the copy's for both lanes,
     /// the kernel package's for GenMC. A loom selection also stops on a `LOOM_*` environment entry.
+    /// Each read records the configuration's projection, [`projected`], as `cargo-config.json` in an
+    /// evidence directory of its own. Cargo's standard output reaches the run's memory alone and its
+    /// standard error the null device, since either can hold a registry token or a URL with
+    /// credentials.
     ///
     /// # Errors
     ///
-    /// A refusal of exit 2 for a read that fails or an entry that shapes the build; a recorded signal; a
-    /// failure for an output or a start that fails.
+    /// A refusal of exit 2 for a read that fails, by an error of [`printed`], or an entry that shapes
+    /// the build; a recorded signal; a failure for an output or a start that fails.
     pub(super) fn check_configs(&mut self, lanes: &BTreeSet<&str>) -> Result<(), Halt> {
         let mut probes = vec![("copy", self.copy.clone())];
         if lanes.contains("genmc") {
@@ -538,12 +544,6 @@ impl Runner<'_> {
                 "--format",
                 "json",
             ];
-            let config = recorded.join("cargo-config.json");
-            let sink = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&config)
-                .map_err(|error| Halt::failed(PathError::new(&config, error)))?;
             let mut command = Command::new(words[0]);
             command
                 .args(&words[1..])
@@ -551,30 +551,17 @@ impl Runner<'_> {
                 .env_clear()
                 .envs(lane_env(&self.environ, &self.work, &self.pins))
                 .stdin(Stdio::inherit())
-                .stdout(sink)
-                .stderr(Stdio::piped());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
             with_defaults(&mut command, Environment::Cleared)?;
             let child = command.spawn()?;
-            let done = captured(child, self.launch.interrupt)??;
-            let code = returncode(done.status);
-            if code != 0 {
-                let stderr = Text::from(String::from_utf8_lossy(&done.stderr).as_ref()).strip();
-                let lines = stderr.splitlines();
-                let tail = Text::join(" | ", &lines[lines.len().saturating_sub(3)..]);
+            let merged = printed(child, LIMIT, self.launch.interrupt)?.map_err(|ended| {
                 let shown: Vec<Text> = words.iter().map(|word| Text::from(*word)).collect();
-                return Err(Halt::stop(
+                Halt::stop(
                     2,
-                    text!(
-                        join(&shown),
-                        " in ",
-                        text_of(&directory),
-                        " exited ",
-                        code,
-                        ": ",
-                        tail
-                    ),
-                ));
-            }
+                    text!(join(&shown), " in ", text_of(&directory), " ", ended),
+                )
+            })?;
             let shapes = |refusal: &dyn std::fmt::Display| {
                 Halt::stop(
                     2,
@@ -586,6 +573,22 @@ impl Runner<'_> {
                     ),
                 )
             };
+            let projection = projected(&merged).map_err(|NotTable(key)| {
+                shapes(&format_args!(
+                    "the cargo configuration's {key} is a value other than a table"
+                ))
+            })?;
+            let config = recorded.join("cargo-config.json");
+            let line = format!(
+                "{}\n",
+                json::text_sorted(&Value::Object(projection.clone()))
+            );
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&config)
+                .and_then(|mut record| record.write_all(line.as_bytes()))
+                .map_err(|error| Halt::failed(PathError::new(&config, error)))?;
             match check_config(&recorded) {
                 Ok(()) => {}
                 Err(error @ (Error::Refusal(_) | Error::Value(_) | Error::Type(_))) => {
@@ -596,10 +599,7 @@ impl Runner<'_> {
             if !lanes.contains("loom") {
                 continue;
             }
-            let read = fs::read_to_string(&config)
-                .map_err(|error| Halt::failed(PathError::new(&config, error)))?;
-            let parsed = json::parse(&read).map_err(|error| shapes(&error))?;
-            let loom = loom_entries(&parsed);
+            let loom = loom_entries(&Value::Object(projection));
             if !loom.is_empty() {
                 let named: Vec<Text> = loom.iter().map(|entry| text!("env.", entry)).collect();
                 return Err(Halt::stop(

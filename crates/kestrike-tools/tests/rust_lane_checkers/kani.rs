@@ -562,6 +562,7 @@ fn the_kani_lane_clears_every_target_scoped_cargo_override() {
         ("RUSTC_WRAPPER", "sccache"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
         ("CARGO_ALIAS_KANI", "run --bin fake"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock"),
     ];
     let run = run_file(&lane, "listed\n");
     let dump = lane.path("cargo-env-dump.txt");

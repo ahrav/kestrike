@@ -274,20 +274,22 @@ fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
 /// function of a builtin's name runs in the builtin's place.
 const WAIT: &str = "BASH_FUNC_wait%%";
 
-/// A `wait` that loses one job's end, as Bash's `wait -n` does where its SIGCHLD handler reaps a
-/// job between its look at the job table and its block in `waitpid`, and every other child the
-/// shell holds ends ahead of that block too: such a `wait -n` returns with its timer. The first
-/// `wait -n` made under the function `STUB_MISSED` names records that name in `STUB_PASSED`.
-/// Where its first job's record in `/proc` shows a process that runs, the call began ahead of
-/// that job's end, and it waits for its last job alone, the timer. Where the record is gone or
-/// shows the state `Z`, the job has ended and the call is the builtin's, which returns it. Every
-/// other call is the builtin's.
-const MISSED: &str = r#"() { if [ "${1-}" != -n ] || [ -n "${STUB_ONCE-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
+/// The `wait` stub models a Bash race: `wait -n` can miss a child's exit when the SIGCHLD handler
+/// reaps the child between the job-table look and the block in `waitpid`. `wait -n` then returns
+/// the status of a later child, here the timer. The first `wait` made under the function
+/// `STUB_MISSED` names records that name in `STUB_PASSED`. When that call is a `wait -n` whose first
+/// job's `/proc` record shows a running process, the stub waits for the call's last job, the
+/// timer. Every other call is the builtin's.
+const MISSED: &str = r#"() { if [ -n "${STUB_ONCE-}" ] || [[ " ${FUNCNAME[*]} " != *" $STUB_MISSED "* ]]; then
     builtin wait "$@"
     return
   fi
   STUB_ONCE=1
   echo "$STUB_MISSED" >> "$STUB_PASSED"
+  if [ "${1-}" != -n ]; then
+    builtin wait "$@"
+    return
+  fi
   local -a options=(-n)
   shift
   [ "$1" != -p ] || { options+=(-p "$2"); shift 2; }
@@ -309,8 +311,8 @@ fn missed(lane: &Lane, command: &mut Command, function: &str) {
         .env("STUB_PASSED", lane.path("passed"));
 }
 
-/// The lane calls `wait -n` for a command and its timer only once its shell has reaped one of
-/// them, so the call finds an ended job and depends on no later child's end. The fetch here
+/// When `deadline` detects that the command or timer has exited, the lane waits for that PID. The
+/// fetch here
 /// fails a second after its start, and a `wait -n` that began ahead of that end would return with
 /// the timer: the lane ends with the fetch's failure inside [`PASSED_OVER`].
 #[test]
@@ -332,8 +334,8 @@ fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() 
 
 /// A stop sends the runner's group `SIGTERM` and waits for the runner under a grace of 30 seconds.
 /// The runner here ends a second after the signal, and a `wait -n` that began ahead of that end
-/// would return with the grace timer. The stop calls `wait -n` once its shell has reaped the
-/// runner: the lane ends at 143 inside [`PASSED_OVER`] of the signal and removes its build.
+/// would return with the grace timer. When `stop_group` detects that the runner has exited, it
+/// waits for that PID: the lane ends at 143 inside [`PASSED_OVER`] of the signal and removes its build.
 #[test]
 fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_grace() {
     let lane = Lane::new();
@@ -1553,4 +1555,35 @@ fn an_entry_that_shapes_a_build_and_appears_while_the_runner_runs_ends_the_lane(
         format!("{CHECK}the cargo configuration sets paths\n")
     );
     assert!(absent(&lane.path("evidence/quint.exit")));
+}
+
+/// The runner's cases and the replay read the models under `quint` while the runner runs. The
+/// runner here rewrites a tracked model in one lane and adds a model in the other: each lane ends
+/// ahead of the exit record and names the entry.
+#[test]
+fn a_model_that_changes_while_the_runner_runs_ends_the_lane_ahead_of_its_exit_record() {
+    for (model, entry) in [
+        ("quint/session.qnt", " M quint/session.qnt"),
+        ("quint/added.qnt", "?? quint/added.qnt"),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&root.join("quint/session.qnt"), "module session {}\n");
+        git(&lane, &root, &["add", "quint/session.qnt"]);
+        committed(&lane, &root);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command.env("STUB_SOURCE", root.join(model));
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{model}: {}", shown(&step));
+        assert_eq!(calls(&lane), REACHED, "{model}");
+        assert_eq!(
+            lane.read("evidence/failure.txt"),
+            unsourced(
+                &head(&lane, &root),
+                &format!("the sources the Quint lane builds differ from the commit: {entry}")
+            ),
+            "{model}"
+        );
+        assert!(absent(&lane.path("evidence/quint.exit")), "{model}");
+    }
 }

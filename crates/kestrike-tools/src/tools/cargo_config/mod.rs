@@ -7,6 +7,8 @@ mod merged;
 
 #[cfg(target_os = "linux")]
 pub use command::{USAGE, answer, run};
+#[cfg(target_os = "linux")]
+pub(crate) use merged::{LIMIT, printed};
 
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
