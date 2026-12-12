@@ -23,11 +23,13 @@
 //!   step on: that step and the shard's later write steps run, in plan order, after every other step of the call,
 //!   and the yielding shards run in the order of the last charged call of their first tried step, the least recent
 //!   first. A shard's `Replace` step yields on its own mark alone, in the order of that mark's call. A tried step
-//!   of its shard ahead of it leaves the `Replace` step its CALL-ROTATION place, so a write of the shard that
-//!   fails on every tick holds back no call of the shard's replacement. The `Replace` step is its shard's last
-//!   step in the plan and reads no effect of the others, so it acts on the survey as it does in a call without
-//!   them, and its own verdict stops none of them. A write that fails on every tick therefore takes a write only
-//!   from the budget that the other shards' write steps leave. The write steps of one shard other than its
+//!   of its shard ahead of it leaves the `Replace` step its CALL-ROTATION place, so in a call in which a write of
+//!   the shard that fails on every tick yields, it holds back no call of the shard's replacement. A step of the
+//!   shard that runs ahead of the `Replace` step and returns a stopping verdict still holds it for that call
+//!   (ACKNOWLEDGED-ONLY). The `Replace` step is its shard's last step in the plan and reads no effect of the
+//!   others, so it acts on the survey as it does in a call without them, and its own verdict stops none of
+//!   them. A write that fails on every tick therefore takes a write only from the budget that the other shards'
+//!   write steps leave. The write steps of one shard other than its
 //!   `Replace` step keep plan order in every call, the attach and detach steps keep their CALL-ROTATION
 //!   positions, and every gone mark still follows every attach and detach. A step leaves the tried steps when it
 //!   advances, leaves the plan, or runs with a write left and takes none. A `Replace` step's mark also ends once a
@@ -38,9 +40,9 @@
 //!   step runs while a call is left, and its wait for a write there keeps its mark. The bound: a yielding step
 //!   runs behind every write step that does not yield and behind every yielding step whose mark is older. So `f`
 //!   steps whose writes fail on every tick take at most `f` writes ahead of another shard's step that does not
-//!   yield, a delay of at most `⌈f / writes_per_tick⌉` ticks in all, and the yielding steps take the writes that
-//!   the other steps leave in turn. The tried steps are process memory, so the first call of a process runs in
-//!   plan order.
+//!   yield: a delay of at most `f` ticks in all, and of `⌈f / writes_per_tick⌉` where no other step takes a write
+//!   ahead of them. The yielding steps take the writes that the other steps leave in turn. The tried steps are
+//!   process memory, so the first call of a process runs in plan order.
 //!   A shard that enrolls for a fresh need yields nothing and stands outside that bound: its write steps keep
 //!   their plan positions, ahead of the write steps the plan puts behind them, so its write that fails on every
 //!   tick takes a write on every tick. The release of a census entry outside the view is no step of this rule: it
@@ -69,9 +71,10 @@
 //!   or an alarm that needs no budget keeps none. The call is kept whether or not the step sends one on the
 //!   tick, as behind a settle time. A validated configuration so leaves the `Attach` and `Detach` steps
 //!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
-//!   behind the other ranked steps, so of `m` ranked steps outside the yielding ones that are each due a call on
-//!   every tick, each sends one within `m` ticks on which it finds the write that a create or a settling read
-//!   spends with its call. Outcomes keep plan order.
+//!   behind the other ranked steps, so a ranked step outside the yielding ones that is due a call sends it within
+//!   `m` ticks on which it finds the write that a create or a settling read spends with its call, where `m`
+//!   counts the ranked steps that take a call in that span, itself and each step that enters the rotation
+//!   included. Outcomes keep plan order.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
 //!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
