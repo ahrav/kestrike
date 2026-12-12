@@ -7,10 +7,11 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
+use crate::storage::store::sim::Arm;
 
 use super::actuate::{Cell, relist, shard};
 use super::config::config_of;
-use super::observe::{S, error};
+use super::observe::{S, ZONE, error};
 use super::reclaim::{record_entry, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, receipt, record_of};
 use super::units::{empty_census, slot_host};
@@ -503,4 +504,108 @@ fn an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach
         );
     }
     assert_eq!(cell.fixture.world.provider.calls, 0);
+}
+
+/// WRITE-YIELD's mark ends with the write it marked. Shard 1's attach record write returns unknown on each tick
+/// and then commits with its reply lost, so its `Replace` step holds a mark while its next effect is an attach
+/// request. From there the tick has one write, which shard 4's fresh need takes with a census write that returns
+/// unknown, and one call, which shard 2's replacement requests its attach with on every tick. The survey that
+/// reads shard 1's attach event ends the mark, and shard 1's request takes the first such tick's call, ahead of
+/// shard 2, which called later.
+#[test]
+fn a_replace_step_whose_marked_write_committed_takes_its_call_in_the_rotation() {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.writes_per_tick = 2;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(
+        12,
+        4,
+        true,
+        config.clone().validate().unwrap().with_calls(2),
+    );
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let fresh = cell.shard(4);
+    let unknown = AttachFault::Unknown { attached: false };
+    cell.fixture.world.faults.attach.extend([unknown; 256]);
+    for record in &before {
+        lose_volume(&mut cell, record);
+    }
+    let requests = |cell: &Cell, number: u32| {
+        let made = made(cell, number);
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|(volume, _)| Some(*volume) == made)
+            .count()
+    };
+    for _ in 0..60 {
+        cell.tick();
+        let key = made(&cell, 1).map(Key::Volume);
+        let mut faults = cell.faults.borrow_mut();
+        let fresh = key.filter(|key| !faults.unwritten.contains(key));
+        faults.unwritten.extend(fresh);
+        drop(faults);
+        if requests(&cell, 2) > 0 && key.is_some() {
+            break;
+        }
+    }
+    let first = made(&cell, 1).expect("shard 1's created volume");
+    assert!(record_of(&cell, first).events.is_empty());
+    assert!(requests(&cell, 2) > 0);
+    cell.lose(fresh.owner.get());
+    cell.lose(fresh.standby.unwrap().get());
+    (cell.faults.borrow_mut().unwritten).push(Key::Standbys(ZONE));
+    let reserve_fails = |outcomes: &[Outcome]| {
+        let reserve = |outcome: &&Outcome| {
+            outcome.step.shard() == shard(4) && matches!(outcome.step, Step::Reserve { .. })
+        };
+        let verdict = outcomes.iter().find(reserve).map(|step| step.verdict);
+        verdict == Some(Verdict::Wait(Reason::Unknown))
+    };
+    let marked = |cell: &Cell| {
+        let mut tried = cell.zone.tried.iter();
+        tried.any(|(step, ..)| step.shard() == shard(1) && matches!(step, Step::Replace { .. }))
+    };
+    let mut contended = false;
+    for _ in 0..60 {
+        let (_, outcomes) = cell.tick();
+        contended = reserve_fails(&outcomes) && marked(&cell);
+        if contended {
+            break;
+        }
+    }
+    assert!(
+        contended,
+        "the fresh need's write fails beside shard 1's marked step"
+    );
+    cell.faults
+        .borrow_mut()
+        .unwritten
+        .retain(|key| *key != Key::Volume(first));
+    let store = cell.store().clone();
+    let lost_reply = move || store.schedule(Arm::Timeout { commit: true });
+    *cell.hook.borrow_mut() = Some((Key::Volume(first), Box::new(lost_reply)));
+    let (_, outcomes) = cell.tick();
+    let verdict = replace_of(&outcomes, 1).map(|step| step.verdict);
+    assert_eq!(verdict, Some(Verdict::Wait(Reason::Unknown)));
+    assert_eq!(record_of(&cell, first).events.len(), 1);
+    assert!(marked(&cell));
+    assert_eq!(requests(&cell, 1), 0);
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap().with_calls(1);
+    cell.zone.bounds = bounds.clone();
+    cell.bounds = bounds;
+    let others = requests(&cell, 2);
+    let mut sent = None;
+    for tick in 1..=6 {
+        let (_, outcomes) = cell.tick();
+        assert!(reserve_fails(&outcomes), "tick {tick}: {outcomes:?}");
+        if sent.is_none() && requests(&cell, 1) > 0 {
+            sent = Some(tick);
+        }
+    }
+    assert_eq!(sent, Some(1));
+    assert_eq!(requests(&cell, 1) + requests(&cell, 2) - others, 6);
 }

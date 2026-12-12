@@ -30,7 +30,10 @@
 //!   from the budget that the other shards' write steps leave. The write steps of one shard other than its
 //!   `Replace` step keep plan order in every call, the attach and detach steps keep their CALL-ROTATION
 //!   positions, and every gone mark still follows every attach and detach. A step leaves the tried steps when it
-//!   advances, leaves the plan, or runs with a write left and takes none. A step that ran with no write left,
+//!   advances, leaves the plan, or runs with a write left and takes none. A `Replace` step's mark also ends once a
+//!   survey reads another stage of the shard's replacement than the marked call's survey read: the receipt's
+//!   request, attempt and phase, the spare naming, and the created volume's state and event count. A write that
+//!   committed with its reply lost so holds the step's next effect back no longer. A step that ran with no write left,
 //!   waited on the budget or behind its shard's stop stays, whatever wait the step itself returned: a `Replace`
 //!   step runs while a call is left, and its wait for a write there keeps its mark. The bound: a yielding step
 //!   runs behind every write step that does not yield and behind every yielding step whose mark is older. So `f`
@@ -104,10 +107,10 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::{Phase, Provider};
+use crate::failover::loss::{Phase, Provider, Request};
 use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
+    EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::HostReport;
 use crate::failover::report::status::{AttachOutcome, Reclaim as Reclaimed};
@@ -461,8 +464,31 @@ impl Found {
 }
 
 /// WRITE-YIELD: the planned write steps that were charged a write in an earlier call and did not advance, each with
-/// the tick number of the last such call.
-pub(crate) type Tried = Vec<(Step, u64)>;
+/// the tick number of the last such call and, for a `Replace` step, the [`Stage`] that call's survey read.
+pub(crate) type Tried = Vec<(Step, u64, Option<Stage>)>;
+
+/// What a survey read of the records a shard's `Replace` step writes: the pending receipt's request, attempt and
+/// phase, whether the shard record names the receipt's created volume spare, and that volume's state and event
+/// count. `None` for a shard with no pending receipt. A write of the step that commits changes the value.
+pub(crate) type Stage = Option<(Request, u32, Phase, bool, Option<(VolumeState, usize)>)>;
+
+fn stage(view: &ZoneView, shard: Shard) -> Stage {
+    let held = records(view, shard)?;
+    let receipt = pending(held)?;
+    let made = receipt.phase.volume();
+    let read = [held.replacement.as_ref(), held.spare.as_ref()];
+    let mut read = read.into_iter().flatten();
+    let volume = read.find(|volume| Some(volume.volume) == made);
+    let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
+    let recorded = volume.map(|volume| (volume.state, volume.events.len()));
+    Some((
+        receipt.request,
+        receipt.attempt,
+        receipt.phase,
+        named,
+        recorded,
+    ))
+}
 
 /// Whether `survey`'s plan reads `shard` as enrolling for a fresh need.
 fn fresh(survey: &Survey, shard: Shard) -> bool {
@@ -602,8 +628,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut stopped = BTreeSet::new();
         let steps = &survey.plan.steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-        self.tried
-            .retain(|(tried, _)| steps.iter().any(|held| tried_key(*held) == *tried));
+        // WRITE-YIELD: a `Replace` step's mark ends once the survey reads another stage than the mark's.
+        self.tried.retain(|(tried, _, staged)| {
+            let planned = steps.iter().any(|held| tried_key(*held) == *tried);
+            planned && staged.is_none_or(|staged| staged == stage(view, tried.shard()))
+        });
         let order = self.order(survey, view);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
@@ -663,10 +692,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 // WRITE-YIELD: a charged step keeps its tried mark when it runs with zero write budget and returns
                 // a verdict other than `Verdict::Advance`.
                 if left > 0 || verdict == Verdict::Advance {
-                    self.tried.retain(|(tried, _)| *tried != key);
+                    self.tried.retain(|(tried, ..)| *tried != key);
                 }
                 if budget.writes < left && verdict != Verdict::Advance {
-                    self.tried.push((key, survey.status.tick));
+                    let staged = matches!(step, Step::Replace { .. }).then(|| stage(view, shard));
+                    self.tried.push((key, survey.status.tick, staged));
                 }
             }
             let stops = matches!(
@@ -810,7 +840,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return order;
         }
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
-        for (step, tick) in &self.tried {
+        for (step, tick, _) in &self.tried {
             let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
                 continue;
             };
@@ -824,8 +854,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let own = |at: usize| {
             let key = tried_key(steps[at]);
-            let mark = self.tried.iter().find(|(tried, _)| *tried == key);
-            mark.map(|&(_, tick)| tick)
+            let mark = self.tried.iter().find(|(tried, ..)| *tried == key);
+            mark.map(|&(_, tick, _)| tick)
         };
         // A yielding `Replace` step takes its place in `last` from its own mark's tick.
         let turn = |at: usize| {

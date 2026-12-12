@@ -2286,7 +2286,7 @@ fn a_refused_layout_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
         cell.zone
             .tried
             .iter()
-            .all(|(step, _)| step.shard() != shard(2))
+            .all(|(step, ..)| step.shard() != shard(2))
     );
     assert_eq!(receipt(&cell, 2), Some(refused));
 }
@@ -2366,7 +2366,7 @@ fn a_step_that_only_raises_an_alarm_is_no_tried_step() {
             .count();
         let tried = &cell.zone.tried;
         assert!(
-            tried.iter().all(|(step, _)| step.shard() != shard(1)),
+            tried.iter().all(|(step, ..)| step.shard() != shard(1)),
             "{tried:?} after {alarmed} alarms"
         );
         if receipt(&cell, 2).is_some_and(|second| second.phase != Phase::Open) {
@@ -4056,16 +4056,16 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 2) {
-                let first = Some(Key::Shard(shard(2)));
-                fail_next_write_to(&cell, Key::Volume(before[1].active), first);
+            if !moved(&cell, 1) {
+                let first = Some(Key::Shard(shard(1)));
+                fail_next_write_to(&cell, Key::Volume(before[0].active), first);
             } else {
                 *cell.hook.borrow_mut() = None;
                 *cell.after.borrow_mut() = None;
                 cell.faults.borrow_mut().at = None;
             }
             let pending =
-                moved(&cell, 2) && record_of(&cell, before[1].active).state != VolumeState::Retired;
+                moved(&cell, 1) && record_of(&cell, before[0].active).state != VolumeState::Retired;
             let calls_before = calls(&cell) + cell.attach_calls().len();
             let (_, outcomes) = cell.tick();
             let sent = calls(&cell) + cell.attach_calls().len() - calls_before;
@@ -4094,7 +4094,7 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
             over_budget += (outcomes.iter())
                 .filter(|outcome| outcome.verdict == Verdict::Wait(Reason::Budget))
                 .count();
-            let retired = record_of(&cell, before[1].active).state == VolumeState::Retired;
+            let retired = record_of(&cell, before[0].active).state == VolumeState::Retired;
             if pending && wrote == 1 {
                 waited += 1;
                 retried_beside_a_write += usize::from(retired);
