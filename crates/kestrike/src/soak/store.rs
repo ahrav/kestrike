@@ -590,6 +590,53 @@ fn volume_session(lock: &mut OwnerLock, volume: &str) -> Result<Session, String>
     volume_open(lock, volume, Reach::Shared).map(|opened| opened.session)
 }
 
+/// `gated_client` preserves the shard record's presence and contents. The client's lifetime is independent of
+/// `lock`, so a lane thread can own the client while the caller retains the lock. `gated_client` seeds
+/// `Watermark::default()` only when the shard record is absent and `log.load()` returns `NotFound`.
+///
+/// # Errors
+///
+/// `gated_client` propagates failures from `store_dir`, the shard lookup, the watermark's seeding and
+/// `Client::open`. For an absent shard record, it also returns an error if `log.load()` fails with a kind other than
+/// `NotFound` or the loaded watermark contains the shard's mark.
+#[cfg(test)]
+pub(crate) fn gated_client(
+    lock: &OwnerLock,
+) -> Result<
+    (
+        Client<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>,
+        (Shard, Host, Namespace),
+    ),
+    String,
+> {
+    let (dir, owner) = store_dir(lock)?;
+    let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
+    let store = LocalStore { dir, owner };
+    let shard = Shard::new(SHARD).expect("nonzero shard");
+    let host = Host::new(HOST).expect("nonzero host");
+    let absent = store
+        .load(&store.path(&Key::Shard(shard)))
+        .map_err(|error| format!("soak store: {error}"))?
+        .is_none();
+    if absent {
+        match log.load() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => log
+                .record(&Watermark::default())
+                .map_err(|error| format!("soak watermark: {error}"))?,
+            Ok(mark) if mark.shard_mark(shard).is_some() => {
+                return Err(format!(
+                    "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => return Err(format!("soak watermark: {error}")),
+        }
+    }
+    let client =
+        Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    Ok((client, (shard, host, NAMESPACE)))
+}
+
 /// A fixture authority under the next session of the soak store in the locked state directory, so attaches of the
 /// bound volume take increasing sessions across processes and across soak runs.
 #[cfg(test)]
