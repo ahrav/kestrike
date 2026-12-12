@@ -172,7 +172,11 @@ struct Index {
     is_failure_impl: bool,
     is_trait_impl: bool,
     impl_owner: Option<Vec<String>>,
+    /// The names of the macros whose parsed inputs enclose the visited
+    /// node, outermost first.
     macro_names: Vec<String>,
+    /// The block that holds the outermost macro of `macro_names`.
+    macro_block: Option<(super::Place, super::Place)>,
 }
 
 pub(super) fn parse(path: &str, text: &str) -> File {
@@ -197,6 +201,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         is_trait_impl: false,
         impl_owner: None,
         macro_names: Vec::new(),
+        macro_block: None,
     };
     match syn::parse_file(text) {
         Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
@@ -499,6 +504,8 @@ impl Index {
     }
 
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
+        // The macro decides what its input expands to, so a header there
+        // counts as a possible declaration of the constant.
         if let Some(origin) = self.macro_names.last() {
             self.push(
                 ident.span(),
@@ -509,7 +516,7 @@ impl Index {
                     sink: false,
                     module: false,
                     item: false,
-                    block: self.block,
+                    block: self.macro_block,
                 },
             );
             return;
@@ -577,6 +584,7 @@ impl<'ast> Visit<'ast> for Index {
         for attr in &item.attrs {
             self.visit_attribute(attr);
         }
+        // The macro's expansion decides which modules its input declares.
         if let Some(origin) = self.macro_names.last() {
             if path.is_some() {
                 self.error(
@@ -1057,6 +1065,9 @@ impl Index {
             })
             .parse2(mac.tokens.clone())
         {
+            if self.macro_names.is_empty() {
+                self.macro_block = self.block;
+            }
             self.macro_names.push(path);
             for item in &items {
                 self.visit_item(item);
@@ -1296,7 +1307,9 @@ impl Index {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
                     if let Some(attrs) = self.checked_attrs(&item.attrs) {
-                        let value = if attrs.conditional {
+                        let value = if !self.macro_names.is_empty() {
+                            Value::Unknown("a macro's input declares the rule constant")
+                        } else if attrs.conditional {
                             Value::Unknown("conditional rule binding")
                         } else {
                             literal(&item.expr).map_or(

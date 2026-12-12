@@ -37,14 +37,20 @@ pub(super) struct Site {
     pub(super) impl_owner: Option<Vec<String>>,
 }
 
+/// `Value` represents an expression's rule before cross-file attribution.
 pub(super) enum Value {
     Text(String),
+    /// Each string represents one segment of the constant path.
     Constant(Vec<String>),
     Parameter(usize, usize),
+    /// The file leaves the name's rule unresolved.
     Unbound(String, Option<usize>),
     Branches(Arc<[Self]>),
+    /// The rule a local binding holds, with the record of a later write to it.
     Binding(Arc<Bound>),
+    /// The expression transfers control out of the evaluation path.
     Diverges,
+    /// The message describes why the expression's rule value is unknown.
     Unknown(&'static str),
 }
 
@@ -76,6 +82,7 @@ pub(super) struct Call {
     pub(super) shadowed: bool,
 }
 
+/// One fact of a source file that rule attribution reads.
 pub(super) enum Event {
     Sink(Value),
     Const {
