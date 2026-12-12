@@ -324,6 +324,27 @@ fn one_fill_and_one_get_of_the_largest_class_complete() {
 }
 
 #[test]
+fn a_get_naming_a_smaller_class_hits_with_the_whole_object_of_a_larger_class() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let smaller = usize::from(class == 0);
+    let requests = [fill(15, 1, class), get(15, smaller)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        Plant::default(),
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(15, 1, class)[..]), "{told:?}");
+}
+
+#[test]
 fn a_request_whose_class_names_no_class_of_the_shape_reads_error_and_sends_nothing() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));

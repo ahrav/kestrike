@@ -380,6 +380,9 @@ pub(super) struct Wire<'m, 'c> {
     shard: Shard,
     seed: u64,
     classes: &'c [Class],
+    /// The largest metadata length and the largest body length among the shape's classes; every get uses them as
+    /// its caps.
+    caps: (u32, u32),
     plant: Plant,
     wait_us: u64,
     turn: u64,
@@ -418,6 +421,10 @@ impl<'m, 'c> Wire<'m, 'c> {
         })
         .map_err(|_| "the client's initialization panicked".to_owned())?;
         let plant = PLANT.with(|plant| std::mem::take(&mut *plant.borrow_mut()));
+        let caps = (classes.iter().copied().filter_map(lengths))
+            .fold((0, 0), |(metadata, body), (m, b)| {
+                (metadata.max(m), body.max(b))
+            });
         Ok(Self {
             client,
             net,
@@ -425,6 +432,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             shard,
             seed,
             classes,
+            caps,
             wait_us: plant.wait_us.unwrap_or(WAIT_US),
             plant,
             turn: 0,
@@ -556,7 +564,7 @@ impl Ops for Wire<'_, '_> {
                 next: 0,
             }),
             Op::Get => Stage::Get(Getting {
-                lengths,
+                lengths: self.caps,
                 get: None,
                 bytes: Vec::new(),
                 ordered: true,
