@@ -16,6 +16,9 @@
 //!
 //! The `cargo` stand-in uses its last argument as the target directory. `build-noop` makes it skip the
 //! write; `build-keeps` makes it preserve an existing binary.
+//! When `build-says` exists, the `cargo` stand-in writes only that file's bytes to standard error and
+//! exits 101. When `rustc-says` exists, the `rustc` stand-in writes only that file's bytes to standard
+//! error and exits 1.
 //!
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there. Two rows tell forms of the attribute check apart on older releases alone: a
@@ -108,6 +111,10 @@ args=
 for arg; do args="$args[$arg]"; done
 printf 'cargo %s|%s\n' "$args" "$(pwd -P)" >> "$root/log"
 env > "$root/cargo.env"
+if [ -e "$root/answers/build-says" ]; then
+  cat "$root/answers/build-says" >&2
+  exit 101
+fi
 echo 'stand-in cargo: compiling'
 echo 'warning: the stand-in cargo on standard error' >&2
 if [ -e "$root/answers/build-fails" ]; then
@@ -139,6 +146,10 @@ args=
 for arg; do args="$args[$arg]"; done
 printf 'rustc %s|%s\n' "$args" "$(pwd -P)" >> "$root/log"
 env > "$root/rustc.env"
+if [ -e "$root/answers/rustc-says" ]; then
+  cat "$root/answers/rustc-says" >&2
+  exit 1
+fi
 echo 'rustc 1.99.0 (stand-in)'
 echo 'warning: the stand-in rustc on standard error' >&2
 if [ -e "$root/answers/rustc-fails" ]; then
@@ -2241,4 +2252,446 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
     let output = tree.call(&args);
     ran("the directory once its entry is removed", &output, 2);
     assert_eq!(tree.take_log(), resolved_fresh(&tree, &held, 2));
+}
+
+const WITHHELD: &str = "tool.sh: Cargo could not load its configuration, and its output is withheld \
+                        because it can quote a line of a configuration file; check .cargo/config.toml in \
+                        the top level and in each directory above it, and config.toml in the Cargo home\n";
+const FAILED: &str = "tool.sh: the build of kestrike-tools failed\n";
+const HEADER: &str = "error: could not load Cargo configuration";
+const COLORED: &str = "\x1b[1m\x1b[91merror\x1b[0m: could not load Cargo configuration";
+const QUOTED: &str = "marigold";
+const COMPILED: &str =
+    "error: could not compile `kestrike-tools` (bin \"kestrike-tools\") due to 1 previous error";
+
+fn joined(lines: &[&str]) -> String {
+    lines.join("\n") + "\n"
+}
+
+fn unparsed(header: &str) -> String {
+    joined(&[
+        header,
+        "",
+        "Caused by:",
+        "  could not parse TOML configuration in `/cargo-home/config.toml`",
+        "",
+        "Caused by:",
+        "  TOML parse error at line 2, column 29",
+        "    |",
+        &format!("  2 | token = \"{QUOTED}-unterminated"),
+        "    |                             ^",
+        "  invalid basic string, expected `\"`",
+    ])
+}
+
+#[derive(Clone, Copy)]
+enum Says {
+    Rustc,
+    Cargo,
+}
+
+/// `failed_with` runs the launcher once in a tree containing an old binary and a cache file. The
+/// launcher's Bash process reads `startup` as shell code through `BASH_ENV`.
+fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> String {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    fs::write(tree.cache(), "{}").expect("the cache is written");
+    let (answer, calls) = match says {
+        Says::Rustc => ("rustc-says", 4),
+        Says::Cargo => ("build-says", 5),
+    };
+    tree.answer(answer, Some(said));
+    fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("BASH_ENV", file.as_str())],
+        &["scan-weakened-tests"],
+    );
+    assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+    assert!(output.stdout.is_empty(), "{row}: {output:?}");
+    assert_eq!(tree.take_log(), tree.resolved_until(calls), "{row}");
+    assert!(
+        !tree.cache().exists(),
+        "{row}: a failed call removes the cache"
+    );
+    text(&output.stderr).to_owned()
+}
+
+fn whole(said: &str) -> String {
+    format!("{}\n{FAILED}", said.trim_end_matches('\n'))
+}
+
+#[test]
+fn cargo_s_message_for_a_configuration_it_cannot_load_is_withheld() {
+    let unread = joined(&[
+        HEADER,
+        "",
+        "Caused by:",
+        "  failed to read configuration file `/cargo-home/config.toml`",
+        "",
+        "Caused by:",
+        "  Permission denied (os error 13)",
+    ]);
+    let warned = joined(&[
+        "warning: both `/cargo-home/config` and `/cargo-home/config.toml` exist. Using \
+         `/cargo-home/config`",
+        "warning: `/cargo-home/config` is deprecated in favor of `config.toml`",
+        "  |",
+        "  = help: if you need to support cargo 1.38 or earlier, you can symlink `config` to \
+         `config.toml`",
+    ]) + &unparsed(HEADER);
+    let patterned = joined(&[
+        HEADER,
+        "",
+        "Caused by:",
+        "  could not parse TOML configuration in `/cargo-home/config.toml`",
+        "",
+        "Caused by:",
+        "  TOML parse error at line 1, column 1",
+        "    |",
+        &format!("  1 | *[?] = \"{QUOTED}\""),
+        "    | ^",
+        "  invalid key",
+    ]);
+    let rows = [
+        ("a file that does not parse", unparsed(HEADER), ""),
+        ("a file that cannot be read", unread, ""),
+        ("warnings ahead of the message", warned, ""),
+        (
+            "the message twice",
+            unparsed(HEADER) + &unparsed(HEADER),
+            "",
+        ),
+        ("color sequences around error", unparsed(COLORED), ""),
+        (
+            "no cause under the last Caused by: line",
+            joined(&[HEADER, "", "Caused by:"]),
+            "",
+        ),
+        (
+            "nocasematch set",
+            unparsed(HEADER),
+            "shopt -s nocasematch\n",
+        ),
+        ("posix mode", unparsed(HEADER), "set -o posix\n"),
+        ("noglob set", unparsed(HEADER), "set -f\n"),
+        ("a caller's IFS", unparsed(HEADER), "IFS=:\n"),
+        (
+            "a line of pattern characters with failglob set",
+            patterned,
+            "shopt -s failglob\n",
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (row, said, startup) in rows {
+        let stderr = failed_with(row, Says::Cargo, &said, startup);
+        if stderr != format!("{WITHHELD}{FAILED}") {
+            differing.push((row, stderr));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is the two lines");
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    tree.answer("build-says", Some(&unparsed(HEADER)));
+    let fresh = tree.at("fresh");
+    fs::create_dir(&fresh).expect("the directory is made");
+    let fresh = fresh.to_str().expect("the path reads as UTF-8");
+    let output = tree.call(&["--fresh-build", fresh, "scan-weakened-tests"]);
+    refused("a fresh build", &output, &format!("{WITHHELD}{FAILED}"));
+    let mut log = resolved_fresh(&tree, fresh, 0);
+    log.truncate(5);
+    assert_eq!(tree.take_log(), log);
+    tree.answer("build-says", None);
+    let output = tree.call(&["scan-weakened-tests"]);
+    ran("the build after a withheld one", &output, 3);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 3));
+}
+
+#[test]
+fn a_failed_log_with_the_same_words_outside_cargo_s_last_message_prints_whole() {
+    let diagnostic = joined(&[
+        HEADER,
+        "  --> crates/kestrike-tools/src/main.rs:12:1",
+        "   |",
+        "12 | compile_error!(\"could not load Cargo configuration\");",
+        "   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+        "",
+        COMPILED,
+    ]);
+    let script = joined(&[
+        "error: failed to run custom build command for `kestrike-tools v0.1.0 (/top/crates/kestrike-tools)`",
+        "",
+        "Caused by:",
+        "  process didn't exit successfully: `/top/target/tools/debug/build/kestrike-tools-1/build-script-build` (exit status: 101)",
+        "  --- stderr",
+        "  error: could not load Cargo configuration",
+        "",
+        "  Caused by:",
+        "    could not parse TOML configuration in `/cargo-home/config.toml`",
+    ]);
+    let unindented = joined(&[
+        HEADER,
+        "  --> crates/kestrike-tools/build.rs:112:5",
+        "    |",
+    ]);
+    let both_sides = "\x1b[0m\x1b[0m\x1b[1m\x1b[31merror\x1b[0m\x1b[1m:\x1b[0m could not load Cargo \
+                      configuration";
+    let rows = [
+        ("rustc's probe", Says::Rustc, unparsed(HEADER), ""),
+        (
+            "rustc's probe with color sequences",
+            Says::Rustc,
+            unparsed(COLORED),
+            "",
+        ),
+        (
+            "a diagnostic that opens with the header",
+            Says::Cargo,
+            diagnostic,
+            "",
+        ),
+        (
+            "a later line of Cargo's after the message",
+            Says::Cargo,
+            unparsed(HEADER) + COMPILED + "\n",
+            "",
+        ),
+        (
+            "a build script that writes the message",
+            Says::Cargo,
+            script,
+            "",
+        ),
+        ("the header alone", Says::Cargo, joined(&[HEADER]), ""),
+        (
+            "indented lines under the header with no Caused by: line",
+            Says::Cargo,
+            unindented,
+            "",
+        ),
+        (
+            "text ahead of the header on its line",
+            Says::Cargo,
+            unparsed("note: error: could not load Cargo configuration"),
+            "",
+        ),
+        (
+            "text ahead of the colored header on its line",
+            Says::Cargo,
+            unparsed(&format!("note: {COLORED}")),
+            "",
+        ),
+        (
+            "a summary that goes on",
+            Says::Cargo,
+            unparsed("error: could not load Cargo configuration files"),
+            "",
+        ),
+        (
+            "another summary that ends with the words",
+            Says::Cargo,
+            unparsed("error: a registry could not load Cargo configuration"),
+            "",
+        ),
+        (
+            "color sequences on both sides of the colon",
+            Says::Cargo,
+            unparsed(both_sides),
+            "",
+        ),
+        (
+            "an escape sequence that sets no color",
+            Says::Cargo,
+            unparsed("\x1b[2Kerror: could not load Cargo configuration"),
+            "",
+        ),
+        (
+            "a last line indented by one space",
+            Says::Cargo,
+            unparsed(HEADER) + " one space\n",
+            "",
+        ),
+        (
+            "a last line indented by a tab",
+            Says::Cargo,
+            unparsed(HEADER) + "\ta tab\n",
+            "",
+        ),
+        (
+            "other letter case with nocasematch set",
+            Says::Cargo,
+            unparsed("ERROR: Could Not Load Cargo Configuration"),
+            "shopt -s nocasematch\n",
+        ),
+        (
+            "a lower case summary with nocasematch set",
+            Says::Cargo,
+            unparsed("error: could not load cargo configuration"),
+            "shopt -s nocasematch\n",
+        ),
+        (
+            "a lower case first caused by: line with nocasematch set",
+            Says::Cargo,
+            joined(&[HEADER, "", "caused by:", "  a cause"]),
+            "shopt -s nocasematch\n",
+        ),
+        (
+            "an upper case later CAUSED BY: line with nocasematch set",
+            Says::Cargo,
+            joined(&[
+                HEADER,
+                "",
+                "Caused by:",
+                "  a cause",
+                "",
+                "CAUSED BY:",
+                "  another cause",
+            ]),
+            "shopt -s nocasematch\n",
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (row, says, said, startup) in rows {
+        let stderr = failed_with(row, says, &said, startup);
+        if stderr != whole(&said) {
+            differing.push((row, stderr));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is its whole log");
+}
+
+#[test]
+fn a_failed_build_with_another_message_of_cargo_s_prints_whole() {
+    let compile = joined(&[
+        "error[E0308]: mismatched types",
+        " --> crates/kestrike-tools/src/main.rs:3:18",
+        "  |",
+        "3 |     let n: u32 = \"three\";",
+        "  |            ---   ^^^^^^^ expected `u32`, found `&str`",
+        "  |            |",
+        "  |            expected due to this",
+        "",
+        "For more information about this error, try `rustc --explain E0308`.",
+        COMPILED,
+    ]);
+    let script = joined(&[
+        "error: failed to run custom build command for `kestrike-tools v0.1.0 (/top/crates/kestrike-tools)`",
+        "",
+        "Caused by:",
+        "  process didn't exit successfully: `/top/target/tools/debug/build/kestrike-tools-1/build-script-build` (exit status: 1)",
+        "  --- stderr",
+        "  kestrike-tools build script: /top/crates/kestrike-tools/tests/stray: an entry that is no case",
+    ]);
+    let locked = joined(&[
+        "error: the lock file /top/Cargo.lock needs to be updated but --locked was passed to prevent this",
+        "If you want to try to generate the lock file without accessing the network, remove the --locked \
+         flag and use --offline instead.",
+    ]);
+    let download = joined(&[
+        "error: failed to get `libc` as a dependency of package `campaign-monitor v0.1.0 (/top/crates/campaign-monitor)`",
+        "",
+        "Caused by:",
+        "  failed to load source for dependency `libc`",
+        "",
+        "Caused by:",
+        "  unable to update registry `crates-io`",
+        "",
+        "Caused by:",
+        "  failed to connect to 127.0.0.1: Connection refused; class=Os (2)",
+    ]);
+    let rows = [
+        ("a source that does not compile", compile),
+        ("a build script that fails", script),
+        ("a lock file the manifests do not satisfy", locked),
+        ("a download that fails", download),
+        ("no output", String::new()),
+    ];
+    let mut differing = Vec::new();
+    for (row, said) in rows {
+        let stderr = failed_with(row, Says::Cargo, &said, "");
+        if stderr != whole(&said) {
+            differing.push((row, stderr));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is its whole log");
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withheld() {
+    let root = crate::scratch_support::scratch_root()
+        .canonicalize()
+        .expect("the scratch directory resolves");
+    let scratch = Scratch(
+        kestrike_tools::temp_dir::make_temp_dir("launcher-cargo-", &root)
+            .expect("the scratch directory is made"),
+    );
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let [(rustup_home, rustup_path), _] = crate::rust_lane::tool::homes();
+    let unterminated = format!("[registry]\n{} = \"{QUOTED}-unterminated\n", "token");
+    let rows: [(&str, &[&str], Option<&str>); 3] = [
+        ("config.toml", &["config.toml"], None),
+        ("CLICOLOR_FORCE set", &["config.toml"], Some("1")),
+        (
+            "config beside config.toml",
+            &["config", "config.toml"],
+            None,
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (at, (row, files, forced)) in rows.into_iter().enumerate() {
+        let home = scratch.0.join(format!("home-{at}"));
+        let build = scratch.0.join(format!("build-{at}"));
+        for directory in [&home, &build] {
+            DirBuilder::new()
+                .mode(0o700)
+                .create(directory)
+                .expect("the directory is made");
+        }
+        for file in files {
+            fs::write(home.join(file), &unterminated).expect("the configuration file is written");
+        }
+        let mut command = Command::new(bash());
+        command
+            .arg(&launcher)
+            .arg("--fresh-build")
+            .arg(&build)
+            .args(["no-python", "--help"])
+            .current_dir(&scratch.0)
+            .env("CARGO_HOME", &home)
+            .env(rustup_home, &rustup_path)
+            .env_remove("CLICOLOR_FORCE")
+            .envs(forced.map(|value| ("CLICOLOR_FORCE", value)));
+        let output = finish(command, b"");
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+        assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        let installed = stderr != "tool.sh: no rustup on PATH\n"
+            && !(stderr.starts_with("tool.sh: the pinned toolchain ")
+                && stderr
+                    .contains(" is not installed; install it with: rustup toolchain install ")
+                && stderr.lines().count() == 1);
+        if !installed {
+            println!("skipped: the launcher over the pinned Cargo: {stderr}");
+            return;
+        }
+        if stderr != format!("{WITHHELD}{FAILED}") {
+            differing.push((row, stderr.to_owned()));
+        }
+        assert_eq!(
+            fs::read_dir(&build).expect("the directory lists").count(),
+            0,
+            "{row}: Cargo wrote into the build directory"
+        );
+    }
+    assert_eq!(differing, [], "each row's standard error is the two lines");
 }
