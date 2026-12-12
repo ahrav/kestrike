@@ -1581,6 +1581,32 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
 }
 
 #[test]
+fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_store() {
+    let members = serde_json::json!({
+        "read_ops": 1,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16_384,
+        "table_depth": 8,
+        "metadata_commands": 1,
+    });
+    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    let single = Shape {
+        concurrency: 1,
+        record: Some(record.unwrap()),
+        ..shape()
+    };
+    let setup = owner_setup();
+    let run = Run {
+        shape: single,
+        ..Run::of(1)
+    };
+    let tenured = refused_with_no_driver(&setup, run, "sizing-pattern");
+    let reason = tenured.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("no request slot for a PUT"), "{tenured:?}");
+}
+
+#[test]
 fn a_shape_past_the_rig_s_cap_or_over_a_saturated_page_is_refused_ahead_of_the_driver() {
     let setup = owner_setup();
     let wide = Shape {

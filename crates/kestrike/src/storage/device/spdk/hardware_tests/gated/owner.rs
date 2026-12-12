@@ -861,6 +861,14 @@ where
         );
         return Err(Ending::named("bounds")(why));
     }
+    let read_ops = gated.shape.values().read_ops;
+    let put = endpoint(u32::MAX, read_ops).put;
+    if put.puts == 0 || put.peer_puts == 0 {
+        let why = format!(
+            "read_ops {read_ops}: the endpoint's GET reserves leave no request slot for a PUT"
+        );
+        return Err(Ending::named("sizing-pattern")(why));
+    }
     let (planner, arena) = (rig.planner(), rig.arena());
     carried((&planner, arena), limits, gated.shape).map_err(Ending::named("bounds"))?;
     Ok(Checked {
@@ -921,11 +929,14 @@ fn carried(
     Ok(())
 }
 
-fn endpoint(storage: &Storage<TestPlatform>, read_ops: u32) -> OwnerConfig {
+fn fill_capacity(storage: &Storage<TestPlatform>) -> u32 {
+    u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX)
+}
+
+fn endpoint(fills: u32, read_ops: u32) -> OwnerConfig {
     let mut config = crate::net::owner_tests::OWNER;
     config.request_slots = config.request_slots.min(read_ops).max(1);
     config.peer_requests = config.peer_requests.min(config.request_slots);
-    let fills = u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX);
     let room = config.request_slots.saturating_sub(config.get_reserve);
     config.put.puts = config.put.puts.min(fills).min(room);
     let peer_room = config.peer_requests.saturating_sub(config.peer_get_reserve);
@@ -1111,7 +1122,7 @@ where
         }
     };
     let endpoint = Endpoint {
-        config: endpoint(storage, gated.shape.values().read_ops),
+        config: endpoint(fill_capacity(storage), gated.shape.values().read_ops),
         keys: Keys {
             principals,
             entries: &entries[..1],
