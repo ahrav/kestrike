@@ -155,12 +155,6 @@ pub(crate) struct Create {
 }
 
 impl Create {
-    /// The time of this call when it was made for `receipt`'s request and attempt.
-    pub(super) fn made_for(&self, receipt: &Receipt) -> Option<u64> {
-        let same = (self.request, self.attempt) == (receipt.request, receipt.attempt);
-        same.then_some(self.last_us)
-    }
-
     /// The first survey after the call sets `returned_us` to the later of its survey time and `last_us`.
     pub(super) fn stamp(&mut self, now_us: u64) {
         self.returned_us.get_or_insert(now_us.max(self.last_us));
@@ -169,6 +163,9 @@ impl Create {
 
 /// Per shard, this loop's last provider call for its replacement request.
 pub(crate) type Creates = BTreeMap<Shard, Create>;
+
+/// Per shard, the `now_us` of the last actuation in which the shard's `Replace` step spent a call.
+pub(crate) type Called = BTreeMap<Shard, u64>;
 
 pub(crate) type Unissued = BTreeMap<Shard, (Request, u32, LayoutRefusal)>;
 

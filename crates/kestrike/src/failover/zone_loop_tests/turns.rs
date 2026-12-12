@@ -8,11 +8,12 @@ use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
-use super::actuate::{Cell, shard};
+use super::actuate::{Cell, relist, shard};
 use super::config::config_of;
-use super::observe::error;
+use super::observe::{S, error};
 use super::reclaim::{record_entry, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, receipt, record_of};
+use super::world::AttachFault;
 
 fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
     let wanted = |outcome: &&Outcome| {
@@ -290,4 +291,91 @@ fn a_replace_step_that_alarms_on_every_tick_stops_no_yielding_step_of_its_shard(
     let budget = Verdict::Wait(Reason::Budget);
     assert_eq!(verdicts, [store, budget, Verdict::Advance]);
     assert!(cell.volume(1).ended(third));
+}
+
+/// CALL-ROTATION across a shard's absence from the directory, at `calls_per_tick = 1`. The loop sent attach
+/// requests for the created replacements of shards 1 and 2; the directory then omits both shards for longer than
+/// `attach_stuck_us`, here the longer of the two times `forget` keeps a request for, and lists them again. Once
+/// both steps
+/// reach their attachment listing, shard 3 gains an issued token the loop made no call for. The token's settling
+/// read takes the next tick's call, and the two replacements send their requests on the two ticks after it, in
+/// the order of the loop's last call for each.
+#[test]
+fn a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it_called_for() {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.create_settle_us = config.tick_us;
+    config.replacements_inflight_max = 3;
+    let mut cell = Cell::with(6, 3, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
+    let unknown = AttachFault::Unknown { attached: false };
+    cell.fixture.world.faults.attach.extend([unknown; 64]);
+    for record in &before[..2] {
+        lose_volume(&mut cell, record);
+    }
+    let requests = |cell: &Cell, number: u32| {
+        let made = made(cell, number);
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|(volume, _)| Some(*volume) == made)
+            .count()
+    };
+    cell.run_until(60, |cell| requests(cell, 1) > 0 && requests(cell, 2) > 0);
+    let listed = cell.fixture.listing.clone().unwrap().shards;
+    relist(&mut cell, |shards| {
+        shards.retain(|entry| entry.shard == shard(3))
+    });
+    let delisted_us = cell.bounds.config().attach_stuck_us;
+    for _ in 0..=delisted_us / (10 * S) {
+        cell.tick();
+    }
+    let sent = [requests(&cell, 1), requests(&cell, 2)];
+    relist(&mut cell, |shards| *shards = listed);
+    cell.fixture.world.faults.attachments = true;
+    let unlisted = |outcomes: &[Outcome], number: u32| {
+        let step = replace_of(outcomes, number);
+        step.map(|step| step.verdict) == Some(Verdict::Wait(Reason::Unlisted))
+    };
+    let mut waiting = false;
+    for _ in 0..20 {
+        let (_, outcomes) = cell.tick();
+        waiting = unlisted(&outcomes, 1) && unlisted(&outcomes, 2);
+        if waiting {
+            break;
+        }
+    }
+    assert!(
+        waiting,
+        "both relisted replacements reach their attachment listing"
+    );
+    assert_eq!([requests(&cell, 1), requests(&cell, 2)], sent);
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    issued_at(&mut cell, &before[2], wide, true);
+    cell.fixture.world.faults.attachments = false;
+    let mut calls = Vec::new();
+    for _ in 0..3 {
+        let (_, outcomes) = cell.tick();
+        let called = |number: &u32| {
+            let replaced = replace_of(&outcomes, *number).and_then(|step| step.replaced);
+            matches!(
+                replaced,
+                Some(Replaced::Requested(_) | Replaced::Settled(_))
+            )
+        };
+        let turn: Vec<u32> = (1..=3).filter(called).collect();
+        calls.push(turn);
+    }
+    assert_eq!(calls, [vec![3], vec![1], vec![2]]);
+    assert_eq!(cell.fixture.world.provider.reads, 1);
+    assert_eq!(
+        [requests(&cell, 1), requests(&cell, 2)],
+        [sent[0] + 1, sent[1] + 1]
+    );
 }

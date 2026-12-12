@@ -596,7 +596,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ if writes(&step) => budget.writes == 0,
                 _ => budget.calls == 0,
             };
-            let left = budget.writes;
+            let (left, calls) = (budget.writes, budget.calls);
             let ran = !stopped.contains(&shard) && !spent;
             let (verdict, reply, reclaim, replaced) = if stopped.contains(&shard) {
                 (Verdict::Wait(Reason::Moved), None, None, None)
@@ -622,6 +622,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, reply, reclaim, None)
             };
             self.count(step, verdict, reply, reclaim);
+            if matches!(step, Step::Replace { .. }) && budget.calls < calls {
+                self.called.insert(shard, now_us);
+            }
             if ran && self.charged(view, &step) {
                 let key = tried_key(step);
                 // WRITE-YIELD: a charged step keeps its tried mark when it runs with zero write budget and returns
@@ -842,19 +845,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         order
     }
 
-    /// `replace_call` ranks `Replace` steps for pending, unheld receipts. Rank 0 precedes the loop's first call
-    /// for the receipt; after a call at `at`, the rank is `at.saturating_add(1)`. An open or issued receipt's call
-    /// is the provider call for its request and attempt, and a created receipt's call is the attach request for
-    /// its volume. Every other step ranks `None`.
+    /// `replace_call` ranks `Replace` steps for pending, unheld receipts. Rank 0 means the loop holds no call time
+    /// for the shard; a call time `at` gives rank `at.saturating_add(1)`. `actuate` records the `now_us` of each
+    /// call in which the shard's `Replace` step spends a call, which is a create, a settling read or the
+    /// replacement's attach request, and `forget` keeps that time while the shard's receipt is pending. Every
+    /// other step ranks `None`.
     fn replace_call(&self, view: &ZoneView, step: &Step) -> Option<u64> {
         let Step::Replace { shard, .. } = *step else {
             return None;
         };
         let receipt = records(view, shard).and_then(pending)?;
-        let last = match receipt.phase.volume() {
-            Some(volume) => (self.requests.get(&(volume, 0))).map(|requested| requested.last_us),
-            None => (self.creates.get(&shard)).and_then(|last| last.made_for(receipt)),
-        };
+        let last = self.called.get(&shard);
         (!receipt.held).then(|| last.map_or(0, |at| at.saturating_add(1)))
     }
 
@@ -1074,6 +1075,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// detach request from that return (RELEASE-SETTLED).
     /// Drops the kept listing when `view` omits the shard, reports a different active volume, or reports an active
     /// volume whose record marks the entry gone or omits it.
+    /// Drops the time of a shard's last `Replace` call (`Self::replace_call`) when `view` reads the shard's records
+    /// with no pending receipt. A shard that `view` omits, or lists with no records, keeps that time.
     fn forget(&mut self, view: &ZoneView, now_us: u64) {
         let read = || {
             (view.shards.iter())
@@ -1116,6 +1119,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(shard),
             },
         );
+        (self.called)
+            .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
     }
 
     fn step(
