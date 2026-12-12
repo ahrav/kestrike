@@ -912,8 +912,8 @@ fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_plac
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
-    use crate::heap::{Plant, with_retries_planting};
-    use crate::tools::chaos_validate_contract::{arm_on, disarm, reserve, short};
+    use crate::heap::{Plant, with_retries_planting, with_retries_refusing};
+    use crate::tools::chaos_validate_contract::{arm_on, disarm, fallible, reserve, short};
 
     const ROLE: &str = "KESTRIKE_DECODE_RESERVE";
     if crate::restart::started_again(ROLE).is_none() {
@@ -947,16 +947,25 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         "the place for the fourth open array, refused once with the reserve kept"
     );
 
-    let name = "a".repeat(100);
-    let named = format!(r#"{{"{name}":?}}"#);
+    let named = format!(r#"{{"{}":1}}"#, "a".repeat(100));
+    reserve();
+    let found = with_retries_refusing(400, || fallible(|| fault(&named, MAX_DEPTH)))
+        .expect("the thread stands in no scope");
     assert_eq!(
-        scanned([every(400), None], &named),
+        (found, short()),
         ((Some(Fault::Memory), (2, [400, 400])), true),
         "the 400 bytes of a name's code points, refused before and behind the reserve's release"
     );
+    let name = "a".repeat(100);
+    let unvalued = format!(r#"{{"{name}":?}}"#);
+    assert_eq!(
+        scanned([every(400), None], &unvalued),
+        ((Some(Fault::Memory), (2, [400, 400])), true),
+        "the same refusals of a name ahead of a syntax error, with no outer `fallible`"
+    );
     let once = Some(Plant { size: 400, left: 1 });
     assert_eq!(
-        scanned([once, None], &named),
+        scanned([once, None], &unvalued),
         ((Some(Fault::Decode(VALUE, 104)), (1, [400, 0])), true),
         "the name's 400 bytes refused once and granted behind the reserve's release: the \
          scan reads on to the syntax error, and the flag holds the release"
@@ -999,7 +1008,7 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     arm_on(libc::STDERR_FILENO, "armed\n", 3);
     let armed = (
         scanned([every(place), None], deep),
-        scanned([every(400), None], &named),
+        scanned([every(400), None], &unvalued),
     );
     disarm();
     assert_eq!(
@@ -1010,6 +1019,16 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         ),
         "an armed thread gets the place's null back and reads again, and gets the name's \
          second null back as the scan's memory fault"
+    );
+
+    arm_on(libc::STDERR_FILENO, "armed\n", 3);
+    let found = with_retries_refusing(place, || fault(deep, MAX_DEPTH))
+        .expect("the thread stands in no scope");
+    disarm();
+    assert_eq!(
+        found,
+        (value(), (1, [place, 0])),
+        "an armed thread outside `fallible` gets the place's null back and reads again"
     );
 }
 
