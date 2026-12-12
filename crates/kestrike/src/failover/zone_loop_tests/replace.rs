@@ -13,6 +13,7 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
 use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::sources::AttachReply;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
@@ -3258,6 +3259,107 @@ fn replace_verdict(outcomes: &[Outcome]) -> Option<Verdict> {
     (outcomes.iter())
         .find(|outcome| matches!(outcome.step, Step::Replace { .. }))
         .map(|outcome| outcome.verdict)
+}
+
+/// The replacement effect of each outcome among `outcomes` that holds one, whatever its verdict.
+fn replaced(outcomes: &[Outcome]) -> Vec<Replaced> {
+    outcomes
+        .iter()
+        .filter_map(|outcome| outcome.replaced)
+        .collect()
+}
+
+/// The attach requests the world received for `volume`.
+fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
+    let calls = cell.attach_calls();
+    calls.iter().filter(|(sent, _)| *sent == volume).count()
+}
+
+/// ATTACH-ENTRY with a spare named after the survey: the loop surveys a shard record with no spare and a created
+/// replacement before its attach record, or one whose record holds its attach event and whose listing lacks the
+/// instance, another reconciler names a volume the receipt did not create spare, and the actuation of that survey
+/// reads `Moved`, writes no attach event and sends no attach request. The naming leaves the receipt, the target,
+/// the active volume and the reach as the survey read them, so the spare slot alone tells the step's shard read
+/// from the survey's. With no naming, the same actuation writes the attach event or sends the attach request, so
+/// the survey of each case holds the effect the naming stops.
+#[test]
+fn a_spare_named_after_the_survey_records_and_requests_no_replacement_attach() {
+    for (recorded_before, named_after) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let case = format!("recorded before {recorded_before}, named after {named_after}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = match recorded_before {
+            true => recorded(&mut cell),
+            false => created(&mut cell),
+        };
+        let before = record_of(&cell, replacement);
+        assert_eq!(before.events.len(), usize::from(recorded_before), "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        let survey = cell.survey();
+        let surveyed = cell.shard(1);
+        assert_eq!(surveyed.spare, None, "{case}: the survey reads no spare");
+        let held = receipt(&cell, 1).unwrap();
+        if !named_after {
+            let outcomes = cell.actuate(&survey);
+            let effect = match recorded_before {
+                true => Replaced::Requested(AttachReply::Accepted),
+                false => Replaced::Recorded,
+            };
+            assert_eq!(effects(&outcomes), [effect], "{case}");
+            let events = record_of(&cell, replacement).events.len();
+            assert_eq!(events, 1, "{case}");
+            let requests = attach_requests(&cell, replacement);
+            assert_eq!(requests, usize::from(recorded_before), "{case}");
+            continue;
+        }
+        let other = own_spare_of(&cell);
+        let now = cell.shard(1);
+        assert_eq!(now.spare.map(|(spare, _)| spare), Some(other), "{case}");
+        let target = crate::failover::retire::Target::of;
+        let tenure = |record: &ShardRecord| (target(record), record.active, record.reach);
+        assert_eq!(tenure(&now), tenure(&surveyed), "{case}");
+        assert_eq!(tenure(&now), tenure(&lost), "{case}");
+        assert_eq!(receipt(&cell, 1), Some(held), "{case}: the receipt");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(
+            replace_verdict(&outcomes),
+            Some(Verdict::Wait(Reason::Moved)),
+            "{case}"
+        );
+        assert_eq!(replaced(&outcomes), [], "{case}");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        assert_eq!(cell.shard(1), now, "{case}: the shard record");
+    }
+}
+
+/// ATTACH-ENTRY on the survey's own read: a shard record that names a spare the receipt did not create, read by the
+/// survey of a created replacement whose record holds no attach event, raises `Spare` on each tick, and the
+/// replacement takes no attach event and no attach request.
+#[test]
+fn a_surveyed_other_spare_stops_the_replacement_ahead_of_its_attach_record() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = created(&mut cell);
+    let before = record_of(&cell, replacement);
+    assert!(before.events.is_empty());
+    let other = own_spare_of(&cell);
+    cell.fixture.world.volume(other, in_use());
+    for tick in 0..3 {
+        let (_, outcomes) = cell.tick();
+        assert_eq!(
+            replace_verdict(&outcomes),
+            Some(Verdict::Alarm(Reason::Spare)),
+            "tick {tick}"
+        );
+        assert_eq!(replaced(&outcomes), [], "tick {tick}");
+    }
+    assert_eq!(record_of(&cell, replacement), before);
+    assert_eq!(attach_requests(&cell, replacement), 0);
+    let now = cell.shard(1);
+    assert_eq!(now.spare.map(|(spare, _)| spare), Some(other));
+    assert_eq!(now.generation, lost.generation);
 }
 
 /// CORRELATED-HOLD with a hold that latches after the survey, for each effect on a created replacement: the attach

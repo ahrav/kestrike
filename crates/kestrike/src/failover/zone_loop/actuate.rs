@@ -136,9 +136,9 @@ pub enum Discard {
 pub enum Reason {
     /// The step's write or attach request returned an unknown outcome.
     Unknown,
-    /// The records moved off the step's reads: a lost version condition, another target or active volume, or a
-    /// census, shard record or volume record that refuses the step. After a shard stops, the loop skips its remaining
-    /// steps for the tick and assigns each `Wait(Moved)`.
+    /// The records moved off the step's reads: a lost version condition, another target, active volume or spare
+    /// slot, or a census, shard record or volume record that refuses the step. After a shard stops, the loop skips
+    /// its remaining steps for the tick and assigns each `Wait(Moved)`.
     Moved,
     /// A store read failed.
     Store,

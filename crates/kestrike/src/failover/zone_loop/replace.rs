@@ -59,8 +59,7 @@
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
-//!   (LISTED-SPARE). The replacement's attach record and its attach request each follow a shard read of the same
-//!   step at the survey's `(g, owner, E)` and active volume. The step applies the same check first to the
+//!   (LISTED-SPARE). The step applies the same check first to the
 //!   replacement's row of the survey's zone listing, as listed: a record whose instance ID the listing could not
 //!   read is an empty entry and counts as foreign. When
 //!   `Mismatch::retires` is true for either listing, the loop retires the replacement in the records
@@ -84,6 +83,14 @@
 //!   the abandon follow a receipt read of the same step that records the replacement as created, so they meet that
 //!   refusal only where another reconciler retired the replacement, raised the attempt and issued its create after
 //!   this step's volume read; the step then waits `Reason::Moved`.
+//! - ATTACH-ENTRY: the replacement's attach record and its attach request each follow two reads of the shard
+//!   record. The survey's read names no spare other than the replacement under its attaching host: a step whose
+//!   survey names another spare makes neither effect, and raises `Reason::Spare` once the checks of the
+//!   replacement's record and of its attaching host pass. A shard read of the same step holds the survey's
+//!   `(g, owner, E)`, active volume and spare slot at reach `Shared`; a read that differs waits `Reason::Moved`. A
+//!   flip, or a spare another reconciler named, since the survey leaves the receipt as it stood: the step's
+//!   receipt read shows neither and its shard read shows both, so a replacement the shard record superseded since
+//!   the survey takes no attach record and no attach request.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
@@ -370,10 +377,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (self.idle(refused, Reason::Unreported), None);
         };
         let instance = entry.instance;
-        if record
-            .spare
-            .is_some_and(|spare| spare != (volume, attacher))
-        {
+        if names_other_spare(&record, volume, attacher) {
             return (Verdict::Alarm(Reason::Spare), None);
         }
         let named = record.spare == Some((volume, attacher));
@@ -570,7 +574,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
-    /// `observed`'s tenure (`Self::tenure`), for a host `admits` admits on the tick's view.
+    /// `observed`'s tenure and spare slot (`Self::tenure`), for a host `admits` admits on the tick's view. An
+    /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY).
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -579,6 +584,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> (Verdict, Option<Replaced>) {
         if let Some(verdict) = admits(tick.view, observed, host) {
             return (verdict, None);
+        }
+        if names_other_spare(observed, volume, host) {
+            return (Verdict::Alarm(Reason::Spare), None);
         }
         let found = tick.view.hosts.iter().find(|view| view.entry.host == host);
         let Some(report) = found.and_then(|view| view.report.as_deref()) else {
@@ -604,7 +612,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Sends the replacement's attach request after a read of the shard record, in this call, that holds
-    /// `observed`'s tenure (`Self::tenure`).
+    /// `observed`'s tenure and spare slot (`Self::tenure`). The caller passes an `observed` that names no spare.
     fn attach_replacement(
         &mut self,
         now_us: u64,
@@ -660,11 +668,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The step's read of the shard record: `Ok` while it holds the `(g, owner, E)` and active volume of `observed`,
-    /// the survey's read, and `Moved` otherwise. A flip to another spare since the survey leaves the receipt as it
-    /// stood, so the receipt read alone does not show it.
+    /// The step's read of the shard record: `Ok` while it holds the `(g, owner, E)`, active volume and spare slot of
+    /// `observed`, the survey's read, at reach `Shared`, and `Moved` otherwise. A flip to another spare, and a spare
+    /// another reconciler named, since the survey each leave the receipt as it stood, so the receipt read alone
+    /// shows neither (ATTACH-ENTRY).
     fn tenure(&mut self, observed: &ShardRecord) -> Result<(), Verdict> {
-        let tenure = |record: &ShardRecord| (Target::of(record), record.active);
+        let tenure = |record: &ShardRecord| (Target::of(record), record.active, record.spare);
         match self
             .reconciler
             .read::<ShardRecord>(Key::Shard(observed.shard))
@@ -825,6 +834,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => (self.failed(error), None),
         }
     }
+}
+
+/// Whether `record` names a spare other than `volume` under its attaching `host`.
+fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Host) -> bool {
+    record.spare.is_some_and(|spare| spare != (volume, host))
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory
