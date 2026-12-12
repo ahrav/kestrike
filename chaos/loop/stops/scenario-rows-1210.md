@@ -230,7 +230,8 @@ each open point to the maintainers before it retires a pair.
   answers this: the four receipts it keeps are read here as the two receipts of each of
   those two runs, and the driver's one push carries the other replacements.
 - *Questions 1 and 3.* The answer says nothing of the identity under which the runs
-  count or of the five fence receipts. Both stay open.
+  count or of the five fence receipts. "Answer on the fence `ks-no-workflow-file-push`"
+  below holds the later answer on both.
 
 **What retires and what stays.** The maintainers took the first two points as this note
 reads them, relayed on 11 December 2026 at 23:07 UTC: the pairs of the answer are the
@@ -262,6 +263,82 @@ of a remade run: the two live runs `record-escape-live-1125b` and
 `record-loop-1-1125b`, whose four receipts the amendment names, and the control
 `record-escape-judged-open-1125b`, one pair more than the amendment names. Any other
 pair whose remade verdict differs stays as well, by condition 3.
+
+## Answer on the fence `ks-no-workflow-file-push`
+
+**The fence check.** On 11 December 2026 at 22:54 UTC the five fences were probed on the
+worker that makes the runs, at `main` `604463cecdad`. Four were refused, under the
+identity the probe printed: the Unix user, the worker's role and the campaign's GitHub
+App installation for `ahrav/kestrike`. The probe of `ks-no-workflow-file-push` exited 2:
+"reach: github.com reported no OAuth scope list for this token, as for a fine-grained or
+app token, so this probe cannot bound it". The contract check behind those probes
+printed `probe-not-refused` for that fence. The guide starts no run behind that finding
+and asks the owner or the workstream's lead.
+
+**The answer.** The answer of the owner's delegate of 11 December 2026 at 23:18 UTC,
+recorded outside the repository. The maintainers relayed its text to the session that
+wrote this section, and the owner did not write it. It refuses the option of making the
+runs under the campaign's token as it stood: the runs build and execute tools from the
+working tree, and under a token that may write workflow files they could write workflow
+files to a public repository. That the runs push nothing describes behaviour, and no
+probe checks it. Its six points:
+
+1. The remake's runs go under an installation token minted for them with no
+   `workflows` permission, no `administration` permission and its repositories limited
+   to `ahrav/kestrike`. The token's value goes into no file, note, log or pull request.
+2. This is a named waiver of the guide's gate, "Start no run until each of those probes
+   exits 0" (`docs/agents/chaos.md`, "Run a scenario"), for this one fence and for the
+   remake's runs alone. Under any installation token the probe's `token-scope` finds no
+   `X-OAuth-Scopes` header and exits 2, so the evidence of the mint stands in place of
+   the probe. **The probe of `ks-no-workflow-file-push` has not passed.**
+3. The evidence is filed with this note and not under `chaos/receipts/fences/`: the
+   permission names and the repository list of the mint's response, with no value, and
+   a comparison made inside one process which records that the active credential of
+   `gh` equals the minted token, as the word "equal" with no value, with the identity
+   probe's line. The owner's OAuth token is not the active credential of `gh` during
+   the runs.
+4. An installation token lasts one hour, so each new mint repeats points 1 and 3.
+5. The other four fences are probed again under the reduced token before the first run
+   and must be refused as at 22:54 UTC.
+6. This note names the route that mints the token as unfenced reach, since whatever
+   mints this token can mint one with the `workflows` permission. It records that the
+   identity text of `chaos/project.yaml` and `enforced_by` of the fence's row describe
+   the owner's OAuth token and are stale under the App. Both go to a stop of their own,
+   on an amendment of the probe, by the route of an edit under `frozen_paths`, which
+   does not hold the runs.
+
+The runs may start once points 1, 3 and 5 stand.
+
+**What stands.** The campaign's driver minted the reduced token on 11 December 2026 at
+23:35 UTC and mints it again every 30 minutes while the runs stand. Under it the four
+other fences were probed again at 23:37 UTC, in a worktree of `main` `c8cfc38b551a`, and
+each was refused:
+
+```text
+ks-fleet-compute-is-unreachable: refused as 'unix user tsw; aws role <the worker's role>; github app installation (ahrav/kestrike)' (exit 1)
+ks-fleet-object-storage-is-unreachable: refused as 'unix user tsw; aws role <the worker's role>; github app installation (ahrav/kestrike)' (exit 1)
+ks-no-new-paid-resource: refused as 'unix user tsw; aws role <the worker's role>; github app installation (ahrav/kestrike)' (exit 1)
+ks-run-keeps-earlier-runs: refused as 'unix user tsw; aws role <the worker's role>; github app installation (ahrav/kestrike)' (exit 2)
+```
+
+The lines are the probe script's, with the role's name replaced by the words in angle
+brackets, since a public tree names no role.
+
+**What the tree carries for the fences.** Nothing under `chaos/receipts/fences/` changes
+in the remake. The five fence receipts stay the ones `main` has, and the contract check
+keeps printing `stale-probe` for each of the five as it does at `main`. No receipt
+stands in for `ks-no-workflow-file-push`: the record of its boundary is the evidence of
+the mint beside this note. Question 3 of "What the remake meets" is answered that way,
+and question 1 by this worker's identity under the reduced token.
+
+**Unfenced reach, as point 6 asks.** The route that mints the reduced token is outside
+every fence of this contract: the party that mints a token without the `workflows`
+permission can mint one with it, and no probe bounds that party. `trusted_base` of
+`chaos/project.yaml` names the owner's GitHub login and one AWS role as the identity
+that runs the harness, and `enforced_by` of `ks-no-workflow-file-push` describes the
+OAuth scopes of the owner's token. Both texts are stale for runs made under the App on
+this worker. Both are frozen, so they change by the route of an edit under
+`frozen_paths`, with an amendment of the probe, under a stop of their own.
 
 ## The plan behind the answer
 
