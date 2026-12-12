@@ -3,6 +3,7 @@
 
 use sha2::{Digest as _, Sha256};
 
+use crate::chaos_contract::projection::Input;
 use crate::chaos_contract::values::under;
 use crate::json::Text;
 use crate::python::hex;
@@ -74,16 +75,22 @@ pub fn directory(library: &str) -> Text {
     Text::from(format!("{PACKAGE}/src/{library}/"))
 }
 
-/// `digest_line` gives one line of a build digest's input: the SHA-256 of `data` in lowercase
-/// hexadecimal, two spaces, `path` relative to the package's directory and a line feed.
-pub fn digest_line(path: &str, data: &[u8]) -> String {
-    format!("{}  {path}\n", hex(&Sha256::digest(data)))
+/// `digest_line` gives one line of a build digest's input: a SHA-256 in lowercase hexadecimal, two
+/// spaces, `path` relative to the package's directory and a line feed. The SHA-256 is of `data`,
+/// the file's bytes, or for a path that `projection::Input::of` names, of that projection of
+/// `data`. It gives `None` where the projection refuses `data`.
+pub fn digest_line(path: &str, data: &[u8]) -> Option<String> {
+    let digest: [u8; 32] = match Input::of(path) {
+        None => Sha256::digest(data).into(),
+        Some(input) => input.sha256(data).ok()?,
+    };
+    Some(format!("{}  {path}\n", hex(&digest)))
 }
 
 /// `digest_of` computes a build digest over `files`, the hashed paths relative to the package's
 /// directory in digest-line order. Until the first `None`, `digest_of` calls `bytes` in that order
 /// with the path below the repository's top that `judges::below_top` gives for it, and
-/// gives `None` where a read gives none.
+/// gives `None` where a read or [`digest_line`] gives none.
 pub fn digest_of<S: AsRef<str>>(
     files: &[S],
     mut bytes: impl FnMut(&str) -> Option<Vec<u8>>,
@@ -92,7 +99,7 @@ pub fn digest_of<S: AsRef<str>>(
     for path in files {
         let path = path.as_ref();
         let data = bytes(&crate::judges::below_top(path))?;
-        lines.push_str(&digest_line(path, &data));
+        lines.push_str(&digest_line(path, &data)?);
     }
     Some(hex(&Sha256::digest(lines.as_bytes())))
 }

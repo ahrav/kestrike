@@ -11,6 +11,7 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 
+use kestrike_tools::chaos_contract::projection::Input;
 use kestrike_tools::json::Text;
 use kestrike_tools::judges::{self, NAMES};
 use kestrike_tools::python::hexdigest;
@@ -1369,10 +1370,104 @@ fn each_fault_names_the_change_that_puts_it_right() {
     );
 }
 
+/// `closure_of` derives the lock file's closure of the tools package by a reading of its own:
+/// the blocks between blank lines, the `version` line of the first, and each block the tools
+/// package's block reaches through its quoted dependency lines.
+fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
+    let blocks: Vec<&str> = lock.split("\n\n").map(|block| block.trim_end()).collect();
+    let field = |block: &str, key: &str| {
+        let line = block.lines().find_map(|line| line.strip_prefix(key));
+        line.map(|rest| rest.trim_matches('"').to_owned())
+    };
+    let entries: Vec<(usize, String, String, Option<String>)> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| block.starts_with("[[package]]"))
+        .map(|(at, block)| {
+            let name = field(block, "name = ").expect("an entry has a name");
+            let version = field(block, "version = ").expect("an entry has a version");
+            (at, name, version, field(block, "source = "))
+        })
+        .collect();
+    let named = |string: &str| {
+        let words: Vec<&str> = string.split(' ').collect();
+        let matches: Vec<usize> = entries
+            .iter()
+            .filter(|(_, name, version, source)| {
+                name == words[0]
+                    && words.get(1).is_none_or(|word| version == word)
+                    && words
+                        .get(2)
+                        .is_none_or(|word| source.as_deref() == Some(word.trim_matches(['(', ')'])))
+            })
+            .map(|(at, ..)| *at)
+            .collect();
+        assert_eq!(matches.len(), 1, "{string}: one entry");
+        matches[0]
+    };
+    let mut reached = BTreeSet::from([named("kestrike-tools")]);
+    let mut pending: Vec<usize> = reached.iter().copied().collect();
+    while let Some(at) = pending.pop() {
+        let listed = blocks[at]
+            .lines()
+            .filter_map(|line| line.strip_prefix(" \""));
+        for string in listed.map(|rest| rest.trim_end_matches("\",")) {
+            let next = named(string);
+            if reached.insert(next) {
+                pending.push(next);
+            }
+        }
+    }
+    let version = blocks[0]
+        .lines()
+        .find(|line| line.starts_with("version = "));
+    let mut text = format!("{}\n", version.expect("the lock file's version line"));
+    let mut packages = Vec::new();
+    for (at, name, version, _) in &entries {
+        if reached.contains(at) {
+            text.push_str(&format!("\n{}\n", blocks[*at]));
+            packages.push((name.clone(), version.clone()));
+        }
+    }
+    (text, packages)
+}
+
+/// `pin_line_of` gives the workflow's line that starts, behind spaces and tabs, with
+/// `STABLE: "`, and a line feed.
+fn pin_line_of(workflow: &str) -> String {
+    let mut lines = workflow.split(['\n', '\r']).filter(|line| {
+        let rest = line.trim_start_matches([' ', '\t']);
+        rest.starts_with("STABLE: \"")
+    });
+    let line = lines.next().expect("the workflow's pin line");
+    assert_eq!(lines.next(), None, "one pin line");
+    format!("{line}\n")
+}
+
+/// `hashed` gives the SHA-256 that a digest line holds for `path`: of `bytes`, or of what
+/// `closure_of` or `pin_line_of` derives from them for a path `Input::of` names. It holds
+/// `Input::sha256` to that derivation.
+fn hashed(path: &str, bytes: &[u8]) -> String {
+    let Some(input) = Input::of(path) else {
+        return hexdigest(bytes);
+    };
+    let text = std::str::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"));
+    let derived = match input {
+        Input::Lock => closure_of(text).0,
+        Input::Pin => pin_line_of(text),
+    };
+    let digest = input
+        .sha256(bytes)
+        .unwrap_or_else(|refused| panic!("{path}: line {}: {}", refused.line(), refused.reason()));
+    let shared: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(shared, hexdigest(derived.as_bytes()), "{path}");
+    shared
+}
+
 fn digest_of(files: &[(&str, Vec<u8>)]) -> String {
     let lines: String = files
         .iter()
-        .map(|(path, bytes)| format!("{}  {path}\n", hexdigest(bytes)))
+        .map(|(path, bytes)| format!("{}  {path}\n", hashed(path, bytes)))
         .collect();
     hexdigest(lines.as_bytes())
 }
@@ -2674,6 +2769,80 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         }
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
+    let read = |path: &str| {
+        let bytes = checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
+        String::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"))
+    };
+    let script = read("build.rs");
+    let reader = "src/chaos_contract/projection.rs";
+    assert!(
+        script.contains(&format!("#[path = \"{reader}\"]\nmod projection;\n")),
+        "the build script compiles the reader of the two projections from {reader}"
+    );
+    assert!(
+        reached.contains(reader),
+        "{reader}: the chaos judges hash the reader the build script compiles"
+    );
+    let projected: Vec<&str> = INPUTS
+        .into_iter()
+        .filter(|path| Input::of(path).is_some())
+        .collect();
+    assert_eq!(
+        projected,
+        [
+            "../../.github/workflows/agent-checks.yml",
+            "../../Cargo.lock"
+        ],
+        "a digest holds two build inputs as projections and the others whole"
+    );
+    let workflow = read("../../.github/workflows/agent-checks.yml");
+    let line = pin_line_of(&workflow);
+    hashed(
+        "../../.github/workflows/agent-checks.yml",
+        workflow.as_bytes(),
+    );
+    assert!(
+        read("../../scripts/tool.sh").contains("STABLE: "),
+        "the launcher reads its pin from the workflow's line {line:?}"
+    );
+    let lock = read("../../Cargo.lock");
+    hashed("../../Cargo.lock", lock.as_bytes());
+    let (_, packages) = closure_of(&lock);
+    let held = |name: &str| packages.iter().any(|(package, _)| package == name);
+    assert!(
+        held("kestrike-tools"),
+        "the closure starts at the tools package"
+    );
+    let manifest = read("Cargo.toml");
+    let mut section = "";
+    let mut named = 0;
+    for line in manifest.lines() {
+        if line.starts_with('[') {
+            section = line;
+        } else if let Some((name, _)) = line.split_once(" = ")
+            && matches!(
+                section,
+                "[dependencies]" | "[build-dependencies]" | "[dev-dependencies]"
+            )
+        {
+            named += 1;
+            assert!(
+                held(name),
+                "{name}: {section} of the package's manifest names it and the closure leaves it out"
+            );
+        }
+    }
+    assert!(named >= 3, "the manifest names the package's dependencies");
+    let entries: BTreeSet<&str> = lock
+        .lines()
+        .filter_map(|line| line.strip_prefix("name = \""))
+        .map(|rest| rest.trim_end_matches('"'))
+        .collect();
+    let outside: Vec<&&str> = entries.iter().filter(|name| !held(name)).collect();
+    assert!(
+        outside.contains(&&"kestrike"),
+        "the closure leaves out the cache crate, which the tools package does not depend on"
+    );
 }
 
 /// `frozen_in` reads the entries of `frozen_paths` from the text of a project file as the validator
@@ -2914,13 +3083,47 @@ fn planted(judge: &str) -> (Scratch, Vec<(&'static str, Vec<u8>)>) {
     let files: Vec<(&str, Vec<u8>)> = judges::files(judge)
         .expect("a judge has files")
         .iter()
-        .map(|path| (*path, path.as_bytes().to_vec()))
+        .map(|path| {
+            let bytes = match Input::of(path) {
+                None => path.as_bytes(),
+                Some(Input::Lock) => PLANTED_LOCK.as_bytes(),
+                Some(Input::Pin) => PLANTED_WORKFLOW.as_bytes(),
+            };
+            (*path, bytes.to_vec())
+        })
         .collect();
     for (path, bytes) in &files {
         scratch.put(path, bytes);
     }
     (scratch, files)
 }
+
+/// The lock file of a planted tree: the tools package depends on `held`, and `beside` is an
+/// entry no dependency list names.
+#[cfg(target_os = "linux")]
+const PLANTED_LOCK: &str = "\
+version = 4
+
+[[package]]
+name = \"beside\"
+version = \"0.1.0\"
+
+[[package]]
+name = \"held\"
+version = \"1.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+checksum = \"0000000000000000000000000000000000000000000000000000000000000000\"
+
+[[package]]
+name = \"kestrike-tools\"
+version = \"0.1.0\"
+dependencies = [
+ \"held\",
+]
+";
+
+#[cfg(target_os = "linux")]
+const PLANTED_WORKFLOW: &str = "name: checks\nenv:\n  STABLE: \"1.99.0\"\njobs:\n";
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -2961,7 +3164,36 @@ fn a_tree_digest_changes_with_each_hashed_file_and_with_no_other() {
         for at in 0..files.len() {
             let path = files[at].0;
             let file = scratch.0.join(judges::below_top(path));
-            files[at].1.push(b'\n');
+            let text = String::from_utf8(files[at].1.clone()).expect("a planted file is UTF-8");
+            let (outside, inside) = match Input::of(path) {
+                None => (None, format!("{text}\n")),
+                Some(Input::Lock) => (
+                    Some(text.replace(
+                        "name = \"beside\"\nversion = \"0.1.0\"",
+                        "name = \"beside\"\nversion = \"0.2.0\"\ndependencies = [\n \"held\",\n]",
+                    )),
+                    text.replace(
+                        "name = \"held\"\nversion = \"1.0.0\"",
+                        "name = \"held\"\nversion = \"1.0.1\"",
+                    ),
+                ),
+                Some(Input::Pin) => (
+                    Some(format!("# a line\n{text}  build:\n    run: cargo test\n")),
+                    text.replace("1.99.0", "1.99.1"),
+                ),
+            };
+            if let Some(outside) = outside {
+                assert_ne!(outside, text, "{path}: the file changes");
+                fs::write(&file, &outside).expect("the file is rewritten");
+                let kept = scratch
+                    .digest(judge)
+                    .expect("a change outside the projection");
+                assert!(seen.contains(&kept), "{path}: the digest moved");
+                files[at].1 = outside.into_bytes();
+                assert_eq!(kept, digest_of(&files), "{path}");
+            }
+            assert_ne!(inside, text, "{path}: the file changes");
+            files[at].1 = inside.into_bytes();
             fs::write(&file, &files[at].1).expect("the file is rewritten");
             let changed = scratch.digest(judge).expect("a changed file");
             assert_eq!(changed, digest_of(&files), "{path}");
@@ -3072,6 +3304,49 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
         fs::create_dir(absent.0.join(&below)).expect("a directory");
         entry_at(absent.digest(judge), &absent, &below);
     }
+    let refused: [(&str, String, &str); 5] = [
+        (
+            "Cargo.lock",
+            PLANTED_LOCK.replace("source = ", "replaced = "),
+            "none of the forms",
+        ),
+        (
+            "Cargo.lock",
+            PLANTED_LOCK.replace("checksum = \"0", "checksums = \"0"),
+            "none of the forms",
+        ),
+        (
+            "Cargo.lock",
+            format!("{PLANTED_LOCK}\n[metadata]\n"),
+            "[metadata]",
+        ),
+        (
+            "Cargo.lock",
+            PLANTED_LOCK.replace(" \"held\",", " \"held 2.0.0\","),
+            "names no entry",
+        ),
+        (
+            ".github/workflows/agent-checks.yml",
+            PLANTED_WORKFLOW.replace("STABLE", "UNSTABLE"),
+            "no single STABLE",
+        ),
+    ];
+    for (below, text, word) in refused {
+        let (unread, _) = planted(judge);
+        fs::write(unread.0.join(below), &text).expect("the input is rewritten");
+        for result in [
+            unread.digest(judge),
+            judges::tree_digest_reserving(judge, &unread.0),
+        ] {
+            match result {
+                Err(TreeError::Entry { path, reason }) => {
+                    assert_eq!(path, unread.0.join(below));
+                    assert!(reason.contains(word), "{below}: {reason}");
+                }
+                other => panic!("{below}: {other:?}"),
+            }
+        }
+    }
     let (lacking, _) = planted(judge);
     fs::remove_dir_all(lacking.0.join("scripts")).expect("the directory is removed");
     io_at(lacking.digest(judge), &lacking, "scripts", libc::ENOENT);
@@ -3103,14 +3378,15 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
 }
 
 /// `inventory` returns one row for each hashed file of `judge`, in the order of the digest's lines: the
-/// file's path from the package's directory and the SHA-256 of the checkout's file.
+/// file's path from the package's directory and the SHA-256 its digest line holds, which `hashed`
+/// derives from the checkout's file.
 fn inventory(judge: &str) -> Vec<(&'static str, String)> {
     judges::files(judge)
         .expect("a chaos judge has files")
         .iter()
         .map(|path| {
             let bytes = checkout(path).unwrap_or_else(|| panic!("{path} is a file"));
-            (*path, hexdigest(&bytes))
+            (*path, hashed(path, &bytes))
         })
         .collect()
 }
@@ -3179,10 +3455,12 @@ fn the_build_script_watches_each_hashed_file() {
     );
 }
 
-/// This case prints the inventory of the chaos judges' digests: one line for each hashed file and for
-/// each file of `CONTRACT`, in ascending byte order of the paths below the repository's top, as
-/// `sha256sum` prints it there, and then each judge's digest. Run with `--nocapture`, it shows the lines;
-/// `sha256sum -c` at the repository's top checks a saved copy of the file lines.
+/// This case prints the inventory of the chaos judges' digests: one line for each file hashed whole
+/// and for each file of `CONTRACT`, in ascending byte order of the paths below the repository's top,
+/// as `sha256sum` prints it there; one line `projection` for the lock file and for the workflow, with
+/// the SHA-256 of the closure or of the pin line; one line `closure` for each lock file entry the
+/// closure holds; and then each judge's digest. Run with `--nocapture`, it shows the lines;
+/// `sha256sum -c` at the repository's top checks a saved copy of the whole-file lines.
 #[test]
 fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest() {
     let [harness, judged] = ["chaos_harness", "chaos_judges"].map(inventory);
@@ -3203,6 +3481,16 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         .iter()
         .map(|(path, digest)| (judges::below_top(path), digest.clone()))
         .collect();
+    let projected: Vec<String> = judged
+        .iter()
+        .filter(|(path, _)| Input::of(path).is_some())
+        .map(|(path, _)| judges::below_top(path))
+        .collect();
+    assert_eq!(
+        projected,
+        [".github/workflows/agent-checks.yml", "Cargo.lock"],
+        "the digests hold the workflow as its pin line and the lock file as its closure"
+    );
     for path in CONTRACT {
         let bytes = fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
         rows.push((path.to_owned(), hexdigest(&bytes)));
@@ -3267,7 +3555,30 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         "scripts/tool.sh names one workflow, the hashed one; hash the file its pin stands in"
     );
     for (path, digest) in &rows {
-        println!("{digest}  {path}");
+        if !projected.contains(path) {
+            println!("{digest}  {path}");
+        }
+    }
+    println!(
+        "projection {}  {workflow}: the line {:?}",
+        hexdigest(pin_line_of(&text).as_bytes()),
+        pin_line_of(&text).trim_end()
+    );
+    let lock = fs::read_to_string(top().join("Cargo.lock"))
+        .unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
+    let (closure, packages) = closure_of(&lock);
+    let entries = lock.matches("[[package]]\n").count();
+    assert!(
+        packages.len() < entries,
+        "the closure leaves out each entry the tools package does not reach"
+    );
+    println!(
+        "projection {}  Cargo.lock: the closure of kestrike-tools, {} of {entries} entries",
+        hexdigest(closure.as_bytes()),
+        packages.len()
+    );
+    for (name, version) in &packages {
+        println!("closure {name} {version}");
     }
     for judge in judges::SHARING {
         let digest = judges::digest(judge).expect("a chaos judge has a digest");

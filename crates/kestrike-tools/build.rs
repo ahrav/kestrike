@@ -26,12 +26,18 @@
 //! `false`; `TEST_ONLY` excludes paths and `PRODUCTION` includes them. A judge of `CHAOS_JUDGES` hashes
 //! the directories of `CHAOS_DIRECTORIES` the same way, the files of `CHAOS_FILES`, this script, the
 //! crate's root and the package's manifest among them, and the build inputs of `CHAOS_INPUTS`.
+//! Two of those inputs enter a digest line as the SHA-256 of a projection that `projection` reads
+//! from the file: the lock file as the closure of the tools package, and the workflow as the
+//! launcher's pin line.
 
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+#[path = "src/chaos_contract/projection.rs"]
+mod projection;
 
 /// For a directory module, `entry` names the directory and `root` is the absolute path of its `mod.rs`;
 /// for a file module, both name the file.
@@ -210,6 +216,8 @@ const ABOVE: &str = "../../";
 /// entry is `ABOVE` and the path of a regular file below the repository's top, and satisfies the checks
 /// of `input_file`: Cargo's configuration file, the workflow whose `STABLE` line `scripts/tool.sh`
 /// reads for the toolchain it builds with, the lock file, the workspace's manifest and that launcher.
+/// A digest holds the workflow as that line and the lock file as the closure of the tools package;
+/// `projection::Input::of` names the two.
 const CHAOS_INPUTS: &[&str] = &[
     "../../.cargo/config.toml",
     "../../.github/workflows/agent-checks.yml",
@@ -354,7 +362,17 @@ fn judges(package: &Path) -> Result<String, String> {
             }
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).map_err(failed)?;
-            lines.push_str(&format!("{}  {path}\n", hex(&Sha256::digest(&bytes))));
+            let digest: [u8; 32] = match projection::Input::of(path) {
+                None => Sha256::digest(&bytes).into(),
+                Some(input) => input.sha256(&bytes).map_err(|refused| {
+                    let line = match refused.line() {
+                        0 => String::new(),
+                        line => format!("line {line}: "),
+                    };
+                    format!("{}: {line}{}", absolute.display(), refused.reason())
+                })?,
+            };
+            lines.push_str(&format!("{}  {path}\n", hex(&digest)));
         }
         text.push_str(&format!(
             "    ({judge:?}, {:?}, &{hashed:?}),\n",
