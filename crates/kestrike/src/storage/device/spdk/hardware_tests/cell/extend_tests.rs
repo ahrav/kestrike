@@ -1,0 +1,477 @@
+use std::ffi::OsStr;
+use std::os::unix::net::UnixDatagram;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::binding::{Binder, Host, OwnerLock, admitted_volume, spawn_quiet};
+use super::binding_tests::{Bound, SERIAL, UNRESTORED, locked};
+use super::commands::{Hand, Unit, custody_held, released, stop_run, taken, unwound};
+use super::exercise::{record_name, start_record};
+use super::exercise_tests::base;
+use super::extend::{Extending, NOTIFY_SOCKET, ask, period};
+use super::measure::{clock_us, inside};
+use super::owner_tests::Scratch;
+use super::state;
+use super::units::{Listing, Live, Stopped, Units, cased_words, stop_timeout_ms, unit_name};
+
+const TICK: Duration = Duration::from_millis(5);
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn bound_in(scratch: &Scratch) -> (UnixDatagram, std::path::PathBuf) {
+    let path = scratch.path().join("notify");
+    let socket = UnixDatagram::bind(&path).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    (socket, path)
+}
+
+fn heard(socket: &UnixDatagram, least: usize) -> Vec<String> {
+    let (began, mut datagrams, mut bytes) = (Instant::now(), Vec::new(), [0u8; 64]);
+    loop {
+        while let Ok(read) = socket.recv(&mut bytes) {
+            datagrams.push(String::from_utf8(bytes[..read].to_vec()).unwrap());
+        }
+        if datagrams.len() >= least || began.elapsed() >= PATIENCE {
+            return datagrams;
+        }
+        std::thread::sleep(TICK);
+    }
+}
+
+#[test]
+fn an_ask_names_the_stop_timeout_and_repeats_each_quarter_of_it_or_each_second() {
+    for (limit_s, period_ms, asked) in [
+        (1, 125, "EXTEND_TIMEOUT_USEC=500000"),
+        (2, 250, "EXTEND_TIMEOUT_USEC=1000000"),
+        (8, 1_000, "EXTEND_TIMEOUT_USEC=4000000"),
+        (60, 1_000, "EXTEND_TIMEOUT_USEC=30000000"),
+        (160, 1_000, "EXTEND_TIMEOUT_USEC=80000000"),
+        (604_800, 1_000, "EXTEND_TIMEOUT_USEC=302400000000"),
+    ] {
+        let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+        let period = period(timeout);
+        assert_eq!(period, Duration::from_millis(period_ms), "limit {limit_s}");
+        assert_eq!(ask(timeout), asked, "limit {limit_s}");
+        assert!(period * 4 <= timeout, "limit {limit_s}");
+    }
+}
+
+#[test]
+fn the_asks_begin_at_once_repeat_each_period_and_end_with_the_value() {
+    let scratch = Scratch::new();
+    let (socket, path) = bound_in(&scratch);
+    let timeout = Duration::from_millis(80);
+    let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
+    let asked = ask(timeout);
+    assert_eq!(asked, "EXTEND_TIMEOUT_USEC=80000");
+    let mut bytes = [0u8; 64];
+    let first = socket.recv(&mut bytes).unwrap();
+    assert_eq!(&bytes[..first], asked.as_bytes(), "the first ask");
+    let repeated = heard(&socket, 3);
+    assert!(repeated.len() >= 3, "{repeated:?}");
+    assert!(repeated.iter().all(|datagram| *datagram == asked));
+    assert_eq!(extending.ended(), None);
+    heard(&socket, 0);
+    std::thread::sleep(period(timeout) * 10);
+    assert_eq!(heard(&socket, 0), Vec::<String>::new());
+}
+
+#[test]
+fn an_ask_reaches_an_abstract_socket_named_behind_an_at_sign() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::SocketAddr;
+    let scratch = Scratch::new();
+    let name = format!("kestrike-cell-extend-{}", scratch.path().display());
+    let address = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
+    let socket = UnixDatagram::bind_addr(&address).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let named = format!("@{name}");
+    let timeout = Duration::from_secs(8);
+    let extending = Extending::begin(Some(OsStr::new(&named)), timeout).unwrap();
+    assert_eq!(heard(&socket, 1), ["EXTEND_TIMEOUT_USEC=8000000"]);
+    assert_eq!(extending.ended(), None);
+}
+
+#[test]
+fn a_begin_with_no_socket_address_or_a_timeout_under_a_microsecond_starts_no_asks() {
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let timeout = Duration::from_secs(8);
+    let begun = |named: Option<&str>, timeout| {
+        let begun = Extending::begin(named.map(OsStr::new), timeout);
+        begun.map(drop).map_err(|error| error.kind())
+    };
+    assert_eq!(begun(None, timeout), Err(ErrorKind::NotFound));
+    for named in ["", "@", "notify", "run/systemd/notify"] {
+        let refused = begun(Some(named), timeout);
+        assert_eq!(refused, Err(ErrorKind::InvalidInput), "{named}");
+    }
+    let (socket, path) = bound_in(&scratch);
+    let path = path.to_str().unwrap();
+    for short in [
+        Duration::ZERO,
+        Duration::from_nanos(3),
+        Duration::from_nanos(999),
+    ] {
+        let refused = begun(Some(path), short);
+        assert_eq!(refused, Err(ErrorKind::InvalidInput), "{short:?}");
+    }
+    assert_eq!(heard(&socket, 0), Vec::<String>::new());
+    let least = Extending::begin(Some(OsStr::new(path)), Duration::from_micros(1)).unwrap();
+    assert_eq!(heard(&socket, 1)[0], "EXTEND_TIMEOUT_USEC=1");
+    drop(least);
+}
+
+#[test]
+fn a_first_ask_that_fails_is_counted_and_the_asks_go_on() {
+    use std::io::ErrorKind;
+    let scratch = Scratch::new();
+    let timeout = Duration::from_millis(80);
+    let absent = scratch.path().join("absent");
+    let unheard = Extending::begin(Some(absent.as_os_str()), timeout).unwrap();
+    let (count, kind) = unheard.ended().expect("the first ask found no socket");
+    assert!(
+        count >= 1 && kind == ErrorKind::NotFound,
+        "{count} {kind:?}"
+    );
+    let (socket, path) = bound_in(&scratch);
+    let mut fillers = Vec::new();
+    let filled = (0..64).any(|_| {
+        let filler = UnixDatagram::unbound().unwrap();
+        filler.set_nonblocking(true).unwrap();
+        let mut sent = 0;
+        while filler.send_to(b"filler", &path).is_ok() {
+            sent += 1;
+        }
+        fillers.push(filler);
+        sent == 0
+    });
+    assert!(filled, "the socket's queue fills");
+    let began = Instant::now();
+    let extending = Extending::begin(Some(path.as_os_str()), timeout).unwrap();
+    assert!(
+        began.elapsed() < PATIENCE,
+        "a begin at a full socket returns"
+    );
+    let asked = ask(timeout);
+    let began = Instant::now();
+    while !heard(&socket, 1).contains(&asked) {
+        assert!(began.elapsed() < PATIENCE, "an ask behind the drain");
+    }
+    let (count, kind) = extending
+        .ended()
+        .expect("the first ask met the full socket");
+    assert!(
+        count >= 1 && kind == ErrorKind::WouldBlock,
+        "{count} {kind:?}"
+    );
+}
+
+const ROOT: &str = "KESTRIKE_CELL_CASE_HELD_ROOT";
+const HELD: &str = "HELD-BEHIND-AN-UNWRITTEN-MARK";
+const LIMIT_S: u64 = 4;
+const CASE: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::extend_tests::",
+    "an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
+);
+
+/// `Manager` launches `CASE` as the unit's main process.
+struct Manager {
+    unit: String,
+    main: Child,
+    said: Listing,
+    socket: UnixDatagram,
+    timeout: Duration,
+    notified: bool,
+    killed: bool,
+}
+
+fn property<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
+    let named = format!("--property={name}=");
+    words.iter().find_map(|word| word.strip_prefix(&named))
+}
+
+impl Manager {
+    fn launched(unit: String, words: &[String], root: &Path) -> Self {
+        let timeout = property(words, "TimeoutStopSec").unwrap();
+        let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
+        let notified = property(words, "NotifyAccess") == Some("main");
+        let path = root.join("notify");
+        let socket = UnixDatagram::bind(&path).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut owner = Command::new(std::env::current_exe().unwrap());
+        owner.args(["--exact", CASE, "--nocapture", "--test-threads=1"]);
+        owner.env(ROOT, root).env_remove(NOTIFY_SOCKET);
+        if notified {
+            owner.env(NOTIFY_SOCKET, &path);
+        }
+        let quiet = spawn_quiet();
+        let spawned = owner.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        drop(quiet);
+        let mut main = spawned.unwrap();
+        let said = Listing::over(main.stdout.take().unwrap()).unwrap();
+        Self {
+            unit,
+            main,
+            said,
+            socket,
+            timeout: Duration::from_millis(timeout),
+            notified,
+            killed: false,
+        }
+    }
+
+    fn awaited(&mut self, mut reached: impl FnMut(&mut Self) -> bool, what: &str) {
+        let began = Instant::now();
+        while !reached(self) {
+            let said = String::from_utf8_lossy(&self.said.text).into_owned();
+            assert!(began.elapsed() < PATIENCE, "{what}: {said}");
+            let _ = self.said.read(TICK);
+        }
+    }
+
+    fn running(&mut self) -> bool {
+        self.main.try_wait().unwrap().is_none()
+    }
+
+    fn extension(&self) -> Option<Duration> {
+        let mut bytes = [0u8; 64];
+        let read = self.socket.recv(&mut bytes).ok()?;
+        let asked = std::str::from_utf8(&bytes[..read]).ok()?;
+        let micros = asked.strip_prefix("EXTEND_TIMEOUT_USEC=")?.parse().ok()?;
+        Some(Duration::from_micros(micros))
+    }
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        let _ = self.main.kill();
+        let _ = self.main.wait();
+    }
+}
+
+impl Units for Manager {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let live = Live {
+            unit: self.unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        };
+        Ok(self.running().then_some(live).into_iter().collect())
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        assert_eq!(unit, self.unit);
+        while self.extension().is_some() {}
+        if !self.running() {
+            return Ok(Stopped::Ended);
+        }
+        let main = libc::pid_t::try_from(self.main.id()).unwrap();
+        // SAFETY: `running()` returned true, so the child remains unreaped and `main` still identifies it.
+        assert_eq!(unsafe { libc::kill(main, libc::SIGTERM) }, 0);
+        let mut kill_at = Instant::now() + self.timeout;
+        loop {
+            while let Some(extension) = self.extension() {
+                if self.notified {
+                    kill_at = kill_at.max(Instant::now() + extension);
+                }
+            }
+            if !self.running() {
+                return Ok(Stopped::Ended);
+            }
+            if Instant::now() >= kill_at {
+                self.main.kill().unwrap();
+                self.main.wait().unwrap();
+                self.killed = true;
+                return Ok(Stopped::Ended);
+            }
+            if !inside(clock_us(), limit_us) {
+                return Err(format!(
+                    "systemctl stop {unit}: systemctl: unfinished at the limit"
+                ));
+            }
+            std::thread::sleep(TICK);
+        }
+    }
+}
+
+fn file_size_limit() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is writable storage for one `rlimit`, which the call fills.
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) },
+        0
+    );
+    limit
+}
+
+fn limit_file_size(limit: &libc::rlimit) {
+    // SAFETY: `limit` is a valid `rlimit`, which the call reads.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, limit) }, 0);
+}
+
+/// A soft `RLIMIT_FSIZE` of zero makes writes that would extend the mark fail with `FileTooLarge`.
+fn owner_held(root: &Path) {
+    use std::io::{Read, Write};
+    assert_eq!(super::tools::limits_as_errors(), Ok(()));
+    let _serving = crate::net::serving::Serving::start(Duration::MAX);
+    let state = root.join("state");
+    let sample = super::binding::Record::sample();
+    let (instance, boot) = sample.pair();
+    let binder = Binder::new(Host::rooted(root, instance, boot), state.clone());
+    let mut base = base(&state);
+    base.limit_s = LIMIT_S;
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let binding = admitted_volume(&lock, (instance, boot), SERIAL, None).unwrap();
+    taken(&state, 1, boot, false).unwrap();
+    let restored = file_size_limit();
+    limit_file_size(&libc::rlimit {
+        rlim_cur: 0,
+        ..restored
+    });
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read(&mut [0u8; 1]);
+        limit_file_size(&restored);
+    });
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "\n{HELD}")
+        .and_then(|()| out.flush())
+        .unwrap();
+    drop(out);
+    let hand = Hand {
+        base: &base,
+        ordinal: 1,
+        serial: SERIAL,
+        binder: &binder,
+        early: false,
+        clock: &clock_us,
+        read: &super::measure::kernel_node,
+        stop_asked: &|| false,
+        pause: &std::thread::sleep,
+    };
+    let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
+    assert!(!hand.parted(boot.to_owned(), &binding, unproven, (lock, None)));
+    assert!(custody_held(&state, boot), "the hold ends behind the mark");
+}
+
+fn hasty() -> impl FnMut() -> Option<u64> {
+    let mut now = clock_us();
+    move || {
+        now = now.and_then(|now| now.checked_add(1_000_000));
+        now
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Start,
+    Stop,
+}
+
+fn held_through_a_stop_of_its_unit(by: By) {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let bound = Bound::on("nvme");
+    let (state, pair) = (bound.state.as_path(), bound.mappings.pair());
+    let boot = pair.1;
+    let mut base = base(state);
+    base.limit_s = LIMIT_S;
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let start = start_record(&base, 1, boot, (1, None, None), true);
+    state::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    let admitted = admitted_volume(&locked(state), pair, SERIAL, None).unwrap();
+    let (binder, record) = (bound.binder(), bound.record());
+    assert!(record.is_some(), "premise: the device is bound on record");
+    let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
+    let unit = unit_name(&base, 1);
+    let words = cased_words(&unit, base.limit_s, (&[], &[]), "/opt/kestrike-test", CASE);
+    let mut manager = Manager::launched(unit, &words, state.parent().unwrap());
+    let held = |manager: &mut Manager| {
+        let said = manager.said.text.windows(HELD.len());
+        said.into_iter().any(|line| line == HELD.as_bytes())
+    };
+    manager.awaited(held, "the owner reaches its hand-back");
+    let custody = (Some(boot), false);
+    let mut clock = hasty();
+    let stopped = match by {
+        By::Start => {
+            let serial = admitted.serial();
+            let release = |limit| released(&binder, serial, Some(&admitted), (&mut clock, limit));
+            unwound(
+                Ok(Unit::Own),
+                (&mut manager, &base, 1),
+                &mut clock_us,
+                release,
+            )
+        }
+        By::Stop => {
+            let release =
+                |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
+            let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+            Err(format!("stop exits {exit}"))
+        }
+    };
+    assert!(
+        bound.record() == record,
+        "{by:?}: the release removed the record"
+    );
+    assert_eq!(
+        bound.overrides(),
+        unrestored,
+        "{by:?}: no device is restored"
+    );
+    assert!(!manager.killed, "{by:?}: the final kill ended the owner");
+    assert!(manager.running(), "{by:?}: the owner ended");
+    let second = OwnerLock::acquire(state).map(drop);
+    let second = second.map_err(|error| error.kind());
+    let held = Err(std::io::ErrorKind::WouldBlock);
+    assert_eq!(second, held, "{by:?}: the owner holds its lock");
+    assert!(!custody_held(state, boot), "{by:?}: the mark is unwritten");
+    let stopped = stopped.unwrap_err();
+    match by {
+        By::Start => {
+            assert!(stopped.contains("unfinished at the limit"), "{stopped}");
+            let kept = "start releases nothing while the unit";
+            assert!(stopped.contains(kept), "{stopped}");
+        }
+        By::Stop => assert_eq!(stopped, "stop exits 1"),
+    }
+    drop(manager.main.stdin.take());
+    manager.awaited(
+        |manager| !manager.running(),
+        "the owner ends behind its mark",
+    );
+    let ended = manager.main.wait().unwrap();
+    assert!(ended.success(), "{by:?}: {ended}");
+    assert!(custody_held(state, boot), "{by:?}: the mark stands");
+    drop(locked(state));
+    let mut clock = hasty();
+    let release = |serial: &str, limit| released(&binder, serial, None, (&mut clock, limit));
+    let exit = stop_run(&base, &mut manager, &mut clock_us, release, custody);
+    assert_eq!(exit, 1, "{by:?}: stop behind the mark");
+    assert!(
+        bound.record() == record,
+        "{by:?}: the mark keeps the record"
+    );
+    assert_eq!(
+        bound.overrides(),
+        unrestored,
+        "{by:?}: the mark keeps the device"
+    );
+}
+
+#[test]
+fn an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device() {
+    match std::env::var_os(ROOT) {
+        Some(root) => owner_held(Path::new(&root)),
+        None => held_through_a_stop_of_its_unit(By::Start),
+    }
+}
+
+#[test]
+fn an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_its_device() {
+    held_through_a_stop_of_its_unit(By::Stop);
+}
