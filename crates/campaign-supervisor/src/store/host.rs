@@ -374,6 +374,11 @@ impl Vacant {
 
 /// [`vacant_entry`] opens the parent of `path` and returns a [`Vacant`]
 /// for the final name in the opened parent.
+///
+/// # Errors
+///
+/// `vacant_entry` requires the final name to be vacant in the opened
+/// parent.
 pub fn vacant_entry(path: &Path) -> io::Result<Vacant> {
     let absolute = step::call(Step::Open, || std::path::absolute(path))?;
     let (Some(above), Some(name)) = (absolute.parent(), absolute.file_name()) else {
@@ -492,6 +497,9 @@ impl NewDir {
         self.identity
     }
 
+    /// # Errors
+    ///
+    /// As [`make`].
     pub fn create_dir(&self, name: &super::Name) -> io::Result<NewDir> {
         let (held, status) = make(&self.held, name.as_c_str(), name.as_str())?;
         Ok(NewDir {
@@ -500,6 +508,8 @@ impl NewDir {
         })
     }
 
+    /// Returns whether `path` names the held directory by device and
+    /// inode. A symlink at the last name of `path` names itself.
     pub fn named_by(&self, path: &Path) -> io::Result<bool> {
         let spelled: PathBuf = path.components().collect();
         if spelled.file_name().is_none() {
@@ -1017,6 +1027,10 @@ pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
 pub struct HeldDir(fs::File);
 
 impl HeldDir {
+    /// # Errors
+    ///
+    /// If the last name of `path` is a symlink or another nondirectory,
+    /// `open` returns the operating system's error.
     pub fn open(path: &Path) -> io::Result<Self> {
         let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let open = || OpenOptions::new().read(true).custom_flags(flags).open(path);
@@ -1035,6 +1049,13 @@ impl HeldDir {
         })
     }
 
+    /// Entries `first` and `second` swap places atomically within the
+    /// held directory.
+    ///
+    /// # Errors
+    ///
+    /// If either entry is missing, `exchanged` returns `NotFound` and
+    /// leaves both names unchanged.
     pub fn exchanged(&self, first: &super::Name, second: &super::Name) -> io::Result<()> {
         let (first, second) = (first.as_c_str(), second.as_c_str());
         step::call(Step::Rename, || sys::exchange(&self.0, first, second))

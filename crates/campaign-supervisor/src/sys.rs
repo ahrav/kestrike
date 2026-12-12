@@ -143,6 +143,48 @@ unsafe fn owned(fd: libc::c_long, zero: Zero) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
+/// A close-on-exec duplicate of descriptor `number`, numbered 3 or above.
+///
+/// # Errors
+///
+/// The `fcntl` error of the duplication. `InvalidData` for a result in
+/// `0..=libc::STDERR_FILENO` and for a result whose flags `F_GETFD`
+/// fails to read; the reported number's ownership stays unchanged.
+fn duplicated(number: libc::c_int) -> io::Result<File> {
+    let words = [
+        Word::from(number),
+        Word::from(libc::F_DUPFD_CLOEXEC),
+        3,
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `fcntl` takes the number, `F_DUPFD_CLOEXEC` and the least
+    // number of the duplicate by value.
+    let moved = unsafe { raw(libc::SYS_fcntl, words) };
+    if moved < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let refused = |reason: String| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let moved = libc::c_int::try_from(moved).map_err(io::Error::other)?;
+    if moved <= libc::STDERR_FILENO {
+        return Err(refused(format!(
+            "a duplication above standard error returned {moved}, which is refused"
+        )));
+    }
+    let words = [Word::from(moved), Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    if unsafe { raw(libc::SYS_fcntl, words) } < 0 {
+        let error = io::Error::last_os_error();
+        return Err(refused(format!(
+            "a duplication returned {moved}, which names no open descriptor: {error}"
+        )));
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` returned `moved`, an open descriptor above
+    // standard error that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(moved) })
+}
+
 /// Whether descriptor `number` names the open file description that
 /// `held` names.
 ///
@@ -173,27 +215,14 @@ fn same_description(held: &File, number: libc::c_int) -> io::Result<bool> {
 }
 
 fn zero() -> io::Result<Zero> {
-    let words = [0, Word::from(libc::F_DUPFD_CLOEXEC), 3, 0, 0, 0];
-    // SAFETY: `fcntl` takes the number, `F_DUPFD_CLOEXEC` and the least
-    // number of the duplicate by value.
-    let held = unsafe { raw(libc::SYS_fcntl, words) };
-    if held < 0 {
-        return match io::Error::last_os_error().raw_os_error() {
+    match duplicated(0) {
+        Ok(held) => Ok(Zero::Open(held)),
+        Err(error) => match error.raw_os_error() {
             Some(libc::EBADF) => Ok(Zero::Closed),
             Some(libc::EMFILE | libc::EINVAL) => Ok(Zero::Unheld),
-            _ => Err(io::Error::last_os_error()),
-        };
+            _ => Err(error),
+        },
     }
-    let held = libc::c_int::try_from(held).map_err(io::Error::other)?;
-    if held <= libc::STDERR_FILENO {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a duplication above standard error returned {held}, which is refused"),
-        ));
-    }
-    // SAFETY: the call returned `held`, a new descriptor above standard
-    // error that nothing else owns.
-    Ok(Zero::Open(unsafe { File::from_raw_fd(held) }))
 }
 
 /// Opens `name` beneath `dir` under the confined resolution, with
@@ -400,21 +429,7 @@ pub(crate) fn above_stdio(file: File) -> io::Result<File> {
     if file.as_raw_fd() > libc::STDERR_FILENO {
         return Ok(file);
     }
-    // SAFETY: F_DUPFD_CLOEXEC takes integers and touches no memory, and
-    // `file` owns its descriptor throughout the call.
-    let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-    if moved < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if moved <= libc::STDERR_FILENO {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a duplication above standard error returned {moved}, which is refused"),
-        ));
-    }
-    // SAFETY: the call returned `moved`, a new open descriptor that
-    // nothing else owns.
-    Ok(unsafe { File::from_raw_fd(moved) })
+    duplicated(file.as_raw_fd())
 }
 
 /// Sets up `command` so the process it starts holds `file`'s descriptor at
@@ -1722,6 +1737,20 @@ pub(crate) mod tests {
         call: libc::c_long,
         mut act: impl FnMut(&libc::seccomp_data) + Send + 'static,
     ) {
+        answered(call, move |data| {
+            act(data);
+            None
+        });
+    }
+
+    /// As in [`reported`], the listener passes each report's data to a
+    /// callback, `answer`. A value that `answer` returns is the call's
+    /// result in the kernel's place, and `None` has the kernel run the
+    /// call.
+    fn answered(
+        call: libc::c_long,
+        mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
+    ) {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
         std::thread::spawn(move || {
@@ -1738,12 +1767,15 @@ pub(crate) mod tests {
                 if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                     return;
                 }
-                act(&notice.data);
+                let value = answer(&notice.data);
                 let mut response = libc::seccomp_notif_resp {
                     id: notice.id,
-                    val: 0,
+                    val: value.unwrap_or(0),
                     error: 0,
-                    flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+                    flags: match value {
+                        Some(_) => 0,
+                        None => libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+                    },
                 };
                 let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
                 // SAFETY: `response` lives through the call, which reads it.
@@ -2234,6 +2266,39 @@ pub(crate) mod tests {
         let refused = super::above_stdio(low).map(std::mem::forget);
         let refused = refused.expect_err("a duplication that returns 0 is owned");
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_duplication_answered_with_a_closed_number_is_refused() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::a_duplication_answered_with_a_closed_number_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let held = std::fs::File::open("/dev/null").expect("premise: a file opens");
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let dead = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+        // SAFETY: `dead` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        let shut = unsafe { libc::close(dead) };
+        assert!(dead >= 1000 && shut == 0, "premise: a closed number");
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took the stream's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        let duplication = u64::try_from(libc::F_DUPFD_CLOEXEC).unwrap();
+        answered(libc::SYS_fcntl, move |data| {
+            (data.args[1] == duplication).then_some(dead.into())
+        });
+        let refused = super::above_stdio(low).map(std::mem::forget);
+        let refused = refused.expect_err("a duplication that returns a closed number is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        let told = format!("returned {dead}, which names no open descriptor");
+        assert!(refused.to_string().contains(&told), "{refused}");
     }
 
     /// An `exec` in place of the process that called `pass` fails with
