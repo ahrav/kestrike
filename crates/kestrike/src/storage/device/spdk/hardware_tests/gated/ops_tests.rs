@@ -695,9 +695,12 @@ fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
     let (tenured, replies) = served((&mut rig, &mut doubled, &setup), first, plant, &requests);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let told = replied(&replies);
-    let acked =
-        |(asked, told): (&Request, &Replied)| asked.op != Op::Fill || *told == Replied::Acked;
-    assert!(requests.iter().zip(&told).all(acked), "{told:?}");
+    let owed = |asked: &Request| match asked.op {
+        Op::Fill => Replied::Acked,
+        _ => Replied::Error,
+    };
+    let expected: Vec<_> = requests.iter().map(owed).collect();
+    assert_eq!(told, expected, "each fill acked and each cut get an error");
     let short = |seen: &Seen| matches!(seen, Seen::Fetched(fetched, taken) if *fetched != Fetched::Complete && *taken > 0);
     assert!(seen(&log).iter().any(short), "{:?}", log.borrow());
 
