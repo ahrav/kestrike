@@ -1,14 +1,13 @@
-//! [`faithful`] compares the receipt replay's inputs in a worktree with commit trees: the
-//! ledger, `chaos/runs/` and `chaos/receipts/` with the tree of the commit the worktree was made
-//! at, and the paths of the judges' digest with the tree of the pushed tip. Sparse patterns and a
-//! checkout filter of the clone give a worktree other bytes than its commit holds, so each arm
-//! of the replay's row starts only behind this comparison.
+//! [`faithful`] compares the receipt replay's inputs in a worktree with commit trees: the whole
+//! of `chaos/` with the tree of the commit the worktree was made at, and the paths of the
+//! judges' digest with the tree of the pushed tip. Sparse patterns and a checkout filter of the
+//! clone give a worktree other bytes than its commit holds, so each arm of the replay's row
+//! starts only behind this comparison.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -22,36 +21,34 @@ use crate::text::Text;
 
 use super::worktree::{Ended, git_read, unlinked};
 
-/// The ledger, and the two directories whose every entry the replay lists.
-const LEDGER: &str = "chaos/ledger.json";
-const LISTED: [&str; 2] = ["chaos/runs", "chaos/receipts"];
+/// The directory the replay copies whole, and the directory of it whose entries are the receipts.
+const CHAOS: &str = "chaos";
+const RECEIPTS: &str = "chaos/receipts";
 
 /// Each blob of a commit's tree by its path: its mode as Git writes it, and its object id.
 type Blobs = BTreeMap<String, (String, String)>;
 
-/// `faithful` returns `Ok(Ok(()))` when the replay's inputs in the worktree `tree` match their
-/// commits. The ledger and every entry below `chaos/runs` and `chaos/receipts` match `records`,
-/// and the two directories hold no further entry. Each path of the judges' digest matches
-/// `judged` where `judged` holds a blob there; the hook's rows give a tree without a lockfile
-/// the working copy's. At the tip both commits are the tip. At a base `records` is the base and `judged` the tip, whose digest entries the hook has
-/// given the base's worktree. `faithful` opens each file once with symlink following disabled
-/// and hashes its raw bytes, the bytes the replay reads, as a Git blob.
+/// `faithful` returns `Ok(Ok(()))` when the replay's inputs in the worktree `tree` are those of
+/// their commits. `chaos/receipts` is a directory of `tree`. The regular files of `tree` below
+/// `chaos/` are the blobs of `records` there, path for path and byte for byte, and `chaos/`
+/// holds no symbolic link and no entry of a further kind. Each path of the judges' digest holds
+/// the blob of `judged` in `tree`, and no entry where `judged` holds none. At the tip both
+/// commits are the tip. At a base `records` is the base and `judged` the tip, whose digest
+/// entries the hook has given the base's worktree. `faithful` opens each file once with symlink
+/// following disabled and hashes its raw bytes, the bytes the replay reads, as a Git blob.
 ///
 /// # Errors
 ///
 /// The inner error is a reason that refuses the row: a listing Git refuses or that [`blobs`]
-/// refuses, a path whose parent in `tree` is a symbolic link, a blob the worktree lacks or holds
-/// with other bytes or as another kind of entry, an entry the commit lacks, and a read that
-/// fails. The outer errors are those of [`git_read`].
+/// refuses, and each refusal of [`whole`] and of [`sourced`]. The outer errors are those of
+/// [`git_read`].
 pub(super) fn faithful(
     environ: &Environ,
     tree: &Path,
     records: &Text,
     judged: &Text,
 ) -> Result<Result<(), String>, Ended> {
-    let mut paths = vec![LEDGER.to_owned()];
-    paths.extend(LISTED.map(str::to_owned));
-    let held = match listed(environ, tree, records, &paths)? {
+    let held = match listed(environ, tree, records, &[CHAOS.to_owned()])? {
         Ok(held) => held,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -65,10 +62,8 @@ pub(super) fn faithful(
         Ok(digest) => digest,
         Err(reason) => return Ok(Err(reason)),
     };
-    let names: Vec<&str> = sources.iter().map(String::as_str).collect();
-    Ok(absent(tree, records, &held, LEDGER)
-        .and_then(|()| matched(tree, records, &held, &[LEDGER], &LISTED))
-        .and_then(|()| matched(tree, judged, &digest, &names, &[]))
+    Ok(whole(tree, records, &held)
+        .and_then(|()| sourced(tree, judged, &digest, &sources))
         .map_err(|reason| {
             format!(
                 "the checkout differs from its commit: {reason}; the replay runs only on a \
@@ -144,39 +139,63 @@ fn blob_id(bytes: &[u8], like: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `matched` compares `tree` with `held`, the blobs of `commit` at `files` and below
-/// `directories`: each blob stands in `tree` with its bytes, and each entry of `tree` below
-/// `directories` that is no directory is one of the blobs.
+/// `whole` compares `chaos/` of `tree` with `held`, every blob of `commit` at and below `chaos`.
 ///
 /// # Errors
 ///
-/// The first difference, with its path, and the path and the error of a read that fails. A blob
-/// of `held` at another path than `files` and `directories` give is a difference.
-pub(super) fn matched(
+/// A `chaos/receipts` that `tree` lacks or holds as another entry than a directory, each refusal
+/// of [`walked`], the first blob of `held` that [`same`] refuses, and the first regular file
+/// below `chaos/` that `held` lacks.
+pub(super) fn whole(tree: &Path, commit: &Text, held: &Blobs) -> Result<(), String> {
+    unlinked(tree, RECEIPTS)?;
+    match fs::symlink_metadata(tree.join(RECEIPTS)) {
+        Ok(status) if status.is_dir() => (),
+        Ok(status) if status.is_symlink() => return Err(linked(RECEIPTS)),
+        Ok(_) => return Err(unlisted("another entry than a directory")),
+        Err(error) if ignored(&error) => return Err(unlisted("no entry")),
+        Err(error) => return Err(format!("{RECEIPTS}: {error}")),
+    }
+    let mut found = BTreeSet::new();
+    walked(tree, CHAOS, &mut found)?;
+    for (path, (mode, id)) in held {
+        same(tree, commit, path, mode, id)?;
+        found.remove(path);
+    }
+    found
+        .first()
+        .map_or(Ok(()), |path| Err(extra(commit, path)))
+}
+
+/// `sourced` compares `tree` at `names`, the paths of the judges' digest, with `held`, the blobs
+/// of `commit` at and below them.
+///
+/// # Errors
+///
+/// A blob of `held` below one of `names`, the refusal of [`unlinked`] for a name, the first name
+/// whose blob [`same`] refuses, and the first name that `tree` holds and `held` lacks.
+pub(super) fn sourced(
     tree: &Path,
     commit: &Text,
     held: &Blobs,
-    files: &[&str],
-    directories: &[&str],
+    names: &[String],
 ) -> Result<(), String> {
-    let below = |path: &str| {
-        directories.iter().any(|directory| {
-            path.strip_prefix(directory)
-                .is_some_and(|rest| rest.starts_with('/'))
-        })
-    };
-    for (path, (mode, id)) in held {
-        if !files.contains(&path.as_str()) && !below(path) {
-            return Err(format!(
-                "the commit {} holds {path} below a path the replay reads as a file",
-                short(commit)
-            ));
-        }
-        same(tree, commit, path, mode, id)?;
+    if let Some(path) = held.keys().find(|path| !names.contains(path)) {
+        return Err(format!(
+            "the commit {} holds {path} below a path the replay reads as a file",
+            short(commit)
+        ));
     }
-    for directory in directories {
-        unlinked(tree, directory)?;
-        walked(tree, commit, held, directory)?;
+    for name in names {
+        unlinked(tree, name)?;
+        match held.get(name) {
+            Some((mode, id)) => same(tree, commit, name, mode, id)?,
+            None => match fs::symlink_metadata(tree.join(name)) {
+                Err(error) if ignored(&error) => (),
+                Err(error) => return Err(format!("{name}: {error}")),
+                Ok(status) if status.is_symlink() => return Err(linked(name)),
+                Ok(_) => return Err(extra(commit, name)),
+            },
+        }
     }
     Ok(())
 }
@@ -188,56 +207,71 @@ fn extra(commit: &Text, path: &str) -> String {
     )
 }
 
-/// `absent` refuses an entry of `tree` at `file` where `held`, the blobs of `commit`, holds none
-/// there.
-fn absent(tree: &Path, commit: &Text, held: &Blobs, file: &str) -> Result<(), String> {
-    if held.contains_key(file) {
-        return Ok(());
-    }
-    unlinked(tree, file)?;
-    match fs::symlink_metadata(tree.join(file)) {
-        Err(error) if ignored(&error) => Ok(()),
-        Err(error) => Err(format!("{file}: {error}")),
-        Ok(_) => Err(extra(commit, file)),
-    }
+fn linked(path: &str) -> String {
+    format!("{path} is a symbolic link, and the replay reads its inputs through none")
 }
 
-/// `walked` refuses each entry below `directory` of `tree` that is no directory and no blob of
-/// `held`. A `directory` that `tree` lacks has no entry.
-fn walked(tree: &Path, commit: &Text, held: &Blobs, directory: &str) -> Result<(), String> {
-    let at = tree.join(directory);
+fn unlisted(found: &str) -> String {
+    format!(
+        "the checkout holds {found} at {RECEIPTS}, and the replay reads a tree without that \
+         directory as a tree without receipts"
+    )
+}
+
+/// `walked` adds each regular file at and below `directory` of `tree` to `found`, by its path
+/// from `tree`, and follows no link.
+///
+/// # Errors
+///
+/// The first entry that is a symbolic link, the first that is no regular file and no directory,
+/// a name that is not UTF-8, and the directory and the error of a listing that fails.
+fn walked(tree: &Path, directory: &str, found: &mut BTreeSet<String>) -> Result<(), String> {
     let named = |error: io::Error| format!("{directory}: {error}");
-    let status = match fs::symlink_metadata(&at) {
-        Ok(status) => status,
-        Err(error) if ignored(&error) => return Ok(()),
-        Err(error) => return Err(named(error)),
-    };
-    if !status.is_dir() {
-        return Err(extra(commit, directory));
-    }
-    for entry in fs::read_dir(&at).map_err(named)? {
+    for entry in fs::read_dir(tree.join(directory)).map_err(named)? {
         let entry = entry.map_err(named)?;
         let name = entry.file_name();
         let name = name
             .to_str()
             .ok_or_else(|| format!("{directory}: an entry's name is not UTF-8"))?;
         let path = format!("{directory}/{name}");
-        if entry.file_type().map_err(named)?.is_dir() {
-            walked(tree, commit, held, &path)?;
-        } else if !held.contains_key(&path) {
-            return Err(extra(commit, &path));
+        let kind = entry.file_type().map_err(named)?;
+        if kind.is_dir() {
+            walked(tree, &path, found)?;
+        } else if kind.is_symlink() {
+            return Err(linked(&path));
+        } else if kind.is_file() {
+            found.insert(path);
+        } else {
+            return Err(format!(
+                "{path}: the checkout's entry is no regular file and no directory"
+            ));
         }
     }
     Ok(())
 }
 
 /// `same` compares the entry of `tree` at `path` with the blob `id` of `commit`, whose mode there
-/// is `mode`: a regular file's bytes, or a symbolic link's target.
+/// is `mode`: the bytes of a regular file, opened once without following a link.
+///
+/// # Errors
+///
+/// A `mode` of a symbolic link or of another entry than a file, a `path` that `tree` lacks, holds
+/// as a symbolic link or as another entry than a regular file, bytes that hash to another blob,
+/// and the path and the error of a read that fails.
 fn same(tree: &Path, commit: &Text, path: &str, mode: &str, id: &str) -> Result<(), String> {
-    unlinked(tree, path)?;
-    let at = tree.join(path);
+    match mode {
+        "100644" | "100755" => (),
+        "120000" => return Err(linked(path)),
+        _ => {
+            return Err(format!(
+                "{path}: the commit's entry has mode {mode}, no file's"
+            ));
+        }
+    }
     let named = |error: io::Error| {
-        if ignored(&error) {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            linked(path)
+        } else if ignored(&error) {
             format!(
                 "the checkout lacks {path}, and the commit {} holds blob {id} there",
                 short(commit)
@@ -246,31 +280,16 @@ fn same(tree: &Path, commit: &Text, path: &str, mode: &str, id: &str) -> Result<
             format!("{path}: {error}")
         }
     };
-    let bytes = match mode {
-        "100644" | "100755" => {
-            let mut file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&at)
-                .map_err(named)?;
-            if !file.metadata().map_err(named)?.is_file() {
-                return Err(format!("{path}: the checkout's entry is no regular file"));
-            }
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(named)?;
-            bytes
-        }
-        "120000" => fs::read_link(&at)
-            .map_err(named)?
-            .as_os_str()
-            .as_bytes()
-            .to_vec(),
-        _ => {
-            return Err(format!(
-                "{path}: the commit's entry has mode {mode}, no file's and no link's"
-            ));
-        }
-    };
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(tree.join(path))
+        .map_err(named)?;
+    if !file.metadata().map_err(named)?.is_file() {
+        return Err(format!("{path}: the checkout's entry is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(named)?;
     let found = blob_id(&bytes, id);
     if found == id {
         Ok(())

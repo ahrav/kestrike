@@ -379,79 +379,45 @@ fn a_diagnostic_of_an_unjudged_base_refuses_a_clean_tip() {
     }
 }
 
-/// `locked` makes a directory outside the repository that holds one receipt and commits a link to
-/// it as the run `linked` of `chaos/receipts`. The replay lists the link's target as the run's
-/// directory, and a mode of 0 on the target denies that listing in every worktree.
-fn locked(fx: &Fixture) -> (std::path::PathBuf, String) {
-    let target = fx.temp.join("locked");
+/// A commit holds a link below `chaos/receipts` to a directory outside the repository that holds
+/// one receipt, which the replay would list as a run's directory. The row refuses at a tip that
+/// holds the link before the replay starts, and refuses the comparison with a base that holds
+/// it: the replay reads no receipt through a link.
+#[test]
+fn a_link_below_chaos_refuses_the_replay_at_either_arm() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let target = fx.temp.join("outside");
     fs::create_dir(&target).expect("the directory is made");
     fs::write(target.join("row.json"), "{}\n").expect("the receipt is written");
     let linked = fx.link(
         "chaos/receipts/linked",
         target.to_str().expect("the fixture's path is UTF-8"),
     );
-    (target, linked)
-}
-
-fn mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
-}
-
-/// A receipt listing that the system denies names no receipt, and the replay then prints its one
-/// line for the whole tree, which the hook refuses at the tip and at the base. Beside a readable
-/// listing the same trees print the receipt's own line, so the denied listing reads neither as a
-/// tree with no receipt nor as the readable one.
-#[test]
-fn a_denied_receipt_listing_refuses_at_the_tip_and_at_the_base() {
-    let fx = Fixture::new();
-    let clean = contract(&fx);
-    let (target, linked) = locked(&fx);
     fx.git(&["rm", "-q", "--", "chaos/receipts/linked"]);
     let unlinked = fx.commit(&[("chaos/survey.md", "s\n\n")]);
-    let receipt = "chaos/receipts/linked/row.json cannot be replayed: no member 'key'";
-    let readable = fx.push(&[(&linked, &clean)]);
-    assert_eq!(
-        refused(&readable),
-        [format!(
-            "refs/heads/x: remote base {}: incomplete replay: {receipt}",
-            &clean[..12]
-        )],
-        "{}",
-        readable.stderr
+    let reason = format!(
+        "{DIFFERS}chaos/receipts/linked is a symbolic link, and the replay reads its inputs \
+         through none; "
     );
-    mode(&target, 0);
-    let denied = fs::read_dir(&target).is_err();
-    let runs = [
-        (fx.push(&[(&linked, &clean)]), &clean, "incomplete replay: "),
+    let arms = [
+        (&linked, &clean, format!("tip {}: {reason}", &linked[..12])),
         (
-            fx.push(&[(&unlinked, &linked)]),
+            &unlinked,
             &linked,
-            "incomplete replay at the base: ",
+            format!("refs/heads/x: remote base {}: {reason}", &linked[..12]),
         ),
     ];
-    mode(&target, 0o700);
-    if !denied {
-        eprintln!("the denied listing is passed over: root lists the locked directory");
-        return;
-    }
-    for (run, base, arm) in &runs {
+    for (tip, base, start) in arms {
+        let run = fx.push(&[(tip, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
-        let start = format!(
-            "refs/heads/x: remote base {}: {arm}cannot list the receipts or the runs: ",
-            &base[..12]
-        );
-        let [failure] = refused(run)[..] else {
+        let [failure] = refused(&run)[..] else {
             panic!("one failure names the replay: {}", run.stderr);
         };
-        assert!(
-            failure.starts_with(&start)
-                && failure.ends_with("/chaos/receipts/linked: Permission denied (os error 13)"),
-            "{}",
-            run.stderr
-        );
+        assert!(failure.starts_with(&start), "{}", run.stderr);
+        assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
     }
-    assert_eq!(fx.worktrees(), 1);
 }
 
 /// The hook replays a base that the tip's history does not hold, as a forced update names one,
@@ -530,9 +496,10 @@ fn a_base_without_the_ledger_refuses_the_row_of_a_clean_tip() {
 const SOURCES: &str = "crates/kestrike-tools/src/chaos_judges";
 
 /// The judges' digest covers [`JUDGES`] and the other files of its directory, which one tree
-/// holds as a link to a directory outside the repository. The hook refuses the row where the link stands in the base's worktree
-/// and where it stands in the tip's, and the file behind the link keeps its bytes: the hook
-/// neither removes it nor writes the other tree's copy over it.
+/// holds as a link to a directory outside the repository. The hook refuses the row where the
+/// link stands in the base's worktree, ahead of the copy of the tip's sources, and where it
+/// stands in the tip's, before the tip's replay starts. The file behind the link keeps its
+/// bytes: the hook neither removes it nor writes the other tree's copy over it.
 #[test]
 fn a_linked_directory_above_a_judged_source_refuses_the_row_and_keeps_the_file_behind_it() {
     let fx = Fixture::new();
@@ -551,11 +518,12 @@ fn a_linked_directory_above_a_judged_source_refuses_the_row_and_keeps_the_file_b
         outside.to_str().expect("the fixture's path is UTF-8"),
     );
     let again = fx.commit(&[("chaos/survey.md", "s\n\n\n")]);
-    for (tip, base) in [(&plain, &linked), (&again, &plain)] {
+    let at_base = format!("refs/heads/x: remote base {}: {SOURCES}/", &linked[..12]);
+    let at_tip = format!("tip {}: {DIFFERS}{SOURCES}/", &again[..12]);
+    for (tip, base, start) in [(&plain, &linked, at_base), (&again, &plain, at_tip)] {
         let run = fx.push(&[(tip, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
-        let start = format!("refs/heads/x: remote base {}: {SOURCES}/", &base[..12]);
-        let end = format!(
+        let link = format!(
             ": {SOURCES} is a symbolic link, and the hook reads, removes and writes a judged \
              source only below directories of the worktree's own"
         );
@@ -563,10 +531,11 @@ fn a_linked_directory_above_a_judged_source_refuses_the_row_and_keeps_the_file_b
             panic!("one failure names the replay: {}", run.stderr);
         };
         assert!(
-            failure.starts_with(&start) && failure.ends_with(&end),
+            failure.starts_with(&start) && failure.contains(&link),
             "{}",
             run.stderr
         );
+        assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
         assert_eq!(
             fs::read_to_string(outside.join("mod.rs")).ok().as_deref(),
             Some("kept\n"),
@@ -724,23 +693,20 @@ fn an_old_tip_this_clone_lacks_refuses_the_row_of_a_clean_tip() {
 
 const DIFFERS: &str = "the checkout differs from its commit: ";
 
-/// The hook's worktrees take the sparse patterns of the clone's own. Patterns that leave out the
-/// receipts' directory, or one run's record, give both arms a tree without them, which would
-/// replay as a tree that holds none: the row refuses at the tip before the replay starts, and
-/// compares nothing.
+/// The hook's worktrees take the sparse patterns of the clone's own. Patterns that leave out a
+/// run's record or the project file give both arms a tree without it: the row refuses at the tip
+/// before the replay starts, and compares nothing.
 #[test]
-fn a_sparse_checkout_refuses_the_replay_before_it_starts() {
+fn a_sparse_omission_refuses_the_replay_before_it_starts() {
     let fx = Fixture::new();
     let clean = contract(&fx);
     fx.commit(&[("chaos/receipts/fences/row.json", "{\"stale\": 1}\n")]);
     let tip = fx.commit(&[("chaos/survey.md", "s\n\n")]);
     let run = fx.push(&[(&tip, &clean)]);
     assert!(run.stderr.contains("diagnostics: tip "), "{}", run.stderr);
-    for (pattern, lacked) in [
-        ("!/chaos/receipts/", "chaos/receipts/fences/row.json"),
-        ("!/chaos/runs/run/run.json", "chaos/runs/run/run.json"),
-    ] {
-        fx.git(&["sparse-checkout", "set", "--no-cone", "/*", pattern]);
+    for lacked in ["chaos/runs/run/run.json", "chaos/project.yaml"] {
+        let pattern = format!("!/{lacked}");
+        fx.git(&["sparse-checkout", "set", "--no-cone", "/*", &pattern]);
         assert!(!fx.repo.join(lacked).exists(), "{pattern}");
         let blob = fx.git(&["rev-parse", &format!("{tip}:{lacked}")]);
         let run = fx.push(&[(&tip, &clean)]);
@@ -759,6 +725,51 @@ fn a_sparse_checkout_refuses_the_replay_before_it_starts() {
         assert_eq!(fx.worktrees(), 1);
         fx.git(&["sparse-checkout", "disable"]);
     }
+}
+
+/// The replay lists a tree without `chaos/receipts` as a tree without receipts and exits 0. The
+/// row refuses such a tree before the replay starts: a worktree whose sparse patterns leave the
+/// directory out, a tip whose commit holds no receipt, and a base whose commit holds none.
+#[test]
+fn an_absent_receipt_directory_refuses_the_replay_at_either_arm() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let tip = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    fx.git(&["rm", "-rq", "--", "chaos/receipts"]);
+    let bare = fx.commit(&[("chaos/survey.md", "s\n\n\n")]);
+    let restored = fx.commit(&[("chaos/receipts/fences/row.json", "{}\n")]);
+    let reason = format!(
+        "{DIFFERS}the checkout holds no entry at chaos/receipts, and the replay reads a tree \
+         without that directory as a tree without receipts; "
+    );
+    let at_tip = |tip: &str| format!("tip {}: {reason}", &tip[..12]);
+    fx.git(&[
+        "sparse-checkout",
+        "set",
+        "--no-cone",
+        "/*",
+        "!/chaos/receipts/",
+    ]);
+    assert!(!fx.repo.join("chaos/receipts").exists());
+    let sparse = fx.push(&[(&tip, &clean)]);
+    fx.git(&["sparse-checkout", "disable"]);
+    let arms = [
+        (sparse, at_tip(&tip)),
+        (fx.push(&[(&bare, &clean)]), at_tip(&bare)),
+        (
+            fx.push(&[(&restored, &bare)]),
+            format!("refs/heads/x: remote base {}: {reason}", &bare[..12]),
+        ),
+    ];
+    for (run, start) in arms {
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let [failure] = refused(&run)[..] else {
+            panic!("one failure names the replay: {}", run.stderr);
+        };
+        assert!(failure.starts_with(&start), "{}", run.stderr);
+        assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    }
+    assert_eq!(fx.worktrees(), 1);
 }
 
 /// A checkout filter of the clone rewrites a run's record as the hook's worktrees are made, so
