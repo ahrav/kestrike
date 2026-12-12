@@ -1978,6 +1978,74 @@ fn an_issued_token_behind_two_ambiguous_ones_takes_its_turn_at_two_calls_a_tick(
     }
 }
 
+/// CALL-ROTATION: With `calls_per_tick = 1` and `create_settle_us = 2 * tick_us`, shard 2's created replacement
+/// sends one attach request in 12 ticks while shards 1 and 3 each receive `Err(SettleError::Ambiguous)` on at
+/// least two settling reads.
+#[test]
+fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_tick() {
+    let mut config = super::config::config_of(8);
+    config.create_settle_us = 2 * config.tick_us;
+    let mut cell = Cell::with(6, 3, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    assert!(cell.designated());
+    let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
+    let held = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[1], held, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let recorded = |outcome: &Outcome| outcome.replaced == Some(Replaced::Recorded);
+    cell.run_until(40, |cell| {
+        let made = receipt(cell, 2).and_then(|held| held.phase.volume());
+        made.is_some_and(|made| !record_of(cell, made).events.is_empty())
+    });
+    let replacement = receipt(&cell, 2).and_then(|held| held.phase.volume());
+    let replacement = replacement.expect("shard 2's created volume");
+    assert_eq!(record_of(&cell, replacement).events.len(), 1);
+    assert!(
+        cell.attach_calls()
+            .iter()
+            .all(|(volume, _)| *volume != replacement)
+    );
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
+    for record in [&before[0], &before[2]] {
+        issued_at(&mut cell, record, wide, true);
+        cell.fixture.world.volume(record.active, error());
+    }
+    let mut reads = [0_usize; 3];
+    let mut requested = 0;
+    for _ in 0..12 {
+        let (_, outcomes) = cell.tick();
+        assert!(!outcomes.iter().any(recorded));
+        for outcome in &outcomes {
+            let number = outcome.step.shard().get() as usize;
+            match outcome.replaced {
+                Some(Replaced::Settled(answer)) => {
+                    assert_eq!(answer, Err(SettleError::Ambiguous), "shard {number}");
+                    reads[number - 1] += 1;
+                }
+                Some(Replaced::Requested(_)) => requested += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        requested, 1,
+        "the created replacement's attach request: {reads:?}"
+    );
+    assert!(
+        cell.attach_calls()
+            .iter()
+            .any(|(volume, _)| *volume == replacement)
+    );
+    assert!(reads[0] > 1 && reads[2] > 1, "{reads:?}");
+    assert!(reads[0].abs_diff(reads[2]) <= 1, "{reads:?}");
+    assert_eq!(reads[1], 0);
+}
+
 /// REPLACE and the deploy phase: a created replacement that holds its attach event names its host on the plan's
 /// step, which the deploy phase reads as a designation; once its row of the listing refuses its layout the step
 /// names no host and the plan designates nothing, while the step still raises the `Layout` alarm.
@@ -3879,16 +3947,16 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 1) {
-                let first = Some(Key::Shard(shard(1)));
-                fail_next_write_to(&cell, Key::Volume(before[0].active), first);
+            if !moved(&cell, 2) {
+                let first = Some(Key::Shard(shard(2)));
+                fail_next_write_to(&cell, Key::Volume(before[1].active), first);
             } else {
                 *cell.hook.borrow_mut() = None;
                 *cell.after.borrow_mut() = None;
                 cell.faults.borrow_mut().at = None;
             }
             let pending =
-                moved(&cell, 1) && record_of(&cell, before[0].active).state != VolumeState::Retired;
+                moved(&cell, 2) && record_of(&cell, before[1].active).state != VolumeState::Retired;
             let calls_before = calls(&cell) + cell.attach_calls().len();
             let (_, outcomes) = cell.tick();
             let sent = calls(&cell) + cell.attach_calls().len() - calls_before;
@@ -3917,7 +3985,7 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
             over_budget += (outcomes.iter())
                 .filter(|outcome| outcome.verdict == Verdict::Wait(Reason::Budget))
                 .count();
-            let retired = record_of(&cell, before[0].active).state == VolumeState::Retired;
+            let retired = record_of(&cell, before[1].active).state == VolumeState::Retired;
             if pending && wrote == 1 {
                 waited += 1;
                 retried_beside_a_write += usize::from(retired);
