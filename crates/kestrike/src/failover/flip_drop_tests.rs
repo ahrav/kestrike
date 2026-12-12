@@ -1944,11 +1944,11 @@ fn a_drop_refuses_a_read_of_another_shard_or_another_active_volume_before_any_re
 }
 
 #[test]
-fn a_valid_clear_of_a_later_name_withdraws_each_client_that_last_held_a_replaced_name_of_an_epoch_no_session_holds()
+fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_generation_up_to_the_current_one()
  {
-    use crate::failover::records::Record;
+    use crate::failover::records::{Record, SuccessorRule};
     use crate::storage::store::{Outcome, Store, Write};
-    let regressed = Err(StoreError::Regression(Regression::Checkpoint(shard())));
+    let refused = Err(StoreError::Successor(SuccessorRule::Checkpoint));
     let other = Shard::new(shard().get() + 1).unwrap();
     let store = named_store();
     let beside = ShardRecord {
@@ -1965,90 +1965,198 @@ fn a_valid_clear_of_a_later_name_withdraws_each_client_that_last_held_a_replaced
     let presence = |client: &mut Client<Shared, MemLog>| {
         (client.read::<ShardRecord>(key())).map(|read| read.value().checkpoint)
     };
-    let odd = NamedCheckpoint {
-        session: (3 << 32) | 3,
+    let of_epoch = |epoch: u64| NamedCheckpoint {
+        session: (3 << 32) | epoch,
         ..NAMED
     };
-    let even = NamedCheckpoint {
-        session: (3 << 32) | 4,
-        ..NAMED
-    };
-    assert!(
-        !Session::is_activated(odd.session) && Session::is_activated(even.session),
-        "premise: no session activates the odd epoch"
-    );
 
     let log = MemLog::default();
     let mut adopter = Client::open(store.clone(), log.clone()).unwrap();
     let read = adopter.read::<ShardRecord>(key()).unwrap();
     assert_eq!(
         (read.value().attempts, read.value().checkpoint),
-        (1, Some(NAMED))
+        (1, Some(NAMED)),
+        "premise: the record stands at E = 1 and names the session of epoch 2"
     );
-    let renamed = ShardRecord {
-        checkpoint: Some(odd),
+    let unactivated = [
+        ("an odd epoch", of_epoch(3)),
+        ("a session above the current one", of_epoch(4)),
+        (
+            "a session of the next generation",
+            NamedCheckpoint {
+                session: (4 << 32) | 2,
+                ..NAMED
+            },
+        ),
+        (
+            "a session of the reserved generation",
+            NamedCheckpoint {
+                session: (u64::from(u32::MAX) << 32) | 2,
+                ..NAMED
+            },
+        ),
+    ];
+    let requests = store.0.borrow().requests(&key());
+    for (what, named) in unactivated {
+        let renamed = ShardRecord {
+            checkpoint: Some(named),
+            ..*read.value()
+        };
+        assert_eq!(
+            adopter.replace(&read, renamed).map(drop),
+            refused,
+            "{what}: {named:?}"
+        );
+        let all = adopter.replace_all([(&read, renamed)]);
+        assert_eq!(
+            all.into_iter().map(|one| one.map(drop)).collect::<Vec<_>>(),
+            vec![refused.clone()],
+            "{what}, through replace_all: {named:?}"
+        );
+    }
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        requests,
+        "each refusal comes before any request"
+    );
+    assert_eq!(stored(&store), *read.value(), "the record keeps its name");
+    assert_eq!(adopter.alarm(), Alarm::Clear);
+
+    let later = NamedCheckpoint {
+        capture: NAMED.capture + 1,
+        ..NAMED
+    };
+    let recaptured = ShardRecord {
+        checkpoint: Some(later),
         ..*read.value()
     };
-    let acknowledged = adopter.replace(&read, renamed).unwrap();
+    let acknowledged = adopter.replace(&read, recaptured).unwrap();
     assert_eq!(
         acknowledged.value().checkpoint,
-        Some(odd),
-        "the store acknowledged the replacement that names the odd epoch"
+        Some(later),
+        "a later capture of the named session commits"
     );
     let mut reader = client(&store);
-    assert_eq!(
-        presence(&mut reader),
-        Ok(Some(odd)),
-        "the reader observes it"
-    );
-    assert_eq!(unrelated(&mut reader), Ok(beside));
+    assert_eq!(presence(&mut reader), Ok(Some(later)));
 
     let mut writer = client(&store);
     let read = writer.read::<ShardRecord>(key()).unwrap();
     let bumped = writer.bump(&read).unwrap().committed().clone();
+    let current = of_epoch(4);
     let renamed = ShardRecord {
-        checkpoint: Some(even),
+        checkpoint: Some(current),
         ..*bumped.value()
     };
     let published = writer.replace(&bumped, renamed).unwrap();
-    let committed = writer.bump(&published).unwrap().committed().clone();
     assert_eq!(
-        (committed.value().attempts, committed.value().checkpoint),
-        (3, Some(even))
+        published.value().checkpoint,
+        Some(current),
+        "behind the bump the current session's capture commits over the older session's name"
     );
+    let committed = writer.bump(&published).unwrap().committed().clone();
     let target = Target::of(committed.value());
     let dropped = writer
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), even)
+        .drop_checkpoint(&committed, &tenure(target, committed.value()), current)
         .unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
-    assert!(
-        cleared(&even, dropped.value()) && stored(&store) == *dropped.value(),
-        "the committed record is the clear of the checkpoint it named, by the writer's rule"
-    );
-    assert_eq!(writer.alarm(), Alarm::Clear);
-    assert_eq!(presence(&mut client(&store)), Ok(None), "a fresh client");
 
-    assert_eq!(
-        presence(&mut reader),
-        regressed,
-        "the reader judges the clear against the replaced name it last observed"
-    );
-    assert_eq!(reader.alarm(), Alarm::Checkpoint);
-    assert_eq!(
-        unrelated(&mut reader),
-        Err(StoreError::Withdrawn),
-        "the withdrawn reader refuses a read of another shard"
-    );
-    assert_eq!(
-        presence(&mut adopter),
-        regressed,
-        "the adopter judges the clear against the name its own write adopted"
-    );
     let mut reopened = Client::open(store.clone(), log).unwrap();
+    let clients = [
+        ("the reader that skipped the replacement", &mut reader),
+        (
+            "the client whose own replace adopted the older name",
+            &mut adopter,
+        ),
+        ("that client reopened on its log", &mut reopened),
+    ];
+    for (who, client) in clients {
+        assert_eq!(presence(client), Ok(None), "{who} admits the clear");
+        assert_eq!(client.alarm(), Alarm::Clear, "{who}");
+        assert_eq!(unrelated(client), Ok(beside), "{who} reads another shard");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OddName {
+    FirstAtAttemptsZero,
+    AlreadyStanding,
+}
+
+fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how: OddName) -> Observed {
+    let odd = NamedCheckpoint {
+        session: (3 << 32) | 3,
+        ..NAMED
+    };
+    let store = seeded();
+    match how {
+        OddName::FirstAtAttemptsZero => {
+            let mut first = client(&store);
+            let read = first.read::<ShardRecord>(key()).unwrap();
+            assert_eq!((read.value().attempts, read.value().checkpoint), (0, None));
+            let naming = ShardRecord {
+                checkpoint: Some(odd),
+                ..*read.value()
+            };
+            first
+                .replace(&read, naming)
+                .expect("a record at attempts 0 takes a first name of its generation");
+        }
+        OddName::AlreadyStanding => put(
+            &store,
+            ShardRecord {
+                checkpoint: Some(odd),
+                ..record()
+            },
+        ),
+    }
+    let mut reader = client(&store);
+    let observed = reader.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(observed.value().checkpoint, Some(odd), "{how:?}");
+
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(key()).unwrap();
+    let once = writer.bump(&read).unwrap().committed().clone();
+    let twice = writer.bump(&once).unwrap().committed().clone();
     assert_eq!(
-        presence(&mut reopened),
-        regressed,
-        "the adopted name stands in the adopter's log"
+        (twice.value().attempts, twice.value().checkpoint),
+        (2, Some(odd)),
+        "{how:?}: each bump carries the name"
     );
-    assert_eq!(unrelated(&mut reopened), Err(StoreError::Withdrawn));
+    let current = NamedCheckpoint {
+        session: (3 << 32) | 4,
+        ..NAMED
+    };
+    let renamed = ShardRecord {
+        checkpoint: Some(current),
+        ..*twice.value()
+    };
+    let published = writer
+        .replace(&twice, renamed)
+        .expect("the current session's capture commits over the odd-epoch name");
+    let committed = writer.bump(&published).unwrap().committed().clone();
+    let target = Target::of(committed.value());
+    let dropped = writer
+        .drop_checkpoint(&committed, &tenure(target, committed.value()), current)
+        .expect("the tenure drops the checkpoint its record names");
+    assert!(
+        cleared(&current, dropped.value()) && stored(&store) == *dropped.value(),
+        "{how:?}: the committed record is the clear of the checkpoint it named"
+    );
+    let read = reader.read::<ShardRecord>(key()).map(drop);
+    (read, reader.alarm())
+}
+
+#[test]
+fn a_valid_clear_withdraws_a_client_that_last_observed_an_odd_epoch_name_taken_at_attempts_zero_or_already_standing()
+ {
+    for how in [OddName::FirstAtAttemptsZero, OddName::AlreadyStanding] {
+        assert_eq!(
+            a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how),
+            (
+                Err(StoreError::Regression(Regression::Checkpoint(shard()))),
+                Alarm::Checkpoint
+            ),
+            "{how:?}"
+        );
+    }
 }

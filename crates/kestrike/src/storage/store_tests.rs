@@ -844,17 +844,16 @@ fn bump_adopts_the_named_checkpoint() {
     let key = Key::Shard(shard());
     let named = |capture| NamedCheckpoint {
         slot: 0,
-        session: 5,
+        session: (3 << 32) | 2,
         capture,
         units: 1,
     };
-    let store = Shared::new();
-    client(&store)
-        .create_shard(ShardRecord {
-            checkpoint: Some(named(1)),
-            ..record()
-        })
-        .unwrap();
+    let store = seeded();
+    crate::failover::takeover::tests::rewrite(&store, |seeded| ShardRecord {
+        attempts: 1,
+        checkpoint: Some(named(1)),
+        ..seeded
+    });
     let mut stale = client(&store);
     let old = stale.read::<ShardRecord>(key).unwrap();
     let mut publisher = client(&store);
