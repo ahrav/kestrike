@@ -28,6 +28,12 @@ pub(super) mod lease {
         if stop() { Err(End::Stopped) } else { Ok(()) }
     }
 
+    /// Call `open` and return its result unless it fails with `WouldBlock`. After each
+    /// `WouldBlock`, call `stop` before checking the one-second retry budget measured from entry.
+    /// If `stop` returns `true`, return `Err(End::Stopped)`. Otherwise, if the budget is spent,
+    /// return `Ok(Err(error))` with that attempt's error. If time remains, sleep for the shorter
+    /// of `poll` and the remaining time, then call `open` again. The budget is checked only after
+    /// a `WouldBlock`; it does not time out `open`.
     pub(in crate::links) fn settled<T, E>(
         stop: &mut dyn FnMut() -> bool,
         poll: std::time::Duration,

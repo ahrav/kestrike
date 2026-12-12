@@ -9,7 +9,7 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::deadline::{DEADLINE, within};
-use super::support::{MODEL, MODEL_PROBES, Tree, ended, line_spelling, lines, object, string};
+use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, object, string};
 
 pub(super) const PLANTED: &str = "crates/planted/item.rs";
 const BRACES: &str = "fn braces(x: u8) -> &'static str { let close = '}'; let open = \"{\"; if x > 0 { open } else { \"end\" } }";
@@ -988,7 +988,7 @@ fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_n
             &Text::from(format!(
                 "{MODEL} action Bogus anchor 0: docs/bad.rs cannot be read: "
             )),
-            &line_spelling(&control.path("docs/bad.rs")),
+            &Text::from_os(control.path("docs/bad.rs").as_os_str()),
             &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
         ],
     );
@@ -1112,7 +1112,7 @@ fn the_line_of_a_rust_file_that_is_no_utf8_keeps_the_bytes_of_its_resolved_path(
         resolved.to_str().is_none(),
         "the resolved path holds a byte outside UTF-8"
     );
-    let resolved = line_spelling(&resolved);
+    let resolved = Text::from_os(resolved.as_os_str());
     let line = Text::join(
         "",
         [
