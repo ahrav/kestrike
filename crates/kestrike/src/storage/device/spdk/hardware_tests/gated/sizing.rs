@@ -53,6 +53,7 @@ pub(crate) fn sized(
         ));
     }
     let slots = object_slots(shape)?;
+    backlog_units(shape, pattern)?;
     let cap = (shape.keys.checked_mul(EXTENTS))
         .ok_or("keys: the entry cap")?
         .max(slots);

@@ -796,10 +796,12 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
             fills: fills - 1,
             invalidations: 1,
         };
-        let sized = sizing::sized(&roomy, pattern, &BOUNDS).unwrap();
-        let built = sizing::storage(&roomy, pattern, &sized.layout);
+        let sized = sizing::sized(&roomy, pattern, &BOUNDS);
+        let built = (sized.as_ref().map_err(String::clone))
+            .and_then(|sized| sizing::storage(&roomy, pattern, &sized.layout).map(|_| ()));
         let refused = built.as_ref().err().cloned().unwrap_or_default();
         assert_eq!(built.is_ok(), admitted, "{fills}: {refused}");
+        assert_eq!(sized.is_ok(), admitted, "{fills}: refused at the sizing");
         assert!(
             admitted || refused.contains("slots for retired objects"),
             "{refused}"
@@ -819,7 +821,7 @@ fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger
     assert!(refused.contains("passes one extent's payload"), "{refused}");
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
     let larger = Pattern {
-        fills: PATTERN.fills * 64,
+        fills: 100 - PATTERN.invalidations,
         ..PATTERN
     };
     let more = sizing::sized(&shape(), larger, &BOUNDS).unwrap();
