@@ -121,13 +121,21 @@ fn retired_units(shape: &Shape) -> Result<u64, String> {
 }
 
 /// `backlog_units` is one largest charge for each fill and each invalidation of `pattern`, and at least
-/// [`retired_units`]. The volume's retired watermark and the resident payload check use it.
+/// [`retired_units`]. The volume's retired watermark and the resident payload check use the value returned by
+/// `backlog_units`, which refuses a pattern whose fills and invalidations outnumber the pool's slots for retired
+/// objects.
 fn backlog_units(shape: &Shape, pattern: Pattern) -> Result<u64, String> {
     let retirements = (pattern.fills.checked_add(pattern.invalidations))
         .ok_or("pattern: the retirement backlog")?;
+    let retired = retired_units(shape)?;
+    if retirements > retired {
+        return Err(format!(
+            "pattern: {retirements} fills and invalidations pass the slot pool's {retired} slots for retired objects"
+        ));
+    }
     let backlog =
         (retirements.checked_mul(record_units(shape)?)).ok_or("pattern: the retirement backlog")?;
-    Ok(backlog.max(retired_units(shape)?))
+    Ok(backlog.max(retired))
 }
 
 /// The object slot pool holds one object of every key, one object of each PUT the endpoint admits at once, the

@@ -69,9 +69,9 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, EngineBudget, OpenReason,
-    PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
-    Storage,
+    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, DomainReport, EngineBudget,
+    OpenReason, PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock,
+    SpdkAttachError, Storage,
 };
 
 const START_FORM: u64 = 1;
@@ -103,9 +103,12 @@ const CAPTURE: CaptureConfig = CaptureConfig {
     extent_words: 1 << 12,
 };
 
+type Domain = Box<dyn FnMut(Option<DomainReport>)>;
+
 thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -1473,6 +1476,11 @@ impl Serving<'_, '_> {
         let latching = self.drain.is_none() && gated.requested.load(Ordering::Acquire);
         self.wire.at(now);
         self.wire.poll();
+        DOMAIN.with(|domain| {
+            if let Some(domain) = domain.borrow_mut().as_mut() {
+                domain(storage.domain_report());
+            }
+        });
         if latching {
             self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
         }

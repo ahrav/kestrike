@@ -787,6 +787,24 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the resident pattern"), "{refused}");
+    let roomy = Shape {
+        bytes: 128 << 20,
+        ..shape()
+    };
+    for (fills, admitted) in [(retired, true), (retired + 1, false)] {
+        let pattern = Pattern {
+            fills: fills - 1,
+            invalidations: 1,
+        };
+        let sized = sizing::sized(&roomy, pattern, &BOUNDS).unwrap();
+        let built = sizing::storage(&roomy, pattern, &sized.layout);
+        let refused = built.as_ref().err().cloned().unwrap_or_default();
+        assert_eq!(built.is_ok(), admitted, "{fills}: {refused}");
+        assert!(
+            admitted || refused.contains("slots for retired objects"),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

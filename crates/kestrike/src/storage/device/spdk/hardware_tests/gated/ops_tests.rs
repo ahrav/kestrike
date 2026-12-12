@@ -838,17 +838,26 @@ fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_a
     let first = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
     let holding = Rc::new(Cell::new(false));
     let held = holding_delta_writes(&mut rig, first..layout.units, Rc::clone(&holding));
-    let (at_refill, seen_held) = (Rc::new(Cell::new(None)), Rc::clone(&held));
-    let counted = Rc::clone(&at_refill);
+    let (refilling, at_refill) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (asking, counted, seen_held) = (
+        Rc::clone(&refilling),
+        Rc::clone(&at_refill),
+        Rc::clone(&held),
+    );
+    super::owner::DOMAIN.with(|domain| {
+        *domain.borrow_mut() = Some(Box::new(move |report| {
+            if asking.get() && counted.get().is_none() {
+                counted.set(Some((report, seen_held.borrow().len())));
+            }
+        }));
+    });
     let link: Link = Box::new(move |(request, ended), _| {
         let Some(asked) = request else {
             return;
         };
         match (asked.op, ended) {
             (Op::Invalidate, None) => holding.set(true),
-            (Op::Fill, None) if asked == refill => {
-                counted.set(counted.get().or(Some(seen_held.borrow().len())));
-            }
+            (Op::Fill, None) if asked == refill => refilling.set(true),
             (Op::Fill, Some(_)) if asked == refill => holding.set(false),
             _ => {}
         }
@@ -862,14 +871,25 @@ fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_a
         ..Run::of(1)
     };
     let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    super::owner::DOMAIN.with(|domain| domain.borrow_mut().take());
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let told = replied(&replies);
     assert!(told.iter().all(|told| *told == Replied::Acked), "{told:?}");
+    let Some((Some(domain), writes)) = at_refill.get() else {
+        panic!(
+            "no domain report as the refill started: {:?}",
+            at_refill.get()
+        );
+    };
+    let charge = (largest() / crate::storage::IO_UNIT) as u64 + 2;
     assert!(
-        at_refill.get().is_some_and(|held| held > 0),
-        "a REMOVE block stayed unwritten as the refill started: {:?}",
-        at_refill.get()
+        writes > 0,
+        "a REMOVE block stayed unwritten as the refill started"
     );
+    assert!(domain.retired_units > 2 * charge, "{domain:?}");
+    assert!(domain.retired_units < domain.retired_limit, "{domain:?}");
+    assert!(domain.free_slots > domain.min_free_slots, "{domain:?}");
+    assert!(domain.claimable_units >= charge, "{domain:?}");
     assert!(held.borrow().is_empty(), "the hold ended with the refill");
 
     let gets: Vec<_> = (0..4).map(|key| get(key, class)).collect();
