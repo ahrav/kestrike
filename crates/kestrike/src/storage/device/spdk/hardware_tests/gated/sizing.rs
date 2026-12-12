@@ -53,14 +53,14 @@ pub(crate) fn sized(
         ));
     }
     let slots = object_slots(shape)?;
-    if slots > CAPTURE_SLOTS as u64 {
-        return Err(format!(
-            "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
-        ));
-    }
     let cap = (shape.keys.checked_mul(EXTENTS))
         .ok_or("keys: the entry cap")?
         .max(slots);
+    if cap > CAPTURE_SLOTS as u64 {
+        return Err(format!(
+            "keys: a pool of {cap} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+        ));
+    }
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
