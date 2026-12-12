@@ -516,3 +516,30 @@ fn the_first_refusal_in_the_order_of_the_checks_is_the_one_returned() {
          scripts/tool.sh"
     );
 }
+
+#[test]
+fn a_status_that_could_not_scan_a_directory_is_a_refusal_with_git_s_words() {
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    if unsafe { libc::geteuid() } == 0 {
+        println!("skipped: the superuser lists a directory of any mode");
+        return;
+    }
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.write("quint/sub/added.qnt", "\n");
+    let hidden = checkout.top.join("quint/sub");
+    let mode = |mode: u32| {
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    mode(0o311);
+    let checked = checkout.checked(&head);
+    mode(0o700);
+    let reason = refusal(checked);
+    assert!(
+        reason.starts_with(
+            "git status could not list the sources the Quint lane builds: git exited 0 and said: "
+        ),
+        "{reason}"
+    );
+    assert!(reason.contains("quint/sub"), "{reason}");
+}

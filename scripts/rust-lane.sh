@@ -403,6 +403,7 @@ deadline() {
     wait "$CHILD" || code=$?
   elif [ -z "$ended" ]; then
     wait -n -p ended "$CHILD" "$TIMER" || code=$?
+    ended=${ended-}
   fi
   if [ "$ended" = "$TIMER" ]; then
     TIMER=''

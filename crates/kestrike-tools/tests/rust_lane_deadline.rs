@@ -1443,3 +1443,38 @@ fn a_command_whose_first_thread_has_exited_is_waited_for_once_its_last_thread_ha
         assert_eq!(early, Vec::<&String>::new(), "{name}: {entered:?}");
     }
 }
+
+/// Where `/proc` shows another process as the shell, `deadline` calls `wait -n -p`, and Bash
+/// unsets the variable of `-p` where the call finds no job. The `wait` function here reaps both
+/// children ahead of the builtin's `wait -n`, which then names no job and returns 127. The shell
+/// runs under `set -u`: `deadline` returns that status and reads no unset variable.
+#[test]
+fn a_fallback_wait_that_names_no_job_returns_its_status_under_nounset() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let body = cut(&script, &["deadline"]);
+    let (own, record) = (lane.path("self-stat"), lane.path("id-stat"));
+    let bodies = [
+        cut(&script, &["stop_group", "drain_group", "on_signal"]),
+        body.replace("\"/proc/$id/stat\"", &quoted_path(&record))
+            .replace("/proc/self/stat", &quoted_path(&own)),
+    ]
+    .concat();
+    let program = format!(
+        "set -u\n{}printf '1 (bash) S 0 1 1 0\\n' > {}\n\
+         wait() {{\n  if [ \"${{1-}}\" = -n ]; then builtin wait \"$CHILD\" \"$TIMER\"; fi\n  \
+         builtin wait \"$@\"\n}}\n\
+         code=0\ndeadline 1 bash -c 'exit 7' || code=$?\necho \"returned $code\"\n",
+        prelude(&lane, &bodies),
+        quoted_path(&own)
+    );
+    let ran = waited(
+        bash(&lane, &program),
+        Streams::Piped,
+        PAUSED,
+        "the deadline's shell",
+    );
+    assert!(!ran.stderr.contains("unbound variable"), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "returned 127\n", "{}", ran.stderr);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+}

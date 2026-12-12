@@ -178,7 +178,12 @@ impl Git<'_> {
         let output = self
             .ran(&["-c", "core.fsmonitor=false"], words, &paths)
             .map_err(refused)?;
-        if output.status.success() {
+        if output.status.success() && !output.stderr.is_empty() {
+            Err(refused(format!(
+                "git exited 0 and said: {}",
+                shown(strip_str(&String::from_utf8_lossy(&output.stderr)).as_bytes())
+            )))
+        } else if output.status.success() {
             Ok(output.stdout)
         } else {
             Err(refused(ended(&output)))
