@@ -646,36 +646,49 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-fn read_whole(path: &Path) -> Option<Mappings> {
-    let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    match Mappings::parsed(&text) {
-        Err(MappingsError::Version) => Mappings::parsed(&format_4_of(&text)?).ok(),
-        read => read.ok(),
-    }
+fn parsed(text: &str) -> Result<Mappings, MappingsError> {
+    Mappings::parsed(text)
 }
 
 const EBS_PCI: &str = "1d0f:8061";
 const NO_VOLUME_ID: &str = "no-volume-id";
 
 fn format_4_of(text: &str) -> Option<String> {
-    let mut lines: Vec<&str> = text.lines().collect();
-    let format = lines.iter().position(|line| *line == "format=3")?;
-    lines[format] = "format=4";
-    let mut restated = lines.join("\n");
-    if lines.iter().any(|line| line.starts_with("nvme.")) {
-        let volume = (lines.iter()).find_map(|line| line.strip_prefix("nvme.volume="));
+    let format = text.lines().find(|line| *line == "format=3")?;
+    let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
+    let mut restated = String::new();
+    if text.lines().any(|line| line.starts_with("nvme.")) {
+        let volume = (text.lines()).find_map(|line| line.strip_prefix("nvme.volume="));
         let serial = volume.and_then(serial_of);
         let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);
-        restated.push_str(&format!(
-            "\nnvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}"
-        ));
+        restated = format!("nvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}\n");
     }
+    // The conversion preserves the original line endings, including a bare final CR and trailing blank lines.
+    restated.push_str(&text[..version]);
+    restated.push('4');
+    restated.push_str(&text[version + 1..]);
     Some(restated)
 }
 
+fn restated(text: &str) -> Result<Option<Mappings>, String> {
+    Ok(format_4_of(text).and_then(|text| parsed(&text).ok()))
+}
+
+fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
+    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    match parsed(&text) {
+        Err(MappingsError::Version) => restated(&text),
+        read => Ok(read.ok()),
+    }
+}
+
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
-    let Some(mappings) = read_whole(&bind::mappings_path(state)) else {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
         return Ok(None);
     };
     let (recorded, _) = standing(&mappings, Ok(()))?;

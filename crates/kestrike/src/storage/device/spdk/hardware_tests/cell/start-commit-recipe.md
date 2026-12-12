@@ -52,6 +52,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `state_held` | the refusal of a state path that names another directory than the one the owner lock holds, which the measure reads on both sides of its judge's run | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
+| `parsed`, `restated` | the binder's parser over the text of the `ebs` stop's one read, and a format 3 text read with the three volume fields that format 4 adds | the start commit's `Mappings::read` over a memory file that holds the text, under `/proc/self/fd`, and a format 4 text read with those three fields checked and cut |
 | `head_form!` | expands its tokens | expands to nothing |
 | `HeldLog` | the hold on SPDK's log lines over the shim's log callback, in `cell/binding/held_log.rs` | a type with no value, whose `begin` and `begin_at` return none: the start commit's shim has no log callback, and the start form holds no line |
 | `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |

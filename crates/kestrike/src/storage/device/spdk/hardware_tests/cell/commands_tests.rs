@@ -5486,14 +5486,16 @@ fn stalled_with<L>(
     assert_eq!(fill(&mut filling), 0, "{case}: the pipe stayed full");
     drop((lock, filling));
     let (sent, text) = std::sync::mpsc::channel();
+    let filled = u64::try_from(filler).unwrap();
+    let bound = filled.checked_add(ERR_BYTES + 1).unwrap();
     std::thread::spawn(move || {
         let mut read = Vec::new();
-        let mut bounded = pipe.take(ERR_BYTES + 1);
+        let mut bounded = pipe.take(bound);
         let _ = sent.send(bounded.read_to_end(&mut read).map(|_| read));
     });
     let text = text.recv_timeout(Duration::from_secs(CHILD_LIMIT_S));
     let text = text.expect("the child's stream ends").unwrap();
-    let drained = u64::try_from(text.len()).unwrap();
+    let drained = u64::try_from(text.len()).unwrap().saturating_sub(filled);
     assert!(
         drained <= ERR_BYTES,
         "the child's error stream exceeded {ERR_BYTES} bytes: the drain read {drained}"
@@ -5547,7 +5549,7 @@ const STALLED_OVERRUN: &str = "KESTRIKE_CELL_CASE_STALLED_OVERRUN";
 #[test]
 fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
     if let Some(root) = stalled_child_root(STALLED_OVERRUN) {
-        return stalled_overrun_child(&root);
+        return stalled_writing_child(&root, ERR_BYTES / 4096 + 1);
     }
     let case = concat!(
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
@@ -5567,17 +5569,37 @@ fn a_stalled_child_s_error_stream_rejects_bytes_past_its_limit() {
     );
 }
 
-fn stalled_overrun_child(root: &Path) {
+fn stalled_writing_child(root: &Path, blocks: u64) {
     use std::io::Write;
     super::owner_tests::put(&root.join("held"), b"").unwrap();
     let block = [b'x'; 4096];
     let mut stderr = std::io::stderr().lock();
-    for _ in 0..=ERR_BYTES / 4096 {
+    for _ in 0..blocks {
         if stderr.write_all(&block).is_err() {
             return;
         }
     }
     super::owner_tests::put(&root.join("ended"), b"").unwrap();
+}
+
+const STALLED_AT_LIMIT: &str = "KESTRIKE_CELL_CASE_STALLED_AT_LIMIT";
+
+/// The `ERR_BYTES` limit applies to the child's stderr payload behind the pipe filler.
+#[test]
+fn a_stalled_child_s_error_stream_at_its_limit_is_read_whole_behind_the_filler() {
+    if let Some(root) = stalled_child_root(STALLED_AT_LIMIT) {
+        return stalled_writing_child(&root, ERR_BYTES / 4096);
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_stalled_child_s_error_stream_at_its_limit_is_read_whole_behind_the_filler",
+    );
+    let scratch = Scratch::new();
+    let (text, ended) = stalled(case, (STALLED_AT_LIMIT, scratch.path()), || Ok(()));
+    assert!(ended.success(), "{ended}");
+    assert_eq!(u64::try_from(text.len()).unwrap(), ERR_BYTES);
+    assert!(text.bytes().all(|byte| byte == b'x'));
+    assert!(scratch.path().join("ended").exists());
 }
 
 fn counted(dir: &Path) -> usize {
@@ -13467,13 +13489,13 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         relined("instance=", "i-0"),
         true,
     ));
-    if head {
+    {
         let another = identified("vol0123456789abcdef9");
         let legacy: Plant = Box::new(move |state| {
             another(state);
             Record::sample().write_in_the_other_format(state);
         });
-        rows.push(("another volume's record of format 3", legacy, true));
+        rows.push(("another volume's record of the other format", legacy, true));
     }
     fn lined(text: &str, key: &str, value: Option<&str>) -> String {
         let lines = (text.lines()).filter_map(|line| match (line.starts_with(key), value) {
@@ -13486,20 +13508,22 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         format!("{}\n", lines.join("\n"))
     }
     type Edit = Box<dyn Fn(&str) -> String>;
-    let format_3 = move |record: Record, edit: Edit| -> Plant {
+    let formatted = move |four: bool, record: Record, edit: Edit| -> Plant {
         let another = identified("vol0123456789abcdef9");
         Box::new(move |state| {
             another(state);
-            match head {
-                true => record.write_in_the_other_format(state),
-                false => record.write(state),
+            match four == head {
+                true => record.write(state),
+                false => record.write_in_the_other_format(state),
             }
             let path = super::binding::mappings_path(state);
             let text = std::fs::read_to_string(&path).unwrap();
-            assert!(text.starts_with("format=3\n"), "{text}");
+            let version = if four { "format=4\n" } else { "format=3\n" };
+            assert!(text.starts_with(version), "{text}");
             std::fs::write(&path, edit(&text)).unwrap();
         })
     };
+    let format_3 = |record: Record, edit: Edit| formatted(false, record, edit);
     let set = |key: &'static str, value: Option<&'static str>| -> Edit {
         Box::new(move |text| lined(text, key, value))
     };
@@ -13551,6 +13575,191 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         let admitted = ebs_stop(&var, binder).is_ok();
         assert!(admitted, "another volume's format 3 record with {what}");
     }
+    let last = |key: &'static str, ending: &'static str| -> Edit {
+        Box::new(move |text| {
+            let (moved, kept): (Vec<&str>, Vec<&str>) =
+                text.lines().partition(|line| line.starts_with(key));
+            assert_eq!(moved.len(), 1, "{key}");
+            format!("{}\n{}{ending}", kept.join("\n"), moved[0])
+        })
+    };
+    let closed = |key: &'static str, ending: &'static str| -> Edit {
+        Box::new(move |text| {
+            let line = text.lines().find(|line| line.starts_with(key));
+            let line = line.expect(key);
+            let edited = text.replacen(&format!("{line}\n"), &format!("{line}{ending}"), 1);
+            assert_ne!(edited, text, "{key}");
+            edited
+        })
+    };
+    let alone = || sample().without_volume().with_eni();
+    let whole = || Ok(Some(sample_serial()));
+    let refused = |why: &str| Err(why.to_owned());
+    let same = || -> Edit { Box::new(str::to_owned) };
+    type Read = Result<Option<String>, String>;
+    let ended: Vec<(bool, &str, Record, Edit, Read)> = vec![
+        (
+            false,
+            "a volume line at the file's end",
+            sample(),
+            last("nvme.capacity=", "\n"),
+            whole(),
+        ),
+        (
+            false,
+            "a field that ends in a bare CR at the file's end",
+            sample(),
+            last("nvme.capacity=", "\r"),
+            Ok(None),
+        ),
+        (
+            false,
+            "a field that ends in CR LF",
+            sample(),
+            closed("nvme.nsid=", "\r\n"),
+            whole(),
+        ),
+        (
+            false,
+            "a field that ends in CR CR LF",
+            sample(),
+            closed("nvme.nsid=", "\r\r\n"),
+            Ok(None),
+        ),
+        (false, "an ENI alone", alone(), same(), refused("an ENI")),
+        (
+            false,
+            "an ENI alone with a blank last line",
+            alone(),
+            added(""),
+            Ok(None),
+        ),
+        (true, "a volume alone", sample(), same(), whole()),
+        (
+            true,
+            "a volume with an ENI",
+            sample().with_eni(),
+            same(),
+            refused("an ENI"),
+        ),
+        (
+            true,
+            "another original driver",
+            sample().restored_to("vfio-pci"),
+            same(),
+            refused("another driver"),
+        ),
+        (
+            true,
+            "a device of another kind",
+            sample(),
+            set("nvme.kind=", Some("nvme")),
+            refused("another kind"),
+        ),
+        (
+            true,
+            "a serial of another volume ID",
+            sample(),
+            set("nvme.serial=", Some("vol0123456789abcdef7")),
+            refused("another serial"),
+        ),
+        (true, "an ENI alone", alone(), same(), refused("an ENI")),
+        (
+            true,
+            "no kind line",
+            sample(),
+            set("nvme.kind=", None),
+            Ok(None),
+        ),
+        (
+            true,
+            "a kind that names no device",
+            sample(),
+            set("nvme.kind=", Some("disk")),
+            Ok(None),
+        ),
+        (
+            true,
+            "a serial with a space",
+            sample(),
+            set("nvme.serial=", Some("vol 0")),
+            Ok(None),
+        ),
+        (
+            true,
+            "a PCI pair in capitals",
+            sample(),
+            set("nvme.pci=", Some("1D0F:8061")),
+            Ok(None),
+        ),
+        (
+            true,
+            "a second kind line",
+            sample(),
+            added("nvme.kind=ebs"),
+            Ok(None),
+        ),
+        (
+            true,
+            "a kind line beside an ENI alone",
+            alone(),
+            added("nvme.kind=ebs"),
+            Ok(None),
+        ),
+        (
+            true,
+            "a PCI pair that ends in a bare CR at the file's end",
+            sample(),
+            last("nvme.pci=", "\r"),
+            Ok(None),
+        ),
+        (
+            true,
+            "a PCI pair at the file's end with no line feed",
+            sample(),
+            last("nvme.pci=", ""),
+            whole(),
+        ),
+        (
+            true,
+            "a kind that ends in CR LF",
+            sample(),
+            closed("nvme.kind=", "\r\n"),
+            whole(),
+        ),
+        (
+            true,
+            "a kind that ends in CR CR LF",
+            sample(),
+            closed("nvme.kind=", "\r\r\n"),
+            Ok(None),
+        ),
+        (
+            true,
+            "an ENI alone with a blank last line",
+            alone(),
+            added(""),
+            Ok(None),
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (four, what, record, edit, expected) in ended {
+        for name in std::fs::read_dir(&state).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+        formatted(four, record, edit)(&state);
+        let read = super::binding::stop_serial(&state);
+        let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+        let admitted = ebs_stop(&var, binder).is_ok();
+        let held = read == expected || (read.is_err() && expected.is_err());
+        if !held || admitted != (expected == Ok(None)) {
+            let format = if four { 4 } else { 3 };
+            differing.push(format!(
+                "format {format}, {what}: {read:?}, admitted {admitted}"
+            ));
+        }
+    }
+    assert!(differing.is_empty(), "{differing:#?}");
     if let Some(other) = other {
         rows.push(("another kind with an ENI", wrote(other.with_eni()), true));
         let driven = other.restored_to("vfio-pci");
@@ -13620,10 +13829,13 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     let own = Ok(Some(sample_serial()));
     let mut admitted = vec![("an unformed boot", "boot=", "", false)];
     admitted.push(("an unformed instance", "instance=", "i-0", false));
-    if head {
-        admitted.push(("an unformed boot in format 3", "boot=", "", true));
-        admitted.push(("an unformed instance in format 3", "instance=", "i-0", true));
-    }
+    admitted.push(("an unformed boot in the other format", "boot=", "", true));
+    admitted.push((
+        "an unformed instance in the other format",
+        "instance=",
+        "i-0",
+        true,
+    ));
     for (what, key, value, legacy) in admitted {
         for name in std::fs::read_dir(&state).unwrap() {
             std::fs::remove_file(name.unwrap().path()).unwrap();
@@ -13649,19 +13861,17 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             "{what}: the identity's own record"
         );
     }
-    if head {
-        for name in std::fs::read_dir(&state).unwrap() {
-            std::fs::remove_file(name.unwrap().path()).unwrap();
-        }
-        identified("")(&state);
-        Record::sample().write_in_the_other_format(&state);
-        assert_eq!(super::binding::stop_serial(&state), own, "format 3");
-        let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-        assert!(
-            ebs_stop(&var, binder).is_ok(),
-            "the identity's own record of format 3"
-        );
+    for name in std::fs::read_dir(&state).unwrap() {
+        std::fs::remove_file(name.unwrap().path()).unwrap();
     }
+    identified("")(&state);
+    Record::sample().write_in_the_other_format(&state);
+    assert_eq!(super::binding::stop_serial(&state), own, "the other format");
+    let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+    assert!(
+        ebs_stop(&var, binder).is_ok(),
+        "the identity's own record of the other format"
+    );
 }
 
 #[test]
@@ -13686,24 +13896,35 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     assert_eq!(reread.matches("binder.").count(), 1, "{reread}");
     let stop = concat!(
         "(state: &Path) -> Result<Option<String>, String> {\n",
-        "    let Some(mappings) = read_whole(&bind::mappings_path(state)) else {\n",
+        "    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {\n",
         "        return Ok(None);\n",
         "    };\n",
         "    let (recorded, _) = standing(&mappings, Ok(()))?;\n",
         "    Ok(Some(recorded.serial().to_owned()))",
     );
-    let head = concat!(
-        "(path: &Path) -> Option<Mappings> {\n",
-        "    let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true).ok()?;\n",
-        "    let text = String::from_utf8(bytes).ok()?;\n",
-        "    match Mappings::parsed(&text) {\n",
-        "        Err(MappingsError::Version) => Mappings::parsed(&format_4_of(&text)?).ok(),\n",
-        "        read => read.ok(),\n",
+    let whole = concat!(
+        "(path: &Path) -> Result<Option<Mappings>, String> {\n",
+        "    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {\n",
+        "        return Ok(None);\n",
+        "    };\n",
+        "    let Ok(text) = String::from_utf8(bytes) else {\n",
+        "        return Ok(None);\n",
+        "    };\n",
+        "    match parsed(&text) {\n",
+        "        Err(MappingsError::Version) => restated(&text),\n",
+        "        read => Ok(read.ok()),\n",
         "    }",
     );
+    let head = concat!(
+        "(text: &str) -> Result<Mappings, MappingsError> {\n",
+        "    Mappings::parsed(text)",
+    );
     let start = concat!(
-        "(path: &Path) -> Option<Mappings> {\n",
-        "    Mappings::read_regular(path).ok()",
+        "(text: &str) -> Result<Mappings, MappingsError> {\n",
+        "    use std::io::Write;\n",
+        "    let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;\n",
+        "    (image.write_all(text.as_bytes())).map_err(MappingsError::Io)?;\n",
+        "    Mappings::read(Path::new(&format!(\"/proc/self/fd/{}\", image.as_raw_fd())))",
     );
     let (active, kept) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
     let head_form = active != kept;
@@ -13711,15 +13932,19 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
         (active, if head_form { head } else { start }),
         (kept, start),
     ];
-    for (form, whole) in forms {
+    for (form, parsed) in forms {
         let body = |name: &str| {
             let body = &form[form.find(name).unwrap()..];
             body[..body.find("\n}\n").unwrap()].strip_prefix(name)
         };
         assert_eq!(body("\npub(crate) fn stop_serial"), Some(stop));
         assert_eq!(body("\nfn read_whole"), Some(whole));
-        assert_eq!(whole.matches("Mappings::read_").count(), 1, "{whole}");
+        assert_eq!(body("\nfn parsed"), Some(parsed));
+        assert_eq!(whole.matches("Mappings::read").count(), 1, "{whole}");
         assert_eq!(form.matches("read_whole(").count(), 2, "one call");
+        let restated = body("\nfn restated").unwrap();
+        assert_eq!(restated.matches("Mappings::").count(), 0, "{restated}");
+        assert_eq!(restated.matches("path").count(), 0, "{restated}");
     }
     if head_form {
         let restated = &active[active.find("\nfn format_4_of(text: &str) -> ").unwrap()..];
