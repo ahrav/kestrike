@@ -2089,6 +2089,47 @@ fn a_step_that_fails_ahead_of_the_provider_leaves_its_call_to_a_later_token() {
     assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Issued);
 }
 
+/// WRITE-YIELD: With `writes_per_tick = 1`, the fixture arms a retirement-write failure for shard 1's rejected
+/// replacement on every tick while its row's capacity alternates between refused and admitted. Shard 2's
+/// generation increases by one within twelve ticks.
+#[test]
+fn a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates() {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    assert!(cell.designated());
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[0], held, true);
+    cell.fixture.world.volume(before[0].active, error());
+    let replacement = attached(&mut cell);
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    cell.fixture.world.attach(replacement, foreign);
+    open_with(&mut cell, &before[1], held, true);
+    cell.fixture.world.volume(before[1].active, error());
+    let mut advanced = 0;
+    for tick in 0..12 {
+        let units = if tick % 2 == 0 { UNITS } else { held.units + 1 };
+        cell.fixture.world.shape(replacement, units, Some(held));
+        fail_next_write_to(&cell, Key::Volume(replacement), None);
+        let (_, outcomes) = cell.tick();
+        let second = |outcome: &&Outcome| {
+            outcome.step.shard() == shard(2) && matches!(outcome.step, Step::Replace { .. })
+        };
+        let second = outcomes.iter().find(second);
+        advanced += usize::from(second.is_some_and(|step| step.verdict == Verdict::Advance));
+    }
+    assert!(advanced >= 5, "{advanced} advances of shard 2");
+    assert_eq!(
+        cell.shard(2).generation.get(),
+        before[1].generation.get() + 1
+    );
+    assert!(record_of(&cell, replacement).state < VolumeState::Retired);
+    assert_eq!(cell.shard(1).generation, before[0].generation);
+}
+
 /// REPLACE and the deploy phase: a created replacement that holds its attach event names its host on the plan's
 /// step, which the deploy phase reads as a designation; once its row of the listing refuses its layout the step
 /// names no host and the plan designates nothing, while the step still raises the `Layout` alarm.

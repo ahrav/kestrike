@@ -1712,6 +1712,7 @@
             "failover::zone_loop::tests::replace::a_failed_issue_write_starts_no_create_wait",
             "failover::zone_loop::tests::replace::a_failed_rejection_is_repeated_after_the_foreign_attachment_leaves",
             "failover::zone_loop::tests::replace::a_failed_replacement_read_counts_a_step_error",
+            "failover::zone_loop::tests::replace::a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates",
             "failover::zone_loop::tests::replace::a_flip_after_the_survey_records_and_requests_no_replacement_attach",
             "failover::zone_loop::tests::replace::a_flip_another_reconciler_committed_is_not_reported_as_this_step_s",
             "failover::zone_loop::tests::replace::a_flip_during_the_create_reads_moved_and_keeps_the_volume_for_the_operator",

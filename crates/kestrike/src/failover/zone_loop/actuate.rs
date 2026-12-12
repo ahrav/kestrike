@@ -290,6 +290,18 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
     receipt.is_some_and(|receipt| matches!(listed_layout(receipt, view), Some(Err(_))))
 }
 
+/// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
+fn tried_key(step: Step) -> Step {
+    match step {
+        Step::Replace { shard, target, .. } => Step::Replace {
+            shard,
+            target,
+            host: None,
+        },
+        step => step,
+    }
+}
+
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
     let found = view.hosts.iter().find(|held| held.entry.host == host)?;
     found.report.as_deref()
@@ -554,7 +566,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut stopped = BTreeSet::new();
         let steps = &survey.plan.steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-        self.tried.retain(|(tried, _)| steps.contains(tried));
+        self.tried
+            .retain(|(tried, _)| steps.iter().any(|held| tried_key(*held) == *tried));
         let order = self.order(survey, view);
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
             .into_iter()
@@ -609,9 +622,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             self.count(step, verdict, reply, reclaim);
             if ran && self.charged(view, &step) {
-                self.tried.retain(|(tried, _)| *tried != step);
+                let key = tried_key(step);
+                self.tried.retain(|(tried, _)| *tried != key);
                 if budget.writes < left && verdict != Verdict::Advance {
-                    self.tried.push((step, survey.status.tick));
+                    self.tried.push((key, survey.status.tick));
                 }
             }
             if matches!(
@@ -729,7 +743,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
         for (step, tick) in &self.tried {
-            let Some(at) = steps.iter().position(|held| held == step) else {
+            let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
                 continue;
             };
             if fresh(survey, step.shard()) {
