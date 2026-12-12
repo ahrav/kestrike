@@ -3857,3 +3857,36 @@ fn a_hardware_store_replaced_behind_its_confined_open_reaches_no_report_or_colle
     let freed = collect(&mine.state, false).unwrap();
     assert_eq!(freed["freed_inodes"], 2 + BULK);
 }
+
+#[test]
+fn a_hardware_store_replaced_behind_the_snapshot_s_checks_returns_no_rows() {
+    let (mine, _) = populated();
+    let theirs = Case::new();
+    let hardware = mine.state.join("hardware");
+    let other = theirs.state.join("hardware");
+    let aside = mine.root.join("aside");
+    hardware_history(&hardware, "mine");
+    hardware_history(&other, "theirs");
+    let view = View::open(&mine.state).unwrap();
+    let (result, window) =
+        crate::store::fixture::scripted([], || crate::hardware::rows(&view, &mut Vec::new()));
+    let (_, rows) = result.unwrap().unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "premise: an undisturbed read returns the run"
+    );
+    let checked = window.iter().position(|step| *step == Step::Check);
+    let checked = checked.expect("premise: the snapshot compares its path with its root");
+    let replace = move || {
+        fs::rename(&hardware, &aside).unwrap();
+        fs::rename(&other, &hardware).unwrap();
+    };
+    let (result, _) = disturbed(checked + 1, replace, || {
+        crate::hardware::rows(&view, &mut Vec::new()).map(|(_, rows)| rows)
+    });
+    assert!(
+        matches!(&result, Err(Error::Store(crate::store::Error::Replaced))),
+        "a read whose entry was replaced behind the snapshot's checks returns {result:?}"
+    );
+}

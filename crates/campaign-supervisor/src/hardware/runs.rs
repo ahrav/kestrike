@@ -272,6 +272,10 @@ pub(crate) fn rows(
     if store.root().identity() != child.identity() || store.path() != entry {
         return Err(Error::Store(crate::store::Error::Replaced));
     }
+    let behind = parent.open_dir(parent.root(), &name("hardware"))?;
+    if behind.is_none_or(|behind| behind.identity() != child.identity()) {
+        return Err(Error::Store(crate::store::Error::Replaced));
+    }
     store.require_state_marker()?;
     let mut rows = Vec::new();
     if let Some(root) = root(&store)? {

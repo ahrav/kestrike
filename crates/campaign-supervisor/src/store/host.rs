@@ -301,7 +301,7 @@ pub(super) fn read_host_sized(
 /// `AlreadyExists` when an entry, a dangling symlink included, has the
 /// path; `InvalidInput` for a path with no final name; any failed
 /// resolution of the parent.
-pub fn new_path(path: &Path) -> io::Result<PathBuf> {
+fn new_path(path: &Path) -> io::Result<PathBuf> {
     let absolute = step::call(Step::Open, || std::path::absolute(path))?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -310,6 +310,66 @@ pub fn new_path(path: &Path) -> io::Result<PathBuf> {
     match step::call(Step::Stat, || resolved.symlink_metadata()) {
         Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(resolved),
+        Err(error) => Err(error),
+    }
+}
+
+/// `Vacant` identifies a name that was vacant when [`vacant_entry`]
+/// looked it up in its parent directory. It holds the handle of that
+/// parent, and [`Vacant::create_dir`] creates the directory relative to
+/// the held parent.
+#[derive(Debug)]
+pub struct Vacant {
+    parent: fs::File,
+    name: CString,
+    path: PathBuf,
+}
+
+impl Vacant {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// [`Vacant::create_dir`] creates the directory relative to the held
+    /// parent.
+    ///
+    /// # Errors
+    ///
+    /// As [`make`].
+    pub fn create_dir(&self) -> io::Result<NewDir> {
+        let label = self.path.display().to_string();
+        let (held, status) = make(&self.parent, &self.name, &label)?;
+        Ok(NewDir {
+            held,
+            identity: (status.dev(), status.ino()),
+        })
+    }
+}
+
+/// [`vacant_entry`] opens the parent of `path` and returns a [`Vacant`]
+/// for the final name in the opened parent.
+pub fn vacant_entry(path: &Path) -> io::Result<Vacant> {
+    let absolute = step::call(Step::Open, || std::path::absolute(path))?;
+    let (Some(above), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let nul = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let spelled = CString::new(above.as_os_str().as_encoded_bytes()).map_err(nul)?;
+    let entry = CString::new(name.as_encoded_bytes()).map_err(nul)?;
+    let parent = step::call(Step::Open, || sys::open_dir_nofollow(&spelled))?;
+    let seen = step::call(Step::Stat, || {
+        sys::open_beneath(&parent, &entry, libc::O_PATH | libc::O_NOFOLLOW, 0)
+    });
+    match seen {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vacant {
+            parent,
+            name: entry,
+            path: lexical(above).join(name),
+        }),
         Err(error) => Err(error),
     }
 }
@@ -396,14 +456,34 @@ pub(crate) fn open_evidence(path: &Path) -> Result<(Opened, std::fs::File), supe
 /// lives, whatever entry holds its name.
 #[derive(Debug)]
 pub struct NewDir {
-    _held: fs::File,
+    held: fs::File,
     identity: (u64, u64),
 }
 
 impl NewDir {
     /// Device and inode of the held directory.
-    pub(crate) fn identity(&self) -> (u64, u64) {
+    pub fn identity(&self) -> (u64, u64) {
         self.identity
+    }
+
+    pub fn create_dir(&self, name: &super::Name) -> io::Result<NewDir> {
+        let (held, status) = make(&self.held, name.as_c_str(), name.as_str())?;
+        Ok(NewDir {
+            held,
+            identity: (status.dev(), status.ino()),
+        })
+    }
+
+    pub fn named_by(&self, path: &Path) -> io::Result<bool> {
+        let spelled: PathBuf = path.components().collect();
+        if spelled.file_name().is_none() {
+            return Ok(false);
+        }
+        super::dir::names(&spelled, self.identity)
+    }
+
+    pub fn sync_filesystem(&self) -> io::Result<()> {
+        step::call(Step::Sync, || sys::sync_filesystem(&self.held))
     }
 }
 
@@ -448,7 +528,7 @@ pub fn create_dir(path: &Path) -> io::Result<NewDir> {
     let parent = step::call(Step::Open, || sys::open_dir_nofollow(&parent))?;
     let (held, status) = make(&parent, &name, &path.display().to_string())?;
     Ok(NewDir {
-        _held: held,
+        held,
         identity: (status.dev(), status.ino()),
     })
 }
@@ -775,13 +855,6 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     step::call(Step::Sync, || parent.sync_all())
 }
 
-/// Syncs pending changes across the filesystem containing host path
-/// `path`, including changes outside the subtree rooted at `path`.
-pub fn sync_filesystem_host(path: &Path) -> io::Result<()> {
-    let opened = step::call(Step::Open, || fs::File::open(path))?;
-    step::call(Step::Sync, || crate::sys::sync_filesystem(&opened))
-}
-
 /// Removes the file at host path `path` when one is there.
 ///
 /// # Errors
@@ -795,16 +868,127 @@ pub fn remove_host(path: &Path) -> io::Result<()> {
 }
 
 /// Removes the directory tree at host path `path` and unlinks each symlink
-/// in the tree. A missing `path` counts as removed.
+/// in the tree. A missing `path` counts as removed, as does an entry that
+/// another process removes during the walk.
+///
+/// # Errors
+///
+/// `ENOTDIR` when `path` names a file that is neither a directory nor a
+/// symlink; the file stays.
+/// `EXDEV` when `path` or a directory of the tree is a mount point; the
+/// entries behind the mount stay.
+/// An error of kind `Other` when the tree descends more than
+/// [`TREE_DEPTH`] directory levels below `path`.
+/// Entries removed before a failure stay removed.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    match step::call(Step::Unlink, || fs::remove_dir_all(path)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+    step::call(Step::Unlink, || removed(path))
+}
+
+/// The most directory levels [`remove_tree`] descends below its path.
+const TREE_DEPTH: usize = 256;
+
+fn removed(path: &Path) -> io::Result<()> {
+    let above = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let parent = match fs::File::open(above) {
+        Err(error) if absent(&error) => return Ok(()),
+        parent => parent?,
+    };
+    let kind = match sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+        Err(error) if absent(&error) => return Ok(()),
+        top => top?.metadata()?.file_type(),
+    };
+    if !kind.is_dir() && !kind.is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
+    remove_entry(&parent, &name, TREE_DEPTH + 1)
+}
+
+fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
+    let gone = |result: io::Result<()>| match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    match sys::unlink(parent, name) {
+        Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {}
+        result => return gone(result),
+    }
+    if depth == 0 {
+        return Err(io::Error::other(format!(
+            "the tree is deeper than the {TREE_DEPTH} levels a removal descends"
+        )));
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir = match sys::open_beneath(parent, name, flags, 0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        dir => dir?,
+    };
+    let mut entries = Vec::new();
+    let mut buffer = vec![0; 32 << 10];
+    loop {
+        // `getdents64` returns `ENOENT` for a directory removed while held.
+        let filled = match sys::entries(&dir, &mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            filled => filled?,
+        };
+        if filled == 0 {
+            break;
+        }
+        for entry in sys::names(&buffer[..filled]).filter(|&name| name != b"." && name != b"..") {
+            entries.push(CString::new(entry).map_err(io::Error::other)?);
+        }
+    }
+    for entry in entries {
+        remove_entry(&dir, &entry, depth - 1)?;
+    }
+    gone(sys::rmdir(parent, name))
 }
 
 pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
     step::call(Step::Rename, || fs::rename(from, to))
+}
+
+/// [`HeldDir::moved`] and [`HeldDir::exchanged`] resolve entry names
+/// relative to the open directory.
+#[derive(Debug)]
+pub struct HeldDir(fs::File);
+
+impl HeldDir {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let open = || OpenOptions::new().read(true).custom_flags(flags).open(path);
+        step::call(Step::Open, open).map(Self)
+    }
+
+    /// Moves entry `from` to the vacant name `to`.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `to` names an entry; both entries stay.
+    pub fn moved(&self, from: &super::Name, to: &super::Name) -> io::Result<()> {
+        let (from, to) = (from.as_c_str(), to.as_c_str());
+        step::call(Step::Rename, || {
+            sys::rename(&self.0, from, &self.0, to, true)
+        })
+    }
+
+    pub fn exchanged(&self, first: &super::Name, second: &super::Name) -> io::Result<()> {
+        let (first, second) = (first.as_c_str(), second.as_c_str());
+        step::call(Step::Rename, || sys::exchange(&self.0, first, second))
+    }
+}
+
+/// Returns whether `path` names the directory with the given
+/// `(device, inode)` identity.
+pub fn named_host(path: &Path, identity: (u64, u64)) -> io::Result<bool> {
+    super::dir::names(path, identity)
 }
 
 /// Whether host path `path` names an entry, a dangling symlink included.
