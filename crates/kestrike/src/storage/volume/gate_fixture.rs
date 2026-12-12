@@ -375,6 +375,8 @@ pub(crate) struct Registry {
     pub(crate) gone_at_refusal: Option<super::super::device::sim::SimControl>,
     pub(crate) refusals: usize,
     pub(crate) lost_unwinds: bool,
+    pub(crate) lost_queries: usize,
+    pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
 }
 
@@ -437,6 +439,8 @@ impl Default for Registry {
             gone_at_refusal: None,
             refusals: 0,
             lost_unwinds: false,
+            lost_queries: 0,
+            lost_unwinds_at: None,
             held: 0,
         }
     }
@@ -648,8 +652,12 @@ unsafe impl Disk for Reserving {
     }
 
     fn lost(&self) -> bool {
-        let unwinds = (self.registry.try_borrow_mut())
-            .is_ok_and(|mut registry| std::mem::take(&mut registry.lost_unwinds));
+        let unwinds = (self.registry.try_borrow_mut()).is_ok_and(|mut registry| {
+            registry.lost_queries += 1;
+            let query = registry.lost_queries;
+            let counted = registry.lost_unwinds_at.take_if(|at| *at == query);
+            std::mem::take(&mut registry.lost_unwinds) || counted.is_some()
+        });
         if unwinds {
             std::panic::panic_any("the loss query unwinds");
         }

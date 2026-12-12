@@ -256,6 +256,7 @@ struct Run<'f> {
     root_reads: Option<&'f std::cell::Cell<usize>>,
     gone_behind: Option<Behind>,
     latch: Option<(usize, &'f std::rc::Rc<std::cell::Cell<usize>>)>,
+    health_at_reading: Option<(usize, &'f std::sync::Arc<std::sync::atomic::AtomicUsize>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +269,8 @@ enum Behind {
     ClosedFails,
     Closed,
     ClosedUnwinds,
+    PollUnwinds,
+    PollReturns,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +299,7 @@ impl Run<'_> {
             root_reads: None,
             gone_behind: None,
             latch: None,
+            health_at_reading: None,
         }
     }
 }
@@ -337,6 +341,7 @@ fn incarnation_through<S: Store, R>(
         root_reads,
         gone_behind,
         latch,
+        health_at_reading,
     } = run;
     let own = crate::host::link::Link::default();
     let link = link.unwrap_or(&own);
@@ -363,6 +368,27 @@ fn incarnation_through<S: Store, R>(
     armed.set(latch.map(|(at, _)| (0, at)));
     let named = tenure.named().cloned();
     let volume_storage = storage(1);
+    let physical = match health_at_reading {
+        None => physical,
+        Some((at, readings)) => {
+            use crate::storage::portable::scripted::TEST_EARLIEST;
+            use std::sync::atomic::Ordering;
+            let (clock, script) = ScriptedClock::with_script();
+            script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+            let address = std::ptr::from_ref(&volume_storage) as usize;
+            let readings = std::sync::Arc::clone(readings);
+            script.observe(move || {
+                let reading = readings.fetch_add(1, Ordering::SeqCst) + 1;
+                if reading == at {
+                    // SAFETY: the observer runs inside the bring-up below, while `volume_storage` is live.
+                    let storage = unsafe { &*(address as *const Storage<TestPlatform>) };
+                    let _ = storage.withdraw();
+                }
+                reading
+            });
+            clock
+        }
+    };
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
@@ -536,6 +562,27 @@ fn incarnation_through<S: Store, R>(
                 assert!(
                     !owner.lost() && owner.recovery_report().warm.cold_root,
                     "premise: {behind:?}: a close with no loss keeps the stored answer"
+                );
+            }
+            Behind::PollUnwinds | Behind::PollReturns => {
+                use crate::storage::device::sim::Unwind;
+                let unwinds = behind == Behind::PollUnwinds;
+                control.unwind_next(unwinds.then_some(Unwind::Pick));
+                control.tick(64);
+                let poll = std::panic::AssertUnwindSafe(|| owner.poll(at));
+                let unwound = std::panic::catch_unwind(poll).is_err();
+                assert_eq!(
+                    unwound, unwinds,
+                    "premise: {behind:?}: the poll's pick unwound exactly where it was scripted to"
+                );
+                assert_eq!(
+                    (owner.poisoned(), owner.closing()),
+                    (unwinds, false),
+                    "premise: {behind:?}: an unwound turn poisons the owner, and no close began"
+                );
+                assert!(
+                    !control.gone() && owner.recovery_report().warm.cold_root,
+                    "premise: {behind:?}: the driver latched no loss and the stored answer stands"
                 );
             }
             Behind::ClosedUnwinds => {
@@ -2478,4 +2525,102 @@ fn the_owners_read_is_private_to_serve_and_only_start_up_fills_it() {
         let planted = sources.clone().map(|source| source.replace(line, planted));
         assert_eq!(the_read_stays_inside_serve(&planted), Err(refused));
     }
+}
+
+#[test]
+fn a_verdict_whose_loss_query_unwinds_returns_the_owner_unwound_with_no_verdict_and_no_status() {
+    use crate::host::exit::Rerun;
+    let gate = HostGate::qualified();
+    let brought_up = |unwinds_at: Option<usize>| {
+        let (store, media, _) = warm_volume_with(true);
+        let registry = own_holds();
+        registry.borrow_mut().lost_unwinds_at = unwinds_at;
+        let before = shard_now(&store);
+        let link = crate::host::link::Link::default();
+        let run = Run {
+            link: Some(&link),
+            ..Run::owner()
+        };
+        let world = (&store, &registry, &media);
+        let ended = incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("the damaged load reached Live");
+            };
+            let queries = registry.borrow().lost_queries;
+            let armed = registry.borrow().lost_unwinds_at;
+            let exit = unbrought.exit.clone();
+            let verdict = unbrought.verdict();
+            let reported = (
+                unbrought.unpublished.is_some(),
+                link.status.take().is_some(),
+            );
+            let owner = owner(unbrought);
+            let state = (owner.poisoned(), owner.volume_metadata_outcome());
+            let at = commits(&store);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                crate::failover::report::RecoveryStatus::NO_ATTEMPT
+            });
+            let committed = commits(&store) - at;
+            (
+                queries,
+                armed,
+                exit,
+                verdict,
+                reported,
+                state,
+                (fallen, committed),
+            )
+        });
+        (ended, before, shard_now(&store))
+    };
+    let ((queries, _, exit, verdict, reported, _, fallen), before, now) = brought_up(None);
+    assert!(
+        matches!(exit, Exit::Held { .. }) && verdict == Some(Verdict::Drop),
+        "control: the load is refused and the verdict drops: {exit:?} {verdict:?}"
+    );
+    assert_eq!(
+        reported,
+        (false, false),
+        "control: a verdict of drop withholds the status"
+    );
+    assert!(
+        matches!(fallen, (Fallback::Dropped(_), 1)),
+        "control: {fallen:?}"
+    );
+    assert_eq!(
+        (now.checkpoint, now.attempts),
+        (None, before.attempts + 1),
+        "control: the drop cleared the checkpoint"
+    );
+    assert!(queries > 1, "premise: {queries} loss queries");
+
+    let ((taken, armed, exit, verdict, reported, state, fallen), before, now) =
+        brought_up(Some(queries));
+    assert_eq!(
+        (taken, armed),
+        (queries, None),
+        "premise: the scripted unwind fired at the bring-up's last loss query"
+    );
+    assert_eq!(
+        state,
+        (false, UNLOADABLE),
+        "premise: every turn returned and the refusal stands, so the unwind was the verdict's"
+    );
+    assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(verdict, None, "an unwound verdict stores none");
+    assert_eq!(
+        reported,
+        (false, false),
+        "no final status is handed over or returned unpublished"
+    );
+    assert_eq!(
+        fallen,
+        (Fallback::Kept, 0),
+        "the fallback finds no verdict and issues no write"
+    );
+    let bumped = ShardRecord {
+        attempts: before.attempts + 1,
+        ..before
+    };
+    assert_eq!(now, bumped, "the checkpoint stays named");
 }

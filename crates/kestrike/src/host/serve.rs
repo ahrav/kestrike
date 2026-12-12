@@ -324,7 +324,15 @@ where
         verdict: None,
     };
     let held_exit = matches!(unbrought.exit, Exit::Held { .. });
-    unbrought.verdict = held_exit.then(|| verdict(&mut unbrought)).flatten();
+    if held_exit {
+        match contain(|| verdict(&mut unbrought)) {
+            Ok(decided) => unbrought.verdict = decided,
+            Err(_) => {
+                unbrought.exit = Exit::Rerun(Rerun::Unwound);
+                return Err(Box::new(unbrought));
+            }
+        }
+    }
     let falls_back = unbrought.verdict() == Some(Verdict::Drop);
     let load = held_exit.then(|| unbrought.refused_load()).flatten();
     let last = held_load_status(
