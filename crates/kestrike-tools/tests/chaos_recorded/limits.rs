@@ -9,12 +9,16 @@
 //! mapping at `execve` and to the pages that remain mapped. [`span`] counts the initial mapping
 //! of a position-independent image: from the lowest segment's start rounded down to a page
 //! boundary to the furthest segment's end rounded up to a page boundary. [`kept`] counts the
-//! pages of the `LOAD` segments that remain mapped. The file's `tool_room` holds
-//! `base_kept_kib` and `base_span_kib`, the two sizes of the image the rows were checked
-//! against, and `headroom_kib`, all in kibibytes. [`Room::limit`] adds the larger of the two
-//! signed size differences to the row's limit: the built image's kept pages less
-//! `base_kept_kib`, and its span less `base_span_kib`. For each size, the adjusted limit
-//! preserves at least the room above that size that the row had on the base image.
+//! pages of the `LOAD` segments that remain mapped. The file's `tool_room` holds one entry for
+//! each name of [`ARCHITECTURES`], and [`Room::of`] reads the entry `std::env::consts::ARCH`
+//! names. An entry holds `base_kept_kib` and `base_span_kib`, the two sizes of the image the
+//! rows were checked against on that architecture, and `headroom_kib`, all in kibibytes.
+//! [`Room::limit`] adds the larger of the two signed size differences to the row's limit: the
+//! built image's kept pages less `base_kept_kib`, and its span less `base_span_kib`. It rounds
+//! the sum up to a multiple of the host page size. For each size, the moved limit preserves at
+//! least the room above that size that the row had on the base image. [`Room::limit`] panics
+//! where the span's difference exceeds the kept pages' difference by more than
+//! [`SURPLUS_KIB`]: a start under that limit has the excess as added room above its kept pages.
 //! The headroom case in `stage_forms.rs` runs the starts whose limits are closest to the
 //! image's size with `headroom_kib` less and requires the classes they have under their limits.
 //!
@@ -457,7 +461,7 @@ fn moved(recorded: u64, image: &Image, base: Sizes, less: u64) -> Result<u64, Un
         .ok_or(Unmoved::Range)
 }
 
-/// The sizes of the file's `tool_room`, in kibibytes.
+/// The sizes of one architecture's entry in the file's `tool_room`, in kibibytes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Room {
     /// The two extents of the image the rows' limits are counted from.
