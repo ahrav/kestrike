@@ -667,12 +667,12 @@ fn the_pin_is_read_by_the_line_rule() {
         (
             "a control byte in the value",
             lf.replace(&quoted, "\"1.99\u{2}.0\u{7f}\""),
-            Pin::NotInstalled("1.99\u{2}.0\u{7f}"),
+            Pin::NoneSingle,
         ),
         (
             "bytes above ASCII in the value",
             lf.replace(&quoted, "\"1.99\u{a0}.0\u{2003}\""),
-            Pin::NotInstalled("1.99\u{a0}.0\u{2003}"),
+            Pin::NoneSingle,
         ),
         (
             "an empty value on the line before",
@@ -1034,21 +1034,20 @@ fn a_caller_s_readonly_lc_all_refuses_the_call() {
     }
 }
 
-/// What the launcher makes of a pin under one locale: it builds with the pin, it reads the pin and
-/// finds it in no line of rustup's list, or it refuses the workflow.
+/// What the launcher makes of a pin under one locale: it builds with the pin or it refuses the
+/// workflow.
 #[derive(Clone, Copy)]
 enum Taken {
     Builds,
-    Listed,
     Refused,
 }
 
 /// The chaos digests hash the pin's line where every byte of the pin is ASCII graphic, 0x21 to 0x7E, and
 /// the launcher builds with such a pin under the C locale and under `C.UTF-8` alike. The digests refuse a
-/// workflow whose pin holds another byte, whatever the launcher makes of it: the launcher reads a pin
-/// with U+2003 or with a byte that is no UTF-8 under the C locale and refuses it under `C.UTF-8`, and it
-/// refuses a pin with a tab under both. The case fails on a host whose bash reads a letter of two bytes
-/// as one character under the C locale or as two under `C.UTF-8`.
+/// workflow whose pin holds another byte, and the launcher refuses the same workflow under both
+/// locales: a pin with U+2003, a pin with a byte that is no UTF-8 and a pin with a tab. The case
+/// fails on a host whose bash reads a letter of two bytes as one character under the C locale or as
+/// two under `C.UTF-8`.
 #[test]
 fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
     use kestrike_tools::chaos_contract::projection::Input;
@@ -1081,13 +1080,13 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
             "a pin with U+2003",
             "1.99\u{2003}.0".as_bytes(),
             false,
-            [Taken::Listed, Taken::Refused],
+            [Taken::Refused, Taken::Refused],
         ),
         (
             "a pin with a byte that is no UTF-8",
             b"1.99\xff.0",
             false,
-            [Taken::Listed, Taken::Refused],
+            [Taken::Refused, Taken::Refused],
         ),
         (
             "a pin with a tab",
@@ -1138,21 +1137,6 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
                         tree.resolved(text(pin), ("unset", "unset"), 2),
                         "{row}"
                     );
-                }
-                Taken::Listed => {
-                    let line = [
-                        &b"tool.sh: the pinned toolchain "[..],
-                        pin,
-                        format!("-{HOST} is not installed; install it with: ").as_bytes(),
-                        b"rustup toolchain install ",
-                        pin,
-                        b"\n",
-                    ]
-                    .concat();
-                    assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
-                    assert_eq!(output.stderr, line, "{row}: {output:?}");
-                    assert!(output.stdout.is_empty(), "{row}: {output:?}");
-                    assert_eq!(tree.take_log(), tree.resolved_until(2), "{row}");
                 }
                 Taken::Refused => {
                     let line = format!(
