@@ -853,28 +853,51 @@ fn a_stop_request_with_a_fill_in_flight_ends_the_fill_ahead_of_a_clean_stop() {
 
 #[test]
 fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
+    use std::io::{Read, Write};
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let requested = AtomicBool::new(false);
+    let (requested, sent) = (AtomicBool::new(false), AtomicBool::new(false));
+    let socket = setup.state.join(super::super::cell::channel::SOCKET);
+    let line = super::super::cell::channel::request_line(1, RUN, CYCLE, fill(17, 1, 0));
     let opened = |_: &Setup| {
-        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        while !sent.load(Ordering::Acquire) && started.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         requested.store(true, Ordering::Release);
     };
     let first = Run {
         requested: Some(&requested),
         opened: &opened,
+        stops_at_open: false,
         ..Run::of(1)
     };
-    let (tenured, replies) = served(
-        (&mut rig, &mut doubled, &setup),
-        first,
-        Plant::default(),
-        &[fill(17, 1, 0)],
-    );
+    let (tenured, answer) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let started = std::time::Instant::now();
+            let mut stream = loop {
+                match std::os::unix::net::UnixStream::connect(&socket) {
+                    Ok(stream) => break stream,
+                    Err(_) if started.elapsed() < SPAN => {
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
+                    Err(error) => panic!("the owner's socket: {error:?}"),
+                }
+            };
+            stream.write_all(line.as_bytes()).unwrap();
+            sent.store(true, Ordering::Release);
+            let mut answer = Vec::new();
+            let _ = stream.read_to_end(&mut answer);
+            answer
+        });
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, first);
+        (tenured, client.join().unwrap())
+    });
+    assert!(sent.load(Ordering::Acquire), "the client wrote its fill");
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-    assert!(replies[0].is_err(), "the owner took the fill: {replies:?}");
+    assert_eq!(answer, b"", "the owner answered the fill");
 
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
