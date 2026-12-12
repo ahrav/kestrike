@@ -15,8 +15,10 @@ pub enum Outcome {
     /// The refusals in order; an empty list is a pass.
     Refused(Vec<Text>),
     /// The one line that ends the check, in place of every refusal gathered before it. A refusal
-    /// and this line hold each registry name and each path as written, a carriage return or a line
-    /// feed included; the tool that prints them escapes both.
+    /// and this line hold a row's label, a cited path, a resolved path and the path of an unread
+    /// model as written, a carriage return or a line feed included, so a caller that prints lines
+    /// escapes them. The two lines on a model the runner refuses and on a case with an unknown
+    /// outcome quote the model path, and the second the case name, as [`Text::repr`] writes them.
     Ended(Text),
     /// `stop` returned `true` after the registry's read, before a library step, before reading a
     /// cited Rust file, or during a write-lease wait on the registry, a model or a cited file.

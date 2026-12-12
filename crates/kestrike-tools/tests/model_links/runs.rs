@@ -87,15 +87,22 @@ fn a_line_break_in_a_registry_name_stays_inside_its_prefixed_line() {
     );
 }
 
-/// A row's name, a cited path and the resolved path of a cited file each hold a line break. The
-/// line that ends the check at the cited file's read prints the label as a refusal of the same row
-/// prints it, and each name with its break escaped.
+/// A row's name, a cited path and the resolved path of a cited file each hold a line break, an
+/// escape character, both, or a line separator. The line that ends the check at the cited file's
+/// read prints the label as a refusal of the same row prints it, and each name with those
+/// characters escaped, so standard error holds one line and no escape character.
 #[test]
-fn a_line_break_in_the_label_and_the_paths_of_an_unread_anchor_stays_inside_its_prefixed_line() {
-    for (split, shown) in [('\n', "\\n"), ('\r', "\\r")] {
-        let planted = |tree: &Tree, cited: &str, abstraction: bool| {
+fn a_break_or_a_control_character_in_a_label_or_a_path_is_escaped_inside_one_prefixed_line() {
+    for (split, shown) in [
+        ("\n", "\\n"),
+        ("\r", "\\r"),
+        ("\u{1b}", "\\x1b"),
+        ("\u{1b}\n", "\\x1b\\n"),
+        ("\u{2028}", "\\u2028"),
+    ] {
+        let planted = |tree: &Tree, cited: Option<&str>| {
             let mut row = abstraction_row("tla/Lifecycle.tla", &format!("Planted{split}second"));
-            if !abstraction {
+            if let Some(cited) = cited {
                 let mut anchor = kestrike_tools::json::Object::new();
                 anchor.insert("path", Value::String(cited.into()));
                 anchor.insert("quote", Value::String("fn x(".into()));
@@ -114,7 +121,7 @@ fn a_line_break_in_the_label_and_the_paths_of_an_unread_anchor_stays_inside_its_
 
         let tree = Tree::declared("tool-framed-label");
         assert_eq!(
-            planted(&tree, "", true),
+            planted(&tree, None),
             format!("model-links: {label}: the row names no action of tla/Lifecycle.tla\n")
         );
 
@@ -124,7 +131,7 @@ fn a_line_break_in_the_label_and_the_paths_of_an_unread_anchor_stays_inside_its_
             .and_then(|mut file| file.write_all(b"/*"))
             .expect("the cited file is written");
         assert_eq!(
-            planted(&tree, &cited, false),
+            planted(&tree, Some(&cited)),
             format!(
                 "model-links: {label} anchor 0: docs/unclosed{shown}comment.rs cannot be read: \
                  docs/unclosed{shown}comment.rs:1 opens a block comment that never closes\n"
@@ -138,9 +145,14 @@ fn a_line_break_in_the_label_and_the_paths_of_an_unread_anchor_stays_inside_its_
             .and_then(|mut file| file.write_all(b"\xff"))
             .expect("the cited file is written");
         symlink(&resolved, tree.path(&cited)).expect("the cited link is made");
-        let root = tree.root.to_str().expect("the scratch path is UTF-8");
+        // The scratch root is the environment's: its line breaks alone are escaped here, and the
+        // planted names above keep their own spellings.
+        let root = kestrike_tools::text::Text::from_os(tree.root.as_os_str())
+            .to_string()
+            .replace('\r', "\\r")
+            .replace('\n', "\\n");
         assert_eq!(
-            planted(&tree, &cited, false),
+            planted(&tree, Some(&cited)),
             format!(
                 "model-links: {label} anchor 0: docs/cited{shown}line.rs cannot be read: \
                  {root}/docs/resolved{shown}line.rs is not UTF-8: invalid utf-8 sequence of 1 \

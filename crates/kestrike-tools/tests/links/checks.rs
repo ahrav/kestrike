@@ -840,13 +840,14 @@ fn a_model_that_links_to_itself_is_outside_the_tree() {
     assert_eq!(tree.check(), lines(&[&format!("tla/Loop.tla{OUTSIDE}")]));
 }
 
-/// An absolute target of a model link counts as inside the tree only where its spelling starts
-/// with the root's own, part by part, and no `..` part of it steps above the root. The cases put
-/// the link at the model's name and behind one relative hop. `alias` is a link beside the root that
-/// names the root, so its target reaches the tree's own file by another spelling. `root-beside`
-/// starts with the root's bytes and names another directory. `apart` shares the scratch directory
-/// alone. `parent` spells the root, steps above it and comes back. Read by name, every target gives
-/// the model's bytes, so the spelling alone decides each refusal.
+/// An absolute target of a model link counts as inside the tree only where its leading components
+/// are the root's own, compared whole and in order, and no `..` component of it steps above the
+/// root. The cases put the link at the model's name and behind one relative hop. `alias` is a link
+/// beside the root that names the root, so its target reaches the tree's own file by another
+/// spelling. `beside` is a directory whose path starts with the root's bytes and whose last
+/// component is longer than the root's. `apart` shares the scratch directory alone. `parent`
+/// spells the root, steps above it and comes back. Read by name, every target gives the model's
+/// bytes, so the spelling alone decides each refusal.
 #[test]
 fn an_absolute_model_alias_spelled_outside_the_root_is_outside_the_tree() {
     use std::os::unix::fs::symlink;
@@ -854,7 +855,7 @@ fn an_absolute_model_alias_spelled_outside_the_root_is_outside_the_tree() {
     for (spelling, passes) in [
         ("root", true),
         ("alias", false),
-        ("root-beside", false),
+        ("beside", false),
         ("apart", false),
         ("parent", false),
     ] {
@@ -863,7 +864,19 @@ fn an_absolute_model_alias_spelled_outside_the_root_is_outside_the_tree() {
             let real = tree.path("tla/Real.tla");
             std::fs::rename(tree.path(MODEL), &real).expect("the model moves");
             let model = std::fs::read(&real).expect("the model reads");
-            let base = tree.scratch.0.join(spelling);
+            let base = if spelling == "beside" {
+                let mut longer = tree.root.clone().into_os_string();
+                longer.push("-beside");
+                assert!(!std::path::Path::new(&longer).starts_with(&tree.root));
+                assert!(
+                    longer
+                        .as_encoded_bytes()
+                        .starts_with(tree.root.as_os_str().as_encoded_bytes())
+                );
+                longer.into()
+            } else {
+                tree.scratch.0.join(spelling)
+            };
             let target = match spelling {
                 "root" => real,
                 "parent" => tree.path("../root/tla/Real.tla"),

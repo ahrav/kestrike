@@ -169,17 +169,15 @@ fn invalid_rust_bytes_report_the_cited_and_resolved_spellings_as_written() {
         drop(target);
         std::os::unix::fs::symlink(&resolved, tree.path(&cited)).unwrap();
         let label = add_anchor(&tree, &cited, "fn x(", None);
-        let Outcome::Ended(line) = tree.check() else {
-            panic!("the decode fails")
-        };
-        let resolved = resolved.to_str().expect("the scratch path is UTF-8");
-        assert!(resolved.ends_with(&format!("docs/resolved{split}line.rs")));
-        assert_eq!(
-            line,
-            Text::from(format!(
-                "{label}: {cited} cannot be read: {resolved} is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"
-            ))
+        let line = Text::join(
+            "",
+            [
+                &Text::from(format!("{label}: {cited} cannot be read: ")),
+                &Text::from_os(resolved.as_os_str()),
+                &Text::from(" is not UTF-8: invalid utf-8 sequence of 1 bytes from index 0"),
+            ],
         );
+        assert_eq!(tree.check(), Outcome::Ended(line));
     }
 }
 
