@@ -2,7 +2,7 @@
 //! tick: the step that waits behind it takes its write or its call within a fixed number of ticks.
 
 use crate::failover::loss::{Phase, SettleError};
-use crate::failover::records::{Host, Layout, ShardRecord, VolumeId};
+use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::replace::Replaced;
@@ -11,7 +11,8 @@ use crate::storage::store::sim::Arm;
 
 use super::actuate::{Cell, relist, shard};
 use super::config::config_of;
-use super::observe::{S, ZONE, error};
+use super::directory::instance;
+use super::observe::{S, ZONE, error, volume};
 use super::reclaim::{record_entry, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, receipt, record_of};
 use super::units::{empty_census, slot_host};
@@ -450,13 +451,14 @@ fn listed_tick(cell: &mut Cell) -> (Vec<Outcome>, [usize; 2]) {
 
 /// CALL-ROTATION's kept call beside the fixture's two attach steps. Shard 3's active volume reads lost. Its
 /// `Replace` step waits on the budget on no tick and sends its create on the second tick, the first whose survey
-/// admits the loss. From the first tick on, one attach step sends its request and the other waits `Budget`
-/// behind its own attachment listing, and the two take the call in turn.
+/// admits the loss. Each attach step reads its attachment listing on every tick. Both send their requests on
+/// the tick the replacement writes its attach record, which keeps no call, and over the ten ticks the two take
+/// the call the `Replace` step leaves in turn.
 #[test]
 fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
     let (mut cell, before, standby) = two_attaches_requesting();
     lose_volume(&mut cell, &before);
-    let (mut created, mut waits) = (None, 0);
+    let (mut created, mut recorded, mut waits) = (None, None, 0);
     let mut turns = [0_usize; 2];
     for tick in 1..=10 {
         let (outcomes, listings) = listed_tick(&mut cell);
@@ -471,12 +473,20 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
         let step = replace_of(&outcomes, 3);
         let verdict = step.map(|step| step.verdict);
         waits += usize::from(verdict == Some(Verdict::Wait(Reason::Budget)));
+        if step.and_then(|step| step.replaced) == Some(Replaced::Recorded) {
+            recorded = Some(sent(&outcomes, 1) + sent(&outcomes, 2));
+        }
         let made = step.and_then(|step| step.replaced) == Some(Replaced::Created(Ok(())));
         if created.is_none() && made {
             created = Some(tick);
         }
     }
     assert_eq!((created, waits), (Some(2), 0), "{turns:?}");
+    assert_eq!(
+        recorded,
+        Some(2),
+        "both attach steps request beside the attach record"
+    );
     assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
     assert!(cell.volume(1).enrolled(standby).is_none());
 }
@@ -656,4 +666,63 @@ fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
         .map(|number| vec![number])
         .collect();
     assert_eq!(turns, expected);
+}
+
+/// The kept call withholds an attach step's request and leaves its listing read in the call. At one call a tick,
+/// shard 2 holds an issued receipt, which keeps the call, and shard 1 holds an ended entry with its first clean
+/// listing kept and a new standby's attach step. The ended entry's instance attaches again behind the survey.
+/// The attach step reads the listing that shows it and waits `Budget` with no request, the kept listing ends,
+/// the release of the same call waits `Moved`, and the entry stays ended.
+#[test]
+fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_release() {
+    let bounds = config_of(8).validate().unwrap().with_calls(1);
+    let mut cell = Cell::with(10, 2, true, bounds);
+    cell.run_until(400, Cell::designated);
+    let first = cell.shard(1).standby.unwrap();
+    cell.lose(first.get());
+    cell.run_until(300, |cell| !cell.zone.clean.is_empty());
+    let second = cell.shard(1).standby.unwrap();
+    assert_ne!(second, first);
+    cell.lose(second.get());
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
+    let token = cell.shard(2);
+    issued_at(&mut cell, &token, wide, true);
+    let shown = instance(first.get());
+    let (seq, _) = cell.volume(1).latest(first).unwrap();
+    let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(1));
+    let releases = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == first);
+    let mut read = None;
+    for _ in 0..120 {
+        let survey = cell.survey();
+        let steps = &survey.plan.steps;
+        let fresh = steps.iter().any(attaches) && steps.iter().any(releases);
+        let requests = cell.attach_calls().len();
+        if fresh {
+            assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+            cell.fixture.world.attach(volume(1), shown);
+        }
+        let outcomes = cell.actuate(&survey);
+        if fresh {
+            let verdict = |wanted: &dyn Fn(&Step) -> bool| {
+                let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
+                found.map(|outcome| outcome.verdict)
+            };
+            let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+            let sent = cell.attach_calls().len() - requests;
+            read = Some((verdict(&attaches), verdict(&releases), kept, sent));
+            break;
+        }
+        cell.after_actuate();
+    }
+    let budget = Some(Verdict::Wait(Reason::Budget));
+    let moved = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(read, Some((budget, moved, false, 0)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
 }

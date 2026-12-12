@@ -63,9 +63,11 @@
 //!   together behind every other step of the view's shards. In a call whose plan holds a ranked `Replace` step
 //!   that keeps a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps: each
 //!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
-//!   ranked step keeps a call unless its effect on the tick is the hold's write or an alarm that needs no
-//!   budget, or its receipt is open or created over a loss the survey does not admit; the call is kept whether
-//!   or not the step sends one on the tick. A validated configuration so leaves the `Attach` and `Detach` steps
+//!   ranked step keeps a call where the survey reads it able to send one: an issued receipt; an open receipt
+//!   over a loss the survey admits; and a created receipt over such a loss whose volume lists available and
+//!   holds its attach event, short of its naming as spare. A step whose effect on the tick is the hold's write
+//!   or an alarm that needs no budget keeps none. The call is kept whether or not the step sends one on the
+//!   tick, as behind a settle time. A validated configuration so leaves the `Attach` and `Detach` steps
 //!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
 //!   behind the other ranked steps, so of `m` ranked steps outside the yielding ones that are each due a call on
 //!   every tick, each sends one within `m` ticks on which it finds the write that a create or a settling read
@@ -109,7 +111,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::{Phase, Provider, Request};
+use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -481,13 +483,18 @@ pub(crate) type Tried = Vec<(Step, u64, Option<Stage>)>;
 /// count. `None` for a shard with no pending receipt. A write of the step that commits changes the value.
 pub(crate) type Stage = Option<(Request, u32, Phase, bool, Option<(VolumeState, usize)>)>;
 
+/// The record the survey read of `made`, the volume a shard's pending receipt records as created.
+fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
+    let read = [held.replacement.as_ref(), held.spare.as_ref()];
+    let mut read = read.into_iter().flatten();
+    read.find(|volume| volume.volume == made)
+}
+
 fn stage(view: &ZoneView, shard: Shard) -> Stage {
     let held = records(view, shard)?;
     let receipt = pending(held)?;
     let made = receipt.phase.volume();
-    let read = [held.replacement.as_ref(), held.spare.as_ref()];
-    let mut read = read.into_iter().flatten();
-    let volume = read.find(|volume| Some(volume.volume) == made);
+    let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let recorded = volume.map(|volume| (volume.state, volume.events.len()));
     Some((
@@ -781,19 +788,36 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps: a ranked `Replace` step
-    /// outside `Self::free` whose receipt is issued, or is open or created over a loss `complete_loss` admits.
-    /// An issued receipt can make its settling read on a survey that admits no loss; an open or created one
-    /// sends no call there.
+    /// outside `Self::free` that the survey reads able to send a call. An issued receipt keeps one: its settling
+    /// read needs no admitted loss, and the view does not hold the provider's answer on its layout. An open
+    /// receipt keeps one over a loss `complete_loss` admits. A created receipt keeps one over such a loss while
+    /// its volume lists available, holds its attach event short of retired, and the shard record does not name
+    /// it spare, which is where the step's effect is the attach request.
     fn calls(&self, view: &ZoneView, step: &Step) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
             return false;
         }
+        let Some(held) = records(view, shard) else {
+            return false;
+        };
         let needed = loss_run(self.bounds.config().loss_ticks);
-        records(view, shard).is_some_and(|held| {
-            let issued = pending(held).is_some_and(|receipt| receipt.phase == Phase::Issued);
-            issued || complete_loss(&held.judgement, needed)
-        })
+        let admitted = complete_loss(&held.judgement, needed);
+        match pending(held).map(|receipt| receipt.phase) {
+            Some(Phase::Issued) => true,
+            Some(Phase::Open) => admitted,
+            Some(Phase::Created(made)) => {
+                let recorded = created(held, made).is_some_and(|volume| {
+                    let first = volume.events.first();
+                    volume.state < VolumeState::Retired
+                        && first.is_some_and(|event| event.kind == EventKind::Attach)
+                });
+                let named = (held.record.spare).is_some_and(|(spare, _)| spare == made);
+                let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
+                admitted && available && recorded && !named
+            }
+            None => false,
+        }
     }
 
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.

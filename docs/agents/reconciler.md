@@ -139,8 +139,8 @@ action log and standing moves (SERVED in
 the service a deploy controller adds the field to the file.
 `calls_per_tick` must be above `enroll_inflight_max` (the defaults are 8
 and 4): the attach and detach requests leave one call of a tick to a volume
-replacement that can send one, and the calls that remain cover the
-enrollments in flight; the service refuses to start otherwise, with
+replacement that the survey reads able to send one, and the calls that
+remain cover the enrollments in flight; the service refuses to start otherwise, with
 `zone configuration refused: Calls`.
 The service reads the configuration file and the status key file once, at
 its start: a change to either takes effect at the next start. A directory
