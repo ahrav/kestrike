@@ -537,7 +537,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
 fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let new = root.join("corpus.new");
     if merged.named_by(&new)? {
-        return remove_tree(&new);
+        return merged.remove(&new);
     }
     if !present_host(&new)? {
         return Ok(());

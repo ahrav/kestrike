@@ -2201,3 +2201,30 @@ fn a_recovery_reads_the_recorded_directory_by_its_inode_and_its_type() {
     assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
     assert_eq!(snapshot(&root), before, "the recovery changed the root");
 }
+
+#[test]
+fn a_merge_s_cleanup_leaves_a_directory_that_takes_its_name_behind_its_comparison() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    std::fs::create_dir_all(&root).unwrap();
+    let new = root.join("corpus.new");
+    let merged = crate::store::create_dir(&new).unwrap();
+    std::fs::write(new.join("merged"), "merged").unwrap();
+    let (taken, aside) = (new.clone(), root.join("aside"));
+    let cleanup = crate::store::fixture::observed(
+        move |step| {
+            if step == Step::Unlink && !aside.exists() {
+                std::fs::rename(&taken, &aside).unwrap();
+                std::fs::create_dir(&taken).unwrap();
+                std::fs::write(taken.join("theirs"), "theirs").unwrap();
+            }
+        },
+        || discarded(&root, &merged),
+    );
+    assert_eq!(
+        (cleanup.is_err(), std::fs::read(new.join("theirs")).ok()),
+        (true, Some(b"theirs".to_vec())),
+        "whether the cleanup failed, and the file of the directory that took its name"
+    );
+    assert!(names(&root.join("aside")).is_empty());
+}

@@ -518,6 +518,27 @@ impl NewDir {
         super::dir::names(&spelled, self.identity)
     }
 
+    /// `remove` empties the directory through `self.held`, then
+    /// removes `path` when it names the held directory.
+    ///
+    /// # Errors
+    ///
+    /// If `path` names a different entry, `remove` leaves that entry in
+    /// place.
+    pub fn remove(&self, path: &Path) -> io::Result<()> {
+        step::call(Step::Unlink, || {
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+            let listing = sys::open_beneath(&self.held, c".", flags, 0)?;
+            if !emptied(&listing, TREE_DEPTH + 1)? {
+                return Ok(());
+            }
+            match held_parent(path)? {
+                Some((parent, name)) => unnamed(&parent, &name, &listing),
+                None => Ok(()),
+            }
+        })
+    }
+
     pub fn sync_filesystem(&self) -> io::Result<()> {
         step::call(Step::Sync, || sys::sync_filesystem(&self.held))
     }
@@ -930,25 +951,10 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
 const TREE_DEPTH: usize = 256;
 
 fn removed(path: &Path) -> io::Result<()> {
-    let above = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
+    let Some((parent, name)) = held_parent(path)? else {
+        return Ok(());
     };
-    let name = path
-        .file_name()
-        .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    // An `O_PATH` open returns at once for a FIFO and needs search
-    // permission alone; `O_DIRECTORY` fails a parent of another type.
-    let held = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open(above);
-    let parent = match held {
-        Err(error) if absent(&error) => return Ok(()),
-        parent => parent?,
-    };
     let kind = match sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
         Err(error) if absent(&error) => return Ok(()),
         top => top?.metadata()?.file_type(),
@@ -960,6 +966,29 @@ fn removed(path: &Path) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
     remove_dir(&parent, &name, TREE_DEPTH + 1)
+}
+
+/// `held_parent` returns an open parent directory and the final
+/// component of `path`; `None` when the parent's path names no entry.
+fn held_parent(path: &Path) -> io::Result<Option<(fs::File, CString)>> {
+    let above = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // An `O_PATH` open returns at once for a FIFO and needs search
+    // permission alone; `O_DIRECTORY` fails a parent of another type.
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(above);
+    match held {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        parent => Ok(Some((parent?, name))),
+    }
 }
 
 fn gone(result: io::Result<()>) -> io::Result<()> {
@@ -983,26 +1012,40 @@ fn remove_dir(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         dir => dir?,
     };
+    if !emptied(&dir, depth)? {
+        return Ok(());
+    }
+    unnamed(parent, name, &dir)
+}
+
+/// Removes every entry of the open directory `dir` and returns whether
+/// its listing reached the end. `getdents64` returns `ENOENT` for a
+/// directory removed while held, which ends the listing early.
+fn emptied(dir: &fs::File, depth: usize) -> io::Result<bool> {
     let mut buffer = vec![0; LISTED];
     loop {
-        // `getdents64` returns `ENOENT` for a directory removed while held.
-        let filled = match sys::entries(&dir, &mut buffer) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        let filled = match sys::entries(dir, &mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             filled => filled?,
         };
         if filled == 0 {
-            break;
+            return Ok(true);
         }
         for entry in sys::names(&buffer[..filled]).filter(|&name| name != b"." && name != b"..") {
             let entry = CString::new(entry).map_err(io::Error::other)?;
-            match sys::unlink(&dir, &entry) {
+            match sys::unlink(dir, &entry) {
                 Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                    remove_dir(&dir, &entry, depth - 1)?;
+                    remove_dir(dir, &entry, depth - 1)?;
                 }
                 result => gone(result)?,
             }
         }
     }
+}
+
+/// `unnamed` removes `name` from `parent` when `name` identifies the
+/// open, empty directory `dir`.
+fn unnamed(parent: &fs::File, name: &CStr, dir: &fs::File) -> io::Result<()> {
     let drained = dir.metadata()?;
     match sys::identity(parent, name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
