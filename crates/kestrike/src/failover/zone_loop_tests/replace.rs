@@ -477,6 +477,44 @@ fn created(cell: &mut Cell) -> VolumeId {
     panic!("no create within 40 ticks");
 }
 
+/// TICK-ORDER: `observe` revokes the survey on entry, so `actuate` skips the due provider create.
+#[test]
+fn actuate_makes_no_provider_call_on_a_refused_survey_whose_create_is_due() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let (mut first, _) = lost_zone();
+    let mut ticks = 0;
+    while calls(&first) == 0 {
+        assert!(ticks < 80, "no create within 80 ticks");
+        first.tick();
+        ticks += 1;
+    }
+    assert_eq!(calls(&first), 1);
+
+    let (mut cell, _) = lost_zone();
+    for _ in 1..ticks {
+        cell.tick();
+    }
+    let due = cell.survey();
+    let replacing = |step: &Step| matches!(step, Step::Replace { .. });
+    assert!(due.plan().steps.iter().any(replacing));
+    let directory = Ok(cell.fixture.directory());
+    let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+    assert!(observed.zone.is_ok());
+    let effects = |cell: &Cell| {
+        let now = cell.snapshot();
+        let world = &cell.fixture.world;
+        let provider = (world.provider.calls, world.provider.reads);
+        (now.shards, now.census, world.events().len(), provider)
+    };
+    let before = effects(&cell);
+    assert_eq!(before.3.0, 0);
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &due, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(effects(&cell), before);
+}
+
 /// FLIP-ENTRY oracle: the shard advanced its generation to a volume other than the one its receipt records as
 /// created.
 fn flip_breach(cell: &Cell, lost: &ShardRecord) -> Option<VolumeId> {

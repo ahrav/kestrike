@@ -1725,6 +1725,23 @@ fn reserved(survey: &Survey) -> Option<crate::failover::records::Host> {
     })
 }
 
+type Effects = (
+    Vec<(ShardRecord, VolumeRecord)>,
+    Option<crate::failover::standbys::Census>,
+    [usize; 3],
+);
+
+fn effects(cell: &Actuated) -> Effects {
+    let now = cell.snapshot();
+    let world = &cell.fixture.world;
+    let requests = [
+        world.events().len(),
+        world.provider.calls,
+        world.provider.reads,
+    ];
+    (now.shards, now.census, requests)
+}
+
 /// Runs `ticks` ticks of `cell`'s loop and returns the one reading every tick's survey gave shard 1: the survey
 /// planned no step, so it gave no host a role, and the tick's actuation ran.
 fn held_ticks(cell: &mut Actuated, ticks: usize) -> (ShardState, Option<Blocker>) {
@@ -2071,18 +2088,18 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_the_operator_s_hold()
     let later = Ok(cell.fixture.directory());
     let observed = (cell.zone).observe(later, &mut cell.fixture.world, cell.now_us);
     assert!(observed.zone.as_ref().unwrap().directory.zone_hold());
-    let stored = |cell: &Actuated| {
-        let now = cell.snapshot();
-        (now.shards, now.census)
-    };
-    let (before, events) = (stored(&cell), cell.fixture.world.events().len());
+    let before = effects(&cell);
     assert_eq!(same_tick_and_moves(&cell, &planned), Some(Moves::NONE));
     let gate = StandbyGate::qualified();
     let world = &mut cell.fixture.world;
     let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
-    assert_eq!(cell.fixture.world.events().len(), events);
-    assert_eq!(stored(&cell), before);
+    assert_eq!(effects(&cell), before);
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let before = stored(&cell);
     let under_hold = cell.survey();
     assert!(under_hold.plan().holds.operator);
     assert_eq!(reserved(&under_hold), None, "{:?}", under_hold.plan().steps);
@@ -2130,10 +2147,6 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
             false,
         ),
     ];
-    let stored = |cell: &Actuated| {
-        let now = cell.snapshot();
-        (now.shards, now.census)
-    };
     let gate = StandbyGate::qualified();
     let mut read = Vec::new();
     for (name, change, displaces) in changes {
@@ -2155,7 +2168,7 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
         let observed = (cell.zone).observe(later, &mut cell.fixture.world, cell.now_us);
         let admitted = observed.zone.as_ref().unwrap().directory.version();
         assert_eq!(admitted, version, "{name}");
-        let (before, events) = (stored(&cell), cell.fixture.world.events().len());
+        let before = effects(&cell);
         assert_eq!(
             same_tick_and_moves(&cell, &planned),
             Some(Moves::NONE),
@@ -2163,7 +2176,7 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
         );
         let world = &mut cell.fixture.world;
         let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
-        let quiet = cell.fixture.world.events().len() == events && stored(&cell) == before;
+        let quiet = effects(&cell) == before;
         let next = cell.survey();
         let displaced = !displaces || reserved(&next) != Some(chosen);
         let world = &mut cell.fixture.world;
@@ -2175,41 +2188,130 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
     assert_eq!(read, expected);
 }
 
-/// TICK-ORDER: The survey stays admitted when the loop reads a repeat of its directory, no directory, or a
-/// directory it refuses as a successor.
+/// TICK-ORDER: `observe` revokes the survey on entry when the source repeats the directory, returns no
+/// directory, or returns a directory the loop rejects as a successor.
 #[test]
-fn actuate_admits_a_survey_behind_an_observe_that_admits_no_later_directory() {
-    use crate::failover::zone_loop::actuate::{Outcome, Verdict};
+fn actuate_refuses_a_survey_behind_an_observe_that_admits_no_later_directory() {
+    use crate::failover::zone_loop::actuate::{Discard, Outcome, Verdict};
+    use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
     use crate::failover::zone_loop::sources::Unreachable;
-    let mut cell = Actuated::new(6, 1);
-    let planned = cell.planned(|step| matches!(step, Step::Reserve { .. }));
-    let chosen = reserved(&planned).unwrap();
-    let repeat = cell.fixture.directory();
-    let listing = cell.fixture.listing.clone().unwrap();
-    let mut held_on = listing.clone();
-    held_on.zone_hold = true;
-    cell.fixture.listing = Some(held_on);
-    let same_version = cell.fixture.directory();
-    cell.fixture.listing = Some(listing);
-    assert!(!same_version.repeats(&repeat));
-    let world = &mut cell.fixture.world;
-    let repeated = (cell.zone).observe(Ok(repeat), world, cell.now_us);
-    assert!(repeated.zone.is_ok());
-    let unread = (cell.zone).observe(Err(Unreachable), world, cell.now_us);
-    assert!(unread.zone.is_err());
-    let refused = (cell.zone).observe(Ok(same_version), world, cell.now_us);
-    assert!(refused.zone.is_err());
-    let census = cell.snapshot().census;
+    type Read = fn(&mut Actuated) -> Result<Directory<ReconcilerProjection>, Unreachable>;
+    let reads: [(&str, Read, bool); 3] = [
+        ("repeat", |cell| Ok(cell.fixture.directory()), true),
+        ("unread", |_| Err(Unreachable), false),
+        (
+            "refused as no successor",
+            |cell| {
+                let listing = cell.fixture.listing.clone().unwrap();
+                let mut held_on = listing.clone();
+                held_on.zone_hold = true;
+                cell.fixture.listing = Some(held_on);
+                let same_version = cell.fixture.directory();
+                cell.fixture.listing = Some(listing);
+                Ok(same_version)
+            },
+            false,
+        ),
+    ];
     let gate = StandbyGate::qualified();
-    let world = &mut cell.fixture.world;
-    let outcomes = (cell.zone)
-        .actuate(&gate, &planned, cell.now_us, world)
-        .unwrap();
-    let reservation =
-        |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { host, .. } if host == chosen);
-    let reservation = outcomes.iter().find(reservation).unwrap();
-    assert_eq!(reservation.verdict, Verdict::Advance);
-    assert_ne!(cell.snapshot().census, census);
+    let mut seen = Vec::new();
+    for (name, read, viewed) in reads {
+        let mut cell = Actuated::new(6, 1);
+        let planned = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+        let directory = read(&mut cell);
+        let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+        assert_eq!(observed.zone.is_ok(), viewed, "{name}");
+        let before = effects(&cell);
+        assert_eq!(
+            same_tick_and_moves(&cell, &planned),
+            Some(Moves::NONE),
+            "{name}"
+        );
+        let world = &mut cell.fixture.world;
+        let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+        let quiet = effects(&cell) == before;
+        let next = cell.survey();
+        let chosen = reserved(&next);
+        let world = &mut cell.fixture.world;
+        let outcomes = cell.zone.actuate(&gate, &next, cell.now_us, world);
+        let reservation = |outcome: &Outcome| {
+            let reserve =
+                matches!(outcome.step, Step::Reserve { host, .. } if Some(host) == chosen);
+            reserve && outcome.verdict == Verdict::Advance
+        };
+        let advanced = outcomes.is_ok_and(|outcomes| outcomes.iter().any(reservation));
+        seen.push((name, refused.err(), quiet, advanced));
+    }
+    let refused = |name| (name, Some(Discard::Superseded), true, true);
+    let expected = reads.map(|(name, ..)| refused(name));
+    assert_eq!(seen, expected);
+}
+
+/// TICK-ORDER: The later `observe` revokes the survey on entry, before reading `Unknown` for the host the
+/// survey read as `Lost`.
+#[test]
+fn actuate_refuses_a_survey_that_read_a_host_lost_before_an_observe_read_it_otherwise() {
+    use crate::failover::records::Host;
+    use crate::failover::zone_loop::actuate::Discard;
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    use crate::failover::zone_loop::observe::Observation;
+    type Change = fn(&mut Actuated, Host);
+    let changes: [(&str, Change); 2] = [
+        ("report read unanswered", |cell, lost| {
+            cell.fixture.world.faults.reports.insert(lost);
+        }),
+        ("instance listed running", |cell, lost| {
+            let mut listed = cell.fixture.world.instances.iter_mut();
+            let own = listed.find(|listed| listed.instance == instance(lost.get()));
+            own.unwrap().state = InstanceState::Running;
+        }),
+    ];
+    let gate = StandbyGate::qualified();
+    let mut read = Vec::new();
+    for (name, change) in changes {
+        let mut cell = shared_candidate();
+        let lost = cell.shard(2).standby.unwrap();
+        cell.lose(lost.get());
+        let reserves = |survey: &Survey| {
+            let second =
+                |step: &Step| matches!(step, Step::Reserve { shard, .. } if shard.get() == 2);
+            survey.plan().steps.iter().any(second)
+        };
+        let mut planned = surveyed_over(&mut cell, None);
+        for _ in 0..12 {
+            if reserves(&planned) {
+                break;
+            }
+            acted(&mut cell, planned);
+            planned = surveyed_over(&mut cell, None);
+        }
+        assert!(reserves(&planned), "{name}: {:?}", planned.plan().steps);
+        let verdict = |observation: &Observation| {
+            let view = observation.zone.as_ref().unwrap();
+            let found = view.hosts.iter().find(|view| view.entry.host == lost);
+            found.unwrap().verdict
+        };
+        assert_eq!(verdict(planned.observation()), HostEvidence::Lost, "{name}");
+        change(&mut cell, lost);
+        let directory = Ok(cell.fixture.directory());
+        let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+        let later = verdict(&observed);
+        let before = effects(&cell);
+        assert_eq!(
+            same_tick_and_moves(&cell, &planned),
+            Some(Moves::NONE),
+            "{name}"
+        );
+        let world = &mut cell.fixture.world;
+        let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+        read.push((name, later, refused.err(), effects(&cell) == before));
+    }
+    let superseded = Some(Discard::Superseded);
+    let expected = [
+        (changes[0].0, HostEvidence::Unknown, superseded, true),
+        (changes[1].0, HostEvidence::Unknown, superseded, true),
+    ];
+    assert_eq!(read, expected);
 }
 
 struct Unwinds<'a> {
@@ -2251,7 +2353,7 @@ impl crate::failover::zone_loop::sources::VolumeSource for Unwinds<'_> {
     }
 }
 
-/// TICK-ORDER: Accepting a report revokes the survey, so a source that unwinds at a
+/// TICK-ORDER: `observe` revokes the survey on entry, so a source that unwinds at a
 /// later host leaves the survey revoked.
 #[test]
 fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_unwound() {
