@@ -1763,12 +1763,22 @@ fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// While `REPEATED` holds a line, [`identity`] returns it on this thread for every directory. A case sets it to the identity of a removed directory, so the next directory made reads as one the filesystem gave that directory's inode number and birth time.
+    pub(crate) static REPEATED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `identity` returns the device of the directory `root` and its identity line: its inode number and its birth time in nanoseconds. Two directories that stand at one time differ in the line. A directory made behind another's removal can repeat the line: a filesystem hands a freed inode number out again, and it stamps birth times from a clock that steps in whole ticks.
 pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let meta = root.metadata()?;
     let born = meta.created()?.duration_since(std::time::UNIX_EPOCH);
     let born = born.map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
     let line = format!("{} {}\n", meta.ino(), born.as_nanos());
+    #[cfg(test)]
+    let line = REPEATED.with(|repeated| repeated.borrow().clone().unwrap_or(line));
     Ok((meta.dev(), line))
 }
 
@@ -2063,12 +2073,38 @@ pub(crate) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR)
 }
 
-/// `retirement_names` returns true when the retirement marker in `dir` holds the identity of the directory at `name`.
-fn retirement_names(dir: &Path, name: &str) -> Result<bool, Cut> {
+/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first removes a retirement marker that names neither the directory at the kept name nor the one at the staging name. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: the new store stands beside that directory, so the two differ in their inode numbers.
+///
+/// # Errors
+///
+/// A marker or an entry at one of the three names that does not read, and a failed removal of the marker. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
+pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
         return Ok(false);
     };
+    if let Some(root) = held(&dir.join(crate::soak::STORE_DIR), "soak-store")? {
+        return Ok(identity(&root).map_err(failed)?.1 == marker);
+    }
+    let staged = format!("{}.removed", crate::soak::STORE_DIR);
+    if !names(dir, KEPT, &marker)? && !names(dir, &staged, &marker)? {
+        state::remove(dir, RETIRING).map_err(failed)?;
+    }
+    Ok(false)
+}
+
+/// `retirement_names` returns true when the retirement marker in `dir` holds the identity of the directory at `name`.
+fn retirement_names(dir: &Path, name: &str) -> Result<bool, Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    match state::read(dir, RETIRING).map_err(failed)? {
+        Some(marker) => names(dir, name, &marker),
+        None => Ok(false),
+    }
+}
+
+/// `names` returns true when `marker` is the identity of the directory at `name` in `dir`.
+fn names(dir: &Path, name: &str, marker: &str) -> Result<bool, Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     match held(&dir.join(name), "soak-store")? {
         Some(root) => Ok(identity(&root).map_err(failed)?.1 == marker),
         None => Ok(false),

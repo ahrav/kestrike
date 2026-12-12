@@ -19,7 +19,7 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CellRig, Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Shape, Storages, admit_store,
+    CellRig, Cut, KEEPING, KEPT, Opened, REPEATED, RETIRING, Refused, Shape, Storages, admit_store,
     clean_stop, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
     remove_store, settle_store, store_absent, zero,
 };
@@ -2101,6 +2101,148 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
         settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, true), earlier[0]);
         assert_eq!(remove_store(dir), Ok(()), "{case}");
         assert_eq!(leftovers(dir), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// `cut_removal` removes the store in `dir` and fails the step at `place` of `RETIREMENT` with `EIO`.
+fn cut_removal(dir: &Path, place: usize) -> Result<(), Cut> {
+    let failed = RETIREMENT[place];
+    let ahead = RETIREMENT[..place].iter();
+    let mut script = vec![(failed, Scripted::Pass); ahead.filter(|step| **step == failed).count()];
+    script.push((failed, Scripted::Errno(libc::EIO)));
+    scripted(script, Box::new(|_| {}), || remove_store(dir)).0
+}
+
+/// While a `Repeating` lives, every directory reads its line as its identity on this thread: a filesystem that gives a directory made behind a removal the removed directory's inode number and birth time.
+struct Repeating;
+
+impl Repeating {
+    fn of(line: &str) -> Self {
+        REPEATED.with(|repeated| *repeated.borrow_mut() = Some(line.to_owned()));
+        Self
+    }
+}
+
+impl Drop for Repeating {
+    fn drop(&mut self) {
+        REPEATED.with(|repeated| *repeated.borrow_mut() = None);
+    }
+}
+
+/// A removal that ends between the staging directory's removal and the marker's unlink leaves a marker that names no directory. The next draw makes a store, which here repeats the removed store's identity. The draw removes the marker ahead of the store's making, so it gives both sessions of the new store and the store stays drawable.
+#[test]
+fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_removed_store_s_identity()
+ {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    for place in [SYNC_BEHIND_REMOVAL, MARKER_UNLINK] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let removed = identity_of(&live);
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, place), Err(cut), "{place}");
+        assert_eq!(leftovers(dir), [RETIRING], "{place}");
+        let marker = state::read(dir, RETIRING).unwrap();
+        assert_eq!(
+            marker.as_deref(),
+            Some(removed.as_str()),
+            "premise: the marker names the removed store"
+        );
+
+        let repeating = Repeating::of(&removed);
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(
+            identity_of(&live),
+            removed,
+            "premise: the store the draw made repeats the removed store's identity"
+        );
+        assert_eq!(numbers(&taken), &earlier[..2], "{place}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{place}");
+        let next = numbers(&taken_authorities(&mut lock, 1));
+        assert!(next[0] > earlier[1], "{place}: {next:?}");
+        drop(repeating);
+        assert_eq!(remove_store(dir), Ok(()), "{place}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{place}");
+    }
+}
+
+/// A marker that names the directory at the staging name or at the kept name records a removal that a later step finishes, so a draw that makes a store beside that directory leaves the marker as it reads. The store staged by a cut removal is then removed with its marker, and a recovery retires the kept store the marker names and leaves the store the draw made.
+#[test]
+fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_store() {
+    assert_eq!(retirement_steps(), RETIREMENT);
+    for kept in [false, true] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let live = dir.join("soak-store");
+        let (mut lock, earlier) = stored(&scratch);
+        let marked = identity_of(&live);
+        let cut = Cut::new("soak-store InputOutputError");
+        let aside = if kept {
+            assert_eq!(keep_store(dir), Ok(()));
+            let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+            let settled = || settle_store(dir, true);
+            let (settled, _) = scripted(vec![sync], Box::new(|_| {}), settled);
+            assert_eq!(settled, Err(cut));
+            vec![KEEPING, KEPT, RETIRING]
+        } else {
+            assert_eq!(cut_removal(dir, SYNC_BEHIND_STAGING), Err(cut));
+            vec!["soak-store.removed", RETIRING]
+        };
+        assert_eq!(leftovers(dir), aside, "{kept}");
+        let marker = || state::read(dir, RETIRING).unwrap();
+        assert_eq!(
+            marker().as_deref(),
+            Some(marked.as_str()),
+            "premise: the marker names the store set aside: {kept}"
+        );
+
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{kept}");
+        let created = identity_of(&live);
+        assert_ne!(created, marked, "{kept}");
+        assert_eq!(marker().as_deref(), Some(marked.as_str()), "{kept}");
+        let beside: Vec<&str> = std::iter::once("soak-store").chain(aside).collect();
+        assert_eq!(leftovers(dir), beside, "{kept}");
+
+        if kept {
+            assert_eq!(recover_store(dir), Ok(()));
+            assert_eq!(leftovers(dir), ["soak-store"]);
+            assert_eq!(identity_of(&live), created);
+        }
+        assert_eq!(remove_store(dir), Ok(()), "{kept}");
+        assert_eq!(leftovers(dir), Vec::<String>::new(), "{kept}");
+    }
+}
+
+/// A draw that cannot remove a marker that names no directory is refused and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.
+#[test]
+fn a_draw_whose_removal_of_a_marker_that_names_no_directory_fails_is_refused_and_makes_no_store() {
+    let eio = Scripted::Errno(libc::EIO);
+    let unlink = vec![(RecordStep::Unlink, Some(eio))];
+    let sync = vec![
+        (RecordStep::Unlink, None),
+        (RecordStep::DirectoryOpen, None),
+        (RecordStep::DirectorySync, Some(eio)),
+    ];
+    for (steps, left) in [(unlink, &[RETIRING][..]), (sync, &[])] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut));
+        assert_eq!(leftovers(dir), [RETIRING]);
+
+        let (failed, _) = *steps.last().unwrap();
+        let draw = || taken_authorities(&mut lock, 2);
+        let (taken, reached) = scripted(vec![(failed, eio)], Box::new(|_| {}), draw);
+        assert_eq!(reached, steps, "{failed:?}");
+        assert_eq!(numbers(&taken), [0, 0], "{failed:?}");
+        assert_eq!(leftovers(dir), left, "{failed:?}");
+
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{failed:?}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{failed:?}");
     }
 }
 

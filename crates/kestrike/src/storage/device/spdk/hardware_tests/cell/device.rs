@@ -12,7 +12,7 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned, drawn_behind_zero,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned_at_draw, drawn_behind_zero,
     state_admitted, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
@@ -199,9 +199,9 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
     Ok(taken(lock, drawn)?.session().get())
 }
 
-/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker.
+/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker. Every draw passes `drawable`, and the call that makes a store where none stands is that draw or a take of it, with no removal between the two. So [`condemned_at_draw`] has removed a marker that names no standing directory ahead of the store's making.
 fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
-    match condemned(lock.0.state_dir()) {
+    match condemned_at_draw(lock.0.state_dir()) {
         Ok(false) => Ok(()),
         Ok(true) => {
             noted("store", &"the retirement marker names the soak store");
