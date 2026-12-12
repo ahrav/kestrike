@@ -8,7 +8,7 @@ use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
-use crate::failover::records::{ERA, Host, ShardRecord, VolumeId};
+use crate::failover::records::{ERA, Host, Layout, ShardRecord, VolumeId};
 use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
@@ -1679,6 +1679,38 @@ fn volume_rows_that_differ_only_in_attachments_are_two_forms() {
         let observation = fixture.observe(START + 20 * S);
         let judged = records(&observation, 0).judgement.health;
         assert_eq!(judged, Some(Health::Impaired), "reversed {reversed}");
+    }
+}
+
+/// Two rows of one volume that state another capacity, or another layout tag, leave the tick with no volume
+/// listing, so no step reads a capacity or a tag the listing states two ways (LAYOUT-LISTED); the same rows in
+/// one form list.
+#[test]
+fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
+    for retag in [false, true] {
+        let mut fixture = Fixture::new(2, 1);
+        fixture.world.volume(volume(1), error());
+        fixture.world.volumes[0].layout = Some(layout());
+        let mut other = fixture.world.volumes[0].clone();
+        fixture.world.volumes.push(other.clone());
+        let observation = fixture.observe(START);
+        assert!(observation.complete.volumes, "retag {retag}");
+        let entries = layout().entries + 1;
+        match retag {
+            true => {
+                other.layout = Some(Layout {
+                    entries,
+                    ..layout()
+                })
+            }
+            false => other.units += 1,
+        }
+        fixture.world.volumes[1] = other;
+        let observation = fixture.observe(START + 10 * S);
+        let volumes = false;
+        assert_eq!(observation.complete, Completeness { volumes, ..ALL });
+        assert_eq!(zone(&observation).volumes, Err(Unlisted), "retag {retag}");
+        assert_eq!(records(&observation, 0).judgement.health, None);
     }
 }
 
