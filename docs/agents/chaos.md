@@ -166,9 +166,11 @@ A `row-changed-after-run` or `stale-receipt` finding stays after a new render: a
 receipt names a ledger row, an evidence file, a judge or a harness file that changed
 after its run, or a chaos tool whose build digest changed. A chaos tool's digest covers
 more than its library: the set, in [the tools guide](tools.md#what-a-port-keeps), holds the
-shared modules, the crate's root, the manifests, `Cargo.lock`, the launcher, Cargo's
-configuration and the workflow that pins the toolchain, and a change to the bytes of any
-file of it, or to the set, changes the digest. The finding names the tool; the inventory
+shared modules, the crate's root, the manifests, the launcher, Cargo's configuration, the
+closure of the tools package in `Cargo.lock` and the line of the workflow that pins the
+toolchain. A change to the bytes of a file the set holds whole, to the closure, to the pin
+line or to the set changes the digest; a line of `Cargo.lock` outside the closure and a line
+of the workflow other than the pin line change none. The finding names the tool; the inventory
 case that guide names prints each file of the set in this checkout with its SHA-256, to
 compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run with the owner and make new
 runs and receipts, then render again. An edit under `frozen_paths` first takes the
@@ -387,7 +389,7 @@ The unit cases of `crates/kestrike-tools/src/chaos_judges/reach/` test both judg
 
 A receipt binds its verdict to the build digests of the judges' and the harness's
 libraries, to the SHA-256 of each evidence file, and to the digests of its row and its scenario row without their
-statuses. A later change to a judge, the harness, another file of the set a chaos tool's
+statuses. A later change to a judge, the harness, another file or projection of the set a chaos tool's
 build digest covers ([the tools guide](tools.md#what-a-port-keeps) lists it) or one of those rows makes the receipt
 stale, and the validator prints `stale-receipt` for it. A status change and a new row
 leave earlier receipts valid. When such a change lands, the session of the unit that

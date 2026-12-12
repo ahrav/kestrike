@@ -443,6 +443,41 @@ fn stale_gives_each_reason_in_its_order() {
             "{path}"
         );
     }
+    let lock = scratch.0.join("Cargo.lock");
+    let locked = std::fs::read_to_string(&lock).expect("the lock file");
+    let entry = "name = \"NAME\"\nversion = \"0.1.0\"\ndependencies = [\n";
+    let (member, tools) = (
+        entry.replace("NAME", "campaign-monitor"),
+        entry.replace("NAME", "kestrike-tools"),
+    );
+    assert!(locked.contains(&member) && locked.contains(&tools));
+    let differs = Some("chaos-run-scenario differs from the build that produced it");
+    let rows = [
+        (
+            "a line in another member's list",
+            locked.replacen(&member, &format!("{member} \"sha2 0.11.3\",\n"), 1),
+            None,
+        ),
+        (
+            "a line in the tools package's list",
+            locked.replacen(&tools, &format!("{tools} \"sha2 0.10.9\",\n"), 1),
+            differs,
+        ),
+        (
+            "a metadata table",
+            format!("{locked}\n[metadata]\n"),
+            differs,
+        ),
+        ("the lock file of the build", locked.clone(), None),
+    ];
+    for (row, text, expected) in rows {
+        std::fs::write(&lock, text).expect("the lock file changes in the tree");
+        assert_eq!(
+            reason(with(fresh.clone(), "harness", Value::Object(built.clone()))).as_deref(),
+            expected,
+            "{row}"
+        );
+    }
 }
 
 #[test]
