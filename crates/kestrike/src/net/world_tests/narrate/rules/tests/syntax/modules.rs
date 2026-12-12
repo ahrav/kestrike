@@ -1,3 +1,5 @@
+//! The rule scan derives each scanned file's module label.
+//!
 //! Module identity pairs a crate root with its scoped module path.
 //! A file loaded through an explicit path uses its containing directory
 //! as the base for child module lookup.

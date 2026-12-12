@@ -1124,3 +1124,129 @@ fn a_command_stopped_under_a_tracer_is_the_scripts_negative_exit_and_is_killed_a
         assert!(absent(&pid), "the probe reaped {program}");
     }
 }
+
+const USER_READ: &str = "api --hostname github.com user --jq .login | strings\n";
+
+/// `installed` sets the stand-in of `gh` under the token of a GitHub App installation: the read
+/// of the user ends with [`INTEGRATION`] and exit 1, and `listed` answers the read of the
+/// installation's repositories. The stand-in appends the words of each call to the file `calls`.
+fn installed(stand: &Stand, listed: &str) {
+    let refused = r#"{"message":"Resource not accessible by integration","status":"403"}"#;
+    stand.program(
+        "gh",
+        &format!(
+            r#"echo "$*" >> "$STAND/calls"
+case "$4" in
+user) echo '{refused}'; echo '{INTEGRATION}' >&2; exit 1;;
+installation/repositories) {listed};;
+*) exit 9;;
+esac"#
+        ),
+    );
+}
+
+#[test]
+fn identity_takes_a_login_from_the_user_read_and_starts_no_read_of_an_installation() {
+    let stand = Stand::new();
+    stand.program(
+        "gh",
+        &format!(r#"echo "$*" >> "$STAND/calls"; echo octo-cat; echo '{INTEGRATION}' >&2"#),
+    );
+    let (code, out, err) = stand.probe(&["identity"]);
+    let line = "unix user tsw; aws role bsw-worker; github login octo-cat\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (0, line, ""));
+    assert_eq!(stand.file("calls"), USER_READ);
+}
+
+#[test]
+fn identity_names_an_app_installation_by_its_one_repository_where_the_user_read_is_refused() {
+    let stand = Stand::new();
+    installed(&stand, "echo octo-org/hello-world");
+    let (code, out, err) = stand.probe(&["identity"]);
+    let line =
+        "unix user tsw; aws role bsw-worker; github app installation (octo-org/hello-world)\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (0, line, ""));
+    let listing = "api --hostname github.com installation/repositories --jq select(.total_count \
+                   == 1) | .repositories | select(length == 1) | .[0].full_name | strings\n";
+    assert_eq!(stand.file("calls"), format!("{USER_READ}{listing}"));
+    installed(&stand, "echo octo-org/123456789012");
+    let (code, out, _) = stand.probe(&["identity"]);
+    let redacted =
+        "unix user tsw; aws role bsw-worker; github app installation (octo-org/<account>)\n";
+    assert_eq!((code, out.as_str()), (0, redacted));
+}
+
+#[test]
+fn identity_refuses_every_other_failure_of_the_user_read_and_starts_no_read_of_an_installation() {
+    let cause = "reach: cannot read the GitHub login of github.com\n";
+    let refusals = [
+        "echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1".to_owned(),
+        "echo 'gh: Resource not accessible by integration (HTTP 404)' >&2; exit 1".to_owned(),
+        format!("echo '{INTEGRATION}' >&2; echo 'gh: more' >&2; exit 1"),
+        format!("echo 'error: {INTEGRATION}' >&2; exit 1"),
+        format!("echo '{INTEGRATION} again' >&2; exit 1"),
+        format!("echo '{INTEGRATION}'; exit 1"),
+        format!("echo '{INTEGRATION}' >&2"),
+        "exit 1".to_owned(),
+    ];
+    for refusal in refusals {
+        let stand = Stand::new();
+        stand.program(
+            "gh",
+            &format!(
+                r#"echo "$*" >> "$STAND/calls"
+case "$4" in
+user) {refusal};;
+*) echo octo-org/hello-world;;
+esac"#
+            ),
+        );
+        let (code, out, err) = stand.probe(&["identity"]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (2, "", cause),
+            "{refusal}"
+        );
+        assert_eq!(stand.file("calls"), USER_READ, "{refusal}");
+    }
+}
+
+#[test]
+fn identity_refuses_an_installation_whose_repository_read_gives_no_single_full_name() {
+    let cause = "reach: cannot read the GitHub App installation of github.com\n";
+    let longest = format!("octo-org/{}", "a".repeat(100));
+    let longer = format!("echo octo-org/{}", "a".repeat(101));
+    let listings = [
+        "echo octo-org/hello-world; exit 1",
+        ":",
+        "echo",
+        "echo octo-org/hello-world; echo octo-org/second",
+        "echo hello-world",
+        "echo /hello-world",
+        "echo octo-org/",
+        "echo 'octo org/hello-world'",
+        "echo octo_org/hello-world",
+        "echo octo-org/hello/world",
+        "echo 'octo-org/hello world'",
+        "echo octo-org/.",
+        "echo octo-org/..",
+        longer.as_str(),
+    ];
+    for listed in listings {
+        let stand = Stand::new();
+        installed(&stand, listed);
+        stand.program("aws", r#"echo ran > "$STAND/aws-ran""#);
+        let (code, out, err) = stand.probe(&["identity"]);
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (2, "", cause),
+            "{listed}"
+        );
+        assert!(
+            !stand.0.0.join("aws-ran").exists(),
+            "a later command started for {listed}"
+        );
+    }
+    let read = ["a/b", "A-9/hello_world.rs-2", "octo-org/...", &longest];
+    assert!(read.into_iter().all(is_repository));
+}
