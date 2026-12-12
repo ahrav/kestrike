@@ -190,7 +190,7 @@ use crate::failover::standbys::{
     Attach, Entry, Need, Population, Refusal as PopulationRefusal, Slot,
 };
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
+use crate::failover::zone_loop::evidence::{HostEvidence, VolumeMemory, loss_run};
 use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
@@ -580,22 +580,26 @@ pub(crate) type Stage = Option<Staged>;
 /// `hold` holds whether the survey's records make the correlated hold due ([`hold_due`]), which decides whether
 /// the step's effect is the hold's write. `landed` holds the attachment reading for the created volume
 /// ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the reading of the
-/// listing that step read.
+/// listing that step read. `health` holds the health the loop's listing memory gives the created volume on the
+/// survey's tick, which decides whether the step's effect is the volume's retirement; `None` is unread.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
     recorded: Option<(VolumeState, usize)>,
     hold: bool,
     landed: Option<bool>,
+    health: Option<Health>,
 }
 
 impl Staged {
-    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded` and `hold` are equal, and
-    /// the two `landed` values are equal or one of them is `None`.
+    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded` and `hold` are equal, the
+    /// two `landed` values are equal or one of them is `None`, and so are the two `health` values.
     fn stands(&self, read: &Self) -> bool {
         let records =
             (self.receipt, self.recorded, self.hold) == (read.receipt, read.recorded, read.hold);
-        records && (self.landed.is_none() || read.landed.is_none() || self.landed == read.landed)
+        let landed = self.landed.is_none() || read.landed.is_none() || self.landed == read.landed;
+        let health = self.health.is_none() || read.health.is_none() || self.health == read.health;
+        records && landed && health
     }
 }
 
@@ -618,7 +622,8 @@ fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> 
     Some(check(&row.attachments, &entry.instance, []).is_ok())
 }
 
-fn stage(view: &ZoneView, shard: Shard) -> Stage {
+/// The stage `view` reads of `shard`'s replacement on tick `tick`, whose listing `volumes` holds.
+fn stage(view: &ZoneView, shard: Shard, (volumes, tick): (&VolumeMemory, u64)) -> Stage {
     let held = records(view, shard)?;
     let receipt = pending(held)?;
     let made = receipt.phase.volume();
@@ -630,6 +635,7 @@ fn stage(view: &ZoneView, shard: Shard) -> Stage {
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
         hold: hold_due(held),
         landed: made.and_then(|made| landed(view, held, made)),
+        health: made.and_then(|made| volumes.health(made, tick)),
     })
 }
 
@@ -776,16 +782,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
+        let listed = (&self.volumes, self.ticks);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
         self.tried.retain_mut(|(tried, _, staged)| {
             let shard = tried.shard();
             if unsurveyed(view, shard) {
                 return true;
             }
-            let stands = match (staged.as_mut(), stage(view, shard)) {
+            let stands = match (staged.as_mut(), stage(view, shard, listed)) {
                 (None, _) => true,
                 (Some(Some(marked)), Some(read)) if marked.stands(&read) => {
                     marked.landed = marked.landed.or(read.landed);
+                    marked.health = marked.health.or(read.health);
                     true
                 }
                 (Some(marked), read) => marked.is_none() && read.is_none(),
@@ -854,7 +862,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 if budget.writes < left && verdict != Verdict::Advance {
                     let staged = matches!(step, Step::Replace { .. }).then(|| {
-                        let mut read = stage(view, shard);
+                        let mut read = stage(view, shard, (&self.volumes, self.ticks));
                         if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
                             read.landed = Some(true);
                         }
