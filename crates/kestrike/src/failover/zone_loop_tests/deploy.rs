@@ -1961,15 +1961,12 @@ fn actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase() {
     assert!(cell.zone.deployed().is_some());
 }
 
-/// TICK-ORDER, for a rebuild. The loop's gate has rebuilt with no row and no move, and a survey plans shard 1's
-/// reservation. A rebuild that succeeds over the same empty log and moves withdraws that survey's identity, and
-/// `actuate` refuses it `Superseded`. The next survey plans the reservation again, and a further rebuild restores
-/// an unreleased transfer of shard 1's owner at the record's tenure and no move, so the loop reads the known
-/// empty set of moves as the survey does, while the gate now withholds that shard's reservation
-/// (TRANSFER-HOLDS-RECORDS). `actuate` refuses that survey `Superseded` with the stored records and census
-/// unchanged, the next survey plans no reservation, and `actuate` admits it. Ahead of each refused call the
-/// survey's tick number and its reading of the moves equal the loop's, so the withdrawn identity alone refuses
-/// it.
+/// TICK-ORDER requires `actuate` to reject a pre-rebuild survey as `Superseded` after `rebuild_deploy` succeeds.
+/// The first rebuild repeats an empty log with no move.
+/// The second rebuild restores the unreleased transfer row.
+/// The restored transfer causes the next survey to withhold its shard's reservation (TRANSFER-HOLDS-RECORDS).
+/// Each pre-rebuild survey matches the loop's tick number and move set, isolating survey identity as the
+/// expected reason for `Superseded`.
 #[test]
 fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     use crate::failover::zone_loop::actuate::Discard;
@@ -1991,18 +1988,50 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     let refused = cell.zone.actuate(&gate, &unchanged, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
 
-    let planned = cell.survey();
-    let target = reserved(&planned).expect("a planned reservation");
-    let record = cell.shard(1);
-    let row = crate::failover::rollout::Action {
-        id: ExitOperation::new([8; 16]).unwrap(),
-        host: record.owner,
-        shard: (record.shard, record.generation, record.attempts),
-        kind: crate::failover::rollout::ActionKind::Transfer { target },
-        seen: Some(([1; 16], 1)),
-        admitted_us: cell.now_us,
-        retry: 0,
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    let deploy = cell.zone.deploy.as_ref().unwrap();
+    let rows: Vec<_> = deploy.gate().unreleased().copied().collect();
+    let [row] = rows[..] else {
+        panic!("{rows:?}");
     };
+    let record = cell.shard(2);
+    let target = record.standby.unwrap();
+    assert_eq!(
+        (row.host, row.shard, row.kind),
+        (
+            record.owner,
+            (record.shard, record.generation, record.attempts),
+            crate::failover::rollout::ActionKind::Transfer { target }
+        )
+    );
+    cell.lose(target.get());
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let reopened = cell.zone.open_deploy(&gate, bounds, deadline(), 200);
+    assert_eq!(reopened, Ok(()));
+    let short = cell
+        .zone
+        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+    assert_eq!(short, Some(Ok(())));
+    let reserves = |survey: &Survey| {
+        let second = |step: &Step| matches!(step, Step::Reserve { shard, .. } if shard.get() == 2);
+        survey.plan().steps.iter().any(second)
+    };
+    let mut planned = surveyed_over(&mut cell, None);
+    for _ in 0..12 {
+        if reserves(&planned) {
+            break;
+        }
+        acted(&mut cell, planned);
+        planned = surveyed_over(&mut cell, None);
+    }
+    assert!(reserves(&planned), "{:?}", planned.plan().steps);
     let restored = cell.zone.rebuild_deploy(vec![row], Vec::new(), cell.now_us);
     assert_eq!(restored, Some(Ok(())));
     let stored = |cell: &Actuated| {
@@ -2015,8 +2044,8 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
     assert_eq!(stored(&cell), before);
-    let held = cell.survey();
-    assert_eq!(reserved(&held), None, "{:?}", held.plan().steps);
+    let held = surveyed_over(&mut cell, None);
+    assert!(!reserves(&held), "{:?}", held.plan().steps);
     let world = &mut cell.fixture.world;
     let admitted = cell.zone.actuate(&gate, &held, cell.now_us, world);
     assert_eq!(admitted.err(), None);
@@ -2070,7 +2099,7 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
     use crate::failover::zone_loop::actuate::Discard;
     use crate::failover::zone_loop::directory::HostEntry;
     type Change = fn(&mut Listing, usize, usize);
-    let changes: [(&str, Change, bool); 5] = [
+    let changes: [(&str, Change, bool); 6] = [
         (
             "drained",
             |listing, chosen, _| listing.hosts[chosen].state = DirectoryState::Draining,
@@ -2095,6 +2124,11 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
             false,
         ),
         ("version alone", |_, _, _| {}, false),
+        (
+            "zone host added",
+            |listing, _, _| listing.hosts.push(super::directory::entry(7, 1)),
+            false,
+        ),
     ];
     let stored = |cell: &Actuated| {
         let now = cell.snapshot();

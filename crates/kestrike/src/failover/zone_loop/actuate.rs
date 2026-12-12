@@ -117,7 +117,7 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 pub enum Discard {
     /// The survey does not hold the identity of the loop's latest survey (TICK-ORDER): a later survey, an accepted
     /// reopen of the deploy phase, a rebuild of its gate that succeeded, or an `observe` that accepted a report or
-    /// admitted a hold or a key withdrew it, or another loop issued the survey. Or its tick number or its reading
+    /// admitted a later directory withdrew it, or another loop issued the survey. Or its tick number or its reading
     /// of the moves differs from the loop's.
     Superseded,
     /// The loop already actuated this survey.
