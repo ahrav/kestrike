@@ -1596,8 +1596,8 @@ ends in an error kills its child where the child's status says it still runs, an
 five seconds for its exit; a child whose status cannot be read gets no signal, and the refusal
 says what the stop found. The threads that read a child's streams are not joined, so a refusal
 returns while another process holds a stream open, and such a thread stays until that process
-closes the stream or the tool exits. The tool refuses a start with SIGCHLD ignored, under which
-the kernel reaps a child and may give its process id to another process.
+closes the stream or the tool exits. On Linux the tool refuses a start with SIGCHLD ignored, under
+which the kernel reaps a child and may give its process id to another process.
 
 `--pushed` reads a ref line from its right: the remote id, the remote ref name and the local id
 are its last three fields with one space between two, and every byte before them is the push
@@ -1611,7 +1611,7 @@ index is outside every entry until `git add` stages it.
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or of the tree's findings, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or SIGCHLD is ignored | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or of the tree's findings, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 

@@ -40,6 +40,7 @@ pub use tree::{
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
 use crate::hook::Failure;
+#[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped};
@@ -258,6 +259,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         Parsed::Refused { code, text } => return fail(&text, code),
     };
     let refused = |sentence: &str| fail(&format!("{NAME}: {}\n", escaped(sentence)), 2);
+    #[cfg(target_os = "linux")]
     if let Err(sentence) = refuse_ignored_sigchld() {
         return refused(&sentence);
     }
