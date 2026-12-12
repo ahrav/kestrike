@@ -1,6 +1,7 @@
 //! Each rule expression resolves against the bindings in scope at that use.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
@@ -11,7 +12,10 @@ use syn::{
     Attribute, Block, Expr, FnArg, Ident, Item, Lit, Member, Pat, Signature, Stmt, Visibility,
 };
 
-use super::{Call, Event, File, Function, Owner, Site, Value, config::Attributes, modules};
+use super::{
+    Arc, Bound, Call, Event, File, Function, Owner, Site, Value, config, config::Attributes,
+    modules,
+};
 
 mod bindings;
 use bindings::{peel, single_name};
@@ -56,10 +60,18 @@ fn item_attrs(item: &Item) -> &[Attribute] {
     )
 }
 
-#[derive(Clone)]
 enum Binding {
-    Rule(Value),
+    Rule(Arc<Bound>),
     Callable(usize),
+}
+
+impl Binding {
+    fn rule(value: Value, mutable: bool) -> Self {
+        Self::Rule(Arc::new(Bound {
+            value,
+            changed: mutable.into(),
+        }))
+    }
 }
 
 struct Index {
@@ -174,6 +186,7 @@ impl Index {
             visible,
             method: sig.receiver().is_some(),
             local: self.function.is_some(),
+            changed: false,
             returns: Vec::new(),
         });
         let previous = self.function.replace(id);
@@ -185,8 +198,8 @@ impl Index {
         for (arg, input) in inputs.enumerate() {
             if let FnArg::Typed(input) = input {
                 self.bind_pattern(&input.pat, |_, projection| match projection {
-                    Some([]) => Binding::Rule(Value::Parameter(id, arg)),
-                    _ => Binding::Rule(Value::Unknown("unsupported parameter pattern")),
+                    Some([]) => Value::Parameter(id, arg),
+                    _ => Value::Unknown("unsupported parameter pattern"),
                 });
             }
         }
@@ -204,6 +217,7 @@ impl Index {
             visible: false,
             method: false,
             local: true,
+            changed: false,
             returns: Vec::new(),
         });
         self.closure(closure, Some(id));
@@ -218,9 +232,9 @@ impl Index {
         self.scopes.push(BTreeMap::new());
         for (index, pat) in closure.inputs.iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
-                (Some(id), Some([])) => Binding::Rule(Value::Parameter(id, index)),
-                (None, _) => Binding::Rule(Value::Unbound(name(ident), previous)),
-                _ => Binding::Rule(Value::Unknown("unsupported closure parameter")),
+                (Some(id), Some([])) => Value::Parameter(id, index),
+                (None, _) => Value::Unbound(name(ident), previous),
+                _ => Value::Unknown("unsupported closure parameter"),
             });
         }
         visit::visit_expr_closure(self, closure);
@@ -236,7 +250,9 @@ impl Index {
             _ => None,
         };
         let previous = self.owner;
-        if let Some(candidate) = candidate {
+        if self.owner == 0
+            && let Some(candidate) = candidate
+        {
             self.owner = self.file.owners.len();
             self.file.owners.push(Owner {
                 candidate: Some(name(candidate)),
@@ -295,6 +311,13 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.active(expr_attrs(expr)) {
+            match expr {
+                Expr::Assign(assign) => self.mark_written(&assign.left),
+                Expr::Reference(reference) if reference.mutability.is_some() => {
+                    self.mark_written(&reference.expr)
+                }
+                _ => {}
+            }
             if let Expr::Verbatim(tokens) = expr {
                 self.opaque(expr.span(), "unparsed expression", tokens);
             } else {
@@ -549,7 +572,7 @@ impl<'ast> Visit<'ast> for Index {
                 } else {
                     Value::Unknown("a macro's input declares the rule constant")
                 };
-                self.bind(&item.ident, Binding::Rule(value));
+                self.bind(&item.ident, Binding::rule(value, false));
             }
         }
         for stmt in &block.stmts {
@@ -650,7 +673,7 @@ impl<'ast> Visit<'ast> for Index {
         use syn::Meta;
         if ["cfg", "cfg_attr", "path", "test"]
             .iter()
-            .any(|name| attr.path().is_ident(name))
+            .any(|name| config::key(attr.path(), name))
         {
             return;
         }
@@ -748,6 +771,42 @@ impl Index {
             let site = self.site(span);
             let value = self.value(&args[0], &[]);
             self.file.functions[id].returns.push((site, value));
+        }
+    }
+
+    fn mark_written(&mut self, expr: &Expr) {
+        match peel(expr) {
+            Expr::Path(path) => match path
+                .path
+                .get_ident()
+                .and_then(|ident| self.lookup(&name(ident)))
+            {
+                Some(Binding::Rule(bound)) => bound.changed.store(true, Relaxed),
+                Some(Binding::Callable(id)) => {
+                    let id = *id;
+                    self.file.functions[id].changed = true;
+                }
+                None => {}
+            },
+            Expr::Tuple(tuple) => {
+                for part in &tuple.elems {
+                    self.mark_written(part);
+                }
+            }
+            Expr::Array(array) => {
+                for part in &array.elems {
+                    self.mark_written(part);
+                }
+            }
+            Expr::Struct(node) => {
+                for field in &node.fields {
+                    self.mark_written(&field.expr);
+                }
+            }
+            Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => {
+                self.mark_written(&node.expr)
+            }
+            _ => {}
         }
     }
 

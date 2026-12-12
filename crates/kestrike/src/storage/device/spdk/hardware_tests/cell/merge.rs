@@ -1195,14 +1195,12 @@ pub(crate) fn record(
 }
 
 fn usage(why: &str) -> i32 {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "merge: {why}\n{USAGE}").and_then(|()| err.flush());
+    super::said::written(&format_args!("merge: {why}\n{USAGE}"));
     2
 }
 
 pub(crate) fn told(note: &str) {
-    let mut err = io::stderr().lock();
-    let _ = writeln!(err, "merge: {note}").and_then(|()| err.flush());
+    super::said::written(&format_args!("merge: {note}"));
 }
 
 pub(crate) fn identity(dir: &Path) -> io::Result<(u64, u64)> {
@@ -1523,6 +1521,7 @@ pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
+    super::said::entered();
     let ready = super::tools::limits_as_errors().and_then(|()| writable(libc::STDOUT_FILENO));
     if let Err(why) = ready {
         std::process::exit(usage(&why));
