@@ -112,13 +112,8 @@ fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), Stri
     let text = (base.state.to_str())
         .filter(|text| !text.chars().any(char::is_whitespace))
         .ok_or_else(|| stated("a path of UTF-8 text with no white space".to_owned()))?;
-    if matches!(form, StatePath::UnitEnvironment) {
-        if text.chars().any(char::is_control) {
-            return Err(stated("a path with no control character".to_owned()));
-        }
-        if text.chars().any(noncharacter) {
-            return Err(stated("a path with no Unicode noncharacter".to_owned()));
-        }
+    if let (StatePath::UnitEnvironment, Some(class)) = (&form, unpassable(text)) {
+        return Err(stated(format!("a path with no {class}")));
     }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
@@ -133,16 +128,19 @@ fn noncharacter(ch: char) -> bool {
     matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
 }
 
-pub(crate) fn passable(env: &[(String, String)]) -> Result<(), String> {
-    for (name, value) in env {
-        if value.chars().any(char::is_control) {
-            return Err(format!("{name}: a value with no control character"));
-        }
-        if value.chars().any(noncharacter) {
-            return Err(format!("{name}: a value with no Unicode noncharacter"));
-        }
+fn unpassable(text: &str) -> Option<&'static str> {
+    if text.chars().any(char::is_control) {
+        return Some("control character");
     }
-    Ok(())
+    (text.chars().any(noncharacter)).then_some("Unicode noncharacter")
+}
+
+pub(crate) fn passable(env: &[(String, String)]) -> Result<(), String> {
+    let refused = (env.iter()).find_map(|(name, value)| Some((name, unpassable(value)?)));
+    match refused {
+        Some((name, class)) => Err(format!("{name}: a value with no {class}")),
+        None => Ok(()),
+    }
 }
 
 fn caller_ruled((euid, host): (u32, &Host)) -> Result<(), String> {

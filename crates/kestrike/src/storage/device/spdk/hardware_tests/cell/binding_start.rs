@@ -514,11 +514,13 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
 
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
-    let read = Mappings::read_regular(&path);
-    if let Ok(mappings) = &read {
-        standing(mappings, Ok(())).map(drop)?;
+    match Mappings::read_regular(&path) {
+        Ok(mappings) => {
+            let (recorded, _) = standing(&mappings, Ok(()))?;
+            Ok(Some(recorded.serial().to_owned()))
+        }
+        unread => Ok(serial_read(&path, unread, formed_standing).ok().flatten()),
     }
-    Ok(serial_read(&path, read, formed_standing).ok().flatten())
 }
 
 pub(crate) fn read_bytes(

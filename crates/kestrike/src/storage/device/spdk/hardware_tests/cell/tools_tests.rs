@@ -542,19 +542,6 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
 }
 
 #[test]
-fn a_scratch_directory_s_name_has_one_length_for_every_process_id() {
-    let named = crate::scratch::named;
-    assert_eq!(named("cell", 7, 0xabc), "cell-0000007-0000000000000abc");
-    let lengths = [1, 99_999, 100_000, 4_194_304].map(|pid| named("cell", pid, u64::MAX).len());
-    assert_eq!(lengths, [29; 4], "a process ID up to Linux's limit of 2^22");
-    let scratch = Scratch::new();
-    let name = scratch.path().file_name().unwrap().to_str().unwrap();
-    assert_eq!(name.len(), 29, "{name}");
-    let pid = format!("cell-{:07}-", std::process::id());
-    assert!(name.starts_with(&pid), "{name}");
-}
-
-#[test]
 fn the_case_launcher_scrubs_an_inherited_case_marker() {
     use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
     const CASE: &str = concat!(

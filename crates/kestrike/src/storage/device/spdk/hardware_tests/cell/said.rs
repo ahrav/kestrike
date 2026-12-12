@@ -48,7 +48,11 @@ impl Deferred {
 impl Drop for Deferred {
     fn drop(&mut self) {
         if self.outer || std::thread::panicking() {
-            for line in QUEUED.take().unwrap_or_default() {
+            let lines = match self.outer {
+                true => QUEUED.take(),
+                false => QUEUED.with_borrow_mut(|queued| queued.as_mut().map(std::mem::take)),
+            };
+            for line in lines.unwrap_or_default() {
                 written(&line);
             }
         }
