@@ -372,6 +372,39 @@ fn capture_collects_the_log_and_restores_it() {
     assert_eq!(again, "next\n", "each capture holds only its own writes");
 }
 
+const EARLIER: &str =
+    "native::env_tests::a_capture_restores_the_stream_dpdk_s_log_had_and_the_echo_writes_to_it";
+
+#[test]
+fn a_capture_restores_the_stream_dpdk_s_log_had_and_the_echo_writes_to_it() {
+    crate::exact_child::run(EARLIER, std::time::Duration::from_secs(120), || {
+        use spdk_sys as sys;
+        let (mut text, mut len) = (std::ptr::null_mut::<libc::c_char>(), 0usize);
+        // SAFETY: `text` and `len` outlive the stream, which the child leaves open.
+        let earlier = unsafe { libc::open_memstream(&raw mut text, &raw mut len) };
+        assert!(!earlier.is_null(), "premise: the child's stream opened");
+        // SAFETY: `earlier` stays open for the child's life.
+        unsafe { sys::rte_openlog_stream(earlier.cast()) };
+        let current = || unsafe { sys::rte_log_get_stream().cast::<libc::FILE>() };
+        let ((), log) = super::env::capture(|| {
+            // SAFETY: the log stream is the capture's open memory stream.
+            unsafe { libc::fputs(c"captured\n".as_ptr(), sys::rte_log_get_stream().cast()) };
+        });
+        assert_eq!(log, "captured\n");
+        assert_eq!(current(), earlier, "the capture's restore");
+        let unwound = std::panic::catch_unwind(|| super::env::capture(|| panic!("inside capture")));
+        assert!(unwound.is_err());
+        assert_eq!(current(), earlier, "the restore on an unwind");
+        super::env::echo("first\nsecond\n");
+        // SAFETY: the flush leaves `len` bytes at `text`, and no thread writes to `earlier` during the read.
+        let held = unsafe {
+            libc::fflush(earlier);
+            std::slice::from_raw_parts(text.cast::<u8>(), len)
+        };
+        assert_eq!(held, b"first\nsecond\n", "the echo's place");
+    });
+}
+
 /// The C library's standard error stream.
 unsafe fn stderr() -> *mut libc::FILE {
     unsafe extern "C" {
