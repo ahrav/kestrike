@@ -2624,3 +2624,71 @@ fn a_verdict_whose_loss_query_unwinds_returns_the_owner_unwound_with_no_verdict_
     };
     assert_eq!(now, bumped, "the checkpoint stays named");
 }
+
+#[test]
+fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume_fixture::OneBlock;
+    let gate = HostGate::qualified();
+    for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for behind in [Behind::PollUnwinds, Behind::PollReturns] {
+            let row = format!("{area:?}, a live device and {behind:?}");
+            let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
+            let (store, media, _) = warm_volume_with(true);
+            let registry = own_holds();
+            let before = shard_now(&store);
+            let world = (&store, &registry, &media);
+            let run = Run {
+                gone_behind: Some(behind),
+                ..Run::owner()
+            };
+            let (fallen, answer, lost) =
+                incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+                    let Err(unbrought) = brought else {
+                        panic!("{row}: the load reached Live");
+                    };
+                    assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
+                    let at = commits(&store);
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
+                    });
+                    let committed = commits(&store) - at;
+                    let dropped = usize::from(matches!(fallen, Fallback::Dropped(_)));
+                    assert_eq!(committed, dropped, "{row}: the store's commits");
+                    let owner = owner(unbrought);
+                    (fallen, owner.recovery_report().warm.cold_root, owner.lost())
+                });
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            if behind == Behind::PollUnwinds {
+                assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
+                assert!(
+                    !answer && lost,
+                    "{row}: the veto latches the interrupted tick and clears the stored answer"
+                );
+                assert_eq!(
+                    shard_now(&store),
+                    bumped,
+                    "{row}: the checkpoint stays named"
+                );
+            } else {
+                assert!(
+                    matches!(fallen, Fallback::Dropped(_)),
+                    "control: {row}: {fallen:?}"
+                );
+                assert_eq!(
+                    shard_now(&store),
+                    ShardRecord {
+                        checkpoint: None,
+                        cut: 0,
+                        ancestry: Ancestry::default(),
+                        ..bumped
+                    },
+                    "control: {row}: a poll that returned leaves the drop standing"
+                );
+            }
+        }
+    }
+}

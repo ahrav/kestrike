@@ -181,6 +181,7 @@ where
 {
     match decide(account) {
         Verdict::Drop if owner.observe_loss() => Verdict::Hold(Held::Root),
+        Verdict::Drop if owner.poisoned() => Verdict::Hold(Held::Authority),
         verdict => verdict,
     }
 }
@@ -293,6 +294,7 @@ where
         Some(Verdict::Drop) if owner.closing() => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
         Some(Verdict::Drop) if owner.observe_loss() => Fallback::Held(Held::Root),
+        Some(Verdict::Drop) if owner.poisoned() => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) => {
             let dropped = client.drop_checkpoint(read, owner.tenure(), named);
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.

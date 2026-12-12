@@ -2414,7 +2414,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     pub(crate) fn observe_loss(&mut self) -> bool {
-        self.volume.observe_loss()
+        self.volume.observe_loss_between_ticks()
     }
 
     pub(crate) fn closing(&self) -> bool {

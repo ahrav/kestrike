@@ -154,6 +154,14 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.lost
     }
 
+    pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
+        if self.armed && !self.lost {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.observe_loss()
+    }
+
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.
     fn lose(&mut self) {
         self.lost = true;
