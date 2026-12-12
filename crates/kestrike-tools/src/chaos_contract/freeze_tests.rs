@@ -495,3 +495,187 @@ fn below_counts_the_root_s_text_in_the_position_of_a_path_the_codec_refuses() {
     let plain = below(Path::new("tree"), &Text::from("t/a")).expect("a path with bytes");
     assert_eq!(plain, Path::new("tree/t/a"));
 }
+
+/// The validator's digest of a commit, `tree_digest`, the judge tool's `tree_digest_reserving`
+/// and `digest_of` agree on each tree, and on the checkout's files they give the build's digest.
+#[test]
+fn each_reader_of_a_tree_gives_one_digest_for_each_change_of_a_projected_input() {
+    use crate::judges::{TreeError, tree_digest, tree_digest_reserving};
+    let library = "chaos_judges";
+    let scratch = Scratch::new("chaos-contract-projected-inputs");
+    let root = scratch.0.as_path();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = crate::judges::files(library).expect("the build lists the judges");
+    for path in files {
+        let to = root.join(crate::judges::below_top(path));
+        std::fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
+            .expect("the library's directory");
+        std::fs::copy(package.join(path), &to).expect("a hashed file of the judges");
+    }
+    git(root, &["init", "-q", "-b", "main"]);
+    let environ: crate::environ::Environ =
+        vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))];
+    let read = |path: &str| std::fs::read(root.join(path)).ok();
+    let reason = |row: &str, refused: Result<String, TreeError>| match refused {
+        Err(TreeError::Entry { reason, .. }) => reason,
+        other => panic!("{row}: {other:?}"),
+    };
+    let agreed = |row: &str| -> Result<String, &'static str> {
+        let (commit, blobs) = committed(root);
+        let frozen = frozen_build(&environ, root, &commit, &blobs, library).expect("git answers");
+        let tree = tree_digest(library, root);
+        let reserving = tree_digest_reserving(library, root);
+        let listed = digest_of(files, read);
+        let Ok(digest) = tree else {
+            assert_eq!(frozen, Some(Value::Null), "{row}: the commit");
+            assert_eq!(listed, None, "{row}: the lines");
+            let refused = reason(row, tree);
+            assert_eq!(reason(row, reserving), refused, "{row}: the judge tool");
+            return Err(refused);
+        };
+        let text = Value::String(Text::from(digest.as_str()));
+        assert_eq!(frozen, Some(text), "{row}: the commit");
+        assert_eq!(
+            reserving.ok().as_deref(),
+            Some(digest.as_str()),
+            "{row}: the judge tool"
+        );
+        assert_eq!(listed.as_deref(), Some(digest.as_str()), "{row}: the lines");
+        Ok(digest)
+    };
+    let build = crate::judges::digest(library).expect("the build hashes the judges");
+    assert_eq!(agreed("the checkout's files").as_deref(), Ok(build));
+
+    let lock = root.join("Cargo.lock");
+    let workflow = root.join(".github/workflows/agent-checks.yml");
+    let locked = std::fs::read_to_string(&lock).expect("the lock file");
+    let pinned = std::fs::read_to_string(&workflow).expect("the workflow");
+    let with = |text: &str, from: &str, to: &str| {
+        assert!(text.contains(from), "{from:?}");
+        text.replacen(from, to, 1)
+    };
+    let member = "name = \"campaign-monitor\"\nversion = \"0.1.0\"\ndependencies = [\n";
+    let tools = "name = \"kestrike-tools\"\nversion = \"0.1.0\"\ndependencies = [\n";
+    let added = "\n[[package]]\nname = \"added\"\nversion = \"0.1.0\"\n";
+    let sha2 = "name = \"sha2\"\nversion = \"0.11.3\"\n";
+    let behind = &locked[locked.find(sha2).expect("the entry of sha2") + sha2.len()..];
+    let mut lines = behind.split_inclusive('\n');
+    let (source, checksum) = (
+        lines.next().expect("its source"),
+        lines.next().expect("its checksum"),
+    );
+    assert!(source.starts_with("source = ") && checksum.starts_with("checksum = \""));
+    let checked = format!("{sha2}{source}{checksum}");
+    let outside = [
+        (
+            "a line in another member's list",
+            &lock,
+            with(&locked, member, &format!("{member} \"sha2 0.11.3\",\n")),
+        ),
+        ("an entry no list names", &lock, format!("{locked}{added}")),
+        (
+            "a comment in the lock file",
+            &lock,
+            format!("# a comment\n{locked}"),
+        ),
+        (
+            "a job in the workflow",
+            &workflow,
+            format!("{pinned}\n# a job follows\n"),
+        ),
+    ];
+    for (row, file, text) in &outside {
+        std::fs::write(file, text).expect("the input changes");
+        assert_eq!(agreed(row).as_deref(), Ok(build), "{row}");
+    }
+    std::fs::write(&lock, &locked).expect("the lock file stands again");
+    std::fs::write(&workflow, &pinned).expect("the workflow stands again");
+
+    let inside = [
+        (
+            "a line in the tools package's list",
+            &lock,
+            with(&locked, tools, &format!("{tools} \"sha2 0.10.9\",\n")),
+        ),
+        (
+            "a reached entry's version",
+            &lock,
+            locked
+                .replace("sha2 0.11.3", "sha2 0.11.4")
+                .replace(sha2, "name = \"sha2\"\nversion = \"0.11.4\"\n"),
+        ),
+        (
+            "a reached entry's checksum",
+            &lock,
+            with(
+                &locked,
+                &checked,
+                &format!("{sha2}{source}{}", checksum.replacen('"', "\"0", 1)),
+            ),
+        ),
+        (
+            "the lock file's version",
+            &lock,
+            with(&locked, "\nversion = 4\n", "\nversion = 3\n"),
+        ),
+        (
+            "the pin",
+            &workflow,
+            with(&pinned, "STABLE: \"", "STABLE: \"0"),
+        ),
+    ];
+    let mut seen = BTreeSet::from([build.to_owned()]);
+    for (row, file, text) in &inside {
+        std::fs::write(file, text).expect("the input changes");
+        let moved = agreed(row).unwrap_or_else(|refused| panic!("{row}: {refused}"));
+        assert!(seen.insert(moved), "{row}: the digest stayed");
+        std::fs::write(&lock, &locked).expect("the lock file stands again");
+        std::fs::write(&workflow, &pinned).expect("the workflow stands again");
+    }
+
+    let ambiguous = with(
+        &locked,
+        " \"sha2 0.11.3\",\n \"signal-hook\",",
+        " \"sha2\",\n \"signal-hook\",",
+    );
+    let refused = [
+        (
+            "a reached path source",
+            &lock,
+            with(&locked, &checked, sha2),
+            "no checksum",
+        ),
+        (
+            "a reached source with no checksum",
+            &lock,
+            with(&locked, &checked, &format!("{sha2}{source}")),
+            "no checksum",
+        ),
+        (
+            "an ambiguous dependency string",
+            &lock,
+            ambiguous,
+            "ambiguous",
+        ),
+        (
+            "a metadata table",
+            &lock,
+            format!("{locked}\n[metadata]\n"),
+            "[metadata]",
+        ),
+        (
+            "no pin",
+            &workflow,
+            pinned.replace("STABLE: \"", "UNSTABLE: \""),
+            "no single STABLE",
+        ),
+    ];
+    for (row, file, text, word) in &refused {
+        std::fs::write(file, text).expect("the input changes");
+        let refused = agreed(row).expect_err(row);
+        assert!(refused.contains(word), "{row}: {refused}");
+        std::fs::write(&lock, &locked).expect("the lock file stands again");
+        std::fs::write(&workflow, &pinned).expect("the workflow stands again");
+    }
+    assert_eq!(agreed("the checkout's files again").as_deref(), Ok(build));
+}

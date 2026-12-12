@@ -5,9 +5,11 @@
 //! A digest is the SHA-256, in lowercase hexadecimal, of one line per hashed file in ascending byte order
 //! of the paths: the file's SHA-256, two spaces, the file's path relative to the package's directory and
 //! a line feed. The path of a build input begins with `../../`, which leads from the package's directory
-//! to the repository's top; [`below_top`] gives each hashed path from that top. In the
-//! package's directory `LC_ALL=C sha256sum <the paths of files(judge)> | sha256sum` prints it, followed
-//! by two spaces and `-`.
+//! to the repository's top; [`below_top`] gives each hashed path from that top. The build script
+//! hashes each file's bytes, with two exceptions that `projection::Input::of` names: the lock file's
+//! closure of the tools package and the workflow's line that pins the launcher's toolchain. In the
+//! package's directory `LC_ALL=C sha256sum <the paths of files(judge)> | sha256sum` prints the
+//! digest of a judge outside [`SHARING`], followed by two spaces and `-`.
 //!
 //! [`digest`] is the digest of the tree the binary was built from. [`tree_digest`] computes the same
 //! digest from the files of a tree it is given, so a reader of a receipt compares the digest the receipt
@@ -23,6 +25,8 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
+
+use crate::chaos_contract::projection::Input;
 
 include!(concat!(env!("OUT_DIR"), "/judges.rs"));
 
@@ -92,7 +96,8 @@ const ABOVE: &str = "../../";
 /// Cargo's configuration file, the workflow that pins the toolchain of `scripts/tool.sh`, the lock
 /// file, the workspace's manifest and the launcher for a judge of [`SHARING`], none for another judge,
 /// and `None` for a name outside [`NAMES`]. Each path is relative to the package's directory and begins
-/// with `../../`. The build script hashes each file as it stands.
+/// with `../../`. The build script hashes the lock file as the closure of the tools package, the
+/// workflow as the launcher's pin line, and each other file as it stands.
 pub fn inputs(judge: &str) -> Option<&'static [&'static str]> {
     entry(judge)?;
     Some(if SHARING.contains(&judge) {
@@ -198,7 +203,8 @@ const REPLACED: &str = "Cargo reads this entry in place of a file the chaos judg
 /// `.json` if `test_named` returns `false` and [`TEST_ONLY`] omits the path, plus each walked regular
 /// file on the build script's list `PRODUCTION`, whatever its name. The walk skips names beginning with
 /// `.`. The build script also hashes each file of [`shared`] and each build input of [`inputs`], which
-/// `tree_digest` reads below `root` at the path [`below_top`] gives. The function reads the tree's
+/// `tree_digest` reads below `root` at the path [`below_top`] gives. It reads the lock file and the
+/// workflow whole and hashes the projection `projection::Input` gives of each. The function reads the tree's
 /// files and the lists this binary was built with; the lists stand in the build script, which is itself
 /// a shared file of each judge of [`SHARING`].
 ///
@@ -214,14 +220,16 @@ const REPLACED: &str = "Cargo reads this entry in place of a file the chaos judg
 /// file, an entry whose name does not begin with `.` and whose type is neither a regular file nor a
 /// directory, a hashed path with invalid UTF-8, a backslash, a line feed, a carriage return or trailing
 /// whitespace, a hashed file that opens as something other than a regular file, a judge's directory
-/// with no hashed file, or, for a judge of [`SHARING`], an entry of any kind at `.cargo/config` below
+/// with no hashed file, a lock file or a workflow that `projection::Input::sha256` refuses, or, for a
+/// judge of [`SHARING`], an entry of any kind at `.cargo/config` below
 /// `root`, which Cargo reads in place of the hashed `.cargo/config.toml`.
 /// `tree_digest` reserves each buffer it holds fallibly: the digest's text, each path and name it
 /// builds, each growth of the lists of walked directories and hashed paths, and each file's read
-/// buffer. A refused reservation yields a [`TreeError::Io`] of kind `OutOfMemory` without a
+/// buffer. For the lock file and the workflow, `tree_digest` reserves the file length plus one
+/// byte for the read buffer. A refused reservation yields a [`TreeError::Io`] of kind `OutOfMemory` without a
 /// system error number: with the file's path for a read buffer, and with an empty path for every
-/// other reservation. The standard library's listing, status calls and opens allocate on their
-/// own account.
+/// other reservation. The standard library's listing, status, and open calls and the projection
+/// reader's lists allocate independently of these reservations.
 pub fn tree_digest(judge: &str, root: &Path) -> Result<String, TreeError> {
     tree_digest_read(judge, root, false)
 }
@@ -395,7 +403,11 @@ fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String,
     for path in &hashed {
         let (base, below) = from_top(path);
         let at = joined(&[root.as_os_str(), OsStr::new(base), OsStr::new(below)])?;
-        let file = match file_sha256(&at, reserving) {
+        let read = match Input::of(path) {
+            None => file_sha256(&at, reserving),
+            Some(input) => projected_sha256(&at, reserving, input),
+        };
+        let file = match read {
             Ok(file) => file,
             Err(Unread::Io(error)) => return Err(TreeError::Io { path: at, error }),
             Err(Unread::Irregular) => {
@@ -404,6 +416,7 @@ fn tree_digest_read(judge: &str, root: &Path, reserving: bool) -> Result<String,
                     reason: IRREGULAR,
                 });
             }
+            Err(Unread::Refused(reason)) => return Err(TreeError::Entry { path: at, reason }),
         };
         lines.update(lowercase(file));
         lines.update(b"  ");
@@ -595,22 +608,20 @@ fn held(root: &Path, below: &[&str]) -> Result<(), TreeError> {
 /// `chaos/judges/core/common.py`.
 const READ_BYTES: usize = (1 << 22) + 1;
 
-/// [`file_sha256`] returns `Unread::Io` when opening the file, reading its metadata, reserving the
-/// buffer, or reading the file fails. It returns `Unread::Irregular` when `is_file()` returns
-/// `false` for the opened file.
+/// [`file_sha256`] and [`projected_sha256`] return `Unread::Io` when opening the file, reading its
+/// metadata, reserving the buffer, or reading the file fails. They return `Unread::Irregular` when
+/// `is_file()` returns `false` for the opened file. [`projected_sha256`] returns
+/// `Unread::Refused` with the reason for which the projection refuses the file's bytes.
 enum Unread {
     Io(io::Error),
     Irregular,
+    Refused(&'static str),
 }
 
-/// `file_sha256` opens `path` once, and the open fails on a symbolic link at the last component. It
-/// requires the opened file to be regular and hashes what it reads from that descriptor, in reads
-/// of 64 KiB. With `reserving` it reserves [`READ_BYTES`] bytes at once ahead of the first read
-/// and hashes chunks of at most [`READ_BYTES`] bytes. A failed buffer reservation yields an
-/// [`Unread::Io`] of kind `OutOfMemory` without a system error number.
-fn file_sha256(path: &Path, reserving: bool) -> Result<[u8; 32], Unread> {
-    let unreserved = |_| Unread::Io(io::ErrorKind::OutOfMemory.into());
-    let mut file = fs::OpenOptions::new()
+/// `opened` opens `path` once, and the open fails on a symbolic link at the last component. It
+/// requires the opened file to be regular.
+fn opened(path: &Path) -> Result<fs::File, Unread> {
+    let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
@@ -618,6 +629,58 @@ fn file_sha256(path: &Path, reserving: bool) -> Result<[u8; 32], Unread> {
     if !file.metadata().map_err(Unread::Io)?.is_file() {
         return Err(Unread::Irregular);
     }
+    Ok(file)
+}
+
+/// `projected_sha256` reads the file [`opened`] gives for `path` whole, from that descriptor, and
+/// returns the SHA-256 of `input`'s projection of its bytes. Ahead of the first read it reserves
+/// the file's length and one byte, or [`READ_BYTES`] bytes with `reserving`; a file that grows past
+/// its length is read on in reservations of at most 64 KiB. The read ends at [`READ_BYTES`] bytes,
+/// a length the projection refuses. A failed buffer reservation yields an [`Unread::Io`] of kind
+/// `OutOfMemory` without a system error number. The projection's own lists come from the global
+/// allocator.
+fn projected_sha256(path: &Path, reserving: bool, input: Input) -> Result<[u8; 32], Unread> {
+    let unreserved = |_| Unread::Io(io::ErrorKind::OutOfMemory.into());
+    let mut file = opened(path)?;
+    let room = if reserving {
+        READ_BYTES
+    } else {
+        let length = file.metadata().map_err(Unread::Io)?.len();
+        usize::try_from(length).map_or(READ_BYTES, |length| {
+            READ_BYTES.min(length.saturating_add(1))
+        })
+    };
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(room).map_err(unreserved)?;
+    loop {
+        let spare = buffer.capacity() - buffer.len();
+        if spare == 0 {
+            let more = (READ_BYTES - buffer.len().min(READ_BYTES)).min(1 << 16);
+            if more == 0 {
+                break;
+            }
+            buffer.try_reserve_exact(more).map_err(unreserved)?;
+            continue;
+        }
+        let most = u64::try_from(spare).unwrap_or(u64::MAX);
+        match (&mut file).take(most).read_to_end(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => return Err(Unread::Io(error)),
+        }
+    }
+    input
+        .sha256(&buffer)
+        .map_err(|refused| Unread::Refused(refused.reason()))
+}
+
+/// `file_sha256` hashes what it reads from the descriptor [`opened`] gives for `path`, in reads
+/// of 64 KiB. With `reserving` it reserves [`READ_BYTES`] bytes at once ahead of the first read
+/// and hashes chunks of at most [`READ_BYTES`] bytes. A failed buffer reservation yields an
+/// [`Unread::Io`] of kind `OutOfMemory` without a system error number.
+fn file_sha256(path: &Path, reserving: bool) -> Result<[u8; 32], Unread> {
+    let unreserved = |_| Unread::Io(io::ErrorKind::OutOfMemory.into());
+    let mut file = opened(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = Vec::new();
     if reserving {

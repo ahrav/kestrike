@@ -537,6 +537,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | Rust module | File that stays: lane script, launcher or a Rust module of another crate | Rules held in both |
 | --- | --- | --- |
 | `crates/kestrike-tools/build.rs` | `scripts/tool.sh` | The files above the package that the launcher's build reads, which both chaos judges hash: `CHAOS_INPUTS` in the build script lists `.cargo/config.toml`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, the root `Cargo.lock`, the root `Cargo.toml` and `scripts/tool.sh`, and `CHAOS_ABSENT` lists `.cargo/config`, which Cargo reads in place of `.cargo/config.toml`. `INPUTS` of `crates/kestrike-tools/tests/judge_digests.rs` and `frozen_paths` of `chaos/project.yaml` name the same files, the last with the directory `.cargo/`. The cases of `judge_digests` hold the three lists to one another and the workflow to one `STABLE` line with a pin; no case reads the launcher for the files its build reads. |
+| `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests. The two differ on the pin's bytes: the launcher refuses a pin with a byte its locale's `[[:space:]]` matches and reads a NUL byte as 0x02, and the Rust module refuses a pin with a byte outside `!` to `~`, so it refuses each pin with a space the launcher refuses and some pins the launcher builds with. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them; the two tables are kept alike by hand. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
 | `crates/kestrike-tools/src/genmc/identity.rs` | `verification/genmc/provision.sh` | The toolchain record that the recipe's inline program writes and the Rust module checks: the digest of the `genmc-std` tree, `tree` in both; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the Rust module passes over such a line with no target and the recipe takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the recipe records and `rustc_identity` reads. |
@@ -647,7 +648,11 @@ the build script hashes `test_run`, the source of the tool `reproduce-test`, the
 receipt names that digest under `reproduce-test` among its owning judges;
 `judges::digest` of `crates/kestrike-tools/src/judges.rs` gives a judge's digest by its name, and
 `LC_ALL=C sha256sum <the paths judges::files gives, in its order> | sha256sum` in `crates/kestrike-tools`
-prints it again, followed by two spaces and `-`. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
+prints it again, followed by two spaces and `-`, for each judge other than the two chaos judges. A chaos
+digest holds two of its lines otherwise than `sha256sum` prints them: the lines of `../../Cargo.lock` and
+of `../../.github/workflows/agent-checks.yml` hold the SHA-256 of a projection of the file, which the
+paragraphs below state, so the recipe prints a chaos digest once those two lines of its first output
+hold the two SHA-256 that the inventory case prints on its `projection` lines. A chaos judge's receipt holds the `chaos_judges` digest under `key.judge`, keyed by the tool's name, and holds no `judge_sha256`; a run record of `chaos-run-scenario` holds the `chaos_harness` digest under `harness`, keyed by `chaos-run-scenario`.
 
 The digests of the two chaos judges, `chaos_harness` and `chaos_judges`, cover the files of the
 package that a chaos tool's verdict runs through and selected build inputs of the tool's
@@ -666,15 +671,43 @@ through a path led by `crate`, `super` or `self` or named by a `use`, taken tran
 `plants::files`, `process`, `python`, `python_errors`, `red_green::tree`, `rust_text`,
 `stream`, `temp_dir` and `text`. The third is the five build inputs of the build script's list
 `CHAOS_INPUTS`, which stand above the package's directory, so a digest line names each from that
-directory:
+directory. Three enter a digest whole and two as a projection of their bytes:
 
 - `../../.cargo/config.toml`, Cargo's configuration file, which sets the compiler's flags;
-- `../../.github/workflows/agent-checks.yml`, the workflow whose `STABLE` line is the toolchain pin
-  that `scripts/tool.sh` reads and builds with;
-- `../../Cargo.lock`, which names each resolved package's version and, for a package from the
-  registry, its archive's checksum, those of `sha2` and `libc` among them;
+- `../../.github/workflows/agent-checks.yml`, the workflow, as its pin line alone: the one line on
+  which `scripts/tool.sh` finds the toolchain pin it builds with, `STABLE: "<pin>"` behind spaces
+  and tabs, taken without its line end and followed by a line feed. No other line of the workflow
+  changes a digest;
+- `../../Cargo.lock`, as the closure of the tools package alone: the lock file's `version` line
+  and, behind a line feed each, the whole entry of each package reached from the entry named
+  `kestrike-tools` through `dependencies` lists, taken transitively, in the file's order, the
+  `kestrike-tools` entry among them. A reached entry names the package's version and, for a package
+  from the registry, its source and its archive's checksum, those of `sha2` and `libc` among them. The
+  lock file lists a package's dev-dependencies and build-dependencies in the same list, and names
+  no target and no feature, so the closure keeps the tools package's dev-dependencies and holds
+  each entry a list names whether or not this host's build compiles it. A line of the lock file
+  outside the closure, such as a line in another member's list, changes no digest;
 - `../../Cargo.toml`, the workspace's manifest, which holds the profile settings;
 - `../../scripts/tool.sh`, the launcher, which sets the build's command line and environment.
+
+One reader computes both projections from the file's own bytes, `projection::Input` of
+`crates/kestrike-tools/src/chaos_contract/projection.rs`, a hashed file: the build script compiles it
+as a module of its own, and `judges::tree_digest`, the judge's checks at its start and its end and the
+validator's digest of a freeze commit call it in the library, so the five compute one digest for one
+tree and none of them starts Cargo. The reader refuses what it does not read, and a refusal stops the
+build with the file, the line and the reason, gives `judges::tree_digest` an error that names the file
+and the reason, and gives the validator's digest of a freeze commit `null`. It refuses a lock file
+with a reached entry that has no `checksum`, as an entry of a path source, of a `[patch]` to a path
+or of a Git source has none, except the `kestrike-tools` entry itself; with a dependency string of a
+reached entry that names several entries or none, or that is no name, name and version, or name,
+version and source in parentheses; with a `[metadata]` table or any table other than `[[package]]`;
+with no single `version = 3` or `version = 4` line ahead of its entries; with no single entry named
+`kestrike-tools`; with two entries of one name, version and source; with an entry that lacks its name
+or its version; with a line of another form than Cargo writes, a key other than `name`, `version`,
+`source`, `checksum` and `dependencies` or a key out of that order among them; with a last line that
+has no line feed; and above 2^22 bytes. It refuses a workflow with no pin line or several, with a pin
+that holds a byte outside printable ASCII, and above 2^22 bytes. The cases of
+`cargo test -p kestrike-tools --lib -- chaos_contract::projection::` plant each form.
 
 `judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's
 top, where `frozen_paths` names it. Cargo reads `.cargo/config` in place of `.cargo/config.toml`
@@ -686,14 +719,23 @@ is `null` where the commit holds one, and `frozen_paths` names the directory
 derives the package's module files from the sources, adds the package's manifest, the build script,
 the crate's root, the tools' table and its own list of the five build inputs, and compares the whole
 with each chaos digest's paths: it names each path that `CHAOS_FILES` lacks or holds beyond the
-derived files and each build input that its list and `CHAOS_INPUTS` do not share. No case finds a file
+derived files and each build input that its list and `CHAOS_INPUTS` do not share. It also holds the
+two projections: the build script compiles the reader from its hashed file, the workflow and the lock
+file are the two inputs a digest holds as a projection, the reader's SHA-256 of each equals the
+SHA-256 of what the case derives from the checkout's file by a reading of its own, and the closure
+holds the tools package, each dependency the package's manifest names and no entry of the cache
+crate. No case finds a file
 that the launcher or Cargo starts to read; such a file joins both lists by hand. The case
 `judge_digests::the_frozen_paths_cover_each_hashed_file_of_the_chaos_judges` holds `frozen_paths` of
 `chaos/project.yaml` to the same set, beside the contract's own two files. The case
 `judge_digests::the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_digest`,
-run with `--exact` and `--nocapture`, prints the inventory: each file of the set and the contract's
-two files by its path below the repository's top with its SHA-256, as `sha256sum` prints it there, and
-then the two digests. `judges::tree_digest` computes a judge's digest
+run with `--exact` and `--nocapture`, prints the inventory: each file the set holds whole and the
+contract's two files by its path below the repository's top with its SHA-256, as `sha256sum` prints it
+there; a line `projection` for the workflow, with the SHA-256 of its pin line and the line, and one for
+the lock file, with the SHA-256 of the closure and its count of entries; a line `closure` with the name
+and the version of each entry the closure holds; and then the two digests. Two inventories with one
+`projection` line for the lock file are of lock files with one closure, whatever else differs between
+them. `judges::tree_digest` computes a judge's digest
 from the files of a tree it is given, by the build script's rule, so a reader of a receipt compares
 the digest it names with the tree it judges.
 
@@ -706,8 +748,9 @@ differs at either moment.
 Other inputs of a chaos tool's image stay outside the set, and the digest attests none of them. The
 digest binds the toolchain's pinned name, and the launcher builds only with a toolchain
 installed under that name; the installed files of that toolchain, under `RUSTUP_HOME`, stay outside.
-The lock file binds each registry package's version and its archive's checksum; the unpacked sources
-Cargo compiles, under `CARGO_HOME`, stay outside. Cargo also reads a configuration file of
+The closure binds the version and the archive's checksum of each registry package the tools package
+reaches; the unpacked sources Cargo compiles, under `CARGO_HOME`, stay outside, and so does each line
+of the lock file outside the closure and each line of the workflow other than the pin line. Cargo also reads a configuration file of
 `CARGO_HOME` and of each directory above the checkout, and the build's environment beyond the
 variables the launcher clears or sets; both stay outside. The linker and the C runtime that the
 toolchain takes from the host stay outside. The package's sources that no chaos tool reaches are
@@ -718,10 +761,15 @@ executable or a `cargo run`, compiles in the same digest under whatever profile,
 built it.
 
 The files of the set that a port's routine steps edit are `crates/kestrike-tools/src/lib.rs`,
-`crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to any
-file of the set changes both chaos digests, so each receipt that names a chaos tool's digest reads
-stale until its run is judged again, and after the freeze the change is an edit under `frozen_paths`,
-which takes the route that `chaos/approval-policy.md` states for such an edit.
+`crates/kestrike-tools/Cargo.toml`, the workspace's `Cargo.toml` and `Cargo.lock`. A change to a
+file the set holds whole, to the closure or to the pin line changes both chaos digests, so each
+receipt that names a chaos tool's digest reads stale until its run is judged again. A change to
+`Cargo.lock` outside the closure, or to the workflow off its pin line, changes neither digest, and
+each such receipt stays current. After the freeze a change to any file of the set is an edit under
+`frozen_paths`, which takes the route that `chaos/approval-policy.md` states for such an edit: the
+freeze check compares the whole file, so it reports `frozen-path-changed` for `Cargo.lock` and for
+the workflow whatever lines changed, as the entry of 2026-12-12 under "Judges and receipts" in
+`docs/DECISIONS.md` states.
 
 A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
