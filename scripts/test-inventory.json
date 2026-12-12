@@ -1972,6 +1972,7 @@
             "failover::zone_loop::tests::tick::the_loop_s_store_alarm_and_tally_reach_its_part",
             "failover::zone_loop::tests::turns::a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_first_attach",
             "failover::zone_loop::tests::turns::a_replace_step_that_alarms_on_every_tick_stops_no_yielding_step_of_its_shard",
+            "failover::zone_loop::tests::turns::a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_steps",
             "failover::zone_loop::tests::turns::a_replace_step_whose_marked_write_committed_takes_its_call_in_the_rotation",
             "failover::zone_loop::tests::turns::a_shard_whose_end_fails_on_every_tick_keeps_its_replacement_s_attach_request_in_the_rotation",
             "failover::zone_loop::tests::turns::a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it_called_for",

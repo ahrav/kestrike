@@ -140,7 +140,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::{Health, Phase, Provider, Request};
-use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
+use crate::failover::reconcile::{
+    Binding, ReconcileError, StandbyGate, bindings_hold, reservable, unused,
+};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -158,7 +160,7 @@ use crate::failover::zone_loop::observe::{
 use crate::failover::zone_loop::plan::{
     Step, Survey, complete_loss, displaced, drained, hold_due, listed_layout, pending, unissuable,
 };
-use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::replace::{self, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
@@ -845,22 +847,28 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(held) = records(view, shard) else {
             return false;
         };
+        let Some(receipt) = pending(held) else {
+            return false;
+        };
+        if Some(receipt.request.generation.get()) != held.record.generation.get().checked_add(1) {
+            return false;
+        }
         let needed = loss_run(self.bounds.config().loss_ticks);
         let admitted = complete_loss(&held.judgement, needed);
-        match pending(held).map(|receipt| receipt.phase) {
-            Some(Phase::Issued) => true,
-            Some(Phase::Open) => admitted,
-            Some(Phase::Created(made)) => {
-                let recorded = created(held, made).is_some_and(|volume| {
-                    let first = volume.events.first();
-                    volume.state < VolumeState::Retired
-                        && first.is_some_and(|event| event.kind == EventKind::Attach)
+        match receipt.phase {
+            Phase::Issued => true,
+            Phase::Open => admitted,
+            Phase::Created(made) => {
+                let attacher = created(held, made).and_then(|volume| {
+                    let host = volume.events.first()?.host;
+                    unused(volume, host).then_some(host)
                 });
-                let named = (held.record.spare).is_some_and(|(spare, _)| spare == made);
+                let live = attacher
+                    .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
-                admitted && available && recorded && !named
+                let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
+                admitted && available && live && requests
             }
-            None => false,
         }
     }
 
