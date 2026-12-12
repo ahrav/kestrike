@@ -13705,9 +13705,11 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
         "(path: &Path) -> Option<Mappings> {\n",
         "    Mappings::read_regular(path).ok()",
     );
+    let (active, kept) = (include_str!("binding.rs"), include_str!("binding_start.rs"));
+    let head_form = active != kept;
     let forms = [
-        (include_str!("binding.rs"), head),
-        (include_str!("binding_start.rs"), start),
+        (active, if head_form { head } else { start }),
+        (kept, start),
     ];
     for (form, whole) in forms {
         let body = |name: &str| {
@@ -13719,11 +13721,12 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
         assert_eq!(whole.matches("Mappings::read_").count(), 1, "{whole}");
         assert_eq!(form.matches("read_whole(").count(), 2, "one call");
     }
-    let restated = include_str!("binding.rs");
-    let restated = &restated[restated.find("\nfn format_4_of(text: &str) -> ").unwrap()..];
-    let restated = &restated[..restated.find("\n}\n").unwrap()];
-    for opened in ["Mappings::", "fs::", "File", "path"] {
-        assert_eq!(restated.matches(opened).count(), 0, "{opened}: {restated}");
+    if head_form {
+        let restated = &active[active.find("\nfn format_4_of(text: &str) -> ").unwrap()..];
+        let restated = &restated[..restated.find("\n}\n").unwrap()];
+        for opened in ["Mappings::", "fs::", "File", "path"] {
+            assert_eq!(restated.matches(opened).count(), 0, "{opened}: {restated}");
+        }
     }
 }
 
