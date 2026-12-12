@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use kestrike_tools::judges;
+use kestrike_tools::tools::chaos_receipt_replay::completion;
 
 use super::chaos_checks::{JUDGES, RUN, TOOL, contract};
 use super::push::{Fixture, Run, executable, finished};
@@ -95,7 +96,7 @@ fn a_new_stale_or_failed_receipt_refuses_at_an_equal_count() {
         assert_eq!(refused(&run), [expected], "{}", run.stderr);
         assert_eq!(
             run.stdout,
-            format!("chaos-receipt-replay: {diagnostic}\n"),
+            format!("chaos-receipt-replay: {diagnostic}\n{}", completion(1)),
             "{}",
             run.stderr
         );
@@ -257,4 +258,123 @@ fn a_base_and_tip_that_differ_in_the_lockfile_alone_pass() {
         "{}",
         run.stderr
     );
+}
+
+/// The base's receipt differs from the one its judge writes, and each tip changes that receipt and
+/// keeps one diagnostic: the first stores another outcome, so the diagnostic names other fields,
+/// and the second moves the receipt to another run's directory. The hook rejects both.
+#[test]
+fn a_changed_or_moved_stale_receipt_refuses_at_an_equal_count() {
+    let fx = Fixture::new();
+    executable(&fx.bin.join("bash"), &format!("#!/bin/sh\nshift\n{TOOL}"));
+    contract(&fx);
+    let sources = judged_sources();
+    let mut files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.push(("chaos/ledger.json", LEDGER));
+    files.push(("chaos/receipts/run/row.json", RECEIPT));
+    let stale = fx.commit(&files);
+    let differs = |receipt: &str, outcome: &str| {
+        format!(
+            "chaos/receipts/{receipt}/row.json differs in key.command, key.defect, key.detail, \
+             key.evidence, key.harness, key.judge, key.mode, {outcome}key.rows, key.scenario, \
+             key.system_build, run.run_id, run.started from the receipt its judge writes on \
+             chaos/runs/run; the judge exits 2 with \"row-a: invalid: chaos/ledger.json is \
+             unreadable: KeyError: 'scenarios'\""
+        )
+    };
+    let inherited = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let run = fx.push(&[(&inherited, &stale)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&counted(&stale, 1, 1)),
+        "{}",
+        run.stderr
+    );
+    fx.git(&["checkout", "-q", "--detach", &stale]);
+    let changed = fx.commit(&[(
+        "chaos/receipts/run/row.json",
+        &RECEIPT.replace("held", "invalid"),
+    )]);
+    fx.git(&["checkout", "-q", "--detach", &stale]);
+    fx.git(&["rm", "-q", "--", "chaos/receipts/run/row.json"]);
+    let moved = fx.commit(&[("chaos/receipts/other/row.json", RECEIPT)]);
+    for (tip, diagnostic) in [
+        (changed, differs("run", "")),
+        (moved, differs("other", "key.outcome, ")),
+    ] {
+        let run = fx.push(&[(&tip, &stale)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert!(
+            run.stderr.contains(&counted(&stale, 1, 1)),
+            "{}",
+            run.stderr
+        );
+        let expected = format!(
+            "refs/heads/x: remote base {}: new: {diagnostic}",
+            &stale[..12]
+        );
+        assert_eq!(refused(&run), [expected], "{}", run.stderr);
+        assert_eq!(
+            run.stdout,
+            format!("chaos-receipt-replay: {diagnostic}\n{}", completion(1)),
+            "{}",
+            run.stderr
+        );
+    }
+}
+
+/// The base's replay judges nothing of a receipt, of the tree or of a run, and the tip, which
+/// repairs the file, prints no diagnostic. The hook rejects each push: a base the replay did not
+/// judge is no evidence about the tip.
+#[test]
+fn a_diagnostic_of_an_unjudged_base_refuses_a_clean_tip() {
+    for (path, text, repaired, diagnostic) in [
+        (
+            "chaos/receipts/run/row.json",
+            "{}\n",
+            None,
+            "chaos/receipts/run/row.json cannot be replayed: no member 'key'",
+        ),
+        (
+            "chaos/ledger.json",
+            "[]\n",
+            Some("{}\n"),
+            "cannot read chaos/project.yaml, chaos/ledger.json or chaos/: chaos/ledger.json: a \
+             list holds no member 'invariants'",
+        ),
+        (
+            "chaos/runs/run/run.json",
+            "x\n",
+            Some(RUN),
+            "chaos/runs/run/run.json cannot be read: expected a value at byte 0",
+        ),
+    ] {
+        let fx = Fixture::new();
+        contract(&fx);
+        let unjudged = fx.commit(&[(path, text)]);
+        let tip = match repaired {
+            Some(text) => fx.commit(&[(path, text)]),
+            None => {
+                fx.git(&["rm", "-q", "--", path]);
+                fx.commit(&[("chaos/survey.md", "s\n\n")])
+            }
+        };
+        let run = fx.push(&[(&tip, &unjudged)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert!(
+            run.stderr.contains(&counted(&unjudged, 0, 1)),
+            "{}",
+            run.stderr
+        );
+        let expected = format!(
+            "refs/heads/x: remote base {}: incomplete replay at the base: {diagnostic}",
+            &unjudged[..12]
+        );
+        assert_eq!(refused(&run), [expected], "{}", run.stderr);
+        assert_eq!(run.stdout, "", "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+    }
 }

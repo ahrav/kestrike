@@ -3357,7 +3357,12 @@ require:
   receipt whose detail lacks the rule text its row expects of a control, a
   receipt or a `chaos/runs/*/run.json` whose `system_build` is not 64
   lowercase hexadecimal digits, and a `chaos/project.yaml` with no
-  `out_of_scope` item, one line on standard output for each refusal. The hook
+  `out_of_scope` item, one line on standard output for each refusal. Behind
+  the refusals the replay prints one last line, its completion record:
+  `chaos-receipt-replay: replay complete, diagnostics: ` and their count. A
+  tree with no refusal prints nothing and exits 0, refusals with their record
+  exit 1, and a replay whose write to standard output or standard error fails
+  exits 3. The hook
   refuses the push for a line that the replay of the ref's base lacks, as
   the paragraph on the row's comparison below states. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
@@ -4036,26 +4041,32 @@ diagnostics are therefore those of the pushing checkout's judges, which a
 replay by hand at the base with the base's own build can print otherwise. A
 replay report is complete where the replay exits 0 and prints nothing, or
 exits 1 and prints whole lines that each start with `chaos-receipt-replay: `
-and differ from one another. Every other result refuses the push at the tip
+and differ from one another, with the completion record for their count as
+the last line. Every other result refuses the push at the tip
 and at the base alike: a scratch or start error, which exits 1 with its
-sentence on standard error and no output, an exit by a signal, a cut final
-line, a line of another form and two equal lines. A diagnostic that says the
-replay judged nothing refuses the push as `incomplete replay: ` whatever the
-base prints: one that starts with
+sentence on standard error and no output, a failed write, which exits 3, an
+exit by a signal, a cut final line, a line of another form, two equal lines
+and output whose last line is not the record for the count of the lines
+ahead of it. A write that fails behind a whole line leaves whole diagnostics
+and no record, so the hook reads that output as cut by the exit status and by
+the missing record. A diagnostic that says the
+replay judged nothing refuses the push ahead of the comparison, at the tip
+as `incomplete replay: ` whatever the base prints, and at the base as
+`incomplete replay at the base: ` where the tip's replay lacks the line, a
+tip that prints no diagnostic included: one that starts with
 `cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ` or
 `cannot list the receipts or the runs: `, or that holds ` cannot be replayed: `,
 ` has no receipt of its judge to compare with on ` or ` cannot be read: `.
 Such a line can come from the host, the image or the scratch tree, which
 both replays share, so an equal line at the base shows nothing about the
-tip's receipt. It covers a judge that refuses its start because the pushing
+tip's receipt, and a base whose receipt, run or tree went unjudged is no
+base to compare a tip with. It covers a judge that refuses its start because the pushing
 checkout's image was built from other sources than the tip holds. The row
 keeps the rules above for a missing base, which refuses the push, and for a
 base outside the tip's history or one whose tree lacks `chaos/ledger.json`:
-the hook prints the reason and each diagnostic at the tip counts as new. Two
-limits stand. A receipt the tip changes passes where its diagnostic stays
-equal byte for byte. The replay
-prints no count and no closing line, so output that a failed write cut at the
-end of a whole line reads as complete.
+the hook prints the reason and each diagnostic at the tip counts as new. One
+limit stands. A receipt the tip changes passes where its diagnostic stays
+equal byte for byte.
 
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start

@@ -1,8 +1,20 @@
 //! On Linux, receipt replay succeeds silently for an accepted tree; receipt refusals go to stdout, while
 //! setup and scratch errors go to stderr. A recorded interrupt takes precedence over both the replay
 //! result and any output error: the exit status is 128 plus the signal number.
+//!
+//! When replay prints refusals, [`completion`] returns the final stdout line with their count.
+//! Replay exits with [`UNWRITTEN`] if it cannot write its refusals or error.
 
 pub const NAME: &str = "chaos-receipt-replay";
+
+pub const UNWRITTEN: u8 = 3;
+
+pub const COMPLETE: &str = "replay complete, diagnostics: ";
+
+/// For a replay with `count` refusals, `completion` returns the final stdout line.
+pub fn completion(count: usize) -> String {
+    format!("{NAME}: {COMPLETE}{count}\n")
+}
 
 #[cfg(target_os = "linux")]
 pub use replayed::run;
@@ -16,7 +28,7 @@ mod replayed {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
-    use super::NAME;
+    use super::{NAME, UNWRITTEN, completion};
     use crate::chaos_replay::{Stopped, replay};
     use crate::process::{
         INTERRUPT, Interrupt, ignore_file_size_signal, install_handlers, refuse_ignored_sigchld,
@@ -56,10 +68,13 @@ mod replayed {
             }
             Ok(Err(Stopped::Interrupted(stop))) => return exit_of(stop.0),
             Ok(Ok(lines)) => {
-                let text: String = lines
+                let mut text: String = lines
                     .iter()
                     .map(|line| format!("{NAME}: {line}\n"))
                     .collect();
+                if !lines.is_empty() {
+                    text.push_str(&completion(lines.len()));
+                }
                 (stdout.as_fd(), text, u8::from(!lines.is_empty()))
             }
         };
@@ -67,7 +82,7 @@ mod replayed {
         match INTERRUPT.recorded() {
             Some(signal) => exit_of(signal),
             None if written => code,
-            None => 1,
+            None => UNWRITTEN,
         }
     }
 

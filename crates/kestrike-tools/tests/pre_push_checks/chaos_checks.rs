@@ -218,7 +218,7 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
     assert_eq!(
         run.stdout,
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
-         hexadecimal digits\n"
+         hexadecimal digits\nchaos-receipt-replay: replay complete, diagnostics: 1\n"
     );
     let failed = format!(
         "pre-push: failed: bash scripts/tool.sh chaos-receipt-replay: refs/heads/x: remote base \
@@ -945,7 +945,7 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
     assert_eq!(
         run.stdout,
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
-         hexadecimal digits\n"
+         hexadecimal digits\nchaos-receipt-replay: replay complete, diagnostics: 1\n"
     );
     let contract = run
         .stderr

@@ -152,7 +152,8 @@ fn refusals_are_lines_on_standard_output_behind_the_prefix_with_exit_1() {
     let expected = "chaos-receipt-replay: chaos/receipts/run-a/row-a.json differs in key.detail from the \
                     receipt its judge writes on chaos/runs/run-a; the judge exits 0 with ''\n\
                     chaos-receipt-replay: chaos/runs/run-a/run.json has system_build 'x', not 64 \
-                    lowercase hexadecimal digits\n";
+                    lowercase hexadecimal digits\n\
+                    chaos-receipt-replay: replay complete, diagnostics: 2\n";
     for args in [&[][..], &["x", "-I"]] {
         let run = tree.run(args);
         assert_eq!(
@@ -355,7 +356,7 @@ fn an_ignored_sigchld_is_refused_on_standard_error_before_the_first_judge() {
 }
 
 #[test]
-fn a_failed_write_to_standard_output_exits_1_with_nothing_on_standard_error() {
+fn a_failed_write_to_standard_output_exits_3_with_nothing_on_standard_error() {
     let tree = Tree::new(COPY);
     tree.write("chaos/runs/run-a/run.json", "{\"system_build\": \"x\"}\n");
     for full in [false, true] {
@@ -364,7 +365,8 @@ fn a_failed_write_to_standard_output_exits_1_with_nothing_on_standard_error() {
             command.stdout(fs::File::create("/dev/full").expect("/dev/full opens"));
         }
         let run = finished(started(&mut command));
-        assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{full}");
+        let code = if full { 3 } else { 1 };
+        assert_eq!((run.code, run.stderr.as_str()), (Some(code), ""), "{full}");
         assert_eq!(run.stdout.is_empty(), full, "{}", run.stdout);
         assert!(tree.left().is_empty(), "{:?}", tree.left());
     }

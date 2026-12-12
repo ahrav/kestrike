@@ -4,6 +4,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
+use kestrike_tools::tools::chaos_receipt_replay::completion;
+
 use super::{COPY, Run, Tree, defaulted, finished, started, waited};
 
 fn refused_runs(tree: &Tree, count: usize) {
@@ -23,15 +25,19 @@ fn named_runs(tree: &Tree, count: usize, digits: usize) {
     }
 }
 
+/// The refusals of `count` runs, each a line of 102 bytes and the digits of its name, and behind
+/// them the completion record, 53 bytes and the digits of `count`.
 fn named_refusals(count: usize, digits: usize) -> String {
-    (0..count)
+    let mut lines: String = (0..count)
         .map(|at| {
             format!(
                 "chaos-receipt-replay: chaos/runs/r{at:0digits$}/run.json has system_build 'x', not \
                  64 lowercase hexadecimal digits\n"
             )
         })
-        .collect()
+        .collect();
+    lines.push_str(&completion(count));
+    lines
 }
 
 fn page() -> usize {
@@ -268,7 +274,7 @@ fn a_refusal_behind_queued_bytes_fits_a_pipe_of_one_page_whose_reader_waits_for_
     fill(&write, 100);
     let (run, bytes) = read_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
-    assert_eq!(refusals(1).len(), 105);
+    assert_eq!(refusals(1).len(), 105 + 54);
     assert_eq!(bytes, format!("{}{}", ".".repeat(100), refusals(1)));
 }
 
@@ -279,8 +285,8 @@ fn refusals_behind_queued_bytes_fill_a_pipe_of_two_pages_whose_reader_waits_for_
     let (read, write, capacity) = pipe_of(2 * page);
     assert_eq!(capacity, 2 * page, "the pipe holds two pages");
     let line = 102 + 6;
-    let count = (2 * page - 100) / line;
-    let bytes = count * line;
+    let count = (2 * page - 100 - 60) / line;
+    let bytes = named_refusals(count, 6).len();
     assert!(
         bytes > 2 * page - 512 && bytes % page <= page - 100,
         "{bytes} bytes fill both pages behind 100 queued bytes, and slices of 512 bytes stop short"
@@ -289,7 +295,7 @@ fn refusals_behind_queued_bytes_fill_a_pipe_of_two_pages_whose_reader_waits_for_
     fill(&write, 100);
     let (run, read) = read_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
-    assert_eq!(named_refusals(count, 6).len(), bytes);
+    assert!(bytes > count * line, "the record follows the refusals");
     assert_eq!(
         read,
         format!("{}{}", ".".repeat(100), named_refusals(count, 6))
@@ -300,12 +306,15 @@ fn refusals_behind_queued_bytes_fill_a_pipe_of_two_pages_whose_reader_waits_for_
 fn refusals_near_a_pipe_s_capacity_fit_it_where_the_reader_waits_for_the_exit() {
     let tree = Tree::new(COPY);
     let (read, write, capacity) = pipe_of(65_536);
-    let count = (capacity / 105).min(999);
-    assert!(count > 0, "the pipe holds a line: {capacity}");
+    let count = ((capacity - 60) / 105).min(999);
+    assert!(
+        count > 0,
+        "the pipe holds a line and the record: {capacity}"
+    );
     refused_runs(&tree, count);
     let (run, bytes) = read_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
-    assert_eq!(refusals(count).len(), count * 105);
+    assert!((count * 105 + 54..=capacity).contains(&refusals(count).len()));
     assert_eq!(bytes, refusals(count));
 }
 
@@ -344,7 +353,8 @@ fn a_packet_mode_pipe_takes_the_tool_s_text_in_packets_of_a_page_where_the_reade
     assert_eq!(capacity, 4 * page, "the pipe holds four packets");
     let line = 102 + 6;
     let count = (3 * page + page / 2) / line;
-    let bytes = count * line;
+    let bytes = named_refusals(count, 6).len();
+    assert!(bytes > 3 * page && bytes <= 4 * page, "{bytes}");
     named_runs(&tree, count, 6);
     let (run, packets) = packets_after_the_exit(&tree, read, write);
     assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{run:?}");
@@ -397,7 +407,7 @@ fn limited(command: &mut Command, bytes: libc::rlim_t) {
 }
 
 #[test]
-fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() {
+fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_3() {
     let tree = Tree::new(COPY);
     tree.write("chaos/large", &"x".repeat(8192));
     let mut command = tree.command();
@@ -407,8 +417,10 @@ fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() 
     assert!(
         run.stdout.starts_with(
             "chaos-receipt-replay: cannot read chaos/project.yaml, chaos/ledger.json or chaos/: "
-        ) && run.stdout.ends_with(": File too large (os error 27)\n")
-            && run.stdout.lines().count() == 1,
+        ) && run.stdout.ends_with(&format!(
+            ": File too large (os error 27)\n{}",
+            completion(1)
+        )) && run.stdout.lines().count() == 2,
         "{}",
         run.stdout
     );
@@ -422,11 +434,53 @@ fn a_file_size_limit_refuses_the_copy_and_ends_a_full_output_file_with_exit_1() 
             limited(&mut command, bytes);
         }
         let run = finished(started(&mut command));
-        assert_eq!((run.code, run.stderr.as_str()), (Some(1), ""), "{limit:?}");
+        let code = if limit.is_some() { 3 } else { 1 };
+        assert_eq!(
+            (run.code, run.stderr.as_str()),
+            (Some(code), ""),
+            "{limit:?}"
+        );
         let written = fs::metadata(&out).expect("the output file stands").len();
         match limit {
             Some(bytes) => assert_eq!(written, bytes, "the file stops at the limit"),
             None => assert!(written > 4096, "the refusals pass one page: {written}"),
         }
     }
+}
+
+/// The limit ends the output file behind a whole refusal. The file then holds whole lines alone,
+/// and the replay marks it as cut twice: it exits 3, and the last line is no completion record.
+/// The tree holds no receipt, so the replay starts no judge and copies no source past the limit.
+#[test]
+fn a_write_cut_behind_a_whole_line_exits_3_and_leaves_no_completion_record() {
+    let tree = Tree::new(COPY);
+    fs::remove_file(tree.root.join("chaos/receipts/run-a/row-a.json"))
+        .expect("the receipt is removed");
+    refused_runs(&tree, 100);
+    let out = tree.marked(".out");
+    let replayed = |limit: Option<libc::rlim_t>| {
+        let mut command = tree.command();
+        command.stdout(File::create(&out).expect("the output file is made"));
+        if let Some(bytes) = limit {
+            limited(&mut command, bytes);
+        }
+        let run = finished(started(&mut command));
+        assert_eq!(run.stderr, "", "{limit:?}");
+        let text = fs::read_to_string(&out).expect("the output file reads");
+        (run.code, text)
+    };
+    let (code, whole) = replayed(None);
+    assert_eq!(code, Some(1));
+    assert_eq!(whole, refusals(100));
+    let kept = 60 * 105;
+    assert!(whole[..kept].ends_with('\n'));
+    let limit = libc::rlim_t::try_from(kept).expect("a limit");
+    let (code, cut) = replayed(Some(limit));
+    assert_eq!(code, Some(3), "a failed write has its own exit status");
+    assert_eq!(cut, whole[..kept], "the file holds the first 60 refusals");
+    assert_eq!(cut.lines().count(), 60);
+    assert!(
+        !cut.contains("replay complete"),
+        "a cut output holds no completion record"
+    );
 }

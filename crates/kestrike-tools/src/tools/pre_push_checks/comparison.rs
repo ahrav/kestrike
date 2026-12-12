@@ -4,16 +4,19 @@
 //! A [`Report`] holds what one arm printed: the validator's findings, the replay's diagnostics, or
 //! each case's name with its [`Outcome`]. [`Report::refusals`] compares the tip's report with a
 //! base's. A finding the base lacks refuses the row. A replay diagnostic refuses the row unless the
-//! base's report holds an equal one and the diagnostic states a judged result: [`unjudged`] names the
-//! diagnostics of a receipt, a run or a tree the replay could not judge, which refuse the row at
-//! every tip. A case that fails at the tip refuses the row unless the base's report holds the same
+//! base's report holds an equal one and every diagnostic of both reports states a judged result:
+//! [`unjudged`] names the diagnostics of a receipt, a run or a tree the replay could not judge, and
+//! one of them in the tip's report or in the base's refuses the row ahead of the comparison. A case
+//! that fails at the tip refuses the row unless the base's report holds the same
 //! case as failed: a base pass makes the failure new, and a case the base ignored or did not run
 //! leaves the comparison incomplete.
 //!
 //! A replay report is complete when the replay exits 0 with no output, or exits 1 with whole lines
-//! that each start with the tool's name, `: ` and a nonempty diagnostic, no two of them equal. The
-//! replay writes a scratch or start error to standard error and exits 1 with no output, and a
-//! recorded signal ends it with another status, so neither is a complete report.
+//! that each start with the tool's name, `: ` and a nonempty diagnostic, no two of them equal, and
+//! behind them the replay's completion record for their count as the last line. The replay writes
+//! a scratch or start error to standard error and exits 1 with no output, a failed write of its
+//! output ends it with exit 3 and a recorded signal with another status, so none of the three is
+//! a complete report, and output that a write cut behind a whole line lacks the record.
 //!
 //! A libtest report is complete when its first line declares a count of cases, the block of lines
 //! behind it holds exactly that many outcomes under distinct names, and one summary line whose counts
@@ -30,7 +33,7 @@ use std::path::Path;
 use crate::hook::Check;
 use crate::selector::{READ_BYTES, parse_summaries};
 use crate::text::Text;
-use crate::tools::chaos_receipt_replay::NAME as REPLAY;
+use crate::tools::chaos_receipt_replay::{COMPLETE, NAME as REPLAY, completion};
 
 pub(super) fn capture(tree: &Path) -> io::Result<File> {
     let path = tree.join(".pre-push-output");
@@ -108,28 +111,35 @@ impl Report {
 
     /// The reasons this tip report refuses the row against `base`, the report of the same check at
     /// the ref's base. `new: ` starts a finding or a replay diagnostic the base lacks and a failing
-    /// case the base passed. `incomplete replay: ` starts a replay diagnostic for which [`unjudged`]
-    /// holds, whatever the base's report holds. `incomplete comparison: ` starts a failing case the
-    /// base ignored or did not run, since neither is a base pass, and a pair of reports of two
-    /// different checks.
+    /// case the base passed. `incomplete replay: ` starts a replay diagnostic of the tip for which
+    /// [`unjudged`] holds, whatever the base's report holds, and `incomplete replay at the base: `
+    /// one of the base that the tip's report lacks; where either report holds such a diagnostic,
+    /// these are the only reasons. `incomplete comparison: ` starts a failing case the base ignored
+    /// or did not run, since neither is a base pass, and a pair of reports of two different checks.
     pub(super) fn refusals(&self, base: &Self) -> Vec<String> {
         match (self, base) {
             (Self::Findings(tip), Self::Findings(base)) => tip
                 .difference(base)
                 .map(|finding| format!("new: {finding}"))
                 .collect(),
-            (Self::Diagnostics(tip), Self::Diagnostics(base)) => tip
-                .iter()
-                .filter_map(|line| {
-                    if unjudged(line) {
-                        Some(format!("incomplete replay: {line}"))
-                    } else if base.contains(line) {
-                        None
-                    } else {
-                        Some(format!("new: {line}"))
-                    }
-                })
-                .collect(),
+            (Self::Diagnostics(tip), Self::Diagnostics(base)) => {
+                let stopped: Vec<String> = tip
+                    .iter()
+                    .filter(|line| unjudged(line))
+                    .map(|line| format!("incomplete replay: {line}"))
+                    .chain(
+                        base.difference(tip)
+                            .filter(|line| unjudged(line))
+                            .map(|line| format!("incomplete replay at the base: {line}")),
+                    )
+                    .collect();
+                if !stopped.is_empty() {
+                    return stopped;
+                }
+                tip.difference(base)
+                    .map(|line| format!("new: {line}"))
+                    .collect()
+            }
             (Self::Cases(tip), Self::Cases(base)) => tip
                 .iter()
                 .filter(|(_, outcome)| **outcome == Outcome::Failed)
@@ -212,8 +222,10 @@ pub(super) fn unjudged(line: &str) -> bool {
 /// # Errors
 ///
 /// `diagnostics` refuses output beside an exit other than 1, an exit other than 0 beside no
-/// output, a final line without its line feed, a line that does not start with the tool's name
-/// and `: ` or holds nothing behind them, and two equal lines.
+/// output, a final line without its line feed, a line ahead of the last that does not start with
+/// the tool's name and `: `, holds nothing behind them or starts as a completion record does, two
+/// equal lines, and a last line other than the completion record for the count of the lines ahead
+/// of it, which is one or more.
 fn diagnostics(data: &str, code: Option<i32>) -> Result<BTreeSet<String>, String> {
     let mut found = BTreeSet::new();
     if data.is_empty() && code == Some(0) {
@@ -224,15 +236,23 @@ fn diagnostics(data: &str, code: Option<i32>) -> Result<BTreeSet<String>, String
             "incomplete replay output or unexpected exit {code:?}"
         ));
     };
-    for line in lines.split('\n') {
+    let (lines, record) = lines.rsplit_once('\n').unwrap_or(("", lines));
+    for line in lines.split('\n').filter(|_| !lines.is_empty()) {
         let diagnostic = line
             .strip_prefix(REPLAY)
             .and_then(|rest| rest.strip_prefix(": "))
-            .filter(|diagnostic| !diagnostic.is_empty())
+            .filter(|diagnostic| !diagnostic.is_empty() && !diagnostic.starts_with(COMPLETE))
             .ok_or("expected chaos-receipt-replay: diagnostic")?;
         if !found.insert(diagnostic.to_owned()) {
             return Err("indistinguishable replay diagnostics".into());
         }
+    }
+    if found.is_empty() || completion(found.len()).strip_suffix('\n') != Some(record) {
+        return Err(format!(
+            "incomplete replay output: the last line is no completion record for the {} \
+             diagnostics ahead of it",
+            found.len()
+        ));
     }
     Ok(found)
 }
@@ -444,18 +464,33 @@ mod tests {
                          judge writes on chaos/runs/run; the judge exits 0 with 'row: held'";
 
     fn replayed(lines: &[&str]) -> Report {
-        let data: String = lines
+        let mut data: String = lines
             .iter()
             .map(|line| format!("chaos-receipt-replay: {line}\n"))
             .collect();
+        if !lines.is_empty() {
+            data.push_str(&completion(lines.len()));
+        }
         report(Check::Replay, &data, Some(i32::from(!lines.is_empty()))).unwrap()
+    }
+
+    fn unrecorded(count: usize) -> Result<BTreeSet<String>, String> {
+        Err(format!(
+            "incomplete replay output: the last line is no completion record for the {count} \
+             diagnostics ahead of it"
+        ))
     }
 
     #[test]
     fn a_replay_report_is_whole_named_lines_beside_exit_1_or_nothing_beside_exit_0() {
         let other =
             "chaos/runs/run/run.json has system_build None, not 64 lowercase hexadecimal digits";
-        let data = format!("chaos-receipt-replay: {STALE}\nchaos-receipt-replay: {other}\n");
+        let lines = format!("chaos-receipt-replay: {STALE}\nchaos-receipt-replay: {other}\n");
+        assert_eq!(
+            completion(2),
+            "chaos-receipt-replay: replay complete, diagnostics: 2\n"
+        );
+        let data = format!("{lines}{}", completion(2));
         assert_eq!(
             diagnostics(&data, Some(1)),
             Ok(BTreeSet::from([STALE.to_owned(), other.to_owned()]))
@@ -466,11 +501,12 @@ mod tests {
                 "incomplete replay output or unexpected exit {code:?}"
             ))
         };
-        // A scratch error leaves no output beside exit 1, and a recorded signal exits 128 + n.
-        for code in [Some(1), Some(2), Some(143), Some(-9), None] {
+        // A scratch error leaves no output beside exit 1, a failed write exits 3, and a recorded
+        // signal exits 128 + n.
+        for code in [Some(1), Some(2), Some(3), Some(143), Some(-9), None] {
             assert_eq!(diagnostics("", code), incomplete(code));
         }
-        for code in [Some(0), Some(2), Some(143), Some(-9), None] {
+        for code in [Some(0), Some(2), Some(3), Some(143), Some(-9), None] {
             assert_eq!(diagnostics(&data, code), incomplete(code));
         }
         assert_eq!(
@@ -479,10 +515,11 @@ mod tests {
         );
         for bad in [
             format!("{data}\n"),
-            format!("{data}chaos-receipt-replay: \n"),
-            format!("{data}chaos-receipt-replay:{STALE}\n"),
-            format!("{data}{STALE}\n"),
+            format!("{lines}chaos-receipt-replay: \n{}", completion(3)),
+            format!("{lines}chaos-receipt-replay:{STALE}\n{}", completion(3)),
+            format!("{lines}{STALE}\n{}", completion(3)),
             format!("warning: a line of another program\n{data}"),
+            format!("{lines}{}{}", completion(2), completion(3)),
         ] {
             assert_eq!(
                 diagnostics(&bad, Some(1)),
@@ -491,9 +528,39 @@ mod tests {
             );
         }
         assert_eq!(
-            diagnostics(&format!("{data}chaos-receipt-replay: {STALE}\n"), Some(1)),
+            diagnostics(
+                &format!("{lines}chaos-receipt-replay: {STALE}\n{}", completion(3)),
+                Some(1)
+            ),
             Err("indistinguishable replay diagnostics".to_owned())
         );
+    }
+
+    #[test]
+    fn replay_output_without_the_record_of_its_count_as_the_last_line_is_incomplete() {
+        let other =
+            "chaos/runs/run/run.json has system_build None, not 64 lowercase hexadecimal digits";
+        let first = format!("chaos-receipt-replay: {STALE}\n");
+        let lines = format!("{first}chaos-receipt-replay: {other}\n");
+        // A write that fails behind a whole line leaves whole diagnostics and no record. The
+        // replay then exits 3, and the lines are no complete report beside exit 1 either.
+        assert_eq!(diagnostics(&lines, Some(1)), unrecorded(1));
+        assert_eq!(diagnostics(&first, Some(1)), unrecorded(0));
+        for code in [Some(1), Some(3)] {
+            assert!(report(Check::Replay, &lines, code).is_err(), "{code:?}");
+            assert!(report(Check::Replay, &first, code).is_err(), "{code:?}");
+        }
+        let record = |count: &str| format!("chaos-receipt-replay: {COMPLETE}{count}\n");
+        for count in ["1", "3", "02", "+2", "2 ", " 2", "", "two"] {
+            assert_eq!(
+                diagnostics(&format!("{lines}{}", record(count)), Some(1)),
+                unrecorded(2),
+                "{count:?}"
+            );
+        }
+        assert_eq!(diagnostics(&completion(0), Some(1)), unrecorded(0));
+        assert_eq!(diagnostics(&completion(1), Some(1)), unrecorded(0));
+        assert!(diagnostics(&completion(0), Some(0)).is_err());
     }
 
     #[test]
@@ -520,6 +587,32 @@ mod tests {
         assert_eq!(
             replayed(&[STALE]).refusals(&Report::empty(Check::Contract)),
             ["incomplete comparison: the tip and the base report different checks"]
+        );
+    }
+
+    #[test]
+    fn a_diagnostic_of_a_base_the_replay_did_not_judge_refuses_a_clean_or_inherited_tip() {
+        let unread = "chaos/runs/run/run.json cannot be read: expected a value at byte 0";
+        let unlisted = "cannot list the receipts or the runs: chaos/receipts: Permission denied \
+                        (os error 13)";
+        let at_base = |line: &str| format!("incomplete replay at the base: {line}");
+        let base = replayed(&[unread, STALE]);
+        assert_eq!(replayed(&[]).refusals(&base), [at_base(unread)]);
+        assert_eq!(replayed(&[STALE]).refusals(&base), [at_base(unread)]);
+        // No comparison is made: the tip's line that the base lacks is not named as new.
+        let moved = STALE.replace("run/row.json", "run/other.json");
+        assert_eq!(replayed(&[&moved]).refusals(&base), [at_base(unread)]);
+        // A line both arms hold is named once, at the tip, and each arm's own line is named.
+        assert_eq!(
+            replayed(&[unread, unlisted, &moved]).refusals(&replayed(&[unread])),
+            [
+                format!("incomplete replay: {unlisted}"),
+                format!("incomplete replay: {unread}")
+            ]
+        );
+        assert_eq!(
+            replayed(&[unlisted]).refusals(&base),
+            [format!("incomplete replay: {unlisted}"), at_base(unread)]
         );
     }
 
