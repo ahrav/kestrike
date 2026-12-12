@@ -34,6 +34,10 @@ const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
+/// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
+const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
+/// The refusal's words for a record whose stored instance ID `instance_id` rejects.
+const UNFORMED_INSTANCE: &str = "a stored instance ID that is empty or malformed";
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -41,10 +45,12 @@ pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
 #[derive(Debug, Clone)]
 pub(crate) struct Host(pub(crate) bind::Host);
 
+/// `Recorded` holds the volume section of a mappings record beside the whole record it was read from or written in. Two values are equal only where their whole records are, so a record admitted against an earlier `Recorded` is that record in every section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Recorded {
     nvme: NvmeBinding,
     serial: String,
+    whole: Mappings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,11 +101,11 @@ fn instance_id(text: &str) -> bool {
 }
 
 pub(crate) fn boot_id(text: &str) -> bool {
-    let groups: Vec<&str> = text.split('-').collect();
-    let widths = [8, 4, 4, 4, 12];
-    groups.len() == widths.len()
-        && (groups.iter().zip(widths))
-            .all(|(group, width)| group.len() == width && lower_hex(group))
+    let mut groups = text.split('-');
+    let formed = |width: usize| {
+        (groups.next()).is_some_and(|group| group.len() == width && lower_hex(group))
+    };
+    [8, 4, 4, 4, 12].into_iter().all(formed) && groups.next().is_none()
 }
 
 impl OwnerLock {
@@ -200,10 +206,8 @@ macro_rules! refusal_cases {
 }
 pub(crate) use refusal_cases;
 
-fn standing(
-    mappings: &Mappings,
-    check: Result<(), MappingsError>,
-) -> Result<(Recorded, bool), String> {
+/// `volume_alone` returns the volume entry of a record that holds one, holds no ENI entry, and was bound from the kernel driver `nvme`.
+fn volume_alone(mappings: &Mappings) -> Result<&NvmeBinding, String> {
     if mappings.eni.is_some() {
         return Err("the mappings file records an ENI".to_owned());
     }
@@ -211,14 +215,24 @@ fn standing(
     if nvme.original_driver != KERNEL_DRIVER {
         return Err("the mappings file records another original driver than nvme".to_owned());
     }
+    Ok(nvme)
+}
+
+fn standing(
+    mappings: &Mappings,
+    check: Result<(), MappingsError>,
+) -> Result<(Recorded, bool), String> {
+    let nvme = volume_alone(mappings)?;
     let serial = serial_of(&nvme.volume).ok_or("the mappings file records no volume ID")?;
     let recorded = Recorded {
         nvme: nvme.clone(),
         serial,
+        whole: mappings.clone(),
     };
     match check {
         Ok(()) => Ok((recorded, true)),
         Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),
+        Err(MappingsError::Boot) => Err(format!("the mappings file: {UNFORMED_BOOT}")),
         Err(error) => Err(format!("the mappings file: {error:?}")),
     }
 }
@@ -326,8 +340,7 @@ fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
         Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
         Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
     }
-    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
-        .map_err(|error| format!("the mappings file: {:?}", error.kind()))
+    record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
 }
 
 /// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
@@ -366,8 +379,9 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
 
 pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
     match step {
-        Binding::RemoveThenBind => Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
-            .map_err(|error| format!("mappings: {:?}", error.kind())),
+        Binding::RemoveThenBind => {
+            record_discarded(lock).map_err(|error| format!("mappings: {:?}", error.kind()))
+        }
         _ => Ok(()),
     }
 }
@@ -413,7 +427,7 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'7').contains(&bytes[11])
 }
 
-/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `instance` has the form `instance_id` accepts and `boot` the form `boot_id` accepts. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
 /// the serial of `nvme.volume`.
 fn format_3_serial(text: &str) -> Result<String, String> {
     let refused = |why: String| format!("the mappings record of format 3: {why}");
@@ -433,8 +447,8 @@ fn format_3_serial(text: &str) -> Result<String, String> {
         given => Err(refused(format!("{}={given}", FORMAT_3_KEYS[at]))),
     };
     valid(0, &|format| format == "3")?;
-    valid(1, &|instance| !instance.is_empty())?;
-    valid(2, &|boot| !boot.is_empty())?;
+    valid(1, &instance_id)?;
+    valid(2, &boot_id)?;
     (3..6).try_for_each(|at| value(at).map(drop))?;
     let listed = |modules: &str| {
         modules
@@ -451,9 +465,10 @@ fn format_3_serial(text: &str) -> Result<String, String> {
     serial_of(value(7)?).ok_or_else(|| refused("the volume ID".to_owned()))
 }
 
-/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
-/// format 3 record that `standing` admits. It returns `Err` for every other record.
-pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+fn mappings_serial(
+    state: &Path,
+    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
     match Mappings::read_regular(&path) {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -464,9 +479,33 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
-        Ok(mappings) => {
-            standing(&mappings, Ok(())).map(|(recorded, _)| Some(recorded.serial().to_owned()))
+        Ok(mappings) => admit(&mappings).map(Some),
+    }
+}
+
+/// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
+/// format 3 record that `standing` admits. It returns `Err` for every other record.
+pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
+    mappings_serial(state, |mappings| {
+        if !boot_id(&mappings.boot) {
+            return Err(format!("the mappings record: {UNFORMED_BOOT}"));
         }
+        if !instance_id(&mappings.instance) {
+            return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
+        }
+        standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
+    })
+}
+
+/// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. The start form's record holds no kind, so the read is `recorded_serial`.
+pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
+    recorded_serial(state)
+}
+
+pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
+    match Mappings::read_regular(&bind::mappings_path(state)) {
+        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
+        Err(_) => Ok(()),
     }
 }
 
@@ -479,6 +518,40 @@ pub(crate) fn read_bytes(
 }
 
 pub(crate) type Files = Mappings;
+
+pub(crate) fn staging_refused(_error: &io::Error) -> bool {
+    false
+}
+
+pub(crate) fn install_refused(_error: &io::Error) -> bool {
+    false
+}
+
+pub(crate) fn unstaged(target: &Path) {
+    let mut staged = target.to_owned().into_os_string();
+    staged.push(".tmp");
+    let _ = fs::remove_file(staged);
+}
+
+pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
+    lock.0.state_dir().to_owned()
+}
+
+pub(crate) fn state_held(_lock: Option<&OwnerLock>, _state: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
+    let path = dir.join(name);
+    match Mappings::discard(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Mappings::sync_directory_of(&path),
+        done => done,
+    }
+}
+
+fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
+    Mappings::discard(&bind::mappings_path(lock.0.state_dir()))
+}
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
@@ -672,9 +745,13 @@ impl Binder {
     ) -> Result<Option<Recorded>, Unbound> {
         let request = request(serial, &manifest.wc, allow_no_iommu);
         match (self.product_at(self.state_dir.clone(), SysfsKernel)).bind(&request) {
-            Ok(mappings) => Ok(mappings
-                .nvme
-                .and_then(|nvme| serial_of(&nvme.volume).map(|serial| Recorded { nvme, serial }))),
+            Ok(mappings) => Ok((mappings.nvme.clone()).and_then(|nvme| {
+                serial_of(&nvme.volume).map(|serial| Recorded {
+                    nvme,
+                    serial,
+                    whole: mappings,
+                })
+            })),
             Err(error) => Err(Unbound {
                 why: error.to_string(),
                 unrestored: matches!(error, BindError::Unrestored(_)),
@@ -704,9 +781,13 @@ impl Binder {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
+        let state = lock.0.state_dir();
+        if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {
+            return Err("release: the owner lock is of another state directory".to_owned());
+        }
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let live = (self.host.shown(serial))
@@ -1061,6 +1142,7 @@ pub(crate) fn draw(lock: &mut bind::OwnerLock, _own: Pair) -> Draw {
 pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
     _volume: &mut crate::storage::Volume<'_, '_, P, D>,
     records: &mut Records,
+    _closed: &mut u32,
 ) -> Result<(), crate::soak::SoakFailure> {
     match *records {}
 }
@@ -1095,3 +1177,15 @@ macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
 pub(crate) use head_form;
+
+pub(crate) enum HeldLog {}
+
+impl HeldLog {
+    pub(crate) unsafe fn begin() -> Option<Self> {
+        None
+    }
+
+    pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
+        None
+    }
+}

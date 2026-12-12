@@ -7,9 +7,10 @@ set -Eeuo pipefail
 # refuses a path that holds a `..` step, so the leading `..` steps of a relative
 # EVIDENCE are folded here against the physical starting directory, which is
 # where the kernel takes them, and a run of slashes behind a step goes with it,
-# since the run parts two steps as one slash does. Every later component stays
-# as it is named: an evidence directory that is a link stays a link, and that
-# writer refuses it.
+# since the run parts two steps as one slash does. `rust-lane.sh` strips each
+# trailing `/` and `/.` from `EVIDENCE` and preserves every other component as
+# named: an evidence directory that is a link stays a link, and that writer
+# refuses it.
 case $EVIDENCE in
   /*) ;;
   .. | ../*)
@@ -76,7 +77,8 @@ LIBRARY_PEAK_MIB=4096
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
-# compiler of a test target that holds Kestrike's whole module tree, and a build runner's service ends the
+# compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
+# and a build runner's service ends the
 # step where its processes together pass the service's memory maximum of 12288 MiB. On an aarch64 host (8 CPUs,
 # 30 GiB, no swap), on two jobs from an empty target directory, the four build steps read 5228, 9029, 6078 and
 # 9394 MiB: the worker's target, `net_unit`, `failover_unit` and the library's test target. The bound stands
@@ -146,6 +148,8 @@ unset COPY_PID
 # reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
+# Ahead of that `wait -n`, `stop_group` looks every 50 milliseconds until the leader or the grace timer has ended,
+# as `deadline` does and for its reason, so the `wait -n` meets an ended job and waits for no later child.
 #
 # Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
 # a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
@@ -174,7 +178,19 @@ stop_group() {
   grace=$!
   record=''
   read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  [[ ${record##*) } != ?" $BASHPID "* ]] || wait -n "$leader" "$grace" || true
+  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
+    while :; do
+      for entry in "$leader" "$grace"; do
+        record=''
+        builtin read -r -d '' record 2>/dev/null < "/proc/$entry/stat" || true
+        [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+      done
+      now=0
+      builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
+      [ "$now" -gt 128 ] || break
+    done
+    wait -n "$leader" "$grace" || true
+  fi
   # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
   # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
   # any process that reuses the leader PID after the check. A matching parent ID qualifies the group for KILL. A
@@ -324,8 +340,22 @@ trap on_signal TERM INT
 # group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
 # `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
 # timer, and a stop the handler put off in between runs on the line behind.
+#
+# Bash's `wait -n` looks through its job table for an ended job and then blocks in `waitpid` for any child. Its
+# SIGCHLD handler reaps a job that ends between the look and the block, and the block then lasts until another
+# child of the shell ends: the timer, at the limit. So `deadline` calls `wait -n` only once this shell has reaped
+# the command or the timer has ended. Until then it reads both records every 50 milliseconds: a record with this
+# shell as its parent and a state other than `Z` shows a child that runs. A record in state `Z` is an ended child
+# the shell has yet to reap, which the `waitpid` of the `wait -n` returns at once, and a reaped child is an ended
+# job in the table, which the look finds. The stop handler can run inside the pause's `read`, where Bash holds
+# SIGCHLD blocked, so its `stop_group` meets the state `Z` where `deadline` meets a record that is gone. The pause
+# between two looks is a `read` with a timeout on a new pseudoterminal, which no process writes to, so a look
+# starts no process. A command's end reaches `deadline` within one pause, whatever ended beside it. Where
+# `/dev/ptmx` cannot be opened, or `/proc` shows no record of the two, `deadline` goes to the `wait -n` at once,
+# and an end in its window then waits for the timer. The reads are the builtin's, whatever function a caller
+# defines over `read`.
 deadline() {
-  local limit code=0 finished drain= started
+  local limit code=0 finished drain= started id record pause
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
@@ -335,6 +365,16 @@ deadline() {
   sleep "$limit" &
   TIMER=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
+  while :; do
+    for id in "$CHILD" "$TIMER"; do
+      record=''
+      builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
+      [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+    done
+    pause=0
+    builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
+    [ "$pause" -gt 128 ] || break
+  done
   wait -n -p finished "$CHILD" "$TIMER" || code=$?
   if [ "$finished" = "$TIMER" ]; then
     TIMER=''
@@ -550,7 +590,7 @@ preflight() {
   local listed modules
   pins
   native_identity
-  modules=$(python3 -c 'import json; print(json.dumps(sorted(json.load(open("scripts/test-inventory.json"))["loom"])))')
+  modules=$(bash scripts/tool.sh lane-read loom-modules)
   echo "loom-modules=$modules" >> "${GITHUB_OUTPUT:-/dev/null}"
   summary "### Native pins" "${PINS[@]}" "$(cat "$EVIDENCE/native.txt")" "- Loom modules $modules"
   step registry-list "${STABLE_CARGO[@]}" test --locked -p spdk-sys --lib registry_tests -- --list
@@ -769,8 +809,38 @@ compiler_bound() {
   done
 }
 
+# Writes `cargo tree`'s packages of a selection of `test --workspace`, each with the features the selection
+# gives it, to `<name>-features.txt` in the evidence: the whole selection under the name `workspace`, and under
+# a build step's name the selection less the members that step excludes. Cargo gives a package the features
+# that the members of a selection enable. Where an excluded member alone enables a feature of a package that a
+# step's target reaches, the step builds that target under one hash and the suite needs it under another, so
+# a later step compiles the target again beside its own compilers, two of the lane's largest in one build
+# runner's memory. For a build step, `same_features` fails the lane ahead of every compile where a line of the
+# step's listing is absent from `workspace-features.txt`, with each such package and its features, and where
+# the step's listing names no package. A package's line holds its name, `v` and its version, each note in
+# parentheses and then its features in brackets, as `cargo tree` resolves the package for the host's target,
+# and is read without the mark of a repeated package. Every other line of a listing counts for nothing: the
+# empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
+# the lock on the package cache.
+same_features() {
+  local name=$1 kind differ
+  local -a edges
+  shift
+  for kind in features target-features; do
+    edges=()
+    [ "$kind" = features ] || edges=(-e no-build,no-proc-macro)
+    step "$name-$kind" deadline 5s "${STABLE_CARGO[@]}" tree --locked --workspace --prefix none \
+      --format '{p} [{f}]' "${edges[@]}" "$@"
+    [ "$name" != workspace ] || continue
+    differ=$(bash scripts/tool.sh lane-read other-features "$EVIDENCE/workspace-$kind.txt" "$EVIDENCE/$name-$kind.txt") \
+      || fail "the listing of $name's selection is not compared with the whole selection's: $differ; see $name-$kind.txt in the evidence"
+    [ -z "$differ" ] \
+      || fail "the selection of $name gives these packages other features than \`test --workspace\`: $differ; see $name-$kind.txt in the evidence, and name the features in a member the step keeps, or change the members it excludes"
+  done
+}
+
 workspace() {
-  local built record began status=0
+  local built library tools_library record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -782,7 +852,7 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
+  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
   # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
   began=$SECONDS
@@ -799,20 +869,28 @@ workspace() {
   step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
-  # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
-  # those compilers at once pass a build runner's memory, as the library's does beside the compiler of the tools
-  # crate's library test target. Separate steps keep the four memory-heavy targets from compiling together, and
-  # `build` then compiles the tools crate's two test targets and the remaining workspace units. `clippy` checks
-  # the same four targets, two of them at once on two jobs, which passes that memory too: `clippy` uses one job
-  # to keep concurrent checks within runner memory.
+  # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
+  # the tools crate's library test target holds that crate's unit tests. Two of those six compilers at once pass
+  # a build runner's memory: the tools library's test compiler beside the compiler of the `tools` test executable
+  # read 12,432 MiB where the kernel ended the step. Separate steps keep the six memory-heavy targets from
+  # compiling together, and `build` then compiles the `tools` test executable and the remaining workspace units,
+  # whose two largest compilers together read 5,304 MiB. `clippy` checks the five whole-tree targets, two of
+  # them at once on two jobs, which passes that memory too: `clippy` uses one job to keep concurrent checks
+  # within runner memory.
   # The build steps name the listing's selection, `test --workspace`, so they build the units the listings and
   # the suite run. Listings reuse those artifacts. `--lib` selects the library test target of every member, so
   # `build-library` excludes each member whose absence keeps every unit of the selection a unit of
   # `test --workspace`. `campaign-monitor` and `kestrike-reconciler` stay in it: with either excluded, units
   # the kernel library depends on take other features and another hash. `build-library` so also builds those
-  # two members' library test targets. A manifest change that makes
-  # an excluded member the only one to enable a feature of a dependency the kernel library shares moves the
-  # step's hashes, and `build` then compiles the library's test target again. Each step's Cargo starts through
+  # two members' library test targets. The tools crate's tests enable `process` of `rustix`, which the kernel
+  # library's tests reach through `quint-connect`, and the dev-dependencies of `campaign-monitor` name that
+  # feature, so the step's selection has it with `kestrike-tools` excluded. `build-tools-library` names `--lib`
+  # with `kestrike-tools` and `source-anchors` in its selection, whose dependencies give the tools crate's
+  # packages their features, finds the kernel library's test target built and compiles the tools library's.
+  # A manifest change that makes an excluded member the only one to enable a feature of a package one of the
+  # two selections holds moves that step's hashes, and a later step would compile the target again beside its
+  # own compilers. `same_features` fails the lane ahead of the build steps where a selection's packages or
+  # features differ from those of `test --workspace`. Each step's Cargo starts through
   # the peak runner, which records the step's largest process. `compiler_bound` enforces `COMPILER_PEAK_MIB`
   # when `CARGO_BUILD_JOBS` is `2`; at other job counts it reports the result.
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
@@ -823,11 +901,13 @@ workspace() {
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
   # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, each listing took
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
-  # with no swap, `check` took 37 s, `clippy` on its one job 451 s and the five build steps 200 s, 427 s, 200 s,
-  # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
-  # deadlines of `check` and `clippy` hold above four times theirs. The lane's
-  # deadlines, the 60 s of the run of the cases that mount and the 30 s of the probe of the suite's hold among them, sum
-  # to 215.5 minutes, leaving 7.5 minutes in the workflow's 223-minute step.
+  # with no swap, `check` took 37 s and `clippy` on its one job 451 s. On such a host and in such a cgroup on
+  # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
+  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
+  # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
+  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. The lane's
+  # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
+  # those listings among them, sum to 218 minutes, leaving 5 minutes in the workflow's 223-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -840,34 +920,27 @@ workspace() {
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
+  library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools
+    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute)
+  tools_library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude sim-host
+    --exclude spdk-sys --exclude unit-test-attribute)
+  same_features workspace
+  same_features build-library "${library[@]}"
+  same_features build-tools-library "${tools_library[@]}"
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
-    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
+    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-tools-library-peak.txt" \
+    "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
-  step build-library deadline 22m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
-    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \
-    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute
-  step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build-failover build-storage build-library build
-  record=$(python3 -c 'import json, sys
-from pathlib import Path
-found = []
-for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
-    try:
-        message = json.loads(line) if line.startswith("{") else {}
-    except ValueError:
-        continue
-    target = message.get("target") or {}
-    if message.get("reason") == "compiler-artifact" and target.get("name") == "kestrike" \
-            and "lib" in target.get("kind", []) and not message["profile"]["test"]:
-        found += [name for name in message["filenames"] if name.endswith(".rlib")]
-if len(found) != 1:
-    print(f"the build reported {len(found)} kestrike library artifacts")
-    sys.exit(1)
-path = Path(found[0])
-print(path.with_name(path.name[len("lib"):-len(".rlib")] + ".d"))' "$EVIDENCE/build.txt") \
+  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+    "${library[@]}"
+  step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+    --lib "${tools_library[@]}"
+  step build deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build
+  record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
   cp -p --remove-destination "$record" "$EVIDENCE/build-record.d" \
     || fail "the build record $record was not copied into the evidence"
@@ -923,10 +996,7 @@ qualified() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   harness=$(bash scripts/tool.sh select-tests harness --module "$lane")
-  mapfile -t spec < <(python3 -c 'import json, sys
-lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", json.loads(sys.argv[2])["harness"],
-      *(t for row in lane["rows"] for t in row["tests"]), sep="\n")' "$lane" "$harness")
+  mapfile -t spec < <(bash scripts/tool.sh lane-read qualified "$lane" "$harness")
   crate=${spec[0]} target=${spec[1]} ignored=${spec[2]} ids=("${spec[@]:4}")
   selector=(--test "$target") threads=()
   [ "$target" != "${crate//-/_}" ] || selector=(--lib)
@@ -949,9 +1019,7 @@ print(lane["crate"], lane["target"], "--ignored" if lane["ignored"] else "", jso
 # detected predicate, decided by runtime detection or the build configuration.
 isa() {
   local lane=$1 arch features missing
-  read -r arch features < <(python3 -c 'import json, sys
-lane = json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]
-print(lane["arch"], " ".join(lane["features"]))' "$lane")
+  read -r arch features < <(bash scripts/tool.sh lane-read isa "$lane")
   [ "$(uname -m)" = "$arch" ] || fail "$lane qualifies $arch kernels; this host is $(uname -m)"
   missing=$(awk -F': ' -v want="$features" '/^(flags|Features)[[:space:]]*:/ {
       records++; delete have; split($2, list, " "); for (i in list) have[list[i]] = 1
@@ -965,13 +1033,7 @@ print(lane["arch"], " ".join(lane["features"]))' "$lane")
 # The crate whose library holds the Loom module: the one crate of the
 # inventory whose ordinary targets include the module's declared target.
 loom_crate() {
-  python3 -c 'import json, sys
-inventory = json.load(open("scripts/test-inventory.json"))
-target = inventory["loom"].get(sys.argv[1], {}).get("target")
-crates = [crate for crate, declared in inventory["ordinary"].items() if target in declared["targets"]]
-if len(crates) != 1:
-    sys.exit(f"Loom module {sys.argv[1]} declares target {target}, which {len(crates)} crates of the inventory hold")
-print(crates[0])' "$1"
+  bash scripts/tool.sh lane-read loom-crate "$1"
 }
 
 loom() {
@@ -1334,18 +1396,18 @@ qemu() {
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
-  install=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["install"])' "$GUEST_ARTIFACT") \
+  install=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" install) \
     || fail "the artifact reference $GUEST_ARTIFACT names no install"
   export SPDK_PKG_CONFIG_PATH=$install/lib/pkgconfig
   pins
   native_identity
-  [ "$(basename "$NATIVE_RECORD")" = "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["generated"])' "$GUEST_ARTIFACT")" ] \
+  [ "$(basename "$NATIVE_RECORD")" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" generated)" ] \
     || fail "the artifact's install selects $NATIVE_RECORD, not the install record its reference names"
-  [ "$NATIVE_ARCHIVES" = "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["archives"])' "$GUEST_ARTIFACT")" ] \
+  [ "$NATIVE_ARCHIVES" = "$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" archives)" ] \
     || fail "the artifact's install holds archives $NATIVE_ARCHIVES, not the archives its reference names"
   target_dir qemu
   unset CARGO_ENCODED_RUSTFLAGS
-  RUSTFLAGS=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustflags"])' "$GUEST_ARTIFACT")
+  RUSTFLAGS=$(bash scripts/tool.sh json-field "$GUEST_ARTIFACT" rustflags)
   export RUSTFLAGS
   printf '%s\n' "${PINS[@]}" "- RUSTFLAGS=$RUSTFLAGS" \
     "- guest inputs $KESTRIKE_GUEST_INPUTS; accel $GUEST_ACCEL; memory $GUEST_MEMORY_MIB MiB; cpus $GUEST_CPUS; backing $GUEST_BACKING_MIB MiB" \
@@ -1353,12 +1415,7 @@ qemu() {
   LIST=(deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib)
   listings --cfg qemu
   step build deadline 15m "${STABLE_CARGO[@]}" test --locked -p kestrike --lib --no-run --message-format=json-render-diagnostics
-  executable=$(python3 -c '
-import json, sys
-messages = [json.loads(line) for line in open(sys.argv[1]) if line.startswith("{")]
-found = {m["executable"] for m in messages if m.get("reason") == "compiler-artifact" and m.get("executable")
-         and m["target"]["name"] == "kestrike" and m["profile"]["test"]}
-print(found.pop() if len(found) == 1 else "")' "$EVIDENCE/build.txt")
+  executable=$(bash scripts/tool.sh lane-read test-executable "$EVIDENCE/build.txt")
   [ -n "$executable" ] || fail "the build named no unique kestrike library test executable; see build.txt"
   # The kernel unpacks concatenated archives in order, so the appended executable lands in the guest's root. After
   # a compressed member, the kernel skips NUL padding and requires the next newc header to start at a 4-byte-aligned
@@ -1445,7 +1502,7 @@ interpreter() {
 
 # Prints one line per entry of the inventory's $1 list at key $2.
 declared() {
-  python3 -c 'import json, sys; print("\n".join(json.load(open("scripts/test-inventory.json"))[sys.argv[1]][sys.argv[2]]))' "$1" "$2"
+  bash scripts/tool.sh json-field --lines scripts/test-inventory.json "$1" "$2"
 }
 
 miri() {
@@ -1479,7 +1536,7 @@ miri() {
 # diagnostic and failed run from its own log, whose test must be the line's and whose flag the line must agree with.
 miri_controls() {
   local id diagnostic code n=0 controls found
-  controls=$(python3 -c 'import json; [print(c["test"], c["diagnostic"], sep="\t") for c in json.load(open("scripts/test-inventory.json"))["miri"]["controls"]]') \
+  controls=$(bash scripts/tool.sh lane-read miri-controls) \
     || fail "the inventory's miri controls are unreadable"
   : > "$EVIDENCE/controls.txt"
   while IFS=$'\t' read -r id diagnostic; do
@@ -1506,7 +1563,7 @@ miri_controls() {
 # run reported failing before the lane fails.
 miri_sweep() {
   local ids seeds flags seed
-  seeds=$(python3 -c 'import json; print(json.load(open("scripts/test-inventory.json"))["miri_sweep"]["seeds"])')
+  seeds=$(bash scripts/tool.sh json-field scripts/test-inventory.json miri_sweep seeds)
   flags="-Zmiri-many-seeds=0..$seeds $PROVENANCE_FLAG -Zthreads=1"
   interpreter "$flags"
   mapfile -t ids < <(declared miri_sweep tests)
@@ -1521,7 +1578,7 @@ miri_sweep() {
     sed -n 's/^FAILING SEED: \([0-9][0-9]*\).*/\1/p' "$EVIDENCE/run.txt" | while read -r seed; do
       printf 'CARGO_ENCODED_RUSTFLAGS= MIRIFLAGS="-Zmiri-seed=%s %s" %s\n' "$seed" "$PROVENANCE_FLAG" "${RUN[*]}"
     done >> "$EVIDENCE/replay.txt"
-    fail "the sweep was refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+    fail "the sweep was refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
   }
 }
 
@@ -1566,7 +1623,7 @@ rc11() {
   code=0
   bash scripts/tool.sh judge-rc11 judge --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  [ "$code" -eq 0 ] || fail "the RC11 judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
 kani_toolchain() {
@@ -1762,7 +1819,7 @@ kani() {
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  [ "$code" -eq 0 ] || fail "the Kani judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
 # Runs the named harnesses once without the declaration's CBMC arguments and once under them, each with every check
@@ -1816,8 +1873,8 @@ genmc() {
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
   step identity bash scripts/tool.sh judge-genmc identity --toolchain "$prefix" --evidence "$EVIDENCE"
-  std=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["genmc_std"]["path"])' "$EVIDENCE/identity.json")
-  toolchain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rustc"]["toolchain"])' "$EVIDENCE/identity.json")
+  std=$(bash scripts/tool.sh json-field "$EVIDENCE/identity.json" genmc_std path)
+  toolchain=$(bash scripts/tool.sh json-field "$EVIDENCE/identity.json" rustc toolchain)
   ln -sfn "$std" "$package/genmc-std"
   mapfile -t options < <(bash scripts/tool.sh judge-genmc options)
   mapfile -t cases < <(bash scripts/tool.sh judge-genmc cases --profile "$profile")
@@ -1879,7 +1936,7 @@ genmc() {
   code=0
   bash scripts/tool.sh judge-genmc judge --profile "$profile" --toolchain "$prefix" --evidence "$EVIDENCE" > /dev/null || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  [ "$code" -eq 0 ] || fail "the GenMC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
 # The cache entry appears only when the digest-checked, fully extracted staging directory is renamed into place,
@@ -1902,9 +1959,7 @@ verus() {
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
   [ -n "${argv[0]:-}" ] || fail 'the Verus command declaration has no executable'
-  read -r url digest toolchain version < <(python3 -c 'import json, sys
-v = json.load(open(sys.argv[1]))["verus"]
-print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])' verification/verus/expected.json)
+  read -r url digest toolchain version < <(bash scripts/tool.sh lane-read verus verification/verus/expected.json)
   prefix=$HOME/.cache/kestrike-verus/$version
   bin=$prefix/verus-x86-linux
   [ -d "$prefix" ] || verus_install "$prefix" "$url" "$digest"
@@ -1924,28 +1979,13 @@ print(v["archive"]["url"], v["archive"]["sha256"], v["toolchain"], v["version"])
   step check deadline 15m "${STABLE_CARGO[@]}" check --locked -p kestrike --lib --message-format=json-render-diagnostics
   # The check's artifact message identifies its library dep-info even when the check reuses existing output and the
   # shared target directory holds other kestrike units.
-  library=$(python3 -c 'import json, sys
-from pathlib import Path
-found = []
-for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
-    try:
-        message = json.loads(line) if line.startswith("{") else {}
-    except ValueError:
-        continue
-    target = message.get("target") or {}
-    if message.get("reason") == "compiler-artifact" and target.get("name") == "kestrike" \
-            and "lib" in target.get("kind", []) and not message["profile"]["test"]:
-        found += [name for name in message["filenames"] if name.endswith(".rmeta")]
-if len(found) != 1:
-    sys.exit(f"cargo check reported {len(found)} kestrike library artifacts")
-path = Path(found[0])
-print(path.with_name(path.name[len("lib"):-len(".rmeta")] + ".d"))' "$EVIDENCE/check.txt")
+  library=$(bash scripts/tool.sh lane-read check-record "$EVIDENCE/check.txt")
   cat "$library" > "$EVIDENCE/cargo.d"
   step tree "${STABLE_CARGO[@]}" tree --locked -p kestrike -e normal,build --prefix none --target all
   lock_check
   bash scripts/tool.sh judge-verus judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  [ "$verdict" -eq 0 ] || fail "the Verus judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
 # The JDK and the TLA+ tools jar are fetched once per declared digest into the runner's cache; the cache entry appears
@@ -1954,14 +1994,12 @@ tlc_install() {
   local prefix=$1 staging=$1.partial java jar
   [ -n "${GH_TOKEN:-}" ] \
     || fail "GH_TOKEN must grant read access to the TLA+ tools release asset; locally, export GH_TOKEN=\$(gh auth token)"
-  read -r java jar < <(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))
-print(d["java"]["url"], d["jar"]["url"])' verification/tlc/expected.json)
+  read -r java jar < <(bash scripts/tool.sh lane-read tlc-urls verification/tlc/expected.json)
   rm -rf "$prefix" "$staging"
   mkdir -p "$staging/jdk"
   step fetch deadline 10m curl -fsSL -o "$staging/jdk.tar.gz" "$java"
   step fetch tlc_fetch_jar "$staging" "$jar"
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))
-print(d["java"]["sha256"], "jdk.tar.gz"); print(d["jar"]["sha256"], "tla2tools.jar")' verification/tlc/expected.json \
+  bash scripts/tool.sh lane-read tlc-digests verification/tlc/expected.json \
     | (cd "$staging" && sha256sum --check --strict --quiet) || fail "a TLC tool archive differs from its declared digest"
   step unpack tar -xzf "$staging/jdk.tar.gz" -C "$staging/jdk" --strip-components=1
   rm "$staging/jdk.tar.gz"
@@ -1979,8 +2017,7 @@ tlc_fetch_jar() {
 }
 
 tlc_prefix() {
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))
-print(d["java"]["sha256"][:16] + "-" + d["jar"]["sha256"][:16])' verification/tlc/expected.json | sed "s|^|$HOME/.cache/kestrike-tlc/|"
+  bash scripts/tool.sh lane-read tlc-prefix verification/tlc/expected.json | sed "s|^|$HOME/.cache/kestrike-tlc/|"
 }
 
 tlc_tools() {
@@ -1993,7 +2030,7 @@ tlc() {
   local profile=$1 prefix workers code=0 verdict=0 argv jar output began limit allowance
   prefix=$(tlc_prefix)
   step tlctools tlc_tools
-  workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/tlc/expected.json)
+  workers=$(bash scripts/tool.sh json-field verification/tlc/expected.json workers)
   export PATH="$prefix/jdk/bin:$PATH"
   # The TLC runner prints the canonical output path
   # on its `Evidence:` line, so the judge compares them as written.
@@ -2022,7 +2059,7 @@ tlc() {
   bash scripts/tool.sh judge-tlc judge --profile "$profile" --evidence "$EVIDENCE" > /dev/null || verdict=$?
   echo "tlc-lane took $SECONDS s of its ${allowance}s allowance"
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  [ "$verdict" -eq 0 ] || fail "the TLC judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
 # The JDK, Node.js, Apalache and Quint archives are fetched once per declared digest into the runner's cache, and the cache
@@ -2038,9 +2075,7 @@ quint_install() {
   while read -r name sha url; do
     step fetch deadline 10m curl -fsSL -o "$staging/$name" "$url"
     printf '%s  %s\n' "$sha" "$name" >> "$staging/archives.sha256"
-  done < <(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))
-for tool, name in (("java", "jdk.tar.gz"), ("node", "node.tar.xz"), ("apalache", "apalache.tgz"), ("quint", "quint.tgz")):
-    print(name, d[tool]["sha256"], d[tool]["url"])' verification/quint/expected.json)
+  done < <(bash scripts/tool.sh lane-read quint-archives verification/quint/expected.json)
   (cd "$staging" && sha256sum --check --strict --quiet archives.sha256) || fail "a Quint tool archive differs from its declared digest"
   step unpack tar -xzf "$staging/jdk.tar.gz" -C "$staging/jdk" --strip-components=1
   step unpack tar -xJf "$staging/node.tar.xz" -C "$staging/node" --strip-components=1
@@ -2059,16 +2094,13 @@ for tool, name in (("java", "jdk.tar.gz"), ("node", "node.tar.xz"), ("apalache",
 
 # Quint looks for Apalache under `QUINT_HOME/apalache-dist-VERSION`.
 quint_apalache() {
-  python3 -c 'import json, sys; print("apalache-dist-" + json.load(open(sys.argv[1]))["apalache"]["version"])' \
-    verification/quint/expected.json
+  bash scripts/tool.sh lane-read quint-apalache verification/quint/expected.json
 }
 
 # The prefix names every archive digest and the declared `node_modules` digest, so a changed archive or Quint tree pin
 # installs afresh.
 quint_prefix() {
-  python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))
-print("-".join([d[tool]["sha256"][:12] for tool in ("java", "node", "apalache", "quint")] + [d["quint"]["install"][:12]]))' \
-    verification/quint/expected.json | sed "s|^|$HOME/.cache/kestrike-quint/|"
+  bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json | sed "s|^|$HOME/.cache/kestrike-quint/|"
 }
 
 quint_tools() {
@@ -2082,7 +2114,7 @@ quint_judge() {
   local verdict=0
   bash scripts/tool.sh judge-quint judge --evidence "$EVIDENCE" > /dev/null || verdict=$?
   printf '%s\n' "$verdict" > "$EVIDENCE/exit.txt"
-  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["reason"])' "$EVIDENCE/report.json")"
+  [ "$verdict" -eq 0 ] || fail "the Quint judgment refused: $(bash scripts/tool.sh json-field "$EVIDENCE/report.json" reason)"
 }
 
 # `quint` runs model cases with pinned tools; `judge-quint` evaluates the evidence. Given a shard index, `quint` runs
@@ -2091,8 +2123,8 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name changed hidden resolved tracked above nested refusal= held summary made
-  local -a argv identity=() artifact=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
+  local -a argv identity=() artifact=() sources=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
@@ -2174,21 +2206,16 @@ quint() {
     prefix=${prefix%$'\nx'}
     EVIDENCE=$resolved
   fi
-  workers=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["workers"])' verification/quint/expected.json)
+  workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
   # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
   export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   target_dir
+  head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  [ ! -e .cargo/config ] || fail "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
-  changed=$("${own[@]}" git -c core.fsmonitor=false status --porcelain -z --untracked-files=all --ignored=matching -- crates/kestrike-tools \
-    crates/kept-threads crates/unit-test-attribute scripts/tool.sh | tr '\0' '\n') || fail "git status could not list the trace writer's sources"
-  [ -z "$changed" ] || fail "the trace writer's sources differ from the commit: ${changed%%$'\n'*}"
-  hidden=$("${own[@]}" git -c core.fsmonitor=false ls-files -v -- crates/kestrike-tools crates/kept-threads crates/unit-test-attribute scripts/tool.sh \
-    | sed -n '/^H /!p') || fail "git ls-files could not list the trace writer's sources"
-  [ -z "$hidden" ] || fail "the trace writer's sources hold an index entry marked to be skipped: ${hidden%%$'\n'*}"
+  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
   unset -v QUINT_TOOLS
   trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
@@ -2208,6 +2235,7 @@ quint() {
   deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
+  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true
@@ -2222,9 +2250,7 @@ quint() {
 # campaign and parser targets, each for the seconds its inventory row declares.
 fuzz() {
   local dir=crates/kestrike/fuzz seeds runs code
-  read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(python3 -c 'import json, sys
-seconds = {row["target"]: row["seconds"] for row in json.load(open("scripts/test-inventory.json"))["qualified"][sys.argv[1]]["rows"]}
-print(*(seconds[target] for target in ("frame", "campaign", "record", "wire")))' "$1")
+  read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
     "- release codegen units $LIBRARY_TEST_UNITS (CARGO_PROFILE_RELEASE_CODEGEN_UNITS), the instrumented worker build" \
@@ -2274,11 +2300,7 @@ campaign_fuzz() {
     > "$EVIDENCE/campaign-build.json" 2> "$EVIDENCE/campaign-build.txt" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the instrumented worker build exited $code"
-  exe=$(python3 -c 'import json, sys
-for line in open(sys.argv[1]):
-    message = json.loads(line) if line.startswith("{") else {}
-    if message.get("target", {}).get("name") == "sim_worker" and message.get("executable"):
-        print(message["executable"])' "$EVIDENCE/campaign-build.json" | tail -n 1)
+  exe=$(bash scripts/tool.sh lane-read worker-executables "$EVIDENCE/campaign-build.json" | tail -n 1)
   [ -x "$exe" ] || fail "the instrumented build named no sim_worker executable"
   nm "$exe" > "$EVIDENCE/campaign-nm.txt" || fail "nm could not read the instrumented worker"
   grep -q ' __asan_init$' "$EVIDENCE/campaign-nm.txt" || fail "the worker links no AddressSanitizer runtime"
@@ -2288,12 +2310,8 @@ for line in open(sys.argv[1]):
   deadline 10m "$exe" --fuzz planted --artifacts "$EVIDENCE/campaign-control" -- \
     "$EVIDENCE/campaign-seeds/upload.input" > "$EVIDENCE/campaign-control.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
-  python3 - "$EVIDENCE/campaign-control.txt" "$code" <<'EOF' || fail "the wrong-byte control did not audit before it aborted nonzero"
-import sys
-text, code = open(sys.argv[1], errors="replace").read(), int(sys.argv[2])
-audit, crash = text.find("fuzz: audited and tore down planted: planted: complete violation"), text.find("deadly signal")
-sys.exit(0 if code != 0 and 0 <= audit < crash else 1)
-EOF
+  bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \
+    || fail "the wrong-byte control did not audit before it aborted nonzero"
   target_run campaign "$exe" "$CAMPAIGN_SECONDS" 65536
   target_seeds record "$exe"
   # A record input is a format byte, a mode byte and at most 64 four-byte
@@ -2343,28 +2361,8 @@ target_run() {
   grep -q "seed corpus: files: $seeds " "$EVIDENCE/$target.txt" \
     || fail "the $target run loaded other than the worker's $seeds seeds"
   runs=$(sed -n 's/^Done \([0-9]*\) runs in \([0-9]*\) second.*/\1 \2/p' "$EVIDENCE/$target.txt")
-  reason=$(python3 - "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1 <<'EOF'
-import json, re, sys
-path, log, target, seeds, runs = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5].split()
-lines = [line for line in open(log, errors="replace") if line.startswith(f"fuzz: {target} ")]
-if not lines:
-    sys.exit("it printed no counts line")
-line = lines[-1]
-counts = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", line)}
-# libFuzzer runs one empty input beside the seeds before it mutates.
-if int(runs[0]) <= seeds + 1 or counts.get("failure") != 0 or counts.get("executed", 0) <= seeds + 1:
-    sys.exit("it did not run past its seeds without a failure")
-if counts.get("nonseed_pass", 0) <= 0:
-    sys.exit("no generated input passed the oracle")
-record = json.load(open(path))
-result = {"seeds": seeds, "runs": int(runs[0]), "seconds": int(runs[1]), **counts}
-if target == "campaign":
-    record["campaign"] = result
-else:
-    record.setdefault("parsers", {})[target] = result
-json.dump(record, open(path, "w"))
-EOF
-  ) || fail "the $target run earned no credit: $reason"
+  reason=$(bash scripts/tool.sh fuzz-credit target "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1) \
+    || fail "the $target run earned no credit: $reason"
 }
 
 # The scan matches the demangler's output against the declared names
@@ -2411,8 +2409,7 @@ barriers() {
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the library-test build exited $code"; }
   exe=$(bash scripts/tool.sh scan-barriers select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
-  mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
-    verification/barriers/expected.json)
+  mapfile -t callers < <(bash scripts/tool.sh json-field --lines verification/barriers/expected.json callers)
   deadline 10m "$exe" --exact --test-threads=1 "${callers[@]}" > "$EVIDENCE/callers.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the barrier callers exited $code"
@@ -2428,23 +2425,7 @@ barriers() {
     --demangler "$DEMANGLER" --identity "$EVIDENCE/identity.json" --extents "$EVIDENCE/extents.json" \
     2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
-  python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
-import json, sys
-path, summary, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-report = json.load(open(path))
-identity = report.get("identity") or {}
-ci = identity.get("ci") or {}
-lines = [f"### Barrier scan: {'credited' if report['credited'] else 'red'} (exit {code})",
-         f"- revision {identity.get('revision')}, run {ci.get('GITHUB_RUN_ID')} attempt {ci.get('GITHUB_RUN_ATTEMPT')}; "
-         "the scan gates rust-gate and credits no obligation record",
-         f"- `{report['executable']}` sha256 {report.get('sha256')}"]
-lines += [f"- {site['site']}: {site['verdict']}, `{site['symbol']}` at {site.get('address')} "
-          f"size {site.get('size')}, {len(site.get('barriers', []))} DMB words"
-          + (f"; {site['reason']}" if site.get("reason") else "")
-          + (f"; calls {', '.join(site['calls'])}" if site.get("calls") else "") for site in report.get("sites", [])]
-lines += [f"- refused: {report['reason']}"] if report.get("reason") else []
-open(summary, "a").write("\n".join(lines) + "\n")
-PY
+  bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
 }
 
@@ -2479,8 +2460,7 @@ tag_compare() {
   [ "$code" -eq 0 ] || { printf '%s\n' "$code" > "$EVIDENCE/exit.txt"; fail "the release library-test build exited $code"; }
   exe=$(bash scripts/tool.sh scan-tag-compare select --cargo-json "$EVIDENCE/build.json") \
     || fail "no unique kestrike library-test executable in the build"
-  mapfile -t callers < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["callers"]))' \
-    verification/tag-compare/expected.json)
+  mapfile -t callers < <(bash scripts/tool.sh json-field --lines verification/tag-compare/expected.json callers)
   deadline 10m "$exe" --exact --test-threads=1 "${callers[@]}" > "$EVIDENCE/callers.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
   [ "$code" -eq 0 ] || fail "the tag comparison callers exited $code"
@@ -2495,21 +2475,7 @@ tag_compare() {
   bash scripts/tool.sh scan-tag-compare scan --executable "$exe" --evidence "$EVIDENCE" --objdump "$objdump" \
     --demangler "$DEMANGLER" 2> "$EVIDENCE/scan.txt" || code=$?
   [ -f "$EVIDENCE/report.json" ] || fail "the inspection exited $code before writing report.json; see scan.txt"
-  python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'
-import json, sys
-path, summary, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-report = json.load(open(path))
-identity = report.get("identity") or {}
-lines = [f"### Tag comparison inspection: {'credited' if report['credited'] else 'red'} (exit {code})",
-         f"- {report.get('machine')} `{identity.get('executable')}` sha256 {report.get('sha256')}, "
-         f"revision {identity.get('revision')}, LTO {identity.get('lto')}"]
-lines += [f"- {site['site']} (expects {site['expect']}): {site['verdict']}, `{site['symbol']}` at "
-          f"{site.get('address')} size {site.get('size')}, decision {site.get('decision')}"
-          + (f"; {site['reason']}" if site.get("reason") else "")
-          + (f"; calls {', '.join(site['calls'])}" if site.get("calls") else "") for site in report.get("sites", [])]
-lines += [f"- refused: {report['reason']}"] if report.get("reason") and not report.get("sites") else []
-open(summary, "a").write("\n".join(lines) + "\n")
-PY
+  bash scripts/tool.sh lane-summary tag-compare "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the inspection exited $code; see report.json"
 }
 

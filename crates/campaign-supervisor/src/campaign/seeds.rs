@@ -187,6 +187,7 @@ use super::calibration::uncaught;
 use super::freeze::ATTEMPTS;
 use super::known;
 use super::{Error, Request};
+use crate::archive::Program;
 use crate::protocol::{
     COVERAGE, Class, FailureIdentity, Infrastructure, Listing, Outcome, RULE_CATALOG, Rule, Rules,
     Run, Summary, Terminal,
@@ -854,15 +855,41 @@ impl Block {
     }
 }
 
-/// A command for `program` whose environment holds exactly what
-/// `environment` sets, as the archive's approved command's does: that
+/// A command that starts the archived `program` by its descriptor, which
+/// the process the command starts inherits. Its environment holds exactly
+/// what `environment` sets, as the archive's approved command's does: that
 /// command clears its environment before it sets these variables, which
 /// `Command::get_envs` does not report.
 fn archived(
-    program: &std::ffi::OsStr,
+    program: &Program,
     environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
 ) -> Command {
-    let mut command = Command::new(program);
+    passing(program.path().as_os_str(), program, environment)
+}
+
+/// A command for `gate` that starts the archived `program` once it is
+/// released, `<gate> gate -- <program>`, with the environment of
+/// [`archived`]. The gate inherits the program's descriptor, so its start
+/// of [`Program::path`] runs the file the archive's verification read.
+fn gated(
+    gate: &std::ffi::OsStr,
+    program: &Program,
+    environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
+) -> Command {
+    let mut command = passing(gate, program, environment);
+    command.arg("gate").arg("--").arg(program.path());
+    command
+}
+
+/// A command for `start` that passes `program`'s descriptor to the
+/// process it starts, with the environment of [`archived`].
+fn passing(
+    start: &std::ffi::OsStr,
+    program: &Program,
+    environment: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
+) -> Command {
+    let mut command = Command::new(start);
+    program.pass(&mut command);
     command.env_clear();
     for (key, value) in environment {
         match value {
@@ -1283,8 +1310,8 @@ struct Frozen<'a> {
     gate: PathBuf,
     /// The archived worker's program and the variables the approved
     /// command sets. A worker's environment is these variables and the
-    /// three allocator settings [`Frozen::command`] adds.
-    program: std::ffi::OsString,
+    /// three allocator settings [`Frozen::tuned`] adds.
+    program: Program,
     environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
     progress: Mutex<Progress>,
     /// Each thread's slot.
@@ -1326,15 +1353,15 @@ impl Frozen<'_> {
         )
     }
 
-    /// A command for `program` with the archived worker's environment.
+    /// `command`, an [`archived`] or [`gated`] command of this sweep, with
+    /// the allocator settings a worker runs under.
     /// [`crate::sys::spawn_leader`] starts each worker or gate as the leader
     /// of its own process group. [`end`] kills the entire process group.
     /// The kernel kills the process when the thread that starts it exits,
     /// so a worker in a run does not outlive a sweep that a signal to its
     /// own group ended. A thread reaps each process it starts before it
     /// starts the next or returns.
-    fn command(&self, program: &std::ffi::OsStr) -> Command {
-        let mut command = archived(program, &self.environment);
+    fn tuned(&self, mut command: Command) -> Command {
         // A worker allocates each run's world anew. These settings keep
         // freed memory in the worker's heap, so later runs reuse its pages
         // without a page fault for each one. The mmap threshold is 32 MiB,
@@ -1354,7 +1381,7 @@ impl Frozen<'_> {
 
     /// Starts the worker of `profile`.
     fn worker(&self, profile: &str) -> std::io::Result<Child> {
-        let mut command = self.command(&self.program);
+        let mut command = self.tuned(archived(&self.program, &self.environment));
         command
             .arg("--sweep")
             .arg(&self.manifests[profile])
@@ -1604,11 +1631,9 @@ impl Frozen<'_> {
         crate::store::remove_host(&bundle).map_err(held)?;
         // The gate starts the worker once it reads the go byte, which
         // follows the move into the pen, so the run executes inside it.
-        let mut gate = self.command(self.gate.as_os_str());
-        gate.arg("gate")
-            .arg("--")
-            .arg(&self.program)
-            .arg("--manifest")
+        let gate = self.gate.as_os_str();
+        let mut gate = self.tuned(gated(gate, &self.program, &self.environment));
+        gate.arg("--manifest")
             .arg(&path)
             .arg("--bundle")
             .arg(&bundle)
@@ -2687,7 +2712,7 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
             .map(|rule| (Digest::of(rule.text.as_bytes()).to_string(), rule.text))
             .collect(),
         gate,
-        program: template.get_program().to_owned(),
+        program: approved.program(),
         environment: template
             .get_envs()
             .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))

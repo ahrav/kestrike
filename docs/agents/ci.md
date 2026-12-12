@@ -126,19 +126,31 @@ Pull requests and pushes to `main` run, in dependency order:
    and the simulation worker's target each compile the whole tree, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
-   the library's test target in `build-library` and
-   the rest of the selection in `build`, one of the five compilers at a
+   the library's test target in `build-library`, the tools crate's
+   library test target, which holds that crate's unit tests and whose
+   compiler is the lane's third largest, in `build-tools-library` and
+   the rest of the selection in `build`, one of the six compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
-   the tools crate's two test targets and the workspace's other units.
+   the tools crate's `tools` test executable and the workspace's other
+   units.
    A host of `cargo test -p kestrike-tools --test tools` needs a user
    service manager that gives `systemd-run --user --scope -p Delegate=yes`:
    the case
    `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
-   fails with `systemd-run`'s reason where no delegated scope opens.
+   starts the built harness through a copy of the launcher with stand-ins for
+   `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
+   delegated scope opens. A real launcher build needs `rustup` and the workflow's
+   pinned toolchain. The Linux pre-push judges row runs the library cases
+   (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
+   A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
+   library test executable's close-on-exec marking and Linux 6.9 for its
+   watcher's group signal: on an older kernel the cases of
+   `restart::watcher::tests` that end a role and require its stand-ins' end
+   fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the six figures. On two Cargo
+   lane's output and its summary state the seven figures. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
    in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
@@ -158,21 +170,26 @@ Pull requests and pushes to `main` run, in dependency order:
    name to the entry. `bash scripts/tool.sh select-tests check` fails for a
    missing name of each of the three.
 
-   Check and clippy link no test binary, so the lane's six build steps,
+   Check and clippy link no test binary, so the lane's seven build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
    `--test net_unit`, with `--test failover_unit`, with `--test
-   storage_unit`, with `--lib` and eight `--exclude` options, and with
+   storage_unit`, with `--lib` and eight `--exclude` options, with
+   `--lib` and six, and with
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
    target directory holds none. The steps have deadlines of 8, 15, 7, 11,
-   22 and 28
+   18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
-   `build-failover.txt`, `build-storage.txt`, `build-library.txt` and
+   `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
+   `build-tools-library.txt` and
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes; the lane's deadlines sum to
-   215.5 minutes, and the workflow's step holds 223 and the job 243. The two listings behind them name
+   directory, rounded up to whole minutes, and the 18 minutes of each of
+   `build-library`, `build-tools-library` and `build` are twice the 532,
+   534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
+   deadlines sum to
+   218 minutes, and the workflow's step holds 223 and the job 243. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -185,13 +202,47 @@ Pull requests and pushes to `main` run, in dependency order:
    `kestrike-reconciler` stay in the selection, since without either the
    units the kernel library depends on take other features and another
    hash; the step builds their library test targets too, under 1 GiB each
-   and in its first 70 seconds. The list holds for the manifests as they
+   and in its first 70 seconds. The tools crate's tests enable `process`
+   of `rustix`, and the kernel library's tests reach `rustix` through
+   `quint-connect`; the dev-dependencies of `campaign-monitor` name that
+   feature, so `build-library`'s selection gives `rustix` the features
+   `test --workspace` gives it. `build-tools-library` names `--lib` with
+   six of those members excluded and with `kestrike-tools` and
+   `source-anchors` in its selection, since their dependencies give the
+   packages of the tools crate's tests their features. It finds the
+   kernel library's test target built and compiles the tools library's,
+   alone. Both lists hold for the manifests as they
    stand. A manifest change that makes an excluded member the only one
-   to enable a feature of a dependency the kernel library shares gives
-   the step's units other hashes, and `build` then compiles the library's
-   test target again, beside the tools crate's. On a runner with an empty
-   target directory `build.txt` shows it: the artifact message of the
-   library's test target then reads `"fresh":false`.
+   to enable a feature of a package one of the two selections holds gives
+   that step's units other hashes, and a later step would then compile
+   the step's target again beside its own compilers: the kernel library's
+   test compiler beside the tools library's is more than a runner's
+   memory. So the lane lists, ahead of the build steps, the packages and
+   features of `test --workspace` and of each of the two selections with
+   `cargo tree`, each selection twice: over every edge into
+   `<name>-features.txt` in the evidence, and over the normal and dev
+   edges alone (`-e no-build,no-proc-macro`) into
+   `<name>-target-features.txt`, under the names `workspace`,
+   `build-library` and `build-tools-library` (`same_features`). The tool
+   `lane-read other-features` compares each listing of a step with the
+   whole selection's listing of the same edges, and the lane fails where
+   a package line of the step's listing is absent from the whole
+   selection's, with the package and its features.
+   The fix names the feature in the dev-dependencies of a member the
+   step keeps, as `crates/campaign-monitor/Cargo.toml` does, or changes
+   the members the step excludes. The comparison reads what `cargo tree`
+   resolves for the host's target, line by line: a line names a package,
+   its version and its features and carries no mark of the copy it
+   lists, so a step's line passes where any copy of that package in the
+   whole selection's listing of the same edges has those features. The
+   listing over every edge holds the copies that build scripts and
+   procedural macros use beside the target's, and the listing over normal
+   and dev edges holds the tree of a member that is a procedural macro.
+   No check compares the hashes
+   themselves: on a runner with an empty target directory `build.txt`
+   shows a unit a step built under another hash, since the artifact
+   message of the kernel library's or the tools library's test target
+   then reads `"fresh":false`.
    The lane exports `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG` at the value
    of `CARGO_PROFILE_DEV_DEBUG`. Under Cargo's default a unit that only
    build scripts and procedural macros depend on takes the ordinary debug
@@ -214,17 +265,29 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 6 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
    no swap, check took 37 seconds, clippy on its one job 451, and the
    five build steps the lane then had
    200, 427, 200, 639 and 618 seconds, and in a later run in such a
-   cgroup `build-storage` took 325 seconds behind the steps ahead of it:
-   each build step's deadline holds
+   cgroup `build-storage` took 325 seconds behind the steps ahead of it.
+   In a run of the seven build steps on 2026-12-11, on such a host and
+   in such a cgroup, from an empty target directory, they took 226, 444,
+   218, 281, 532, 534 and 530 seconds, and the largest process of each
+   read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB; the two
+   largest compilers of `build`, the `tools` test executable's and the
+   supervisor library's test compiler, together read 5,304 MiB. That
+   run started each step's Cargo with `--timings` and ran outside the
+   lane, with no lint ahead of the steps.
+   Each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The step `tool`, between
+   and clippy hold above four times theirs. Each of the six listings
+   of `same_features` has 5 seconds: in the lane's frame the three over
+   every edge took at most one second each, and on an aarch64 host of 32
+   CPUs outside that frame each of the six took under 0.1 second in three
+   runs with the registry read. The step `tool`, between
    clippy and the build steps, runs
    `bash scripts/tool.sh peak-rss run true` with its record at the null
    device, so the launcher's build of the tools fails in a step of its
@@ -236,11 +299,13 @@ Pull requests and pushes to `main` run, in dependency order:
    step's 2 minutes hold twice that; the lane's `tool took` line on the
    runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
-   60 seconds of the run of the mount cases and the 30 seconds of the probe
-   of the suite's hold among them, sum to 215.5 minutes, and the
-   workflow's step for the lane, 223 minutes, holds them with 7.5
-   minutes of margin, above the five minutes the lane's self-test asks;
-   the job holds 243.
+   60 seconds of the run of the mount cases, the 30 seconds of the probe
+   of the suite's hold and the 30 seconds of the six listings of
+   `same_features` among them, sum to 218 minutes, and the
+   workflow's step for the lane, 223 minutes, holds them with the five
+   minutes of margin the lane's self-test asks and no more, so a step
+   that needs a longer deadline moves the workflow's step and its job
+   with it; the job holds 243.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -290,14 +355,14 @@ Pull requests and pushes to `main` run, in dependency order:
    ahead of `clippy` writes its own. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 215.5 minutes
+   job's log holds no line for those 60.5 of the lane's 218 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
    seconds of all batches beside the total. Of the figures above, those
-   of check, clippy and the six build steps are an aarch64 host's under
+   of check, clippy and the seven build steps are an aarch64 host's under
    a runner service's limits, and the
    listing's is of a hand run. Judge a step's
    deadline, and change one, against the lines of the runner class
@@ -2641,6 +2706,39 @@ hook runs them for a push that changes the controller's Rust modules, its
 cases, its fixtures, the held fixture or a file they read, as
 [the pre-push checks](#pre-push-checks) list.
 
+### The cell start scan
+
+The cases under `crates/kestrike-tools/tests/cell_start_scan/` parse each Rust
+source under the measurement cell's test directory
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
+process start there that their read of the source's syntax credits neither to
+a live spawn guard of its function nor to the cache crate's spawner written by
+its whole path. The credit is a read of syntax. The spawner takes the spawn
+guard in its own body and waits on a guard its caller holds, so its caller
+holds none: the scan credits a call expression written
+`crate::exact_child::ExactChild::spawn`,
+`crate::exact_child::ExactChild::spawn_under` or `crate::exact_child::run`,
+with no outer attribute on an argument, where it reads no spawn guard as held
+in the calling function or in a body around it. It fails under a held guard on
+a call that names the spawner's type with either method or whose path ends in
+`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
+that imports `run` from `exact_child`, renames that module or imports its
+every name. A pass is no proof that a caller holds no guard. The scan reads a
+guard where a path that ends in `spawn_quiet` is called, so a guard taken
+through a function of another name is unread; it reads a closure where the
+closure is defined, whatever is held where it is called; it reads a direct alias of
+the spawner's type in the file that declares it alone; and it leaves unread an
+import of `run` in a `use` item the parser keeps unparsed or among a macro's
+tokens. The cases read
+`crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
+beside the cell's sources. They are cases of the `tools` test executable:
+`cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
+them, and the `workspace` job runs them with every case of the crate once its
+workflow is enabled. The pre-push hook has no row for them: before pushing a
+change under the cell's directory, under
+`crates/kestrike-tools/tests/cell_start_scan/` or to
+`crates/kestrike/src/exact_child.rs`, run that command on Linux.
+
 ## Lane admission
 
 Put expensive formal verification, model checking, fuzzing, and long-running
@@ -2687,10 +2785,13 @@ the committed census takes about 5 s.
 
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
 Git's ref lines from its standard input once and holds them in the shell,
-its only copy of them. It runs `bash scripts/tool.sh pre-push-checks REMOTE` and then
+its only copy of them. It runs `bash scripts/tool.sh no-python --pushed`, which
+holds the tree of each pushed tip to
+[the no-Python rule](tools.md#the-no-python-rule), then
+`bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
-pipe. An exit status of the tool other than 0 ends the hook with that status
-before the user-wide hook starts, and the user-wide hook's exit status is the
+pipe. An exit status of either tool other than 0 ends the hook with that status
+before the next reader starts, and the user-wide hook's exit status is the
 hook's. A reader that exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.
@@ -3408,6 +3509,20 @@ require:
   open file description. An explicit unlock through any copy releases it for
   all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
   release applies.
+  Before `main`, each process of the package's library test executable asks
+  the kernel to close on `exec` the descriptors above 2 it was started with
+  (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
+  process holds the lock's descriptor itself and a program its cases start
+  holds no copy of it. When the kernel or a policy refuses the call, such a
+  program inherits the descriptor and holds a copy of the lock while it runs. After
+  the abrupt end of a test process, a watcher ends the stand-ins that the
+  process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
+  process groups they lead; on an older kernel it ends each stand-in alone.
+  The row's filter `chaos_` selects the case
+  `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
+  which fails the row when the marking, the fork handlers or the watcher's
+  start failed in the process that runs the row's cases; it does not read
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
@@ -3850,17 +3965,70 @@ job runs them until then.
 
 The contract check starts as the tip's own launcher, `bash scripts/tool.sh
 chaos-validate-contract ...` in the tip's worktree, so the tip's own validator
-judges the tip's contract; a push that changes `chaos/` builds the tip's tools
-in the worktree once for each tip. The test selection's check,
-the receipt admission, receipt replay, links check and Verus reconciliation start
+judges the tip's contract. The launcher builds cold in the tip worktree's own
+`target/tools`. The contract row takes no shared target lock on its own. If any
+selected row for that tip uses the shared target, the hook holds the lock
+through all its rows and their cleanup.
+
+For each ref that selects either chaos row, the hook runs the same command in
+a detached checkout of its base with a separate build target. For an updated
+ref the base is the reported remote commit; a new ref uses its merge base
+with `refs/remotes/origin/main`. The validator prints `row: rule: detail`;
+the comparison keeps the ledger path, row, rule and full detail. Both judges'
+Cargo commands use the workspace lane's `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only` for the nested-input cases. The
+comparison keeps every case's name and outcome from a completed libtest
+report: its header's count equals the outcome lines of its block, each under
+a name of its own, and its one summary's counts match them. A notice that a
+case still runs is read past where that case's outcome follows; a case start
+without a verdict, and a case start behind the block, make the report
+incomplete. A finding that the base's output lacks refuses the push. A case
+that fails at the tip refuses the push as new only where the base's report
+holds the same case as passed, and passes the comparison where the base's
+report holds it as failed. The absence of a base failure is not a base pass:
+a failing case that the base ignored, or that the base's report lacks, makes
+the comparison incomplete. A missing base, failed checkout or build,
+incomplete comparison, or unreadable, ambiguous or incomplete result also
+refuses the push. An unavailable old tip cannot be replaced by
+`origin/main` for either comparison.
+
+The hook runs the row at a base only where `git merge-base --is-ancestor`
+reads the base as a commit of the tip's history and the base's tree holds the
+row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
+judges' row), so the base's launcher, Cargo and build scripts start only from
+commits the pushed history holds. For any other base the hook prints the
+reason and compares the tip's report with an empty one: each finding at the
+tip is new, and each failing case leaves the comparison incomplete. A history
+read that exits with another status than 0 or 1, as it does for a base this
+clone lacks, refuses the push. For the contract check the hook also lists the
+base's tree with `git ls-tree -z --full-tree <base>` at the ledger and at the
+validator's tool root,
+`crates/kestrike-tools/src/tools/chaos_validate_contract.rs`. A listing that
+exits 0 and holds one record, the ledger as a regular file, names a base that
+is older than the validator: the hook starts no launcher there, prints the
+reason and compares the tip's report with an empty one, so a tip whose
+validator prints no finding passes and each finding at the tip is new. A
+listing that exits nonzero, ends short of a record's NUL, or holds a record of
+another form, of another path or of a path twice refuses the push. Every other
+listing runs the row at the base. Both judges' Cargo commands also start with
+`CARGO_TERM_QUIET=false` and without `RUST_TEST_NOCAPTURE`, so libtest prints
+one outcome line for each case whatever the pusher's Cargo configuration and
+environment hold.
+
+The test selection's check, the receipt
+admission, receipt replay, links check and Verus reconciliation start
 as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> verify-receipts admit [--base BASE]`,
 `/proc/self/exe <worktree> chaos-receipt-replay`,
 `/proc/self/exe <worktree> model-links check` and
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
-that running image with `.` and the ledger row's judge words. Each check starts with the
-push's environment, the tool's three streams and the worktree as its working
-directory.
+that running image with `.` and the ledger row's judge words. Checks run in the
+worktree with the push's environment and the build settings described above.
+The hook captures standard output for the two comparisons; other checks inherit
+all three standard streams.
+For a comparison row that adds a failure, the hook writes the tip's captured
+output to its own standard output.
 
 Before the worktree checks, the tool guards the chaos records: the receipts
 (each `.json` path under `chaos/receipts/` or `chaos/tests/receipts/`) and the
@@ -4301,7 +4469,9 @@ while its leader is the tool's own child that it has not reaped, a leader that
 ended and waits for its reap included, then reaps the leader; a leader already
 reaped gets no signal. The `cargo` of a row that builds into `target/tools`
 is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
-ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. On Apple's systems a `killpg` that fails with `EPERM`
+ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. A compared
+command outside that kind, the contract check's launcher at the tip and the command of either chaos
+row at a base, is polled for the same ten seconds and reaped once the poll reads its end. On Apple's systems a `killpg` that fails with `EPERM`
 beside a leader that has ended reads as a group already ended, also where the
 group's only live members are processes the tool may not signal, which then
 run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
@@ -4311,10 +4481,12 @@ with the line of its kept worktree, a row's leader whose reap failed, and an
 unlocking of a row's lock that failed
 (`pre-push-checks: PATH: ERROR`, with the lock file's path), and
 exits `128 + n`. Where a check's SIGKILL or the wait behind it failed, or the
-`cargo` of a row had not ended ten seconds after its SIGKILL, a process of
+`cargo` of a row or a compared command had not ended ten seconds after its SIGKILL, a process of
 the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
-removes it, and exits `128 + n`. The same holds, with exit 1, where a probe
+removes it, and exits `128 + n`. For a command compared at a base, the kept
+worktree is the base's, the first line names the comparison in the place of
+`cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
 the guard, and the two scans are not interrupted; the record is acted on when each
@@ -4322,7 +4494,7 @@ returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
 has a time limit, and the reap behind the SIGKILL of a check other than a
-row's `cargo` blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
+row's `cargo` and a compared command blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
 member of the group forks while it is delivered; on other systems such a
 process can run on.
 A `git worktree add` that ends after registering a locked worktree whose
@@ -5019,7 +5191,9 @@ here says whether a compile fits a runner service's 12 GiB maximum there.
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
 the crate's whole module tree: the simulation worker's, `net_unit`,
-`failover_unit`, `storage_unit` and the library's test target. The workspace lane builds them
+`failover_unit`, `storage_unit` and the library's test target. Behind them
+comes the compiler of the tools crate's library test target, which holds
+that crate's unit tests. The workspace lane builds the six
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
@@ -5053,6 +5227,20 @@ steps. The acceptance of the move is one cold run of the lane in that
 frame, on two Cargo jobs and four test threads, from empty target
 directories, which reads the library's compiler at or under 10,240 MiB and
 every other compiler within the bound.
+On 2026-12-11 the lane's `build` step, which then held both test targets
+of the tools crate, was killed in such a cgroup on an aarch64 host of 32
+CPUs: the tools library's test compiler stood at 9,059 MiB beside the
+compiler of the `tools` test executable at 3,603 MiB, 12,432 MiB of
+resident sets in the last sample before the kill. `build-library`'s
+selection had also come to give `rustix` other features than
+`test --workspace`, so `build` held the kernel library's test target a
+second time, which the kill came ahead of. With the tools library's test
+target in `build-tools-library` and the selections held alike by
+`same_features`, the seven steps read 5,939 MiB for the worker's target,
+9,659 MiB for `net_unit`, 7,292 MiB for `failover_unit`, 7,874 MiB for
+`storage_unit`, 10,394 MiB for the library's test target, 9,345 MiB for the
+tools library's and 4,064 MiB for `build`, with no kill, and `build` found
+both library test targets built.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off

@@ -38,7 +38,10 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let (held, head) = fx.checks("");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+    );
     assert!(!fx.logged(".unguarded").exists() && !ran.exists());
     fx.clear();
     fs::remove_file(fx.bin.join("python3")).expect("the stand-in is removed");
@@ -47,7 +50,7 @@ fn a_push_without_the_stand_in_starts_the_guard_in_place_of_a_later_python3() {
     let record = format!("chaos/tools/{CONTRACT_CHECK}\n");
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(guarded, record);
-    assert_eq!(fx.ran(), [JUDGES_RUN]);
+    assert_eq!(fx.ran(), [JUDGES_RUN; 2]);
     assert!(!ran.exists(), "the guard stands ahead of the later python3");
     fs::remove_file(fx.temp.join("guard/python3")).expect("the guard is removed");
     let run = fx.push(&[(&head, &held)]);

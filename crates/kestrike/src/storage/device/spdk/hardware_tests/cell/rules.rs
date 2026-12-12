@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use super::inputs::Launch;
 use super::ledger::{Ledger, Line, named};
 use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened};
@@ -45,7 +46,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
+    /// `parse` accepts a JSON object in serde_json's canonical member order, followed by a line feed, whose members are exactly `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run` and `session`, and optionally `launch`, a string of 32 lowercase hexadecimal digits. `ordinal` is a whole number above 0, and the record satisfies `consistent`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -59,7 +60,11 @@ impl Opening {
         let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
         let word = |key: &str| object.get(key).and_then(|value| value.as_str());
         let made = (word("authority"), word("coverage")) == (Some("fixture"), Some("harness"));
-        if !made || object.len() != MEMBERS {
+        let launch = match object.get("launch") {
+            None => Some(0),
+            Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
+        };
+        if !made || launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
             return None;
         }
         object
@@ -261,9 +266,10 @@ impl Boundary<'_> {
         self.last_seq.is_none_or(|last| line.seq > last)
     }
 
-    /// Each line's `seq` equals its index in an admitted ledger.
-    fn held(&self, former: &Ledger) -> bool {
-        (self.last_seq).is_none_or(|last| last < former.lines.len() as u64)
+    /// Each line's `seq` equals its index in an admitted ledger. With `former` of `None`, `held` accepts a `last_seq` of `None` alone.
+    fn held(&self, former: Option<&Ledger>) -> bool {
+        let lines = former.map_or(0, |former| former.lines.len() as u64);
+        self.last_seq.is_none_or(|last| last < lines)
     }
 
     fn produced(&self) -> bool {
@@ -590,20 +596,22 @@ impl Case<'_> {
                 pair.former, pair.successor
             ));
         }
-        let unheld = self.boundary.is_some_and(|boundary| {
+        if let Some(boundary) = self.boundary {
             let former = match boundary.here {
                 true => Some(self.ledger),
                 false => self.peer.map(|peer| peer.ledger),
             };
-            match former {
-                Some(former) => !boundary.held(former),
-                None => boundary.last_seq.is_some(),
+            if !boundary.held(former) {
+                return Err(match former {
+                    Some(_) => {
+                        "the takeover boundary marks a line the former's ledger does not hold"
+                    }
+                    None => {
+                        "the takeover boundary marks a line, and the case holds no former's ledger"
+                    }
+                }
+                .to_owned());
             }
-        });
-        if unheld {
-            return Err(
-                "the takeover boundary marks a line the former's ledger does not hold".to_owned(),
-            );
         }
         if self.boundary.is_some_and(|boundary| !boundary.produced()) {
             return Err("the takeover boundary holds a reply no operation produces".to_owned());

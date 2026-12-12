@@ -563,7 +563,7 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
         BTreeMap::from([
             ("+%s", 2),
             ("NIGHTLY", 8),
-            ("STABLE_CARGO", 23),
+            ("STABLE_CARGO", 24),
             ("cargo", 1)
         ]),
         "starts of \"${{STABLE_CARGO[@]}}\", of cargo \"+$NIGHTLY\", of the printed cargo +%s miri replay lines \
@@ -1051,6 +1051,7 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             "build-failover",
             "build-storage",
             "build-library",
+            "build-tools-library",
             "build",
             "census",
             "contract",
@@ -1069,17 +1070,25 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         r"  built=\(bash scripts/tool\.sh peak-rss run ",
         selection,
         r" --no-run\)\n",
-        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-peak\.txt"\n"#,
+        r"  library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools\n",
+        r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\)\n",
+        r"  tools_library=\(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude sim-host\n",
+        r"    --exclude spdk-sys --exclude unit-test-attribute\)\n",
+        r"  same_features workspace\n",
+        r#"  same_features build-library "\$\{library\[@\]\}"\n"#,
+        r#"  same_features build-tools-library "\$\{tools_library\[@\]\}"\n"#,
+        r#"  rm -f "\$EVIDENCE/build-worker-peak\.txt" "\$EVIDENCE/build-net-peak\.txt" "\$EVIDENCE/build-failover-peak\.txt" \\\n    "\$EVIDENCE/build-storage-peak\.txt" "\$EVIDENCE/build-library-peak\.txt" "\$EVIDENCE/build-tools-library-peak\.txt" \\\n    "\$EVIDENCE/build-peak\.txt"\n"#,
         &recorded("build-worker"), r"--test sim_worker\n",
         &recorded("build-net"), r"--test net_unit\n",
         &recorded("build-failover"), r"--test failover_unit\n",
         &recorded("build-storage"), r"--test storage_unit\n",
         &recorded("build-library"), r"--lib \\\n",
-        r"    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \\\n",
-        r"    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute\n",
+        r#"    "\$\{library\[@\]\}"\n"#,
+        &recorded("build-tools-library"), r"\\\n",
+        r#"    --lib "\$\{tools_library\[@\]\}"\n"#,
         &recorded("build"), r"--message-format=json-render-diagnostics\n",
-        r"  compiler_bound build-worker build-net build-failover build-storage build-library build\n",
-        r#"  record=\$\(python3 -c '[^']*' "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
+        r"  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build\n",
+        r#"  record=\$\(bash scripts/tool\.sh lane-read build-record "\$EVIDENCE/build\.txt"\) \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  cp -p --remove-destination "\$record" "\$EVIDENCE/build-record\.d" \\\n    \|\| fail "[^\n]*"\n"#,
         r#"  summary "[^\n]*"\n  record=\$EVIDENCE/build-record\.d\n"#,
         r"  LIST=\(deadline \d+m ",
@@ -1116,6 +1125,33 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         );
         seconds.push(int(&found[0][1]));
     }
+    // `same_features` lists one selection under its one deadline, and the lane calls it for the
+    // whole selection and for each build step that excludes members.
+    let listed = bounded(
+        &compiled(r"deadline (\d+)s "),
+        function(&script, "same_features"),
+    );
+    assert_eq!(
+        listed.len(),
+        1,
+        "same_features sets one deadline in seconds"
+    );
+    let calls = lane.matches("\n  same_features ").count();
+    assert_eq!(
+        calls, 3,
+        "the lane lists the whole selection and each of the two selections that exclude members"
+    );
+    let kinds = find_all(
+        r"\n  for kind in ([a-z -]+); do\n",
+        function(&script, "same_features"),
+    );
+    assert_eq!(
+        kinds,
+        ["features target-features"],
+        "same_features lists each selection once for each kind of its one loop"
+    );
+    let listings = calls * kinds[0].split(' ').count();
+    seconds.extend(std::iter::repeat_n(int(&listed[0][1]), listings));
     assert!(compiled(r"judge \d+m --cfg ordinary\n(?:  #[^\n]*\n)*  step census ").is_match(lane));
     let (_, contract) = lane
         .split_once("  step contract ")

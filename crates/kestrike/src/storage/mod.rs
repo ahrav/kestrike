@@ -1102,9 +1102,9 @@ mod write_right_interval_tests;
 pub use budget::{
     BudgetDimension, BudgetExhausted, BudgetShort, WorkBudget, WorkCounters, WorkKind,
 };
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use config::PREFIX_UNIT_MAX;
 pub use config::{ConfigError, StorageConfig, ValidatedConfig};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use config::{PAYLOAD_UNIT_MIN, PREFIX_UNIT_MAX};
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 pub use fill::SERIAL_MAX;
 pub use layout::{AllocationLayout, LayoutError};
@@ -1279,7 +1279,7 @@ pub(crate) use recovery::suffix::SuffixRefusal;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
-    EvictCause, FormatId, GuardedLoad, HostShare, LoadEvent, LoadLimits, LoadRefusal,
+    EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
     MetadataOutcome, Session, SessionRefusal, Slot, TileRefusal, guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

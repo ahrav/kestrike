@@ -249,10 +249,14 @@ minting and eight hexadecimal digits from the system's random source. Mint
 one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
-modified tracked file, and with no untracked or ignored file under the trace
-writer's sources (`crates/kestrike-tools`, `crates/kept-threads`,
-`crates/unit-test-attribute` and `scripts/tool.sh`): the lane ends at any
-such entry. The lane script reads the pinned toolchain's name from
+modified tracked file, and with no untracked or ignored file under the sources
+the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
+`crates/spdk-sys`, `crates/kestrike-tools`, `crates/kept-threads`,
+`crates/unit-test-attribute`, `scripts/tool.sh`, `.cargo/config.toml` and
+`.github/workflows/agent-checks.yml`): the lane ends at any such
+entry, ahead of its tools' build and again behind its runner, and it ends
+where the checkout's commit behind the runner is another than the one it read
+ahead of the identity. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
@@ -5511,7 +5515,12 @@ Abstractions:
   `retire_spare` and a second `add_spare`, both outside the model, replace a
   named spare.
 - The layout and its floor, a layout conflict and the `Exhausted` refusal at
-  the last generation are outside the model.
+  the last generation are outside the model. So is the create step's
+  settling read of an issued receipt whose layout the provider refuses
+  (SETTLE-AFTER-REFUSAL in `failover/loss.rs`), with the volume it records
+  and the attempt raise its empty listing makes: the model's provider
+  refuses no layout, so `advanceIsTerminal` and `madeIsRecorded` are stated
+  for receipts of admitted layouts alone.
 - Some refusals the steps restate never decide in this instance, since a
   shard has one replacement volume at a time and the flip is its only
   generation change: the generation check before the create step's issue

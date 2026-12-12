@@ -725,7 +725,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert_eq!(record["warm"], serde_json::json!({"install_run": 1 << 20}));
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let read = "\n        install_run: warm_cycle::install_run(),\n";
     let wired = |command: &str| {
@@ -815,6 +815,55 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
+}
+
+/// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
+#[test]
+fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_path_behind_it() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut candidate = variables(&state);
+    let at = |name: &str| scratch.path().join(name);
+    let (workload, targets) = (at("workload.json"), at("targets.json"));
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let first = br#"{"the targets": "of the preflight"}"#;
+    std::fs::write(&targets, first).unwrap();
+    let given = [
+        ("WORKLOAD", &workload),
+        ("TARGETS", &targets),
+        ("TOP", &at("script")),
+    ];
+    for (name, path) in given {
+        let path = path.to_str().unwrap().to_owned();
+        candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
+    }
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let read = on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    let handed = read.inputs.targets.clone().expect("a candidate's targets");
+    std::fs::write(&targets, b"written in place behind the preflight").unwrap();
+    assert_eq!(std::fs::read(&handed).unwrap(), first);
+    std::fs::write(at("other.json"), b"renamed over the path").unwrap();
+    std::fs::rename(at("other.json"), &targets).unwrap();
+    assert_eq!(std::fs::read(&handed).unwrap(), first);
+    let written = (std::fs::OpenOptions::new().write(true).open(&handed))
+        .and_then(|mut copy| copy.write_all(b"over the copy"));
+    assert!(written.is_err(), "the copy admits no write");
+    assert_eq!(std::fs::read(&handed).unwrap(), first);
+
+    std::fs::create_dir(&state).unwrap();
+    let seen = at("seen");
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && cat \"$2\" > {}; shift; done",
+        seen.display()
+    );
+    stand_in(&read.inputs, &copied);
+    let samples = state.join("cell-samples");
+    let judging = (&read.inputs, &sh());
+    let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
+    assert_eq!(lines, Ok(Vec::new()));
+    assert_eq!(std::fs::read(&seen).unwrap(), first);
 }
 
 #[test]
@@ -1133,6 +1182,7 @@ fn the_identity_line_differs_in_each_of_run_cycle_byte_count_serial_and_namespac
         state: scratch.path().to_path_buf(),
         limit_s: 600,
         wc_manifest: "/etc/kestrike/wc.json".into(),
+        launch: None,
     };
     assert_eq!(inputs, whole);
     let line = identity(&inputs, "vol0abc", "nvme1n1");
@@ -1780,7 +1830,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
     let recorded = "\n    let ended = ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
-    at(body_of("\npub(crate) fn command("), recorded);
+    at(body_of("\nfn measured("), recorded);
     let carried = [
         "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",

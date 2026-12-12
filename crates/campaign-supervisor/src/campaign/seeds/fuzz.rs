@@ -53,7 +53,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::pen::{self, Limits, Pen};
-use super::{Error, archived, claim, end, fit, held, invalid, outside_archive};
+use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_archive};
+use crate::archive::Program;
 use crate::record::{Provenance, Text};
 use crate::store::cgroup::Root;
 use crate::store::{open_host, present_host, regular_files, remove_tree, rename_host};
@@ -210,7 +211,7 @@ struct Controls {
 /// The archived worker as a run starts it.
 struct Worker {
     /// The archived executable and the variables the approved command sets.
-    program: OsString,
+    program: Program,
     environment: Vec<(OsString, Option<OsString>)>,
     /// This executable, whose `gate` subcommand starts each worker once it
     /// is in its pen.
@@ -591,7 +592,7 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
         format!("-merge_control_file={}/merge.txt", root.display()).into(),
         "-help=1".into(),
     ];
-    let mut command = archived(worker.program.as_os_str(), &worker.environment);
+    let mut command = archived(&worker.program, &worker.environment);
     command.args(bounded(root, memory, libfuzzer));
     crate::sys::working_directory(&mut command, root);
     crate::archive::output(command, SEEDS_WAIT)
@@ -689,11 +690,11 @@ impl Session<'_> {
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
         crate::store::create_dirs(&runs)
-            .and_then(|()| crate::store::create_dir(&self.directory))
+            .and_then(|()| crate::store::create_dir(&self.directory).map(drop))
             .and_then(|()| pruned(&runs))
-            .and_then(|()| crate::store::create_dir(&seeds))
+            .and_then(|()| crate::store::create_dir(&seeds).map(drop))
             .map_err(held)?;
-        let mut command = archived(self.worker.program.as_os_str(), &self.worker.environment);
+        let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
         crate::sys::working_directory(&mut command, &self.directory);
         crate::archive::output(command, SEEDS_WAIT)
@@ -764,11 +765,9 @@ impl Session<'_> {
             return Ok(None);
         }
         let log = crate::store::create_host(&job.log).map_err(held)?;
-        let mut command = archived(self.worker.gate.as_os_str(), &self.worker.environment);
+        let (gate, worker) = (self.worker.gate.as_os_str(), &self.worker);
+        let mut command = gated(gate, &worker.program, &worker.environment);
         command
-            .arg("gate")
-            .arg("--")
-            .arg(&self.worker.program)
             .args(&job.arguments)
             .stdin(Stdio::piped())
             .stdout(log.try_clone().map_err(held)?)
@@ -1142,8 +1141,8 @@ impl Session<'_> {
         let new = root.join("corpus.new");
         let artifacts = self.directory.join("merge");
         remove_tree(&new)
-            .and_then(|()| crate::store::create_dir(&new))
-            .and_then(|()| crate::store::create_dir(&artifacts))
+            .and_then(|()| crate::store::create_dir(&new).map(drop))
+            .and_then(|()| crate::store::create_dir(&artifacts).map(drop))
             .map_err(held)?;
         let libfuzzer = [
             "-merge=1".into(),
@@ -1309,17 +1308,19 @@ pub(in crate::campaign) fn fuzz(plan: &Plan) -> Result<Value, Error> {
     let (build, provenance) = (archive.pins().build, archive.record().provenance.clone());
     let approved = archive.verify().map_err(invalid)?;
     let template = approved.command();
-    // The worker starts from the archive's canonical path, which reaches
-    // the merge's shell line.
-    accepted(&plan.root, Path::new(template.get_program()))?;
+    // While the worker stands at its name, it reads the archive's
+    // canonical path as its own, and that path reaches the merge's shell
+    // line: the merge's inner processes start at it.
+    let executable = approved.executable();
+    accepted(&plan.root, &executable)?;
     let root = crate::store::canonical_host(&plan.root).map_err(held)?;
-    if Path::new(template.get_program()).starts_with(root) {
+    if executable.starts_with(root) {
         return Err(Error::Rejected(
             "the archive lies inside the fuzz root".into(),
         ));
     }
     let worker = Worker {
-        program: template.get_program().to_owned(),
+        program: approved.program(),
         environment: template
             .get_envs()
             .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))

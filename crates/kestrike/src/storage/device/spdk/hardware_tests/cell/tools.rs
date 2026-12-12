@@ -191,6 +191,24 @@ impl Tools {
     }
 }
 
+/// `Pinned` holds a copy of an input file's bytes in an anonymous memory file whose seals refuse every write, growth and shrinking through any descriptor. A reader of [`Pinned::path`] therefore reads the copied bytes while the `Pinned` lives, whatever is written at the input's own path.
+pub(crate) struct Pinned(File);
+
+impl Pinned {
+    pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
+        let mut image = memory_file(anonymous)?;
+        image.write_all(bytes)?;
+        sealed(&image)?;
+        Ok(Self(image))
+    }
+
+    /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
+    pub(crate) fn path(&self) -> PathBuf {
+        let (process, descriptor) = (std::process::id(), self.0.as_raw_fd());
+        PathBuf::from(format!("/proc/{process}/fd/{descriptor}"))
+    }
+}
+
 pub(crate) fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(digest.len() * 2);
@@ -516,7 +534,7 @@ fn cloexec_above_stderr() -> io::Result<()> {
             libc::SYS_close_range,
             3_i64,
             0xffff_ffff_i64,
-            libc::CLOSE_RANGE_CLOEXEC as i64,
+            libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64,
             0_i64,
             0_i64,
             0_i64,

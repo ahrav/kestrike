@@ -48,8 +48,10 @@
 //! and a process starts no child while a device or a direct read writes
 //! private memory of it that is not advised `MADV_DONTFORK`.
 //!
-//! The two threads that read a child's pipes end when the pipes close,
-//! which a process the child started can put off for as long as it lives.
+//! The two threads that read a child's pipes read in bounded pieces and
+//! end when the pipes close, which a process the child started can put
+//! off for as long as it lives, or at their first read behind the
+//! supervisor's drop.
 //! A child's end joins each reader whose pipe it found closed, so a child
 //! that ended with its pipes closed leaves no thread unjoined. The handle
 //! of a reader whose pipe stayed open past the drain, or whose child
@@ -70,6 +72,7 @@ use crate::{Kept, forget_payload};
 
 mod launch;
 
+use launch::paused;
 pub use launch::{Launch, Launched, signals_sent};
 
 /// The supervisor calls a `Start` with the child's finished [`Launch`]. A
@@ -93,13 +96,22 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// [`DRAINS`] bounds the drains of both of a child's output pipes.
 pub const DRAINS: Duration = Duration::from_secs(2 * DRAIN.as_secs());
 
-/// When a drain reaches its deadline, with lines still queued or the pipe
-/// still open, its final line is [`CUT`].
+/// The final line of a pipe's transcript that leaves lines out. A
+/// transcript is cut for one of three reasons: its drain reached its
+/// deadline with lines still queued or the pipe still open; a muted pipe's
+/// next line passed what was left of its byte budget, [`KEPT_BYTES`] a
+/// pipe; or a muted pipe closed behind bytes its reader discarded.
 const CUT: &str = "the transcript was cut at the drain's bound";
 
-/// [`KEPT_BYTES`] bounds the bytes of lines that each drain collects for a
-/// child that remains running after a refused `SIGKILL`.
+/// [`KEPT_BYTES`] bounds the bytes of lines, each counted with its line
+/// feed, that the outcome holds of each pipe of a child that remains
+/// running after a refused `SIGKILL`.
 const KEPT_BYTES: usize = 64 * 1024;
+
+/// [`PIECE`] bounds the bytes one read of a child's pipe returns, and so
+/// the bytes a muted reader holds from its first read that returns behind
+/// the mute.
+const PIECE: usize = 8 * 1024;
 
 /// The threads that read the pipes of children and that their children's
 /// ends did not join: a reader whose pipe stayed open past its drain, and
@@ -107,7 +119,7 @@ const KEPT_BYTES: usize = 64 * 1024;
 static READERS: Kept<()> = Kept::new();
 
 /// [`GRACE`] bounds the wait for the child to exit after the kernel refuses
-/// the supervisor's `SIGKILL` with an error other than `ESRCH`.
+/// the supervisor's `SIGKILL`.
 pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
@@ -249,10 +261,15 @@ pub enum Outcome {
         stderr: Vec<String>,
     },
     /// The child was still running at the deadline, the kernel refused the
-    /// supervisor's `SIGKILL` with an error other than `ESRCH`, and the
+    /// supervisor's `SIGKILL`, and the
     /// child was still running when [`GRACE`] ended. The module keeps the
     /// child and reaps it at a later start, once it has exited. `stdout`
-    /// and `stderr` hold the lines collected before `finish` returned.
+    /// and `stderr` hold the lines collected before `finish` returned, at
+    /// most [`KEPT_BYTES`] of each pipe with each line counted with its
+    /// line feed. Each ends with the line that names a cut where its
+    /// drain reached its deadline, where a line passed what was left of
+    /// those bytes, and where the pipe closed behind bytes its reader
+    /// discarded.
     Unreaped {
         reports: Vec<String>,
         stdout: Vec<String>,
@@ -445,9 +462,7 @@ impl ExactChild {
                     self.settled = true;
                     return self.exited(status);
                 }
-                Ok(None) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(10));
-                }
+                Ok(None) if Instant::now() < deadline && paused(Duration::from_millis(10)) => {}
                 Ok(None) => {
                     let reaped = self.kill_and_reap();
                     if !reaped {
@@ -489,8 +504,7 @@ impl ExactChild {
     ///
     /// # Panics
     ///
-    /// If the kill or the wait fails. `kill` settles the supervisor before
-    /// panicking on a failed wait and on a kill that fails with `ESRCH`.
+    /// If the kill or the wait fails.
     pub fn kill(mut self) -> Outcome {
         if !self.settled
             && let Err(error) = self.signal()
@@ -547,20 +561,20 @@ impl ExactChild {
             match self.child().try_wait() {
                 Ok(Some(_)) => return true,
                 Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return true,
-                Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                Ok(None) if Instant::now() < until && paused(Duration::from_millis(10)) => {}
                 Ok(None) | Err(_) => return !reap_unreaped(self.started.take()),
             }
         }
     }
 
     /// `signal` counts one attempt and sends `SIGKILL` through the child's
-    /// process descriptor. A send that fails with `ESRCH` settles the
-    /// supervisor.
+    /// process descriptor.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
-        self.settled |= sent
+        let gone = sent
             .as_ref()
             .is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH));
+        self.settled |= gone && self.child().released();
         sent
     }
 
@@ -582,11 +596,13 @@ struct Lines {
     /// The reader's handle until a drain has joined it. A handle still
     /// here when the child drops goes to [`READERS`].
     reader: Option<JoinHandle<()>>,
-    /// While `muted` is set, the reader keeps reading the pipe and discards
-    /// each line.
+    /// Once `muted` is set, the reader keeps reading the pipe and discards
+    /// what it reads.
     muted: Arc<AtomicBool>,
-    /// The reader sets `discarded` when it discards a line.
+    /// The reader sets `discarded` when it discards bytes of a line.
     discarded: Arc<AtomicBool>,
+    /// The drop sets `dropped`, and the reader ends at its next read.
+    dropped: Arc<AtomicBool>,
     /// `budget` is the number of line bytes that later drains may collect.
     budget: usize,
 }
@@ -603,14 +619,16 @@ impl Lines {
             reader: None,
             muted: Arc::default(),
             discarded: Arc::default(),
+            dropped: Arc::default(),
             budget: usize::MAX,
         }
     }
 
     /// Forwards each line of `pipe`, decoded lossily, from a thread that
-    /// ends when the pipe closes. The child exists as an [`ExactChild`]
-    /// before either thread starts, so a failed thread spawn still reaps
-    /// it.
+    /// [`Reader::read`] runs: it ends when the pipe closes, and at its
+    /// first read behind this value's drop. The child exists as an
+    /// [`ExactChild`] before either thread starts, so a failed thread
+    /// spawn still reaps it.
     fn of(pipe: Option<impl Read + Send + 'static>) -> Self {
         let Some(pipe) = pipe else {
             return Self::closed();
@@ -618,33 +636,27 @@ impl Lines {
         let (send, lines) = mpsc::channel();
         let muted = Arc::new(AtomicBool::new(false));
         let discarded = Arc::new(AtomicBool::new(false));
-        let (discards, dropped) = (Arc::clone(&muted), Arc::clone(&discarded));
-        let reader = thread::spawn(move || {
-            for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
-                if discards.load(Ordering::Relaxed) {
-                    dropped.store(true, Ordering::Relaxed);
-                    continue;
-                }
-                if send
-                    .send(String::from_utf8_lossy(&line).into_owned())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let dropped = Arc::new(AtomicBool::new(false));
+        let state = Reader {
+            muted: Arc::clone(&muted),
+            discarded: Arc::clone(&discarded),
+            dropped: Arc::clone(&dropped),
+        };
+        let reader = thread::spawn(move || state.read(pipe, &send));
         Self {
             lines,
             reader: Some(reader),
             muted,
             discarded,
+            dropped,
             budget: usize::MAX,
         }
     }
 
-    /// `mute` makes the reader discard each line it reads and limits later
-    /// drains to `budget` bytes of lines. The reader keeps draining the
-    /// pipe to relieve backpressure on the child.
+    /// `mute` makes the reader discard what it reads from then on, a line
+    /// it has read in part included, and limits later drains to `budget`
+    /// bytes of lines. The reader keeps draining the pipe to relieve
+    /// backpressure on the child.
     fn mute(&mut self, budget: usize) {
         self.muted.store(true, Ordering::Relaxed);
         self.budget = budget;
@@ -673,10 +685,12 @@ impl Lines {
         fits
     }
 
-    /// `drain` collects pipe lines for up to [`DRAIN`]. When the deadline
-    /// ends the drain, the lines end with [`CUT`]. `drain` joins the reader
-    /// when the pipe closes and retains the reader's handle if the pipe
-    /// remains open at the deadline.
+    /// `drain` collects pipe lines for up to [`DRAIN`]. The lines end with
+    /// [`CUT`] when the deadline ends the drain, when a line passes what is
+    /// left of a muted pipe's byte budget, and when a muted pipe closes
+    /// behind bytes its reader discarded. `drain` joins the reader when the
+    /// pipe closes and retains the reader's handle if the pipe remains
+    /// open when the drain ends.
     fn drain(&mut self) -> Vec<String> {
         let (mut drained, cut) = self.drain_until(Instant::now() + DRAIN);
         if cut {
@@ -685,7 +699,9 @@ impl Lines {
         drained
     }
 
-    /// When the loop observes the deadline, any remaining lines stay queued.
+    /// Returns the lines collected and whether the transcript is cut.
+    /// When the loop observes the deadline, any remaining lines stay
+    /// queued, and a line that passes the byte budget is dropped.
     fn drain_until(&mut self, until: Instant) -> (Vec<String>, bool) {
         let mut drained = Vec::new();
         loop {
@@ -708,13 +724,87 @@ impl Lines {
     }
 }
 
+/// What the thread that reads one pipe shares with the pipe's [`Lines`].
+struct Reader {
+    muted: Arc<AtomicBool>,
+    discarded: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl Reader {
+    /// Reads `pipe` in pieces of at most [`PIECE`] bytes until it closes
+    /// or a read fails, and sends each line, decoded lossily and without
+    /// its line feed, to `lines`. Bytes behind the last line feed at the
+    /// pipe's close are a line.
+    ///
+    /// Behind each read the reader looks at its state before it keeps a
+    /// byte of the piece: it returns once the [`Lines`] has dropped, an
+    /// interrupted read included, and once muted it discards the piece
+    /// with the part of a line it holds and sets `discarded`; a muted
+    /// reader whose read fails sets it too where it holds part of a line.
+    /// From its first read that returns behind the mute, a muted reader
+    /// therefore holds at most one piece, whether or not the output has a
+    /// line feed; a reader blocked in a read when the mute arrives keeps
+    /// the part of a line it holds until that read returns. A reader that is
+    /// not muted holds a line until its line feed arrives, with no bound
+    /// on the line's length. It returns too when a send finds the
+    /// receiver gone. Its return closes the pipe's read end.
+    fn read(self, pipe: impl Read, lines: &mpsc::Sender<String>) {
+        let mut pipe = BufReader::with_capacity(PIECE, pipe);
+        let mut line = Vec::new();
+        loop {
+            let piece = match pipe.fill_buf() {
+                Ok(piece) => piece,
+                Err(_) if self.dropped.load(Ordering::Relaxed) => return,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    if self.muted.load(Ordering::Relaxed) && !line.is_empty() {
+                        self.discarded.store(true, Ordering::Relaxed);
+                    }
+                    return;
+                }
+            };
+            if self.dropped.load(Ordering::Relaxed) {
+                return;
+            }
+            if self.muted.load(Ordering::Relaxed) {
+                if piece.is_empty() && line.is_empty() {
+                    return;
+                }
+                self.discarded.store(true, Ordering::Relaxed);
+                line = Vec::new();
+                if piece.is_empty() {
+                    return;
+                }
+                let read = piece.len();
+                pipe.consume(read);
+                continue;
+            }
+            let end = piece.iter().position(|byte| *byte == b'\n');
+            let taken = end.unwrap_or(piece.len());
+            line.extend_from_slice(piece.get(..taken).unwrap_or_default());
+            let closed = piece.is_empty();
+            pipe.consume(end.map_or(taken, |end| end.saturating_add(1)));
+            let whole = end.is_some() || (closed && !line.is_empty());
+            if whole {
+                let text = String::from_utf8_lossy(&line).into_owned();
+                line.clear();
+                if lines.send(text).is_err() {
+                    return;
+                }
+            }
+            if closed {
+                return;
+            }
+        }
+    }
+}
+
 impl Drop for Lines {
     /// Keeps the handle of a reader no drain joined in [`READERS`], whose
     /// finished threads it joins.
     fn drop(&mut self) {
-        // Clearing `muted` lets the reader detect receiver disconnection
-        // when a send fails.
-        self.muted.store(false, Ordering::Relaxed);
+        self.dropped.store(true, Ordering::Relaxed);
         if let Some(reader) = self.reader.take() {
             READERS.keep_and_join_finished([reader], forget_payload);
         }

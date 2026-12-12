@@ -18,6 +18,11 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
+- **`/proc`.** Mounted, and numbering processes in the supervisor's own PID
+  namespace. A launch owns its gate's process descriptor only once `/proc`
+  shows it as the gate's; under another `/proc` every launch fails before
+  it records its intent or creates its cgroup, with an error whose text
+  holds ``check `/proc`:``.
 - **State, archive and `sim` artifact directories.** Directories owned by
   you, mode 0700, on a read-write xfs mount or a journaled ext4 mount
   (`data=ordered` or `data=journal`, barriers on). Every ancestor must be a
@@ -582,6 +587,24 @@ command: the `sweep` process's variables except every `LD_*` variable and
 `GLIBC_TUNABLES`, with the archive's library directory as the whole
 `LD_LIBRARY_PATH`. `sweep` adds three glibc allocator settings,
 `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and `MALLOC_TOP_PAD_`.
+
+`sweep`, `fuzz` and the `sim` commands start the worker through the
+descriptor the archive's verification read the executable's digest through.
+The process such a command starts, directly or behind its gate, is the file
+that verification read, even when another file has taken the worker's name
+since. A worker's command line therefore begins with `/proc/self/fd/<n>` and
+`ps` shows `<n>` as its process name. The worker inherits that descriptor,
+read-only, and so do the processes it starts. `/proc/<pid>/exe` opens the
+running file, and its text names the archive's `worker` while that file
+stands at its name.
+
+Three starts go by path. The kernel maps the program interpreter from the
+path the worker requests, the interpreter maps each library by name from the
+archive's library directory, and a process the worker starts of itself, a
+fuzz merge's inner process and a fresh replay among them, starts at the path
+the worker reads as its own. A file that takes one of those names during a
+use can run in its place. The check after the use refuses such a file while
+it stands, and one put back whose identity differs.
 
 ### Histories in a sweep
 
