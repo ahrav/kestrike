@@ -112,6 +112,19 @@
 //!   `m` ticks on which it finds the write that a create or a settling read spends with its call, where `m`
 //!   counts the ranked steps that take a call in that span, itself and each step that enters the rotation
 //!   included. Outcomes keep plan order.
+//!   An attach whose entry the survey's record refuses with an alarm ahead of any request (`Unrequestable`)
+//!   runs in a fourth band, behind every other `Attach` and `Detach` step: it sends nothing, and a repeat
+//!   detach of its shard runs ahead of its alarm. The loop prunes the detach request times at each survey that
+//!   holds a zone view (`ZoneLoop::turns`), actuated or not, so a detach that a survey planned away returns as
+//!   never requested. A created receipt's `Replace` step requests its attach where the survey's row and the
+//!   step's own listing both read the attaching instance missing. Where the row shows the instance and the
+//!   step's listing omits it, the step waits `Moved` with no request, and the next survey keeps the call. The
+//!   `m`-tick bound counts the ticks on which the row and the step's listing agree. The bounds for an attach
+//!   and for a detach count a stop only from a step that precedes the waiting step in plan order
+//!   (ACKNOWLEDGED-ONLY): a step the rotation runs behind a later-planned step of its shard runs whatever that
+//!   step returned, as a fresh need's retry does behind an `End` of its shard that fails, and a step it runs
+//!   ahead of an earlier-planned step leaves that step its run, as a detach that returns unknown does for an
+//!   `End` of its shard.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
 //!   shard that follow that step in both plan order and execution order wait for the next tick's survey. A step
@@ -198,8 +211,10 @@ pub enum Reason {
     /// The step's write or attach request returned an unknown outcome.
     Unknown,
     /// The records moved off the step's reads: a lost version condition, another target or active volume, or a
-    /// census, shard record or volume record that refuses the step. After a shard stops, the loop skips its remaining
-    /// steps for the tick and assigns each `Wait(Moved)`.
+    /// census, shard record or volume record that refuses the step. After a step stops its shard, the loop skips
+    /// the shard's steps that follow it in plan order for the rest of the tick and assigns each `Wait(Moved)`. A
+    /// `Replace` step also waits `Moved` where the survey's row showed its replacement attached to the attaching
+    /// host's instance and the step's own listing omits that instance.
     Moved,
     /// A store read failed.
     Store,
