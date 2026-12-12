@@ -260,18 +260,27 @@ of the executable, whether or not the case uses `Start`:
   its opener gives it, so a case that hands a descriptor to a program clears the flag in the child, in
   a `pre_exec` hook.
 - A child that the process forks through the C library's `fork` requests SIGKILL at the exit of the
-  thread that forked it, and starts its program once a watcher process holds a process descriptor
-  of it. The standard library forks for a `Command` that carries a `pre_exec` hook, that sets a
+  thread that forked it and, where a watcher process answered at the start of the test process,
+  starts its program once that watcher holds a process descriptor of it. The standard library forks
+  for a `Command` that carries a `pre_exec` hook, that sets a
   user or group id, or that names its program with no slash and changes `PATH`, which
   `env("PATH", ..)` and `env_clear()` both do. Where a user or group id setting changes the
   child's effective id, the kernel clears the child's request for SIGKILL at that change, which
-  follows the fork handler, and the watcher's SIGKILL reaches a child of another user id only
-  where the watcher holds `CAP_KILL`. A case
+  follows the fork handler. The kernel also clears the request where the child's `exec` starts a
+  set-user-ID program, a set-group-ID program or a program with file capabilities. The kernel
+  permits the watcher's SIGKILL where the watcher's real or effective user id equals the child's
+  real or saved set-user-ID, or where the watcher holds `CAP_KILL` in the child's user namespace.
+  A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
-  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
+  run. A child whose request for SIGKILL the kernel refuses, or whose handoff to the watcher fails,
+  writes one line on descriptor 2, where that descriptor takes it at once, and ends by SIGKILL
+  before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
-  later, to the process group the child leads.
+  later, to the process group the child leads. Where no watcher answered at the start of the
+  process, `arranged` records it and a child hands nothing over. Its request for SIGKILL at the
+  exit of its forking thread is then the only cleanup, and a child whose request the kernel
+  cleared is not ended.
 
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
@@ -311,10 +320,10 @@ end half a second behind the signal; under an older `bash` that stand-in suite d
 cases fail at their limit of 120 seconds.
 The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_lane_*` beside it run
 `scripts/rust-lane.sh` over stand-ins. The lane script starts the `python3` of the host's `PATH` for its
-two inline programs, the quarantine lane's and the step summary, so a case that reaches one fails on a host
-without the interpreter. It reads its declarations and a build's messages through the tools `json-field`
-and `lane-read`, credits a fuzz run through `fuzz-credit` and writes a scan's summary through
-`lane-summary` ([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
+quarantine lane's inline program, so a case that reaches it fails on a host without the interpreter. It
+reads its declarations and a build's messages through the tools `json-field` and `lane-read`, credits a
+fuzz run through `fuzz-credit` and writes a scan's and a lane's summary through `lane-summary`
+([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
 launcher, the cases of `rust_lane_hosts.rs`, `rust_lane_native.rs` and `rust_lane_checker_tools.rs` that
 run a copy of the script in a root of their own link the checkout's launcher into that root, and the stand-in
 `bash` of `rust_lane_quint.rs` starts the tools' binary that `crates/kestrike-tools/tests/rust_lane/tool.rs`
@@ -758,7 +767,10 @@ user service manager that gives `systemd-run --user --scope -p Delegate=yes`, si
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
 fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
-test executable and Linux 6.9 for the cases of `restart::watcher::tests` that end a role
+test executable, Linux 6.9 for the cases of `restart::watcher::tests` that end a role, and a kernel
+that lets its user make a user namespace (`unshare` with `CLONE_NEWUSER`) for the third run of
+`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit`; a test process that holds
+`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that run with no namespace
 ([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
@@ -773,8 +785,11 @@ records which of the descriptors 0, 1 and 2 the process started without during `
 processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
 on another target each standard descriptor reads as open, and a tool writes to the null device the
 Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
-the package's sources register, and the validator, the judges, the harness and the fence probe read it
-through `closed_at_start` of the same file. The case
+the tools binary's sources register, and the validator, the judges, the harness and the fence probe read it
+through `closed_at_start` of the same file. The library's test executable registers a second
+initializer, `ARRANGE` of `crates/kestrike-tools/src/restart/watcher.rs`, which `src/lib.rs` declares
+under `#[cfg(test)] mod restart;` and `src/restart/mod.rs` under
+`#[cfg(all(target_os = "linux", not(miri)))] mod watcher;`. The case
 `the_package_registers_one_initializer_and_defines_closed_at_start_once` of
 `cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
 the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares the direct tokens
@@ -783,8 +798,12 @@ as it is written and each braced group as `{..}`: a pass covers the registration
 identifier `link_section` in those files. It says nothing of an initializer that a
 dependency or the Rust runtime links in, of which function a tool calls, of a source compiled from
 another place or under another suffix, or of a `cfg` on a whole file, since an inner attribute stays
-out of the item's tokens. It fails on a second `link_section`, whatever section it names; on
-a `link_section` whose item, with its outer attributes, is other than
+out of the item's tokens. It compares the report with the recorder's three lines and three more: the
+line of `ARRANGE` and one line for each of those two declarations, read from the two files that
+hold them. It fails on a `link_section` in any further source, whatever section it names; on a
+declaration of `restart` or of `watcher` in those two files that is changed, repeated, missing or
+inside a group, and where either file is unread; on
+a `link_section` of the recorder's file whose item, with its outer attributes, is other than
 `#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
 at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
 directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
@@ -796,7 +815,9 @@ what it leads to fails. A hidden entry of that kind fails no walk, an editor's l
 nowhere among them, and the walk passes over each other visible one, as a backup link that leads to a
 file; it opens no entry it passes over. The case
 `the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
-report. On Linux, the case
+report, and the case
+`the_test_executable_s_initializer_is_recorded_under_its_two_declarations_alone` each form of those
+two declarations. On Linux, the case
 `the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
 form of the walk in a tree, and two cases start the built `chaos-run-scenario` through
 `restart::bounded`, which needs a kernel with `pidfd_open` and `waitid` with `P_PIDFD`. The case
@@ -816,7 +837,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
+own tool image for the case whose span exceeds the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -845,20 +866,42 @@ cutoffs are read from the kernel's stable tags: the loader that maps file bytes 
 has some stands in 6.7, 6.6.92 and 6.1.140, and in no release of 5.4, 5.10, 5.15 or 6.2 to 6.5 up to
 5.4.302, 5.10.276, 5.15.227, 6.2.16, 6.3.13, 6.4.16 and 6.5.13. The other releases' rule was run on
 no such kernel, and a vendor kernel that carries the loader under another number is counted by its
-number. That file's
-`tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
+number. A Debian release such as `6.1.0-37-amd64` holds an ABI number where the stable patch
+number stands, so it reads as patch 0 and counts the older loader's page whatever its kernel maps:
+the release is a heuristic for a vendor's build. That file's
+`tool_room` holds one entry for each architecture, `aarch64` and `x86_64`, and a host of another
+architecture fails each limited start by name. The entry of `aarch64` holds both extents of the
+image the rows were checked against, the sizes the limits are
 counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
-on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
+on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The entry of
+`x86_64` holds one size for both extents, 23,828 KiB: the kept pages of the AArch64 entry less
+328 KiB. On x86-64 the image's span equals its kept pages, and a start needs more room above its
+image than on AArch64: counted from the AArch64 sizes, the starts nearest the image hold their
+classes under their limits and two of three lose them with the headroom less (Linux 6.18, pages of
+4 KiB, Rust 1.99.0, the release profile and the `workspace` lane's profile values). The x86-64
+sizes stand lower by the 328 KiB those starts have to spare on AArch64. The moved
 limit is the row's limit plus the larger of two differences: the image's kept pages less
 `base_kept_kib`, and its span less `base_span_kib`. A binary that gains a tool, or a build under
 another profile, then has at least the room above each extent that each row had on that image, and
 exactly that room above the extent that grew more; an image of another size is no reason to change
 a base. Where the span grows more than the kept pages, a start has that difference more above its
-kept pages than its row had. The witness case
+kept pages than its row had. A span that grew over 1,024 KiB more than the kept pages moves no
+limit: each limited start then fails and names both extents and both bases, because the rows'
+classes were read with at most that much more room. Lowering both bases leaves that excess as it
+is: find what widened the span against the kept pages, such as a segment alignment or a linker
+script, and remove it. A larger bound needs runs at it, recorded in `docs/DECISIONS.md`. The bound
+applies ahead of the rounding: each moved limit is rounded up to a whole
+number of the host's pages, since the kernel counts whole pages under an address space limit, which
+adds less than one page. A reduced start loses its reduction rounded up to whole pages. The
+image's read (`Image::read`) returns each refusal by name, among them a listing whose `LOAD`
+segments overlap or descend, whose first segment holds
+no file bytes, or whose file type is not `DYN`, and the case
+`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` plants
+each refusal the read returns. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
 prints the image's two extents and both bases as its first line under `--nocapture`.
 
-`tool_room` also names `headroom_kib`. The case
+`tool_room` also names `headroom_kib` for each architecture. The case
 `the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
 starts nearest the image's size under their limits and again with that much less, and requires the
 same class. A start with no class under its own limit is reported apart, and the witness case
@@ -866,12 +909,17 @@ reports it too. When a start loses its class only with the headroom less, the to
 more address space above its image than the rows leave to spare. The failure alone does not name the
 cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
 judge's own among them, or a host whose loader, C library or page size differs from the measured
-one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
-Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
+one. The sizes are unmeasured on targets other than the two `tool_room` names. Find what the start
+gained before changing a size.
+Where the gain stays, lowering `base_kept_kib` and `base_span_kib` of that architecture by the same
+size gives every
 start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
-image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
-`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
-record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
+image's span, and those at 25,000 KiB short of mapping a shared library. The case
+`chaos_recorded::limits::a_tool_room_of_other_members_or_sizes_is_refused` pins the three sizes of
+each architecture, so change its figures with the file's. Run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, whose witness case shows
+whether the start at 21,500 KiB still ends at its span and those at 25,000 KiB at a shared library.
+Record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
 bases differ from the measured extents by what was granted.
 
 ## The Kani judge
@@ -1946,6 +1994,7 @@ bash scripts/tool.sh fuzz-credit control LOG CODE
 bash scripts/tool.sh fuzz-credit target RECORD LOG TARGET SEEDS RUNS
 bash scripts/tool.sh lane-summary barriers REPORT SUMMARY CODE
 bash scripts/tool.sh lane-summary tag-compare REPORT SUMMARY CODE
+bash scripts/tool.sh lane-summary report LANE EVIDENCE MODULE
 ```
 
 The lane script reads its declarations, a judge's report and a build's messages through the first two tools,
@@ -1986,11 +2035,13 @@ credit of a workspace receipt (`crates/kestrike-tools/src/verify_receipts/unheld
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
-Each word but `other-features` and `unheld`, which replace no inline program, gives the bytes and the exit code of its inline program on the same input; the cases
+The cases
 `tools::json_field::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` and
-`tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` replay the rows of
-`recorded.json` beside each tool, which hold what the program at the recorded commit printed under Python
-3.9.25 in the locale `en_US.UTF-8`. Three differences stand beside [What a port keeps](#what-a-port-keeps).
+`tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` compare the
+bytes and exit code of each word but `other-features` and `unheld`, which replace no inline program, with the rows of `recorded.json` beside each tool,
+which hold what the inline
+program at the recorded commit printed for the same input under Python 3.9.25 in the locale
+`en_US.UTF-8`. Three differences stand beside [What a port keeps](#what-a-port-keeps).
 A value that holds a lone surrogate is refused with exit 1 in every locale, where the interpreter under the
 locales `C`, `POSIX` and `C.UTF-8` wrote a surrogate U+DC80 to U+DCFF as its byte. The tools read a file as
 UTF-8 whatever the locale, where the programs read it in the locale's encoding; the words `build-record`
@@ -2034,6 +2085,54 @@ stream exits 120. The cases `tools::fuzz_credit::tests::each_recorded_judgment_e
 and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 78 and 84 rows
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
 program left. The differences of [The lane's reads](#the-lanes-reads) hold here too.
+
+### The lane summary
+
+`lane-summary report LANE EVIDENCE MODULE` prints the lines the lane script's `summary` appends to the
+step summary: a heading, the revision `git rev-parse HEAD` prints, or `unknown`, and the lines of the
+lane's judgment, read from the files of the directory `EVIDENCE`. `MODULE` is the lane's profile or
+Loom module, or the empty word. The checker lanes `rc11`, `genmc`, `kani`, `verus`, `tlc` and `quint`
+read `report.json`; a failure in `failure.txt`, a report that is absent, unreadable or no JSON, and a
+report whose `credited` is false each print a red heading with the reason. Every other lane first
+starts `bash scripts/tool.sh select-tests inventory` from the working directory: where that exits
+nonzero the tool prints `### LANE: red` with the last line of the launcher's standard error and exits 1.
+The fuzz lanes read `fuzz.json` and print the version `cargo +$STABLE fuzz --version` prints. The lanes
+the selection judges read `report.json`, or `selection.json` where no report stands, and then their own
+files: `run.txt` for a qualified lane, whose lines print where a row's `witnesses` or `bound` pattern is
+found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qualified.json` and
+`guest.json` for `qemu`. The Loom lane reads the module's one source under its crate's `src`, a file
+named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
+preemption bound, with `$LOOM` as the version. Where the evidence holds a `pins.txt`, a credited checker
+lane prints its lines last, and a lane the selection judges from a `report.json`, the Loom lane aside,
+prints them behind its own lines and ahead of the report's `reason` line. The fuzz lanes, the Loom lane,
+a checker lane's red summary, the summary of a lane with no `report.json` and the red summary of a
+failed inventory read print the lines of no `pins.txt`.
+
+| Exit | Cause | Output |
+| --- | --- | --- |
+| 0 | The summary is printed, a red one included | The lines on standard output |
+| 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
+| 1 | A file or a document has another form than the lane's lines read, a command cannot start, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
+| 2 | A command line of another form | The usage on standard error |
+| 120 | A write to standard output or standard error fails | What the stream took |
+
+The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
+the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
+lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
+`git`, `cargo` and the launcher. Five differences stand beside those of
+[The lane's reads](#the-lanes-reads). A witness or bound pattern is read by the test selection's
+matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
+`select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
+`re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
+16,777,216 steps, `MAX_STEPS` of the same file, and a search that needs more is refused, where Python's
+`re` searched with no bound. A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
+where the program read the name as a glob. In the Kani summary's ten slowest, a harness whose seconds
+are `NaN` ranks behind every harness whose seconds are a number, and such harnesses keep the report's
+order among themselves, where the program's sort placed each by what its comparisons with `NaN` gave.
+The three commands start as the crate's other children start: `git`, `bash` and `cargo` are searched
+along this process's `PATH` by one start a candidate, each name of the environment is handed once with
+its first value, and a candidate the kernel refuses with `ENOEXEC` fails the start, which ends the
+summary with exit 1, where the program tried the next entry.
 
 ## The tool cargo-config
 

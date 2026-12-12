@@ -31,9 +31,13 @@
 //! and never owns or closes 0. `identifies` then checks that the
 //! descriptor and the opened name identify the same file by device and
 //! inode, and the later checks read through the owned descriptor. The
-//! module closes each owned root or record once its checks pass or fail,
-//! a refused status call among them, so repeated refusals leave no
-//! `/proc` descriptor open.
+//! module closes each record once its checks pass or fail, and each root
+//! that fails a check. A refused status call is a failed check, so each
+//! failed call closes every `/proc` descriptor it opened. A root that
+//! passes its checks stays open in the [`Proc`] that [`check_proc`]
+//! returns, until the caller drops that `Proc`. [`of_child`] and
+//! [`of_process`] each open a root, check it and close it when the call
+//! returns.
 //!
 //! The checks show what the value names and do not show that it is new: a
 //! positive value that the process already held as a process descriptor

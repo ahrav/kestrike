@@ -5,10 +5,6 @@
 //! and an unlimited run to the recorded completion on the same evidence.
 //!
 //! Each limited start runs under its row's limit as `Room::limit` moves it for the built image.
-//! The headroom case classifies each start of [`TIGHTEST`] under its limit and again with the
-//! file's `headroom_kib` less, and requires the same class. Its failure names the image's size,
-//! the base and each start's limit, and a start that differs under its own limit is reported
-//! apart, so a start that needs more room above its image reads as that.
 
 use kestrike_tools::json::{self, Object, Value};
 
@@ -73,19 +69,14 @@ fn same_evidence(input: &Object, witness: &Object) {
     }
 }
 
-fn loader_refusal(
-    doc: &Document,
-    observed: &Observation,
-    input: &Object,
-    start: &str,
-    space: AddressSpace,
-) -> bool {
+fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start: &str) -> bool {
+    let Some(limit) = observed.limit() else {
+        return false;
+    };
     let Some(row) = start.strip_prefix("lc_all-c.address-space-") else {
         return false;
     };
     if row == "21500" {
-        let limit = Room::of(doc).limit(input, space).expect("a limited start");
-        let limit = limit.checked_mul(1024).expect("a limit in bytes");
         return image().outsized(limit) && observed.stopped_before_judging(139, b"");
     }
     let binary = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -121,7 +112,9 @@ fn loader_refusal(
         whole(input, "address_space"),
         whole(&plain, "address_space")
     );
-    failed_mapping(&Observation::run(doc, &plain, space))
+    let rerun = Observation::run(doc, &plain, observed.space());
+    assert_eq!(rerun.limit(), Some(limit));
+    failed_mapping(&rerun)
 }
 
 /// `classify` starts `input` under `space`. A completion that differs from its own recording
@@ -132,23 +125,16 @@ fn classify(
     since: &str,
     space: AddressSpace,
 ) -> Result<&'static str, Vec<String>> {
-    judged(
-        doc,
-        &Observation::run(doc, input, space),
-        input,
-        since,
-        space,
-    )
+    judged(doc, &Observation::run(doc, input, space), input, since)
 }
 
-/// `judged` returns the class of `observed`, the run of `input` under `space`, or the
-/// differences from `input` that prevent classification.
+/// `judged` returns the class of `observed`, the run of `input`, or the differences from
+/// `input` that prevent classification.
 fn judged(
     doc: &Document,
     observed: &Observation,
     input: &Object,
     since: &str,
-    space: AddressSpace,
 ) -> Result<&'static str, Vec<String>> {
     let mut differences = observed.against(input, since);
     if differences.is_empty() {
@@ -174,7 +160,7 @@ fn judged(
     {
         return Err(differences);
     }
-    if loader_refusal(doc, observed, input, start, space) {
+    if loader_refusal(doc, observed, input, start) {
         return Ok("(iii)");
     }
     let completion = matches!(
@@ -215,7 +201,7 @@ fn each_eligible_limit_start_has_its_recorded_result_or_a_witness() {
     println!(
         "the image maps {} KiB in a span of {} KiB and the limits are counted from {} KiB in a \
          span of {} KiB",
-        sizes.kept, sizes.span, room.base.kept, room.base.span
+        sizes.kept_kib, sizes.span_kib, room.base.kept_kib, room.base.span_kib
     );
     let mut check = |input: &Object| {
         let id = text_of(input, "id");
@@ -271,14 +257,13 @@ struct Lost {
     spare: u64,
     /// The exit status of the reduced start.
     exit: u8,
+    silent: bool,
     differs: String,
 }
 
 impl Lost {
-    /// `at_execve` returns true when the reduced start exits with 139, the status of signal 11,
-    /// and `owed`, the exit the start's row records, differs from 139.
-    fn at_execve(&self, owed: &str) -> bool {
-        self.exit == 139 && owed != "139"
+    fn at_execve(&self, owed: u8) -> bool {
+        self.exit == 139 && self.silent && owed != 139
     }
 }
 
@@ -286,18 +271,15 @@ impl std::fmt::Display for Lost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}: under {} KiB, {} KiB above the image, less {} KiB: {}",
+            "{}: under {} KiB, {} KiB above the image's kept pages, less {} KiB: {}",
             self.start, self.limit, self.above, self.spare, self.differs
         )
     }
 }
 
-/// `outgrown` classifies each start of [`TIGHTEST`] under its limit and again with `less` of
-/// the room that limit leaves above the image taken off, both in kibibytes. A line of `lost`
-/// names the start, its limit, that room, what was taken off and the difference.
 fn outgrown(doc: &Document, since: &str, less: impl Fn(u64) -> u64) -> Outgrown {
     let room = Room::of(doc);
-    let mapped = image().sizes.kept;
+    let mapped = image().sizes.kept_kib;
     let mut found = Outgrown {
         unheld: Vec::new(),
         lost: Vec::new(),
@@ -321,11 +303,10 @@ fn outgrown(doc: &Document, since: &str, less: impl Fn(u64) -> u64) -> Outgrown 
             }
         };
         let spare = less(above);
-        let space = AddressSpace::Less(spare);
-        let reduced = Observation::run(doc, &input, space);
-        let differs = match judged(doc, &reduced, &input, since, space) {
-            Ok(reduced) if reduced == class => continue,
-            Ok(reduced) => format!("its class is {reduced} where {class} stands under its limit"),
+        let reduced = Observation::run(doc, &input, AddressSpace::Less(spare));
+        let differs = match judged(doc, &reduced, &input, since) {
+            Ok(other) if other == class => continue,
+            Ok(other) => format!("its class is {other} where {class} stands under its limit"),
             Err(differences) => differences.join("; "),
         };
         found.lost.push(Lost {
@@ -334,6 +315,7 @@ fn outgrown(doc: &Document, since: &str, less: impl Fn(u64) -> u64) -> Outgrown 
             above,
             spare,
             exit: reduced.exit(),
+            silent: reduced.silent(),
             differs,
         });
     }
@@ -371,10 +353,10 @@ fn the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less
          outside its image: a shared library, a deeper stack, an allocation ahead of the \
          decision, or a host whose loader, C library or page size differs from the one the \
          sizes were measured on. docs/agents/tools.md states what to do.",
-        sizes.kept,
-        sizes.span,
-        base.kept,
-        base.span,
+        sizes.kept_kib,
+        sizes.span_kib,
+        base.kept_kib,
+        base.span_kib,
         lost.len(),
         TIGHTEST.len(),
         room.headroom,
@@ -397,39 +379,68 @@ fn a_start_with_no_room_above_the_image_is_reported_with_its_sizes() {
     for lost in &found.lost {
         let input = named(&doc, lost.start);
         let recorded = whole(&input, "address_space").expect("a limited start");
-        let by_kept = (recorded + sizes.kept).checked_sub(base.kept);
-        let by_span = (recorded + sizes.span).checked_sub(base.span);
+        let by_kept = (recorded + sizes.kept_kib).checked_sub(base.kept_kib);
+        let by_span = (recorded + sizes.span_kib).checked_sub(base.span_kib);
         let limit = by_kept.max(by_span).expect("a limit");
-        let above = limit.checked_sub(sizes.kept).expect("the limit's room");
+        let limit = limit.next_multiple_of(image().page_kib);
+        let above = limit.checked_sub(sizes.kept_kib).expect("the limit's room");
         assert_eq!(
             (lost.limit, lost.above, lost.spare),
             (limit, above, above),
             "{lost}"
         );
         let owed = json::line(input.get("exit").expect("a recorded exit"));
+        let owed: u8 = owed.parse().expect("a recorded exit is a status");
         assert!(
-            lost.at_execve(&owed),
-            "owed {owed}, gave {}: {lost}",
-            lost.exit
+            lost.at_execve(owed),
+            "owed {owed}, gave {}, silent {}: {lost}",
+            lost.exit,
+            lost.silent
         );
     }
 }
 
 #[test]
 fn a_lost_start_ended_at_execve_by_its_own_exit_and_no_text_of_its_differences() {
-    let lost = |exit: u8, differs: &str| Lost {
+    let lost = |exit: u8, silent: bool, differs: &str| Lost {
         start: TIGHTEST[1],
         limit: 24_320,
         above: 0,
         spare: 7_844,
         exit,
+        silent,
         differs: differs.to_owned(),
     };
-    assert!(lost(139, "exit: owed 2, gave 139").at_execve("2"));
+    let own = "exit: owed 2, gave 139";
+    assert!(lost(139, true, own).at_execve(2));
     let witness = "stdout: owed \"a\", gave \"\"; witness judge-2/case-limit-258000.json: \
                    stdout: owed \"b\", gave \"\"; exit: owed 2, gave 139";
-    assert!(!lost(2, witness).at_execve("2"));
-    assert!(!lost(139, "stdout: owed \"a\", gave \"\"").at_execve("139"));
+    assert!(witness.ends_with(own));
+    assert!(!lost(2, true, witness).at_execve(2));
+    assert!(!lost(139, true, "stdout: owed \"a\", gave \"\"").at_execve(139));
+    assert!(!lost(139, false, own).at_execve(2));
+    assert_eq!(
+        lost(139, true, own).to_string(),
+        "lc_all-c.address-space-32000: under 24320 KiB, 0 KiB above the image's kept pages, less \
+         7844 KiB: exit: owed 2, gave 139"
+    );
+}
+
+#[test]
+fn a_start_with_an_uncaptured_stream_is_not_silent_and_an_unlimited_one_has_no_loader_witness() {
+    let (doc, _) = document(NAME);
+    let outsized = named(&doc, "lc_all-c.address-space-21500");
+    let seen = Observation::run(&doc, &outsized, AddressSpace::Recorded);
+    assert!(seen.limit().is_some_and(|limit| image().outsized(limit)));
+    assert_eq!((seen.exit(), seen.silent()), (139, true));
+    let broken = named(&doc, "lc_all-c.address-space-25000.stderr-broken");
+    let seen = Observation::run(&doc, &broken, AddressSpace::Recorded);
+    assert!(seen.stopped_before_judging(141, b""));
+    assert!(!seen.silent());
+    let unlimited = Observation::run(&doc, &outsized, AddressSpace::Unlimited);
+    assert_eq!(unlimited.limit(), None);
+    let class = judged(&doc, &unlimited, &outsized, &now());
+    assert!(class.is_err(), "{class:?}");
 }
 
 #[test]
