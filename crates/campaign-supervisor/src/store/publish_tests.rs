@@ -1343,12 +1343,16 @@ fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
             command
         };
         let probe = bounded("20s").arg("true").output();
-        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
-            println!(
-                "not run: `unshare --user --map-root-user --mount` makes no namespace on this \
-                 host: {probe:?}"
-            );
-            return;
+        match namespace_made(&probe) {
+            Ok(true) => {}
+            Ok(false) => {
+                println!(
+                    "not run: `unshare --user --map-root-user --mount` makes no namespace on \
+                     this host: {probe:?}"
+                );
+                return;
+            }
+            Err(broken) => panic!("the namespace probe broke: {broken}: {probe:?}"),
         }
         let exe = std::env::current_exe().expect("the test executable has a path");
         let output = bounded("60s")
@@ -1636,4 +1640,51 @@ fn a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespac
             && !err.contains("premise: a tmpfs mounts in the tree"),
         "the case's body ran in the process that inherited its marker: {output:?}"
     );
+}
+
+fn namespace_made(probe: &std::io::Result<std::process::Output>) -> Result<bool, String> {
+    let output = probe
+        .as_ref()
+        .map_err(|error| format!("it did not start: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        other => Err(format!(
+            "it ended with {other:?}, which `unshare` gives for no refusal"
+        )),
+    }
+}
+
+#[test]
+fn a_namespace_probe_reads_as_refused_only_at_unshare_s_own_failure() {
+    use std::os::unix::process::ExitStatusExt;
+    let ended = |code: i32| {
+        Ok(std::process::Output {
+            status: std::process::ExitStatus::from_raw(code * 256),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    };
+    assert_eq!(namespace_made(&ended(0)), Ok(true));
+    assert_eq!(namespace_made(&ended(1)), Ok(false));
+    let killed = Ok(std::process::Output {
+        status: std::process::ExitStatus::from_raw(libc::SIGKILL),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    });
+    let broken = [
+        ("the bound's end", ended(124)),
+        ("a bound that failed", ended(125)),
+        ("a program that cannot run", ended(126)),
+        ("a missing program", ended(127)),
+        ("the bound's kill", ended(137)),
+        ("a signal", killed),
+        (
+            "a probe that did not start",
+            Err(std::io::ErrorKind::NotFound.into()),
+        ),
+    ];
+    for (leg, probe) in broken {
+        assert!(namespace_made(&probe).is_err(), "{leg}");
+    }
 }
