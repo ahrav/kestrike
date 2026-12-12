@@ -180,15 +180,15 @@ pub(crate) fn rerun(launcher: Command, module: &str, name: &str, start: &str) {
         reported(&test, &stdout, &String::from_utf8_lossy(&output.stderr))
     );
     assert!(
-        stdout.contains("test result: ok. 1 passed"),
+        stdout.contains("test result: ok. 1 passed; 0 failed;"),
         "the child ran its one case:\n{}",
         quoted(QUOTED[0], &test, &stdout)
     );
     start.expect_taken();
 }
 
-/// `rerun_failed` starts the case as [`rerun`] does and returns the child's standard output
-/// and standard error.
+/// `rerun_failed` starts the case as [`rerun`] does and returns the child's standard output,
+/// its standard error and the blocks of [`reported`] for both.
 ///
 /// # Panics
 ///
@@ -201,23 +201,23 @@ pub(crate) fn rerun_failed(
     module: &str,
     name: &str,
     start: &str,
-) -> (String, String) {
+) -> (String, String, String) {
     let (test, output, start) = reran(launcher, module, name, start);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let report = reported(&test, &stdout, &stderr);
     assert_eq!(
         output.status.code(),
         Some(101),
-        "the child's case fails by libtest's status:\n{}",
-        reported(&test, &stdout, &stderr)
+        "the child's case fails by libtest's status:\n{report}"
     );
     assert!(
-        stdout.contains("test result: FAILED. 0 passed; 1 failed"),
+        stdout.contains("test result: FAILED. 0 passed; 1 failed;"),
         "the child ran its one case:\n{}",
         quoted(QUOTED[0], &test, &stdout)
     );
     start.expect_taken();
-    (stdout, stderr)
+    (stdout, stderr, report)
 }
 
 #[cfg(target_os = "linux")]

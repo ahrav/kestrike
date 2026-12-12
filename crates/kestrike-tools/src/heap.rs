@@ -192,8 +192,9 @@ pub(crate) fn with_retries_planting<T>(
     REAL.set(Some(start));
     let restore = Restore;
     let result = work();
-    let seen = REAL.get().unwrap_or_default();
+    let seen = REAL.get();
     drop(restore);
+    let seen = seen.expect("the scope's record stands until the scope ends");
     Ok((result, (seen.count, seen.first)))
 }
 
@@ -320,6 +321,21 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+    #[test]
+    fn an_entry_under_a_limit_is_refused_and_runs_no_work() {
+        let ran = std::cell::Cell::new(false);
+        let (entries, bytes) = limited(1 << 20, || {
+            asked(|| {
+                (
+                    super::with_real_retries(|| ran.set(true)).map(drop),
+                    super::with_retries_refusing(64, || ran.set(true)).map(drop),
+                )
+            })
+        });
+        let limit = Err(super::Occupied::Limit);
+        assert_eq!((entries, bytes, ran.get()), ((limit, limit), 0, false));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood() {
@@ -332,33 +348,41 @@ mod tests {
             let launcher = || {
                 let own = std::env::current_exe().expect("the test executable is named");
                 let mut launcher = std::process::Command::new(own);
-                launcher.env("RUST_BACKTRACE", "full").env_remove(ENTERED);
+                launcher
+                    .env("RUST_BACKTRACE", "full")
+                    .env_remove("RUST_TEST_NOCAPTURE")
+                    .env_remove(ENTERED);
                 launcher
             };
             crate::restart::rerun(launcher(), module_path!(), NAME, ROLE);
             let mut entered = launcher();
             entered.env(ENTERED, "1");
-            let (stdout, stderr) =
+            let (stdout, stderr, report) =
                 crate::restart::rerun_failed(entered, module_path!(), NAME, ROLE);
-            let read = "left: Ok(((true, Err(Scope), Err(Scope), Err(Limit), true), \
+            let read = "left: Ok(((true, Err(Scope), Err(Scope), Err(Limit), true, false, 0), \
                         (2, [8192, 8192])))";
             assert!(
                 stdout.contains(read),
-                "the report holds the scope: {stdout}"
+                "the report holds the scope:\n{report}"
             );
             assert!(
                 !stderr.contains("memory allocation of"),
-                "the report asks nothing under the planted refusal: {stderr}"
+                "the report asks nothing under the planted refusal:\n{report}"
             );
             return;
         }
         let refused = || Vec::<u8>::new().try_reserve_exact(8192).is_err();
+        let ran = std::cell::Cell::new(false);
         let scope = with_retries_refusing(8192, || {
             let before = refused();
-            let nested = with_real_retries(|| ()).map(drop);
-            let planting = with_retries_refusing(64, || ()).map(drop);
-            let under = limited(1 << 20, || with_real_retries(|| ()).map(drop));
-            (before, nested, planting, under, refused())
+            let ((nested, planting, under), bytes) = asked(|| {
+                (
+                    with_real_retries(|| ran.set(true)).map(drop),
+                    with_retries_refusing(64, || ran.set(true)).map(drop),
+                    limited(1 << 20, || with_real_retries(|| ran.set(true)).map(drop)),
+                )
+            });
+            (before, nested, planting, under, refused(), ran.get(), bytes)
         });
         let nested = match std::env::var_os(ENTERED) {
             Some(_) => Ok(()),
@@ -367,13 +391,11 @@ mod tests {
         assert_eq!(
             scope,
             Ok((
-                (true, nested, nested, Err(Occupied::Limit), true),
+                (true, nested, nested, Err(Occupied::Limit), true, false, 0),
                 (2, [8192, 8192])
             ))
         );
         assert!(!refused(), "behind the scope the request is granted");
-        let under = limited(1 << 20, || with_real_retries(|| ()).map(drop));
-        assert_eq!(under, Err(Occupied::Limit), "under a limit with no scope");
         assert_eq!(with_real_retries(|| ()), Ok(((), (0, [0; 2]))));
     }
 

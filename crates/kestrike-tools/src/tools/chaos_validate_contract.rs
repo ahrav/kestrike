@@ -462,12 +462,14 @@ fn yielded() -> bool {
 /// growth share the soft `RLIMIT_AS` budget. A soft limit of `RLIM_INFINITY` preserves the
 /// reserve.
 pub fn yielded_to_stack() {
-    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-    // SAFETY: `getrlimit` writes one `rlimit` behind the pointer, which points to storage of
-    // this frame.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_AS, limit.as_mut_ptr()) } == 0;
-    // SAFETY: `getrlimit` returned 0, so it wrote the whole structure.
-    let unlimited = read && unsafe { limit.assume_init() }.rlim_cur == libc::RLIM_INFINITY;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit` for the
+    // length of the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) } == 0;
+    let unlimited = read && limit.rlim_cur == libc::RLIM_INFINITY;
     if !unlimited && released() {
         SHORT.store(true, Ordering::Release);
     }

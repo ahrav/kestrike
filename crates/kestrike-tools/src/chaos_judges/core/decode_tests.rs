@@ -913,7 +913,7 @@ fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_plac
 #[test]
 fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     use crate::heap::{Plant, with_retries_planting};
-    use crate::tools::chaos_validate_contract::{arm_on, disarm, fallible, reserve, short};
+    use crate::tools::chaos_validate_contract::{arm_on, disarm, reserve, short};
 
     const ROLE: &str = "KESTRIKE_DECODE_RESERVE";
     if crate::restart::started_again(ROLE).is_none() {
@@ -930,25 +930,19 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         let left = usize::MAX;
         Some(Plant { size, left })
     };
-    let scanned = |plants: [Option<Plant>; 2], text: &str, exempt: bool| {
+    let scanned = |plants: [Option<Plant>; 2], text: &str| {
         reserve();
-        let scan = || match exempt {
-            true => fallible(|| fault(text, MAX_DEPTH)),
-            false => fault(text, MAX_DEPTH),
-        };
-        let found = with_retries_planting(plants, scan).expect("the thread stands in no scope");
+        let found = with_retries_planting(plants, || fault(text, MAX_DEPTH))
+            .expect("the thread stands in no scope");
         (found, short())
     };
     let place = 4 * size_of::<Open>();
     let deep = "[[[[[?]]]]]";
     let value = || Some(Fault::Decode(VALUE, 5));
 
+    assert_eq!(scanned([None, None], deep), ((value(), (0, [0; 2])), false));
     assert_eq!(
-        scanned([None, None], deep, true),
-        ((value(), (0, [0; 2])), false)
-    );
-    assert_eq!(
-        scanned([every(place), None], deep, true),
+        scanned([every(place), None], deep),
         ((value(), (1, [place, 0])), false),
         "the place for the fourth open array, refused once with the reserve kept"
     );
@@ -956,13 +950,13 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     let name = "a".repeat(100);
     let named = format!(r#"{{"{name}":?}}"#);
     assert_eq!(
-        scanned([every(400), None], &named, true),
+        scanned([every(400), None], &named),
         ((Some(Fault::Memory), (2, [400, 400])), true),
         "the 400 bytes of a name's code points, refused before and behind the reserve's release"
     );
     let once = Some(Plant { size: 400, left: 1 });
     assert_eq!(
-        scanned([once, None], &named, true),
+        scanned([once, None], &named),
         ((Some(Fault::Decode(VALUE, 104)), (1, [400, 0])), true),
         "the name's 400 bytes refused once and granted behind the reserve's release: the \
          scan reads on to the syntax error, and the flag holds the release"
@@ -971,7 +965,7 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     let growth = 8 * size_of::<Open>();
     let grown = nested(Shape::Arrays, INLINE + 5, "?");
     assert_eq!(
-        scanned([every(growth), None], &grown, true),
+        scanned([every(growth), None], &grown),
         (
             (Some(Fault::Decode(VALUE, INLINE + 5)), (1, [growth, 0])),
             false
@@ -981,7 +975,7 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     let inner = format!(r#"{{"{name}":1}}"#);
     let grown = nested(Shape::Arrays, INLINE + 5, &inner);
     assert_eq!(
-        scanned([every(growth), every(400)], &grown, true),
+        scanned([every(growth), every(400)], &grown),
         ((Some(Fault::Memory), (3, [growth, 400])), true),
         "one reserve: the growth refused once, then the name refused, retried behind the \
          release of the mapping the growth left, and refused again"
@@ -989,7 +983,7 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
 
     let behind = format!("[[[[{inner}]]]]");
     assert_eq!(
-        scanned([every(place), every(400)], &behind, true),
+        scanned([every(place), every(400)], &behind),
         ((Some(Fault::Memory), (3, [place, 400])), true),
         "one reserve: the place refused once, then the name refused, retried behind the \
          release of the mapping the place left, and refused again"
@@ -997,8 +991,8 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
 
     arm_on(libc::STDERR_FILENO, "armed\n", 3);
     let armed = (
-        scanned([every(place), None], deep, false),
-        scanned([every(400), None], &named, false),
+        scanned([every(place), None], deep),
+        scanned([every(400), None], &named),
     );
     disarm();
     assert_eq!(
@@ -1007,16 +1001,16 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
             ((value(), (1, [place, 0])), false),
             ((Some(Fault::Memory), (2, [400, 400])), true)
         ),
-        "an armed thread outside `fallible` gets the place's null back and reads again, and \
-         gets the name's second null back as the scan's memory fault"
+        "an armed thread gets the place's null back and reads again, and gets the name's \
+         second null back as the scan's memory fault"
     );
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_stands() {
-    use crate::heap::{limit_address_space, with_retries_refusing};
-    use crate::tools::chaos_validate_contract::{fallible, reserve, short};
+    use crate::heap::{Plant, limit_address_space, with_retries_planting};
+    use crate::tools::chaos_validate_contract::{reserve, short};
 
     const ROLE: &str = "KESTRIKE_DECODE_LIMIT_RESERVE";
     if crate::restart::started_again(ROLE).is_none() {
@@ -1031,12 +1025,26 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
     let place = 4 * size_of::<Open>();
     let deep = nested(Shape::Arrays, MAX_DEPTH, "?");
     let found = || (Some(Fault::Decode(VALUE, MAX_DEPTH)), (1, [place, 0]));
+    let every = |size: usize| {
+        let left = usize::MAX;
+        Some(Plant { size, left })
+    };
     let scanned = |mapped: bool| {
         if mapped {
             reserve();
         }
-        let scan = || fallible(|| fault(&deep, MAX_DEPTH));
-        let found = with_retries_refusing(place, scan).expect("the thread stands in no scope");
+        let found = with_retries_planting([every(place), None], || fault(&deep, MAX_DEPTH))
+            .expect("the thread stands in no scope");
+        (found, short())
+    };
+    let inner = format!(r#"{{"{}":1}}"#, "a".repeat(100));
+    let named = format!("[[[[{inner}]]]]");
+    let spanned = format!(r#"{{"k":[[[{inner}]]]}}"#);
+    let named_behind = || {
+        reserve();
+        let plants = [every(place), every(400)];
+        let scans = || (fault(&named, MAX_DEPTH), members(&spanned, MAX_DEPTH));
+        let found = with_retries_planting(plants, scans).expect("the thread stands in no scope");
         (found, short())
     };
     limit_address_space(libc::RLIM_INFINITY);
@@ -1044,6 +1052,16 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
         scanned(true),
         (found(), false),
         "with no limit the second reading runs with the reserve mapped"
+    );
+    assert_eq!(
+        named_behind(),
+        (
+            ((Some(Fault::Memory), Err(Fault::Memory)), (5, [place, 400])),
+            true
+        ),
+        "with no limit the walk stops at the fourth container and the second reading's name \
+         is refused, retried behind the reserve's release and refused again: the place and \
+         the name twice, then the second scan's place and name"
     );
     limit_address_space(1 << 40);
     assert_eq!(
@@ -1056,5 +1074,14 @@ fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_st
         scanned(false),
         (found(), false),
         "under the limit with no reserve mapped the flag stays clear"
+    );
+    assert_eq!(
+        named_behind(),
+        (
+            ((Some(Fault::Memory), Err(Fault::Memory)), (4, [place, 400])),
+            true
+        ),
+        "under the limit the reserve is released ahead of the second reading, so no name's \
+         refusal is retried: a place and a name for each of the two scans"
     );
 }

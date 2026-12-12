@@ -1246,6 +1246,16 @@ impl Family for Logged<'_> {
 /// `judge_within` passes no stage and calls `scope` after `decide` returns.
 #[test]
 fn an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none() {
+    const ROLE: &str = "KESTRIKE_JUDGE_STAGE_ORDER";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none",
+            ROLE,
+        );
+        return;
+    }
     let tree = Tree::sound();
     let start = Start {
         top: &tree.top,
