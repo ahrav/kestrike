@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 /// The crate roots this crate's `Cargo.toml` dependencies bind;
 /// `external_crates_list_every_manifest_dependency` holds the list equal
 /// to the manifest's dependency keys.
-pub(crate) const EXTERNAL_CRATES: [&str; 17] = [
+pub(crate) const EXTERNAL_CRATES: [&str; 19] = [
     "libc",
     "memchr",
     "polyval",
@@ -30,6 +30,8 @@ pub(crate) const EXTERNAL_CRATES: [&str; 17] = [
     "serde_json",
     "unicode_ident",
     "litrs",
+    "proc_macro2",
+    "syn",
     "unit_test_attribute",
     "campaign_supervisor",
 ];

@@ -10894,7 +10894,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let bound = &source[source.find("\npub(crate) fn submit_bound(").unwrap()..];
     let bound = tokens(&bound[..bound.find("\n}\n").unwrap()]);
     let passed = concat!(
-        "letwrite_open=|opened|opened_by(opened,&mutstd::io::stdout().lock());",
+        "letwrite_open=|opened|opened_by(opened,&mutPrinted);",
         "letrelease=|limit|{released(binder,admitted.serial(),Some(admitted),(&mut||clock(),limit),)};",
         "submitted(var,binder,given,units,clock,write_open,release)",
     );

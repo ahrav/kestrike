@@ -7,10 +7,13 @@
 
 use std::fmt;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Signal, pidfd_send_signal};
 
 use super::waitable;
 
@@ -20,15 +23,9 @@ const PAUSE: Duration = Duration::from_millis(10);
 /// The longest wait for the end of a child whose group got `SIGKILL`.
 const REAP: Duration = Duration::from_secs(10);
 
-/// The most bytes of both streams together that one run keeps.
+/// [`bounded`], [`bounded_by`] and [`bounded_started`] keep at most `KEPT` bytes of stdout and
+/// stderr combined.
 pub(super) const KEPT: usize = 256 << 20;
-
-/// Each raw `syscall` call passes six `Word` operands after the syscall number.
-pub(super) type Word = libc::c_long;
-
-/// `ZERO` fills a flags word with no flag set, an absent `siginfo_t` pointer, and each operand
-/// that the kernel's call ignores.
-pub(super) const ZERO: Word = 0;
 
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
@@ -63,16 +60,18 @@ pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
 /// `held.reap()` yields a status. When the clock reads past the deadline, `bounded_by` calls
 /// [`Held::kill`], closes both streams and then calls [`Held::reaped_within`] with [`REAP`].
 pub(crate) fn bounded_by(command: Command, limit: Duration, now: &dyn Fn() -> Instant) -> Output {
-    bounded_with(command, limit, now, &watch)
+    bounded_with(command, limit, KEPT, now, &watch)
 }
 
 /// `bounded_with` is [`bounded_by`] with `open` as the call that opens the child's pidfd. Where
 /// `open` fails, or a look through the descriptor it returned fails with an error other than
 /// `ECHILD`, the run ends at once: [`Held::kill`] and [`Held::reaped_within`] stop the child by
-/// its id, and the panic names the error.
+/// its id, and the panic names the error. The child's stdout and stderr share a limit of `kept`
+/// bytes.
 pub(super) fn bounded_with(
     mut command: Command,
     limit: Duration,
+    kept: usize,
     now: &dyn Fn() -> Instant,
     open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
 ) -> Output {
@@ -84,7 +83,7 @@ pub(super) fn bounded_with(
         panic!("{shown} is not started: the clock cannot represent a deadline {limit:?} ahead");
     };
     let (held, streams) = Held::start(&mut command, open);
-    finish(held, streams, &shown, limit, deadline, now)
+    finish(held, streams, &shown, limit, kept, deadline, now)
 }
 
 /// `bounded_started` collects the process-group leader's piped stdout and stderr under one deadline.
@@ -95,14 +94,17 @@ pub(crate) fn bounded_started(child: Child, limit: Duration) -> Output {
         .checked_add(limit)
         .expect("capture deadline fits");
     let (held, streams) = Held::of(child, &watch);
-    finish(held, streams, &shown, limit, deadline, &Instant::now)
+    finish(held, streams, &shown, limit, KEPT, deadline, &Instant::now)
 }
 
+/// `finish` ends the run with "wrote more than `kept` bytes" when [`Streams::read`] returns
+/// `Ok(false)`, before the turn's clock check.
 fn finish(
     mut held: Held,
     mut streams: Streams,
     shown: &str,
     limit: Duration,
+    kept: usize,
     deadline: Instant,
     now: &dyn Fn() -> Instant,
 ) -> Output {
@@ -115,11 +117,10 @@ fn finish(
         if let Some(reason) = unwatched(&held) {
             break reason;
         }
-        if let Some(error) = unread.take().or_else(|| streams.read(PAUSE).err()) {
-            break format!("was not read to its end: {error}");
-        }
-        if streams.stdout.len().saturating_add(streams.stderr.len()) > KEPT {
-            break format!("wrote more than {KEPT} bytes");
+        match unread.take().map_or_else(|| streams.read(PAUSE, kept), Err) {
+            Err(error) => break format!("was not read to its end: {error}"),
+            Ok(false) => break format!("wrote more than {kept} bytes"),
+            Ok(true) => {}
         }
         let ended = streams.ended() && held.ended();
         if let Some(reason) = unwatched(&held) {
@@ -360,26 +361,7 @@ impl Held {
                 _ => Err(io::Error::last_os_error()),
             }
         };
-        let through = |watch: &OwnedFd| {
-            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the
-            // flags word by value, and reads a zero `siginfo_t` pointer as absent. The kernel
-            // reads the first four of the six operands.
-            let sent = unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    Word::from(watch.as_raw_fd()),
-                    Word::from(libc::SIGKILL),
-                    ZERO,
-                    ZERO,
-                    ZERO,
-                    ZERO,
-                )
-            };
-            match sent {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
-            }
-        };
+        let through = |watch: &OwnedFd| Ok(pidfd_send_signal(watch, Signal::KILL)?);
         Some(Sent {
             group: send(-id),
             child: self.watch.as_ref().map_or_else(|_| send(id), through),
@@ -446,25 +428,10 @@ struct Streams {
 const ROUNDS: usize = 64;
 
 /// `nonblocking` adds `O_NONBLOCK` to the status flags of `stream`'s open file description.
-pub(crate) fn nonblocking(stream: &impl AsRawFd) -> io::Result<()> {
-    let descriptor = stream.as_raw_fd();
-    // SAFETY: Both `fcntl` calls pass their operands by value. `F_GETFL` ignores the third
-    // operand. When `F_GETFL` succeeds, `F_SETFL` receives the returned flags with `O_NONBLOCK`
-    // set.
-    let set = unsafe {
-        let flags = libc::fcntl(descriptor, libc::F_GETFL, 0 as libc::c_ulong);
-        flags != -1
-            && libc::fcntl(
-                descriptor,
-                libc::F_SETFL,
-                (flags | libc::O_NONBLOCK) as libc::c_ulong,
-            ) != -1
-    };
-    if set {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+pub(crate) fn nonblocking(stream: &impl AsFd) -> io::Result<()> {
+    let stream = stream.as_fd();
+    let flags = fcntl_getfl(stream)?;
+    Ok(fcntl_setfl(stream, flags | OFlags::NONBLOCK)?)
 }
 
 impl Streams {
@@ -484,14 +451,16 @@ impl Streams {
     /// that reports neither stream, after [`ROUNDS`] polls, or once both streams have ended;
     /// where both had ended at the call it sleeps for `pause` first.
     ///
+    /// `read` returns immediately when [`read_once`] returns `Ok(false)` or an error.
+    ///
     /// # Errors
     ///
     /// `read` propagates poll errors except `Interrupted` and read errors except `Interrupted`
     /// and `WouldBlock`.
-    fn read(&mut self, pause: Duration) -> io::Result<()> {
+    fn read(&mut self, pause: Duration, kept: usize) -> io::Result<bool> {
         if self.ended() {
             std::thread::sleep(pause);
-            return Ok(());
+            return Ok(true);
         }
         let mut wait = libc::c_int::try_from(pause.as_millis()).unwrap_or(libc::c_int::MAX);
         for _ in 0..ROUNDS {
@@ -509,35 +478,64 @@ impl Streams {
             if unsafe { libc::poll(polled.as_mut_ptr(), 2, wait) } == -1 {
                 let error = io::Error::last_os_error();
                 return match error.kind() {
-                    io::ErrorKind::Interrupted => Ok(()),
+                    io::ErrorKind::Interrupted => Ok(true),
                     _ => Err(error),
                 };
             }
+            // `stdout` and `stderr` share a limit of `kept` bytes.
             if polled[0].revents != 0 {
-                read_once(&mut self.out, &mut self.stdout)?;
+                let most = kept.saturating_sub(self.stderr.len());
+                if !read_once(&mut self.out, &mut self.stdout, most)? {
+                    return Ok(false);
+                }
             }
             if polled[1].revents != 0 {
-                read_once(&mut self.err, &mut self.stderr)?;
+                let most = kept.saturating_sub(self.stdout.len());
+                if !read_once(&mut self.err, &mut self.stderr, most)? {
+                    return Ok(false);
+                }
             }
             if self.ended() || (polled[0].revents == 0 && polled[1].revents == 0) {
                 break;
             }
             wait = 0;
         }
-        Ok(())
+        Ok(true)
     }
 }
 
 /// `read_once` appends the bytes of one read of `stream` to `bytes`, and sets `stream` to `None`
 /// where the read returned 0 bytes. A read that fails with `EINTR` or `EAGAIN` changes neither.
-pub(crate) fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<()> {
+/// Where `bytes` has room for fewer than 8192 bytes below `most`, the read asks for one byte
+/// past the room, and a read that returns that byte leaves `bytes` unchanged and returns
+/// `false`. When `bytes` needs more capacity, `read_once` requests space for the larger of
+/// `bytes.len()` and `count` additional bytes, capped at `room`.
+///
+/// # Errors
+///
+/// `read_once` returns a read error other than `Interrupted` and `WouldBlock`, and maps a failed
+/// reservation to `OutOfMemory`.
+pub(crate) fn read_once(
+    stream: &mut Option<impl Read>,
+    bytes: &mut Vec<u8>,
+    most: usize,
+) -> io::Result<bool> {
     let Some(open) = stream else {
-        return Ok(());
+        return Ok(true);
     };
+    let room = most.saturating_sub(bytes.len());
     let mut chunk = [0; 8192];
-    match open.read(&mut chunk) {
+    let asked = chunk.len().min(room.saturating_add(1));
+    match open.read(&mut chunk[..asked]) {
         Ok(0) => *stream = None,
-        Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+        Ok(count) if count > room => return Ok(false),
+        Ok(count) => {
+            if bytes.capacity() - bytes.len() < count {
+                let added = bytes.len().max(count).min(room);
+                bytes.try_reserve_exact(added)?;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
         Err(error)
             if matches!(
                 error.kind(),
@@ -545,7 +543,7 @@ pub(crate) fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> 
             ) => {}
         Err(error) => return Err(error),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// `group` and `child` report separate `SIGKILL` attempts against the child's original process

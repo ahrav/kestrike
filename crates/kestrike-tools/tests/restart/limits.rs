@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -13,7 +13,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::bounded::{
-    Cleanup, KEPT, Sent, Word, ZERO, bounded, bounded_by, bounded_with, nonblocking, raw,
+    Cleanup, KEPT, Sent, bounded, bounded_by, bounded_started, bounded_with, nonblocking, raw,
     read_once, watch,
 };
 use super::run::{Removed, Start};
@@ -89,7 +89,7 @@ fn refused_through(
     open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
 ) -> String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        bounded_with(command, LIMIT, now, open)
+        bounded_with(command, LIMIT, KEPT, now, open)
     }))
     .expect_err("the run is refused");
     payload
@@ -224,20 +224,8 @@ impl Watched {
 
     /// `kill` sends `SIGKILL` to the process the pidfd was opened for.
     fn kill(&self) {
-        // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the flags
-        // word by value, and reads a zero `siginfo_t` pointer as absent.
-        let sent = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                Word::from(self.0.as_raw_fd()),
-                Word::from(libc::SIGKILL),
-                ZERO,
-                ZERO,
-                ZERO,
-                ZERO,
-            )
-        };
-        assert_eq!(sent, 0, "pidfd_send_signal: {}", io::Error::last_os_error());
+        let sent = rustix::process::pidfd_send_signal(&self.0, rustix::process::Signal::KILL);
+        assert_eq!(sent, Ok(()), "pidfd_send_signal");
     }
 }
 
@@ -312,16 +300,145 @@ fn a_limit_that_the_clock_cannot_represent_starts_no_child() {
     assert!(!marker.exists(), "no child started");
 }
 
+/// The child writes `KEPT + 1` bytes across stdout and stderr to exercise `bounded`'s combined
+/// output limit.
 #[test]
 fn a_child_that_writes_past_the_kept_bytes_is_killed_and_named() {
-    let mut command = Command::new("/bin/sh");
-    let written = KEPT + (16 << 20);
-    command.args(["-c", &format!("exec head -c {written} /dev/zero")]);
-    let message = refused(command, &Instant::now);
+    let (out, err) = (KEPT / 2, KEPT - KEPT / 2 + 1);
+    let script =
+        format!("head -c {out} /dev/zero; head -c {err} /dev/zero >&2; exec sleep {SLEEPS}");
+    assert_eq!(KEPT, 268_435_456);
+    let said = format!(" wrote more than 268435456 bytes; {KILLED}");
+    let started = |mut command: Command| {
+        super::waitable().expect("SIGCHLD keeps a child's status");
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        bounded_started(command.spawn().expect("the shell starts"), LIMIT)
+    };
+    let runs: [(&str, &dyn Fn(Command) -> std::process::Output); 2] = [
+        ("bounded", &|command| bounded(command, LIMIT)),
+        ("bounded_started", &started),
+    ];
+    for (entry, run) in runs {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(command)))
+            .expect_err("the run is refused");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        assert!(message.ends_with(&said), "{entry}: {message}");
+    }
+}
+
+#[test]
+fn a_process_descriptor_of_no_positive_id_is_refused_as_invalid() {
+    for id in [0, -1, libc::pid_t::MIN] {
+        let refused = watch(id).err().map(|error| error.kind());
+        assert_eq!(refused, Some(io::ErrorKind::InvalidInput), "{id}");
+    }
+}
+
+/// With 8192-byte reads, `HELD` spans 12 full reads and a final 1696 bytes.
+const HELD: usize = 100_000;
+
+/// The child sleeps after writing past [`HELD`] so the test can distinguish limit enforcement
+/// from normal exit.
+#[test]
+fn a_run_returns_output_at_the_limit_and_ends_one_byte_past_it_on_either_stream() {
+    let run = |out: usize, err: usize, first: char, then: &str| {
+        let mut writes = [
+            format!("head -c {out} /dev/zero | tr '\\0' o"),
+            format!("head -c {err} /dev/zero | tr '\\0' e >&2"),
+        ];
+        if first == 'e' {
+            writes.reverse();
+        }
+        let script = format!("{}{then}", writes.join("; "));
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            bounded_with(command, LIMIT, HELD, &Instant::now, &watch)
+        }))
+    };
+    let fits = [
+        (60_000, HELD - 60_000, 'o'),
+        (60_000, HELD - 60_000, 'e'),
+        (HELD, 0, 'o'),
+        (0, HELD, 'e'),
+    ];
+    for (out, err, first) in fits {
+        let output = run(out, err, first, "").unwrap_or_else(|_| panic!("{out} {err} {first}"));
+        assert!(output.status.success(), "{out} {err} {first}");
+        assert!(
+            output.stdout == vec![b'o'; out],
+            "{out} {err} {first}: stdout"
+        );
+        assert!(
+            output.stderr == vec![b'e'; err],
+            "{out} {err} {first}: stderr"
+        );
+    }
+    let sleeps = format!("; exec sleep {SLEEPS}");
+    let past = [
+        (60_000, HELD - 59_999, 'o'),
+        (60_001, HELD - 60_000, 'e'),
+        (HELD + 1, 0, 'o'),
+        (0, HELD + 1, 'e'),
+    ];
+    for (out, err, first) in past {
+        let payload = run(out, err, first, &sleeps).expect_err("the run is refused");
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("the panic carries a formatted message");
+        assert!(
+            message.ends_with(&format!(" wrote more than {HELD} bytes; {KILLED}")),
+            "{out} {err} {first}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_read_past_the_room_appends_nothing_and_a_reservation_stops_at_the_limit() {
+    let (reader, mut writer) = io::pipe().expect("a pipe is made");
+    nonblocking(&reader).expect("the flag is set");
+    let flags = rustix::fs::fcntl_getfl(&reader).expect("the flags read");
+    assert!(flags.contains(rustix::fs::OFlags::NONBLOCK), "{flags:?}");
+    let mut stream = Some(reader);
+    let mut read = |written: &[u8], bytes: &mut Vec<u8>, most: usize| {
+        writer.write_all(written).expect("the bytes are written");
+        let fits = read_once(&mut stream, bytes, most).expect("the pipe reads");
+        assert!(stream.is_some(), "the pipe stands open");
+        fits
+    };
+    let mut bytes = Vec::new();
+    assert!(!read(&[7; 10], &mut bytes, 4), "five of ten bytes pass 4");
+    assert_eq!((bytes.len(), bytes.capacity()), (0, 0));
+    assert!(read(&[], &mut bytes, 5), "the five bytes left fill 5");
+    assert_eq!((bytes.as_slice(), bytes.capacity()), (&[7; 5][..], 5));
     assert!(
-        message.ends_with(&format!(" wrote more than {KEPT} bytes; {KILLED}")),
-        "{message}"
+        read(&[], &mut bytes, 5),
+        "an empty pipe reads as no progress"
     );
+    assert!(!read(&[8], &mut bytes, 5), "one byte passes a full 5");
+    assert!(!read(&[8], &mut bytes, 3), "one byte passes 3 below 5 held");
+    assert_eq!((bytes.as_slice(), bytes.capacity()), (&[7; 5][..], 5));
+    let mut bytes = Vec::with_capacity(6000);
+    bytes.resize(6000, 1);
+    assert!(read(&[2; 100], &mut bytes, 1 << 20));
+    assert_eq!((bytes.len(), bytes.capacity()), (6100, 12_000), "doubled");
+    let mut bytes = Vec::with_capacity(6000);
+    bytes.resize(6000, 1);
+    assert!(read(&[2; 100], &mut bytes, 6150));
+    assert_eq!((bytes.len(), bytes.capacity()), (6100, 6150), "capped");
+    assert!(
+        !read(&[2; 100], &mut bytes, 6150),
+        "51 of 100 bytes pass 6150"
+    );
+    assert_eq!((bytes.len(), bytes.capacity()), (6100, 6150));
 }
 
 #[test]
@@ -880,7 +997,7 @@ fn a_run_whose_pidfd_cannot_be_opened_is_refused_and_its_group_ends() {
         };
         let begun = Instant::now();
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            bounded_with(command, LIMIT, &Instant::now, &open)
+            bounded_with(command, LIMIT, KEPT, &Instant::now, &open)
         }));
         let lasted = begun.elapsed();
         let watched = member.take().expect("the open watched the sleeper");
@@ -923,7 +1040,7 @@ fn an_open_that_panics_leaves_the_child_stopped_and_reaped() {
     let mut command = Command::new("/usr/bin/sleep");
     command.arg(SLEEPS.to_string());
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        bounded_with(command, LIMIT, &Instant::now, &open)
+        bounded_with(command, LIMIT, KEPT, &Instant::now, &open)
     }));
     let payload = unwound.expect_err("the open's panic leaves the run");
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"the open unwinds"));
@@ -1170,24 +1287,27 @@ fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
     if !alone(STREAM, STREAM_AT) {
         return;
     }
-    let flags = |end: &dyn AsRawFd| {
-        // SAFETY: `F_GETFL` requires only the descriptor and touches no memory.
-        unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL, 0 as libc::c_ulong) }
+    let waits = |end: BorrowedFd<'_>| {
+        let flags = rustix::fs::fcntl_getfl(end).expect("the flags read");
+        !flags.contains(rustix::fs::OFlags::NONBLOCK)
     };
     let (reader, mut writer) = io::pipe().expect("a pipe is made");
-    assert_eq!(flags(&reader) & libc::O_NONBLOCK, 0);
+    assert!(waits(reader.as_fd()));
     nonblocking(&reader).expect("the flag is set");
-    assert_ne!(flags(&reader) & libc::O_NONBLOCK, 0);
-    assert_eq!(flags(&writer) & libc::O_NONBLOCK, 0, "the other end");
+    assert!(!waits(reader.as_fd()));
+    assert!(waits(writer.as_fd()), "the other end");
     let (mut stream, mut bytes) = (Some(reader), Vec::new());
-    read_once(&mut stream, &mut bytes).expect("an empty pipe reads as no progress");
+    let read = |stream: &mut Option<io::PipeReader>, bytes: &mut Vec<u8>| {
+        read_once(stream, bytes, 2).map(|fits| assert!(fits, "a read of two bytes or fewer"))
+    };
+    read(&mut stream, &mut bytes).expect("an empty pipe reads as no progress");
     assert!(stream.is_some() && bytes.is_empty());
     writer.write_all(b"ab").expect("the bytes are written");
-    read_once(&mut stream, &mut bytes).expect("the bytes read");
+    read(&mut stream, &mut bytes).expect("the bytes read");
     assert!(stream.is_some());
     assert_eq!(bytes, b"ab");
     drop(writer);
-    read_once(&mut stream, &mut bytes).expect("the end reads");
+    read(&mut stream, &mut bytes).expect("the end reads");
     assert!(
         stream.is_none(),
         "the stream ends at the read behind the close"

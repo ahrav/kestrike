@@ -2576,6 +2576,41 @@ fn a_replacement_that_names_a_standby_this_tick_refuses_a_handoff() {
     assert_eq!(zone.requests().len(), 0);
 }
 
+/// A `Replace` step that names no host is no designation, as the plan gives a created receipt whose listing
+/// refuses its layout: the survey that carries it admits the handoff, and the loop delivers the request.
+#[test]
+fn a_replacement_step_that_names_no_host_admits_and_delivers_a_handoff() {
+    use crate::failover::retire::Target;
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    let record = zone.record();
+    let stale = ShardRecord {
+        attempts: record.attempts - 1,
+        ..record
+    };
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.publish();
+    let directory = Ok(zone.fixture.directory());
+    let mut survey = (zone.fixture.zone).survey(directory, &mut zone.fixture.world, zone.now_us);
+    survey.plan.steps.push(Step::Replace {
+        shard: record.shard,
+        target: Target::of(&stale),
+        host: None,
+    });
+    zone.actuated(survey);
+    let admitted = zone.fixture.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    for _ in 0..3 {
+        zone.step();
+    }
+    assert_eq!((zone.unreleased(), zone.requests().len()), (1, 1));
+}
+
 #[test]
 fn a_census_slot_of_a_listed_shard_with_no_record_refuses_a_handoff() {
     use crate::failover::retire::Target;

@@ -16,7 +16,10 @@ use kestrike::storage::store::{
     self, Item, Key, Outcome, Store, Tracked, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
 
-use super::{DEVICES, PAIRS, VolumeActions, VolumeSpec, candidate, device, pair_hash};
+use super::{
+    DEVICES, PAIRS, VolumeActions, VolumeSpec, candidate, device, layout_tag, pair_hash,
+    tagged_layout,
+};
 use crate::client::Client;
 use crate::credentials::Role;
 use crate::ec2::replay::{
@@ -2182,4 +2185,33 @@ fn the_adapter_builds_only_for_its_zone_and_a_spec_that_holds_the_layout() {
         let built_actions = VolumeActions::new(offline("us-east-1"), &bounds, four.clone());
         assert_eq!(built_actions.is_some(), built, "{units} units");
     }
+}
+
+/// `tagged_layout` returns each layout from the text `layout_tag` writes for it, at the least and the greatest
+/// value of every field, so the zone listing reads the layout a create tagged its volume with.
+#[test]
+fn the_listing_reads_back_the_layout_text_a_create_writes() {
+    let fields = [
+        (0, 0, 0, 0),
+        (64, 3, 2, 1),
+        (u64::MAX, u32::MAX, u32::MAX, u32::MAX),
+    ];
+    for (units, slots, slot_units, entries) in fields {
+        let layout = Layout {
+            units,
+            slots,
+            slot_units,
+            entries,
+        };
+        assert_eq!(tagged_layout(&layout_tag(layout)), Some(layout));
+    }
+    assert_eq!(
+        layout_tag(Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 2,
+            entries: 1
+        }),
+        "64/3/2/1"
+    );
 }

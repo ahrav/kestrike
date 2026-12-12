@@ -23,6 +23,7 @@ use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
 use super::shared::{Crash, dict_of, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
+use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
 use super::values::said;
 use super::workspace::bound_bytes;
 use crate::args::Values;
@@ -32,7 +33,6 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::text;
 use crate::{hit_gate, python};
 
-const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
 const UNHELD: &str = "unheld.txt";
 
 static CONTRACT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^CONTRACT_CASE=(\S+)$"));
@@ -40,7 +40,6 @@ static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
-static MOUNT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^MOUNT_CASE=(\S+)$"));
 
 /// The workspace lane's protocol contract case, its bound on a library test process's peak and
 /// the patterns of those processes, as `scripts/rust-lane.sh` declares them.
@@ -89,22 +88,31 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     })
 }
 
-/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file
-/// contains exactly one line matching the selection judge's `STARTED`: `test <case> ... ok`,
-/// where `<case>` is `MOUNT_CASE` from `script`. A gap identifies why the evidence fails to
-/// establish that pass outside the hold.
+/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file's
+/// lines that match the selection judge's `STARTED` are, in any order, one `test <case> ... ok`
+/// for each case of `MOUNT_CASE` in `script` and no other line. A gap identifies why the
+/// evidence fails to establish those passes outside the hold: a case's line that is absent, that
+/// stands twice or that states another outcome, and a line of a case the declaration does not
+/// list.
 fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Text>, Fault> {
-    let Some(declared) = MOUNT_CASE.captures(script) else {
+    let Some(cases) = mount_cases(script) else {
         return Ok(Some(Text::from(
             "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of",
         )));
     };
-    let case = &declared[1];
+    if let Some(case) = repeated(&cases) {
+        return Ok(Some(text!(
+            "scripts/rust-lane.sh lists ",
+            case,
+            " twice in MOUNT_CASE, the cases unheld.txt holds the run of"
+        )));
+    }
+    let named = cases.join(" and of ");
     let Some(data) = bound_bytes(evidence, inputs, UNHELD)? else {
         return Ok(Some(text!(
             UNHELD,
             " cannot be read for the run of ",
-            case,
+            named.as_str(),
             " outside the hold: the evidence holds no bytes of a digest the receipt names for it"
         )));
     };
@@ -115,26 +123,26 @@ fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Te
             return Ok(Some(text!(
                 UNHELD,
                 " cannot be read for the run of ",
-                case,
+                named.as_str(),
                 " outside the hold: ",
                 reason
             )));
         }
     };
-    let lines: Vec<Value> = text
-        .split('\n')
-        .filter(|line| crate::selector::STARTED.is_match(line))
-        .map(|line| Value::String(Text::from(&line["test ".len()..])))
-        .collect();
-    if lines.len() == 1 && lines[0] == Value::String(text!(case, " ... ok")) {
+    let found: Vec<&str> = case_lines(&text).collect();
+    if found.len() == cases.len() && cases.iter().all(|case| passed_once(&text, case)) {
         return Ok(None);
     }
+    let lines = found
+        .into_iter()
+        .map(|line| Value::String(Text::from(line)))
+        .collect();
     Ok(Some(text!(
         UNHELD,
         " holds the case lines ",
         python::repr_3_9(&Value::Array(lines)),
         ", not the one passing run of ",
-        case,
+        named.as_str(),
         " outside the hold"
     )))
 }
