@@ -447,6 +447,7 @@ pub(crate) fn system_tool(program: &str) -> Result<Command, String> {
         .ok_or_else(|| format!("{program}: no executable along {TOOL_PATH}"))?;
     let mut command = Command::new(path);
     command.env_clear().env("PATH", TOOL_PATH);
+    command.stderr(super::said::child_error());
     Ok(command)
 }
 
