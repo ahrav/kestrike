@@ -1020,6 +1020,27 @@ pub(crate) fn behind_the_unheld_step(ended: &Run) -> &str {
     &ended.stdout[took.end()..]
 }
 
+/// `behind_the_suite` returns the whole seconds and the watchdog of the suite's line, which stands
+/// behind the unheld step's, and `ended.stdout` behind both lines. It panics where
+/// [`behind_the_unheld_step`] does, and with both streams unless the suite's line reads
+/// `suite took <digits> s of its <watchdog> watchdog` with seconds that fit `u64`.
+pub(crate) fn behind_the_suite(ended: &Run) -> (u64, &str, &str) {
+    let behind = behind_the_unheld_step(ended);
+    let took = regex::Regex::new(r"\Asuite took (\d+) s of its (\S+) watchdog\n")
+        .expect("the pattern compiles")
+        .captures(behind)
+        .unwrap_or_else(|| {
+            panic!(
+                "the lane's output holds no line of the suite behind the unheld step: {}{}",
+                ended.stdout, ended.stderr
+            )
+        });
+    let seconds = took[1].parse().expect("the suite's seconds fit");
+    let (line, watchdog) = (took.get(0).expect("the whole match"), took.get(2));
+    let watchdog = watchdog.expect("the watchdog's group").as_str();
+    (seconds, watchdog, &behind[line.end()..])
+}
+
 /// `held_line` is the summary's line of a lane that holds `evidence`.
 pub(crate) fn held_line(evidence: &Path) -> String {
     let evidence = evidence.display();
@@ -1107,7 +1128,7 @@ pub(crate) fn assert_the_lane_judged_the_runner_s_rows(
     );
     let verdict = first(
         r"\A::error::(the library's test process kestrike-0123abcd \(exit 0\) peaked at (\d+) MiB resident, above its bound of 32 MiB\n)\z",
-        behind_the_unheld_step(&ended),
+        behind_the_suite(&ended).2,
     );
     let rows = rows(suite);
     assert_eq!(

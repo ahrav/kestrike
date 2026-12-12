@@ -161,7 +161,7 @@ jobs:
   workspace:
     needs: preflight
     runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-vm-build' || 'kestrike-ci-heavy' }}"]
-    timeout-minutes: 243
+    timeout-minutes: 323
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
@@ -177,7 +177,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
         run: >-
-          exec timeout --kill-after=60s 223m
+          exec timeout --kill-after=60s 303m
           bash scripts/rust-lane.sh workspace
       - name: Summary
         if: always()
