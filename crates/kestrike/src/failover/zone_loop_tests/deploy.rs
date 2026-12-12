@@ -58,7 +58,7 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::deploy::{CommandRefusal, OpenRefusal};
 use crate::failover::zone_loop::directory::{Color, DirectoryState, Listing};
 use crate::failover::zone_loop::evidence::InstanceState;
-use crate::failover::zone_loop::plan::{Step, Survey};
+use crate::failover::zone_loop::plan::{Moves, Step, Survey};
 use crate::failover::zone_loop::sources::Delivery;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
@@ -1885,6 +1885,14 @@ fn actuate_refuses_a_survey_of_an_earlier_loop_at_the_same_tick_number_and_readi
     assert!(own.is_ok(), "{:?}", own.err());
 }
 
+/// The reading of the moves `survey` and `cell`'s loop share, where the survey's tick number is the loop's
+/// latest as well: the two things beside the identity that `ZoneLoop::admits` compares.
+fn same_tick_and_moves(cell: &Actuated, survey: &Survey) -> Option<Moves> {
+    let (tick, ..) = cell.zone.survey.times()?;
+    let moves = cell.zone.moving();
+    (survey.status().tick == tick && *survey.moves() == moves).then_some(moves)
+}
+
 /// TICK-ORDER, for a reopen. A served loop reads every host as under a move while its open phase's gate has not
 /// rebuilt, and reads the same behind a reopen of that phase, so the reading of the moves tells a survey of the
 /// earlier gate from one of the new gate in no way. A reopen the loop refuses and a rebuild that fails leave the
@@ -1988,6 +1996,125 @@ fn actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate() {
     let admitted = cell.zone.actuate(&gate, &held, cell.now_us, world);
     assert_eq!(admitted.err(), None);
     assert_eq!(stored(&cell), before);
+}
+
+/// TICK-ORDER, for a directory the loop admits behind a survey. A survey plans shard 1's reservation, which needs a
+/// new attach. A standalone `observe` then admits a later directory that turns the operator's hold on and changes
+/// nothing else, a hold under which the plan makes no such reservation (HOLDS in `zone_loop::plan`). The admission
+/// withdraws the survey's identity: `actuate` refuses the survey `Superseded` with no store or provider request
+/// and the stored records and census unchanged, the next survey reads the hold and plans no reservation, and
+/// `actuate` admits it.
+#[test]
+fn actuate_refuses_a_survey_taken_before_the_loop_admitted_the_operator_s_hold() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let mut cell = Actuated::new(6, 1);
+    let planned = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    assert!(!planned.plan().holds.operator);
+    let mut held = cell.fixture.listing.clone().unwrap();
+    held.version += 1;
+    held.zone_hold = true;
+    cell.fixture.listing = Some(held);
+    let later = Ok(cell.fixture.directory());
+    let observed = (cell.zone).observe(later, &mut cell.fixture.world, cell.now_us);
+    assert!(observed.zone.as_ref().unwrap().directory.zone_hold());
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let (before, events) = (stored(&cell), cell.fixture.world.events().len());
+    assert_eq!(same_tick_and_moves(&cell, &planned), Some(Moves::NONE));
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(cell.fixture.world.events().len(), events);
+    assert_eq!(stored(&cell), before);
+    let under_hold = cell.survey();
+    assert!(under_hold.plan().holds.operator);
+    assert_eq!(reserved(&under_hold), None, "{:?}", under_hold.plan().steps);
+    let world = &mut cell.fixture.world;
+    let admitted = cell.zone.actuate(&gate, &under_hold, cell.now_us, world);
+    assert_eq!(admitted.err(), None);
+    assert_eq!(stored(&cell), before);
+}
+
+/// The directory of `zone`'s listing one version later, with `owner`'s request key or report key derived from
+/// another host key and every other key as the fixture derives it.
+fn rekeyed_directory(
+    zone: &Zone,
+    request: bool,
+) -> crate::failover::zone_loop::directory::Directory<
+    crate::failover::zone_loop::directory::ReconcilerProjection,
+> {
+    use crate::failover::report::ReportKey;
+    use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    let mut listing = zone.fixture.listing.clone().unwrap();
+    listing.version += 1;
+    let mut keys = super::directory::report_keys(&listing);
+    for (at, key) in &mut keys {
+        if *at != host(OWNER) {
+            continue;
+        }
+        match key {
+            DerivedKey::Request(value) if request => *value = RequestKey::value(&host_key(90)),
+            DerivedKey::Report(key) if !request => *key = ReportKey::derive(&host_key(90)),
+            _ => {}
+        }
+    }
+    Directory::new(listing, keys).unwrap()
+}
+
+/// TICK-ORDER, for a key the loop admits behind a survey. The gate has admitted a transfer whose first copy is
+/// due, and a survey is taken over repeated reports. A standalone `observe` then admits a later directory that
+/// changes the owner's request key alone, and accepts no report. The admission withdraws the survey's identity:
+/// `actuate` refuses the survey `Superseded` and no request leaves under the earlier key. The next survey of
+/// that directory sends the transfer's one request, which opens under the new key and not under the earlier one.
+/// A directory that changes the owner's report key alone withdraws a survey in the same way.
+#[test]
+fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_host_s_new_request_or_report_key() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let gate = StandbyGate::qualified();
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    let due = zone.survey();
+    let rotated = rekeyed_directory(&zone, true);
+    let world = &mut zone.fixture.world;
+    let observed = (zone.fixture.zone).observe(Ok(rotated.clone()), world, zone.now_us);
+    assert!(observed.zone.is_ok());
+    let world = &mut zone.fixture.world;
+    let refused = (zone.fixture.zone).actuate(&gate, &due, zone.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    let world = &mut zone.fixture.world;
+    let own = (zone.fixture.zone).survey(Ok(rotated.clone()), world, zone.now_us);
+    let world = &mut zone.fixture.world;
+    let admitted = (zone.fixture.zone).actuate(&gate, &own, zone.now_us, world);
+    assert_eq!(admitted.err(), None);
+    let [(to, bytes)] = &zone.fixture.world.requests[..] else {
+        panic!("{} requests", zone.fixture.world.requests.len());
+    };
+    assert_eq!(*to, host(OWNER));
+    let admitted_key = rotated.keys().request(host(OWNER)).unwrap();
+    assert!(decode(bytes, *to, &admitted_key).is_ok());
+    let earlier_key = RequestKey::derive(&host_key(OWNER));
+    assert!(decode(bytes, *to, &earlier_key).is_err());
+
+    let mut zone = Zone::new();
+    zone.publish();
+    let read = zone.survey();
+    let rotated = rekeyed_directory(&zone, false);
+    let world = &mut zone.fixture.world;
+    let observed = (zone.fixture.zone).observe(Ok(rotated), world, zone.now_us);
+    assert!(observed.zone.is_ok());
+    let world = &mut zone.fixture.world;
+    let refused = (zone.fixture.zone).actuate(&gate, &read, zone.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
 }
 
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of

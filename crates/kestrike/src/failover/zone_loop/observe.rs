@@ -557,7 +557,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return Ok(next);
             }
             next.succeeds(held).map_err(Source::Succession)?;
-            for host in next.rekeyed(held) {
+            let rekeyed = next.rekeyed(held);
+            // TICK-ORDER: the latest survey planned without this hold, read its reports under the earlier report
+            // keys, and seals its requests under the earlier request keys.
+            let held_on = next.zone_hold() && !held.zone_hold();
+            if held_on || !rekeyed.is_empty() || next.request_rekeyed(held) {
+                self.survey.revoke();
+            }
+            for host in rekeyed {
                 self.reports.forget(host);
                 self.tags.remove(&host);
                 self.refused.remove(&host);
