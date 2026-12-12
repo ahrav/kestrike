@@ -712,8 +712,9 @@ fn prepared(
     let started = |seeded: &[String], named: bool| {
         (scope.start(named, seeded, Value::Null)).map_err(Ending::named("record"))
     };
-    let carried =
-        |layout| sizing::storage(gated.shape, layout).map_err(Ending::named("sizing-storage"));
+    let carried = |layout| {
+        sizing::storage(gated.shape, gated.pattern, layout).map_err(Ending::named("sizing-storage"))
+    };
     let (named, seeded, built) = match client.read::<ShardRecord>(Key::Shard(shard)) {
         Ok(read) => {
             let named = read.value().checkpoint.is_some();

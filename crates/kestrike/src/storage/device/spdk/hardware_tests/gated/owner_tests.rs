@@ -768,20 +768,22 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
     }
 
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    assert!(sizing::storage(&shape(), &sized.layout).is_ok());
+    assert!(sizing::storage(&shape(), PATTERN, &sized.layout).is_ok());
     let needed = sizing::object_slots(&shape()).unwrap();
     let short = crate::failover::records::Layout {
         entries: u32::try_from(needed - 1).unwrap(),
         ..sized.layout
     };
-    let refused = sizing::storage(&shape(), &short).err().unwrap_or_default();
+    let refused = sizing::storage(&shape(), PATTERN, &short)
+        .err()
+        .unwrap_or_default();
     assert!(refused.contains("the layout's entry cap"), "{refused}");
     let packed = Shape {
         keys: 300,
         ..shape()
     };
     let sized = sizing::sized(&packed, PATTERN, &BOUNDS).unwrap();
-    let refused = sizing::storage(&packed, &sized.layout)
+    let refused = sizing::storage(&packed, PATTERN, &sized.layout)
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the resident pattern"), "{refused}");
@@ -2981,7 +2983,7 @@ fn arena_of(
 #[test]
 fn an_arena_the_attach_would_refuse_for_a_storage_pool_is_refused_bounds_ahead_of_the_store() {
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
-    let storage = sizing::storage(&shape(), &sized.layout).unwrap();
+    let storage = sizing::storage(&shape(), PATTERN, &sized.layout).unwrap();
     let (fills, chunk) = (storage.fill_records as u32, storage.record.chunk_len());
     let bytes = shape().values().buffer_bytes;
     assert!(bytes.is_multiple_of(chunk) && chunk > IO_UNIT as u32);

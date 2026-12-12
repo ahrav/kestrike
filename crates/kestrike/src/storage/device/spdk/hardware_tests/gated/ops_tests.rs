@@ -18,6 +18,8 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::CoveragePage;
 use crate::net::link::{Faults, Net};
 use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
+use crate::storage::device::disk::CommandToken;
+use crate::storage::device::sim::Stage;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 
@@ -783,6 +785,109 @@ fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
             "key {key}"
         );
     }
+}
+
+fn holding_delta_writes(
+    rig: &mut Sim<'_>,
+    region: std::ops::Range<u64>,
+    holding: Rc<Cell<bool>>,
+) -> Rc<RefCell<Vec<CommandToken>>> {
+    let held = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&held);
+    rig.hold = Some(Box::new(move |control| {
+        let mut kept = kept.borrow_mut();
+        if !holding.get() {
+            kept.drain(..).for_each(|token| control.release(token));
+            return;
+        }
+        let stage = Stage::Execute;
+        for (token, candidate) in control
+            .ready(stage)
+            .into_iter()
+            .zip(control.candidates(stage))
+        {
+            let bytes = candidate.0;
+            let start = u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]);
+            if bytes[10] == 1 && region.contains(&start) {
+                control.hold(token);
+                kept.push(token);
+            }
+        }
+    }));
+    held
+}
+
+#[test]
+fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_and_hits_warm() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let mut requests: Vec<_> = (0..4).map(|key| fill(key, 1, class)).collect();
+    requests.extend((0..3).map(|key| invalidate(key, 1)));
+    let refill = fill(0, 2, class);
+    requests.push(refill);
+    let pattern = Pattern {
+        fills: 5,
+        invalidations: 3,
+    };
+    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
+        .unwrap()
+        .layout;
+    let first = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
+    let holding = Rc::new(Cell::new(false));
+    let held = holding_delta_writes(&mut rig, first..layout.units, Rc::clone(&holding));
+    let (at_refill, seen_held) = (Rc::new(Cell::new(None)), Rc::clone(&held));
+    let counted = Rc::clone(&at_refill);
+    let link: Link = Box::new(move |(request, ended), _| {
+        let Some(asked) = request else {
+            return;
+        };
+        match (asked.op, ended) {
+            (Op::Invalidate, None) => holding.set(true),
+            (Op::Fill, None) if asked == refill => {
+                counted.set(counted.get().or(Some(seen_held.borrow().len())));
+            }
+            (Op::Fill, Some(_)) if asked == refill => holding.set(false),
+            _ => {}
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let run = Run {
+        pattern,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert!(told.iter().all(|told| *told == Replied::Acked), "{told:?}");
+    assert!(
+        at_refill.get().is_some_and(|held| held > 0),
+        "a REMOVE block stayed unwritten as the refill started: {:?}",
+        at_refill.get()
+    );
+    assert!(held.borrow().is_empty(), "the hold ended with the refill");
+
+    let gets: Vec<_> = (0..4).map(|key| get(key, class)).collect();
+    let second = Run {
+        pattern,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(hit(&told[0]), Some(&bytes(0, 2, class)[..]), "{told:?}");
+    assert_eq!(told[1..3], [Replied::Miss, Replied::Miss], "{told:?}");
+    assert_eq!(hit(&told[3]), Some(&bytes(3, 1, class)[..]), "{told:?}");
 }
 
 fn raising(
