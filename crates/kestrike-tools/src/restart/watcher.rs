@@ -383,7 +383,14 @@ extern "C" fn forked() {
             None
         };
         if let Some(line) = failed {
-            libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
+            let mut out = libc::pollfd {
+                fd: libc::STDERR_FILENO,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            if libc::poll(&raw mut out, 1, 0) == 1 && out.revents == libc::POLLOUT {
+                libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
+            }
             libc::kill(libc::getpid(), libc::SIGKILL);
             libc::_exit(UNSIGNALLED);
         }
@@ -526,9 +533,10 @@ fn acknowledged(wake: &libc::sigset_t, left: &mut libc::c_int) -> Option<bool> {
         if taken == ACK {
             // SAFETY: the kernel filled `info`, and every bit pattern is valid for the integer
             // and pointer fields of `Queued`.
-            let Queued { code, sender, .. } = unsafe { info.queued };
+            let (code, sender) = unsafe { (info.whole.si_code, info.queued.sender) };
             let queued = sender.value.sival_ptr.addr() == usize::from(HANDED);
-            return Some(code == libc::SI_QUEUE && queued);
+            let stripped = code == libc::SI_USER && sender.process == 0 && sender.user == 0;
+            return Some((code == libc::SI_QUEUE && queued) || stripped);
         }
         if !again() {
             return None;
@@ -580,6 +588,9 @@ fn acknowledge(pin: &OwnedFd) -> io::Result<()> {
             },
         },
     };
+    info.whole.si_signo = ACK;
+    info.whole.si_errno = 0;
+    info.whole.si_code = libc::SI_QUEUE;
     queued(pin, ACK, &raw const info, 0)
 }
 

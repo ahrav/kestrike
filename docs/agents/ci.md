@@ -3465,9 +3465,11 @@ require:
   The row's filter `chaos_` selects the case
   `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
   which fails the row when the marking, the fork handlers or the watcher's
-  start failed in the process that runs the row's cases, and when no filter
-  of the row's command selects the case; it does not read
-  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
+  start failed in the process that runs the row's cases; it does not read
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`). In a
+  run that includes the case, such as the workspace suite, the case also
+  fails when no filter of the row's command selects it; the row itself
+  runs without the case once its filter stops selecting it.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with

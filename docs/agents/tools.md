@@ -273,12 +273,14 @@ of the executable, whether or not the case uses `Start`:
   A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
   run. A child whose request for SIGKILL the kernel refuses, or whose handoff to the watcher fails,
-  writes one line on descriptor 2 and ends by SIGKILL before its program starts, or by
+  writes one line on descriptor 2, where that descriptor takes it at once, and ends by SIGKILL
+  before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
   later, to the process group the child leads. Where no watcher answered at the start of the
-  process, `arranged` records it, a child hands nothing over, and the exit of its forking thread
-  alone ends it.
+  process, `arranged` records it and a child hands nothing over. Its request for SIGKILL at the
+  exit of its forking thread is then the only cleanup, and a child whose request the kernel
+  cleared is not ended.
 
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`

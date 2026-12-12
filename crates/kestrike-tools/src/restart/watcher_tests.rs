@@ -169,6 +169,7 @@ fn ended_carriers(bench: &Path) -> usize {
         .filter_map(|id| Pinned::carrying(id, TOKEN, bench.as_os_str()).ok())
         .fold(0, |found, carrier| {
             let _a_reaped_carrier_takes_none = carrier.signal(libc::SIGKILL);
+            carrier.released();
             found + 1
         })
 }
@@ -416,10 +417,11 @@ impl Owned {
 
 impl Drop for Owned {
     fn drop(&mut self) {
-        if self.reaped || signalled(&self.pin, libc::SIGKILL, 0).is_err() {
+        if self.reaped {
             return;
         }
-        if readable_within(&self.pin, ANSWER_MS) {
+        let sent = signalled(&self.pin, libc::SIGKILL, 0).is_ok();
+        if !sent || readable_within(&self.pin, ANSWER_MS) {
             let mut status = 0;
             // SAFETY: `status` remains writable until `waitpid` returns.
             unsafe { libc::waitpid(self.id, &raw mut status, libc::WNOHANG) };
@@ -882,6 +884,9 @@ fn sending(near: RawFd, limit: libc::rlim_t, told: Option<RawFd>) -> libc::c_int
     if unprivileged().is_err() {
         return 2;
     }
+    if !capabilities().is_ok_and(|(_, sets)| sets[0].effective & SYS_ADMIN_AND_SYS_RESOURCE == 0) {
+        return 6;
+    }
     // SAFETY: all-zero bytes form a valid `rlimit` value, which `getrlimit` writes and
     // `setrlimit` reads.
     let lowered = unsafe {
@@ -984,8 +989,8 @@ fn a_send_waits() {
     assert_eq!(
         exit_of(sender),
         Some(0),
-        "the sender clears its capabilities (2), sets its limit (3), sends (1, 4) and tells its \
-         refused send (5)"
+        "the sender clears its capabilities (2, 6), sets its limit (3), sends (1, 4) and tells \
+         its refused send (5)"
     );
     assert!(readable(&far), "the record arrives");
     assert_eq!(
@@ -1046,12 +1051,15 @@ fn a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit() {
     for (beside, privileged) in [(0, false), (CROWD / 2 + 8, false), (0, true)] {
         let [gate, kept] = pair().expect("the gate is made");
         let holder = forked(|| {
+            let low = libc::c_uint::try_from(gate.as_raw_fd()).unwrap_or(0);
+            let alone = (low <= 3 || super::close_range(3, low - 1, 0))
+                && super::close_range(low + 1, libc::c_uint::MAX, 0);
             let Ok([_other, others]) = pair() else {
                 return 2;
             };
             let spare = others.as_raw_fd();
             let crowded = (0..beside).all(|_| sent(spare, &[HANDED], spare, &mut 0));
-            told_and_released(&gate, crowded, HOLD_MS)
+            told_and_released(&gate, alone && crowded, HOLD_MS)
         });
         assert_eq!(
             answered(&kept, ANSWER_MS),
@@ -1214,7 +1222,7 @@ fn filtered(calls: [libc::c_long; 2], first: Option<u32>, action: u32) -> io::Re
         ) == 0
             && libc::syscall(
                 libc::SYS_seccomp,
-                Word::from(libc::SECCOMP_SET_MODE_FILTER),
+                libc::SECCOMP_SET_MODE_FILTER as Word,
                 ZERO,
                 (&raw const program) as Word,
                 ZERO,
@@ -1514,7 +1522,11 @@ fn the_watcher_of_a_process_that_leads_no_group_answers_the_kernel_s_group_suppo
     });
 }
 
-extern "C" fn noted(_signal: libc::c_int) {}
+static NOTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+extern "C" fn noted(_signal: libc::c_int) {
+    NOTED.fetch_add(1, Ordering::SeqCst);
+}
 
 #[test]
 fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
@@ -1528,6 +1540,7 @@ fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
             (installed, libc::pthread_self())
         };
         assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+        let [far, _near] = pair().expect("the silent socket is made");
         let done = std::sync::Arc::new(AtomicBool::new(false));
         let interrupting = std::thread::spawn({
             let done = std::sync::Arc::clone(&done);
@@ -1540,13 +1553,16 @@ fn a_startup_wait_that_signals_interrupt_ends_at_its_bound() {
                 }
             }
         });
-        let [far, _near] = pair().expect("the silent socket is made");
         let begun = Instant::now();
         let answer = answered(&far, 300);
         let took = begun.elapsed();
         done.store(true, Ordering::SeqCst);
         interrupting.join().expect("the interrupting thread ends");
         assert_eq!(answer, None, "a silent socket answered");
+        assert!(
+            NOTED.load(Ordering::SeqCst) > 0,
+            "no signal reached the waiting thread"
+        );
         assert!(
             took >= Duration::from_millis(300),
             "the wait ended in {took:?}"
@@ -1687,6 +1703,10 @@ fn carrying(socket: &OwnedFd, text: &[u8], carried: &[RawFd]) -> bool {
         iov_len: text.len(),
     };
     let mut room = [0_u64; 8];
+    assert!(
+        carried.len() <= 3,
+        "a record of the cases carries a few descriptors"
+    );
     let width = libc::c_uint::try_from(size_of_val(carried)).expect("a few descriptors");
     // SAFETY: All-zero bytes form a valid `msghdr`.
     unsafe {
@@ -1882,6 +1902,7 @@ fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
     );
     let id =
         std::any::type_name_of_val(&the_process_that_runs_the_chaos_cases_is_arranged_before_main);
+    let id = id.split_once("::").map_or(id, |(_, path)| path);
     let row = crate::hook::Check::Judges.row();
     let filters: Vec<&str> = row
         .argv
