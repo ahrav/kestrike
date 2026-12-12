@@ -62,7 +62,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 
 enum Binding {
     Rule(Arc<Bound>),
-    Callable(usize),
+    Callable(usize, bool),
 }
 
 impl Binding {
@@ -79,6 +79,7 @@ struct Index {
     owner: usize,
     function: Option<usize>,
     scopes: Vec<BTreeMap<String, Binding>>,
+    block_functions: BTreeMap<usize, usize>,
     inline: Vec<modules::Part>,
     history_ending: bool,
     is_failure_impl: bool,
@@ -99,6 +100,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         owner: 0,
         function: None,
         scopes: Vec::new(),
+        block_functions: BTreeMap::new(),
         inline: Vec::new(),
         history_ending: false,
         is_failure_impl: false,
@@ -177,7 +179,7 @@ impl Index {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
-    fn function(&mut self, sig: &Signature, body: &Block, visible: bool) {
+    fn register(&mut self, sig: &Signature, visible: bool) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
         self.file.functions.push(Function {
@@ -185,12 +187,29 @@ impl Index {
             site,
             visible,
             method: sig.receiver().is_some(),
-            local: self.function.is_some(),
+            local: !self.scopes.is_empty(),
             changed: false,
             returns: Vec::new(),
         });
+        id
+    }
+
+    fn function(&mut self, sig: &Signature, body: &Block, visible: bool) {
+        let id = self
+            .block_functions
+            .remove(&sig.ident.span().byte_range().start)
+            .unwrap_or_else(|| self.register(sig, visible));
         let previous = self.function.replace(id);
-        let scopes = std::mem::replace(&mut self.scopes, vec![BTreeMap::new()]);
+        let items = self
+            .scopes
+            .iter()
+            .flatten()
+            .filter_map(|(name, binding)| match binding {
+                Binding::Callable(id, true) => Some((name.clone(), Binding::Callable(*id, true))),
+                _ => None,
+            })
+            .collect();
+        let scopes = std::mem::replace(&mut self.scopes, vec![items]);
         let mut inputs = sig.inputs.iter();
         if sig.receiver().is_some() {
             inputs.next();
@@ -446,7 +465,7 @@ impl<'ast> Visit<'ast> for Index {
         }
         if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
             self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id)) = self.lookup(&parts[0]) {
+        } else if let Some(Binding::Callable(id, _)) = self.lookup(&parts[0]) {
             self.push(expr.span(), Event::Reference(parts, Some(*id)));
         }
         visit::visit_expr_path(self, expr);
@@ -474,7 +493,7 @@ impl<'ast> Visit<'ast> for Index {
                 } else {
                     None
                 };
-                let local = if let Some(Binding::Callable(id)) = binding {
+                let local = if let Some(Binding::Callable(id, _)) = binding {
                     Some(*id)
                 } else {
                     None
@@ -573,6 +592,13 @@ impl<'ast> Visit<'ast> for Index {
                     Value::Unknown("a macro's input declares the rule constant")
                 };
                 self.bind(&item.ident, Binding::rule(value, false));
+            } else if let Stmt::Item(Item::Fn(item)) = stmt
+                && self.active(&item.attrs)
+            {
+                let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
+                let offset = item.sig.ident.span().byte_range().start;
+                self.block_functions.insert(offset, id);
+                self.bind(&item.sig.ident, Binding::Callable(id, true));
             }
         }
         for stmt in &block.stmts {
@@ -595,7 +621,7 @@ impl<'ast> Visit<'ast> for Index {
                 && self.active(&closure.attrs)
             {
                 let id = self.named_closure(ident, closure);
-                self.bind(ident, Binding::Callable(id));
+                self.bind(ident, Binding::Callable(id, false));
                 return;
             }
             self.visit_expr(&init.expr);
@@ -744,7 +770,11 @@ impl Index {
                 return;
             }
             UseTree::Rename(alias) => {
-                self.push(alias.span(), Event::HistoryName(name(&alias.ident)));
+                let original = name(&alias.ident);
+                self.push(alias.span(), Event::Reference(vec![original.clone()], None));
+                if !self.history_ending {
+                    self.push(alias.span(), Event::HistoryName(original));
+                }
                 alias.ident.unraw() == "Failure"
             }
             UseTree::Name(leaf) => {
@@ -782,11 +812,11 @@ impl Index {
                 .and_then(|ident| self.lookup(&name(ident)))
             {
                 Some(Binding::Rule(bound)) => bound.changed.store(true, Relaxed),
-                Some(Binding::Callable(id)) => {
+                Some(Binding::Callable(id, false)) => {
                     let id = *id;
                     self.file.functions[id].changed = true;
                 }
-                None => {}
+                Some(Binding::Callable(_, true)) | None => {}
             },
             Expr::Tuple(tuple) => {
                 for part in &tuple.elems {
