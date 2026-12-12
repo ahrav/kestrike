@@ -26,11 +26,11 @@ struct Names<'a, F> {
     projection: Option<Vec<usize>>,
 }
 
-impl<'ast, F: FnMut(&Ident, Option<&[usize]>)> Visit<'ast> for Names<'_, F> {
+impl<'ast, F: FnMut(&syn::PatIdent, Option<&[usize]>)> Visit<'ast> for Names<'_, F> {
     fn visit_pat(&mut self, pat: &'ast Pat) {
         match pat {
             Pat::Ident(pat) => {
-                (self.bind)(&pat.ident, self.projection.as_deref());
+                (self.bind)(pat, self.projection.as_deref());
                 if let Some((_, nested)) = &pat.subpat {
                     self.visit_pat(nested);
                 }
@@ -67,11 +67,12 @@ impl Index {
     pub(super) fn bind_pattern(
         &mut self,
         pat: &Pat,
-        mut binding: impl FnMut(&Ident, Option<&[usize]>) -> Binding,
+        mut value: impl FnMut(&Ident, Option<&[usize]>) -> Value,
     ) {
         Names {
-            bind: &mut |ident: &Ident, projection: Option<&[usize]>| {
-                self.bind(ident, binding(ident, projection))
+            bind: &mut |pat: &syn::PatIdent, projection: Option<&[usize]>| {
+                let value = value(&pat.ident, projection);
+                self.bind(&pat.ident, Binding::rule(value, pat.mutability.is_some()))
             },
             projection: Some(Vec::new()),
         }
@@ -80,26 +81,24 @@ impl Index {
 
     pub(super) fn mask(&mut self, pat: &Pat) {
         let function = self.function;
-        self.bind_pattern(pat, |ident, _| {
-            Binding::Rule(Value::Unbound(name(ident), function))
-        });
+        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
     }
 
     pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr) {
         let mut found = Vec::new();
-        let mut collect = |ident: &Ident, path: Option<&[usize]>| {
+        let mut collect = |pat: &syn::PatIdent, path: Option<&[usize]>| {
             let value = path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
                 self.value(expr, path)
             });
-            found.push((ident.clone(), value));
+            found.push((pat.ident.clone(), pat.mutability.is_some(), value));
         };
         Names {
             bind: &mut collect,
             projection: Some(Vec::new()),
         }
         .visit_pat(pat);
-        for (ident, value) in found {
-            self.bind(&ident, Binding::Rule(value));
+        for (ident, mutable, value) in found {
+            self.bind(&ident, Binding::rule(value, mutable));
         }
     }
 
@@ -168,10 +167,7 @@ impl Index {
                 .map_or(Value::Unknown("tuple arm binds no rule"), |arg| {
                     self.value(arg, &indices[1..])
                 }),
-            expr if !indices.is_empty() => {
-                let _ = expr;
-                Value::Unknown("tuple pattern binds no rule")
-            }
+            _ if !indices.is_empty() => Value::Unknown("tuple pattern binds no rule"),
             Expr::Path(expr)
                 if expr.qself.is_none()
                     && expr
@@ -187,7 +183,7 @@ impl Index {
                     && let Some(binding) = self.lookup(name)
                 {
                     return match binding {
-                        Binding::Rule(value) => value.clone(),
+                        Binding::Rule(bound) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(_) => Value::Unknown("a closure is not a rule"),
                     };
                 }
