@@ -316,7 +316,6 @@ impl Getting {
             }
             return Step::default();
         };
-        self.taken(client, id);
         let outcome = fetched(fetched_as, self.ordered);
         let seen = Seen::Fetched(fetched_as, self.bytes.len());
         let verified = (outcome == Outcome::Hit).then(|| Verified {

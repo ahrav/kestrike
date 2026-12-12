@@ -95,7 +95,6 @@ fn served(
             ..run
         };
         let tenured = tenured_by(rig, doubled, setup, run);
-        requested.store(true, Ordering::Release);
         (tenured, client.join().unwrap())
     });
     let taken = PLANT.with(|planted| {
