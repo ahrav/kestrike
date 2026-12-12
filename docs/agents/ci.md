@@ -4209,7 +4209,12 @@ Two limits stand. A receipt the tip changes passes where its diagnostic stays eq
 byte for byte. A stored receipt whose outcome is `incomplete` and that its
 judge writes again at exit 3 prints no diagnostic, so the row reads no
 unjudged line for it: the replay compares receipts, and that receipt states
-itself that its judge decided nothing.
+itself that its judge decided nothing. Once such a receipt differs from the
+one its judge writes, as every run receipt does in `key.judge` after a
+change to a file the judges' digest covers, its diagnostic states exit 3 and
+the row refuses it at the tip and at a base, the base of the push that
+writes the receipts again included. The receipts stored at the commit that
+adds this sentence hold the outcomes `held`, `broken` and `invalid` alone.
 
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start
