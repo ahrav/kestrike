@@ -6149,6 +6149,48 @@ fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_
     assert!(cuts >= 6, "{cuts} syncs of a keep were cut");
 }
 
+/// A draw's read of the marker admits the entry at the kept and at the staging name before it reads the entry's identity. An entry that is a mount point, whose mount state does not read, or that is no directory refuses the read under the entry's own name, and the marker and the entry stand with no live store made. A removal's read of a leftover marker admits the kept entry the same way. With the entry read as a directory that is no mount point, the same read removes the marker, which names no directory.
+#[test]
+fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_and_keeps_the_marker()
+ {
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    let sides = [
+        (owner::KEPT, "the kept soak-store"),
+        ("soak-store.removed", "the removed soak-store"),
+    ];
+    for (name, what) in sides {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (side, live) = (dir.join(name), dir.join(crate::soak::STORE_DIR));
+        state::publish(dir, RETIRING, b"7 11\n").unwrap();
+        let marker = || state::read(dir, RETIRING).unwrap();
+        let orphan = Some("7 11\n".to_owned());
+
+        put(&side, b"no directory\n").unwrap();
+        let cut = owner::condemned_at_draw(dir).unwrap_err();
+        assert_eq!(cut.what, format!("{what} is no directory"));
+        assert_eq!((marker(), live.exists()), (orphan.clone(), false), "{name}");
+        std::fs::remove_file(&side).unwrap();
+
+        private(&side);
+        let mounted = mount_at(&side, true);
+        let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
+        assert_eq!(cut.what, format!("{what} is a mount point"));
+        let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{name}");
+        if name == owner::KEPT {
+            let cut = remove_store_with(dir, &mounted).unwrap_err();
+            assert_eq!(cut.what, "soak-store is a mount point");
+        }
+        assert_eq!((marker(), live.exists()), (orphan, false), "{name}");
+        assert!(side.is_dir(), "{name}");
+
+        let unmounted = mount_at(&side, false);
+        assert_eq!(owner::condemned_at_draw_with(dir, &unmounted), Ok(false));
+        assert_eq!((marker(), live.exists()), (None, false), "{name}");
+    }
+}
+
 /// A removal beside a retirement marker that names the live store, with no store at the staging name, leaves that marker in place until the store has left the live name. At every record step of a removal cut at any directory sync, and behind the removal, the store reads condemned or stands at the live name no longer.
 #[test]
 fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it_stands() {

@@ -2251,7 +2251,8 @@ fn a_draw_beside_a_kept_store_the_marker_names_is_refused_where_the_staging_name
     let stands = entries(dir);
 
     let read = condemned_at_draw(dir);
-    assert_eq!(read, Err(Cut::new("soak-store is no directory")));
+    let no_directory = Cut::new("the removed soak-store is no directory");
+    assert_eq!(read, Err(no_directory));
     let refused = Some(Refused::new("store"));
     let taken = taken_authorities(&mut lock, 2);
     assert_eq!(refusals(&taken), [refused.clone(), refused]);
