@@ -3175,6 +3175,46 @@ fn a_repeat_detach_request_goes_out_at_the_settle_time_and_not_before() {
     cell.clean();
 }
 
+/// DETACH-LISTED's witness is the surveyed entry's by its sequence number and its instance. The loop requested
+/// the detach of the lost standby's instance, which stays listed. A survey inside that request's settle time
+/// reads the ended entry bound to another instance, one the listing also shows and the loop sent no request for,
+/// and the stored record binds the entry to the first instance again ahead of the step. The step's witness so
+/// holds the surveyed entry's number and the first instance. The step waits `Moved` and sends no second detach
+/// of that instance inside its settle time.
+#[test]
+fn a_witness_that_binds_another_instance_than_the_surveyed_entry_sends_no_detach() {
+    let mut cell = Cell::new(6, 1);
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let lost = cell.shard(1).standby.unwrap();
+    cell.fixture
+        .world
+        .faults
+        .detach
+        .push_back(DetachFault::Lingers);
+    cell.lose(lost.get());
+    let seen = run(&mut cell, 200, |cell| !detaches(cell).is_empty());
+    let detached = reclaims_of(&seen, lost).last().unwrap().0;
+    assert!(cell.now_us < detached + cell.bounds.config().detach_settle_us);
+    let (seq, _) = cell.volume(1).latest(lost).unwrap();
+    let (first, other) = (instance(lost.get()), instance(9));
+    let bind = |cell: &Cell, to: InstanceId| {
+        plant_volume(cell, 1, |held| {
+            let entry = held.events.iter_mut().find(|event| event.seq == seq);
+            entry.unwrap().instance = Some(to);
+        });
+    };
+    cell.fixture.world.attach(volume(1), other);
+    bind(&cell, other);
+    let survey = cell.survey();
+    bind(&cell, first);
+    let outcome = outcome_of(&cell.actuate(&survey), detaching);
+    assert_eq!(
+        (outcome.verdict, outcome.reclaim),
+        (Verdict::Wait(Reason::Moved), None)
+    );
+    assert_eq!(detaches(&cell), [first]);
+}
+
 #[test]
 fn the_first_clean_listing_is_kept_at_the_settle_time_after_the_last_requests_tick_by_its_survey_time()
  {

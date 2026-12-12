@@ -7,7 +7,9 @@
 //!   steps wait for the next survey.
 //! - DETACH-LISTED: `detach` requests a detach only with a fresh witness for the surveyed entry, a `Detachable` from
 //!   `Reconciler::detachable` for an ended entry or a `Relisted` from `Reconciler::relisted` for a gone one
-//!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The loop sends a
+//!   (DETACH-RELISTED), and a listing, read in the same step, that shows the witness's instance. The witness is
+//!   the surveyed entry's where it holds that entry's sequence number and its instance: the step's settle time
+//!   is kept by the surveyed instance, so a witness that binds another waits `Moved`. The loop sends a
 //!   repeat request at least `detach_settle_us` after its previous detach request for the same volume and instance,
 //!   an unknown reply included. A listing that holds an unreadable identifier and omits the instance gives
 //!   `Wait(Unlisted)`.
@@ -222,15 +224,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if event.instance.is_some_and(settling) {
             return (Verdict::Wait(Reason::Settling), None);
         }
+        let surveyed = |at: u32, bound: InstanceId| at == seq && Some(bound) == event.instance;
         let (ended, relisted) = if gone {
             match self.reconciler.relisted(&record, volume, host) {
-                Ok(witness) if witness.seq() == seq => (None, Some(witness)),
+                Ok(witness) if surveyed(witness.seq(), witness.instance()) => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
             match self.reconciler.detachable(&record, volume, host) {
-                Ok(witness) if witness.seq() == seq => (Some(witness), None),
+                Ok(witness) if surveyed(witness.seq(), witness.instance()) => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
