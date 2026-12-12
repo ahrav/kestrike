@@ -2291,9 +2291,11 @@ enum Says {
     Cargo,
 }
 
-/// `failed_with` runs the launcher once in a tree containing an old binary and a cache file. The
-/// launcher's Bash process reads `startup` as shell code through `BASH_ENV`.
-fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> String {
+/// `failed_call` runs the launcher once in a tree containing an old binary and a cache file. The
+/// launcher's Bash process reads `startup` as shell code through `BASH_ENV`. `Ok` holds the call's
+/// standard error when the launcher exits 127 with empty standard output, starts each program up to
+/// the failing one, and removes the cache file. `Err` describes any other call.
+fn failed_call(says: Says, said: &str, startup: &str) -> Result<String, String> {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::write(tree.cache(), "{}").expect("the cache is written");
     let (answer, calls) = match says {
@@ -2310,14 +2312,24 @@ fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> String {
         &[("BASH_ENV", file.as_str())],
         &["scan-weakened-tests"],
     );
-    assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
-    assert!(output.stdout.is_empty(), "{row}: {output:?}");
-    assert_eq!(tree.take_log(), tree.resolved_until(calls), "{row}");
-    assert!(
-        !tree.cache().exists(),
-        "{row}: a failed call removes the cache"
-    );
-    text(&output.stderr).to_owned()
+    let started = tree.take_log();
+    let cached = tree.cache().exists();
+    if output.status.code() == Some(127)
+        && output.stdout.is_empty()
+        && started == tree.resolved_until(calls)
+        && !cached
+    {
+        Ok(text(&output.stderr).to_owned())
+    } else {
+        Err(format!(
+            "{output:?}, started {started:?}, the cache file remains: {cached}"
+        ))
+    }
+}
+
+/// `failed_with` returns the launcher's standard error from [`failed_call`] and panics on its `Err`.
+fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> String {
+    failed_call(says, said, startup).unwrap_or_else(|other| panic!("{row}: {other}"))
 }
 
 fn whole(said: &str) -> String {
@@ -2768,6 +2780,253 @@ fn a_build_script_s_lines_with_the_header_and_caused_by_lines_print_whole() {
     );
 }
 
+/// A build script can end the log with the same pattern as Cargo's message: the header, a
+/// `Caused by:` line and indented lines under it. The launcher selects its fixed line by the shape of
+/// the log's last lines, so a build script's lines of that shape get the same treatment as Cargo's.
+/// The launcher withholds configuration text in the matching suffix regardless of which program
+/// printed it. The fixed line also replaces build-script errors that match Cargo's message shape.
+/// The log alone loses that error's text: the fixed line names the files the reader checks, and the
+/// reader runs the Cargo command again by hand to read the error.
+#[test]
+fn a_build_script_s_lines_in_the_whole_shape_of_cargo_s_message_are_withheld() {
+    let listed =
+        "  kestrike-tools build script: the listing of /top/crates/kestrike-tools/tests ends here";
+    let rows = [
+        (
+            "the header, a Caused by: line and the script's indented lines",
+            joined(&[HEADER, MARKER, REFUSED, listed]),
+        ),
+        (
+            "the colored header, a Caused by: line and the script's indented lines",
+            joined(&[COLORED, MARKER, REFUSED, listed]),
+        ),
+        (
+            "two causes of the script's with the empty lines Cargo writes",
+            joined(&[HEADER, "", MARKER, REFUSED, "", MARKER, listed]),
+        ),
+        (
+            "Cargo's warning ahead of the script's lines",
+            joined(&[
+                "warning: kestrike-tools@0.1.0: the build script lists its cases",
+                HEADER,
+                MARKER,
+                REFUSED,
+            ]),
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (row, said) in rows {
+        let stderr = failed_with(row, Says::Cargo, &said, "");
+        if stderr != format!("{WITHHELD}{FAILED}") {
+            differing.push((row, stderr));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is the two lines");
+}
+
+/// A caller's variable can affect a local of `prepare` with the same name. A readonly variable
+/// refuses the local's declaration and each assignment to it. With `localvar_inherit` in bash 5.0 or
+/// later, a local inherits a same-named caller variable's integer attribute and evaluates
+/// assignments as arithmetic. When the command substitution inherits errexit, under
+/// `inherit_errexit`, the refused declaration ends the preparation's subshell.
+/// The scan stores its state in `value` and matches both headers against literals. Even when the
+/// caller declares `withheld`, `plain` or `colored` readonly or integer, a failed build prints its
+/// lines, exits 127 and removes the cache file, and a successful build starts its binary.
+/// `named_for_the_scan` replaces `NAME` in each startup text with `withheld`, `plain` and `colored`
+/// in turn and returns each call that deviates from its expected build outcome, along with its
+/// standard error or a description of the deviation.
+fn named_for_the_scan(startups: &[(&str, &str)]) -> Vec<(String, Result<String, String>)> {
+    let dangling = joined(&[HEADER, "", MARKER]);
+    let logs = [
+        (
+            "Cargo's message",
+            unparsed(HEADER),
+            format!("{WITHHELD}{FAILED}"),
+        ),
+        (
+            "a log that ends at a Caused by: line",
+            dangling.clone(),
+            whole(&dangling),
+        ),
+    ];
+    let mut differing = Vec::new();
+    for name in ["withheld", "plain", "colored"] {
+        for (attribute, startup) in startups {
+            let startup = startup.replace("NAME", name);
+            for (log, said, expected) in &logs {
+                let left = failed_call(Says::Cargo, said, &startup);
+                if left.as_ref() != Ok(expected) {
+                    differing.push((format!("{name} {attribute}, {log}"), left));
+                }
+            }
+            let tree = Tree::new(workflow_text("\n").as_bytes());
+            fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
+            let file = tree.at("startup.sh").display().to_string();
+            let output = tree.start(
+                &tree.launcher(),
+                &tree.at("caller"),
+                &tree.default_path(),
+                &[("BASH_ENV", file.as_str())],
+                &["scan-weakened-tests"],
+            );
+            let started = tree.take_log();
+            if output.status.code() != Some(7)
+                || text(&output.stderr) != "the binary on standard error\n"
+                || !text(&output.stdout).starts_with("marker 1\n")
+                || started != tree.resolved(PIN, ("unset", "unset"), 1)
+            {
+                differing.push((
+                    format!("{name} {attribute}, a successful build"),
+                    Err(format!("{output:?}, started {started:?}")),
+                ));
+            }
+        }
+    }
+    differing
+}
+
+#[test]
+fn a_caller_s_readonly_variable_named_for_the_scan_changes_no_call() {
+    let startups = [
+        (
+            "readonly under inherit_errexit",
+            "shopt -s inherit_errexit\nreadonly NAME\n",
+        ),
+        (
+            "readonly under localvar_inherit",
+            "shopt -s localvar_inherit 2>/dev/null\nreadonly NAME\n",
+        ),
+    ];
+    assert_eq!(
+        named_for_the_scan(&startups),
+        [],
+        "each row's call ends as the row names it"
+    );
+}
+
+#[test]
+fn a_caller_s_integer_variable_named_for_the_scan_changes_no_call() {
+    let startups = [
+        (
+            "an integer under localvar_inherit",
+            "shopt -s localvar_inherit 2>/dev/null\ndeclare -i NAME=0\n",
+        ),
+        (
+            "an integer under inherit_errexit",
+            "shopt -s inherit_errexit\ndeclare -i NAME=0\n",
+        ),
+    ];
+    assert_eq!(
+        named_for_the_scan(&startups),
+        [],
+        "each row's call ends as the row names it"
+    );
+}
+
+/// `prepare` clears the integer and case attributes that its locals inherit from a caller's variables
+/// under `localvar_inherit`. A case attribute kept on `log` or `lines` changes the letters of the header
+/// that the scan compares, and an integer attribute kept on `built` stores the empty value as 0, which
+/// reads as a finished build. Each row's failed build prints its lines, exits 127, removes the cache
+/// file and stops before the old binary's start.
+#[test]
+fn an_inherited_case_or_integer_attribute_changes_no_build() {
+    let message = unparsed(HEADER);
+    let withheld = format!("{WITHHELD}{FAILED}");
+    let dangling = joined(&[HEADER, "", MARKER]);
+    let printed = whole(&dangling);
+    let rows = [
+        ("a lower case log", "declare -l log\n", &message, &withheld),
+        ("an upper case log", "declare -u log\n", &message, &withheld),
+        (
+            "a capitalized log",
+            "declare -c log 2>/dev/null\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "lower case lines",
+            "declare -l lines\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "upper case lines",
+            "declare -u lines\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "capitalized lines",
+            "declare -c lines 2>/dev/null\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "an integer built with Cargo's message",
+            "declare -i built\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "an integer built with a log that ends at a Caused by: line",
+            "declare -i built\n",
+            &dangling,
+            &printed,
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (row, declared, said, expected) in rows {
+        let startup = format!("shopt -s localvar_inherit 2>/dev/null\n{declared}");
+        let left = failed_call(Says::Cargo, said, &startup);
+        if left.as_ref() != Ok(expected) {
+            differing.push((row, left));
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's call ends as a failed build with its lines"
+    );
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    fs::write(
+        tree.at("startup.sh"),
+        "shopt -s localvar_inherit 2>/dev/null\ndeclare -i built\n",
+    )
+    .expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("BASH_ENV", file.as_str())],
+        &["scan-weakened-tests"],
+    );
+    ran("an integer built with a successful build", &output, 2);
+    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 2));
+}
+
+#[test]
+fn a_quoted_workflow_field_that_reads_cause_withholds_no_output() {
+    let workflow = format!("{}  UNSTABLE: \"cause\"\n", workflow_text("\n"));
+    let rows = [
+        (
+            "rustc's probe fails",
+            "rustc-says",
+            4,
+            "error: the probe fails\n",
+        ),
+        ("Cargo fails with no output", "build-says", 5, ""),
+    ];
+    for (row, answer, calls, said) in rows {
+        let tree = Tree::new(workflow.as_bytes()).with_old_binary();
+        tree.answer(answer, Some(said));
+        let output = tree.call(&["scan-weakened-tests"]);
+        refused(row, &output, &whole(said));
+        assert_eq!(tree.take_log(), tree.resolved_until(calls), "{row}");
+    }
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -2826,15 +3085,6 @@ fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withhe
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
         assert!(output.stdout.is_empty(), "{row}: {output:?}");
-        let installed = stderr != "tool.sh: no rustup on PATH\n"
-            && !(stderr.starts_with("tool.sh: the pinned toolchain ")
-                && stderr
-                    .contains(" is not installed; install it with: rustup toolchain install ")
-                && stderr.lines().count() == 1);
-        if !installed {
-            println!("skipped: the launcher over the pinned Cargo: {stderr}");
-            return;
-        }
         if stderr != format!("{WITHHELD}{FAILED}") {
             differing.push((row, stderr.to_owned()));
         }

@@ -15,10 +15,19 @@ fail() {
 }
 
 prepare() {
-  local +x source directory top workflow line value at pin='' pins=0 rustup entry rest shown host='' hosts=0
-  local +x installed toolchain found cargo rustc wrapper log extra cache built withheld plain colored
-  local +x chunks=() fields=() lines=()
-  local +x output=${1-}
+  # With `localvar_inherit` a local inherits the value and attributes of a caller's variable of the same
+  # name, except the name reference. An integer attribute evaluates each assigned text as arithmetic and
+  # a case attribute changes its letters, so the declarations clear both before the first assignment.
+  # A separate `local +c`, for the capitalizing attribute, lets the remaining declarations run when a
+  # bash built without that attribute rejects `+c`. A caller's readonly variable blocks the local of its
+  # name.
+  local +c source directory top workflow line value at pin pins rustup entry rest shown host hosts installed \
+    toolchain found cargo rustc wrapper log extra cache built chunks fields lines output 2>/dev/null || true
+  local +x +i +l +u source directory top workflow line value at pin='' pins=0 rustup entry rest shown \
+    host='' hosts=0
+  local +x +i +l +u installed toolchain found cargo rustc wrapper log extra cache built
+  local +x +i +l +u chunks=() fields=() lines=()
+  local +x +i +l +u output=${1-}
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
   while [[ -L $source ]]; do
@@ -212,7 +221,7 @@ prepare() {
   # the pinned rustc itself, in the build's environment, so a rustc that cannot start fails the call.
   cache=$output/.rustc_info.json
   built=
-  withheld=
+  value=
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
     if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
@@ -225,41 +234,45 @@ prepare() {
       # can quote a line of the file, such as a token. The launcher prints one fixed line in place of a
       # Cargo log that ends with that message and prints every other log whole, the `rustc -vV` output
       # included.
-      # Splitting at line feeds with pathname expansion off gives the log's nonempty lines. `withheld`
-      # ends as `cause` when those lines end with the header and then one or more causes, each a
-      # `Caused by:` line with one or more lines indented by two spaces under it. The value is `header`
-      # after the header, `marker` after a `Caused by:` line that follows the header or an indented line
-      # of a cause, and `cause` after an indented line that follows a `Caused by:` line or another
-      # indented line of a cause. The second header comparison matches Cargo's colored header under
-      # `CLICOLOR_FORCE`. Each pattern comparison limits the prefix removal after it to a line of the
-      # pattern's length, and the removal matches case even when `nocasematch` is set.
-      # Every other line clears `withheld`: a `Caused by:` line under another `Caused by:` line, and
-      # the same words in a diagnostic, in a build script's output or before another unindented line.
-      # A log whose last nonempty line is `Caused by:` prints whole.
-      plain='error: could not load Cargo configuration'
-      colored=$'\e[1m\e[91merror\e[0m: could not load Cargo configuration'
+      # Splitting at line feeds with pathname expansion off gives the log's nonempty lines. A caller's
+      # readonly variable blocks a local of the same name, so the loop reuses `value` and inlines the
+      # headers. `value` ends as `cause` when those lines end with the header and then one or more
+      # causes, each a `Caused by:` line with one or more lines indented by two spaces under it. The
+      # value is `header` after the header, `marker` after a `Caused by:` line that follows the header
+      # or an indented line of a cause, and `cause` after an indented line that follows a `Caused by:`
+      # line or another indented line of a cause. The second header comparison matches Cargo's colored
+      # header under `CLICOLOR_FORCE`. Each pattern comparison limits the prefix removal after it to a
+      # line of the pattern's length, and the removal matches case even when `nocasematch` is set.
+      # The launcher prints the whole log where any of these follows its last header: an unindented
+      # line other than `Caused by:`, a `Caused by:` line directly under another, or an indented line
+      # directly under the header. It also prints whole a log whose last nonempty line is `Caused by:`.
+      # The loop recognizes a header only when the entire line equals the plain or colored header. The
+      # comparisons read the lines' shape alone, so a log that ends with the header and its causes is
+      # withheld whichever program wrote those lines.
       set -f
       IFS=$'\n'
       lines=($log)
       IFS=$' \t\n'
       set +f
       for line in "${lines[@]}"; do
-        if [[ ($line == "$plain" && -z ${line#"$plain"}) ||
-          ($line == "$colored" && -z ${line#"$colored"}) ]]; then
-          withheld=header
-        elif [[ ($withheld == header || $withheld == cause) &&
+        if [[ ($line == 'error: could not load Cargo configuration' &&
+          -z ${line#'error: could not load Cargo configuration'}) ||
+          ($line == $'\e[1m\e[91merror\e[0m: could not load Cargo configuration' &&
+          -z ${line#$'\e[1m\e[91merror\e[0m: could not load Cargo configuration'}) ]]; then
+          value=header
+        elif [[ ($value == header || $value == cause) &&
           $line == 'Caused by:' && -z ${line#'Caused by:'} ]]; then
-          withheld=marker
-        elif [[ ($withheld == marker || $withheld == cause) && $line == '  '* ]]; then
-          withheld=cause
+          value=marker
+        elif [[ ($value == marker || $value == cause) && $line == '  '* ]]; then
+          value=cause
         else
-          withheld=
+          value=
         fi
       done
     fi
   fi
   if [[ -z $built ]]; then
-    if [[ $withheld == cause ]]; then
+    if [[ $value == cause ]]; then
       printf '%s\n' "tool.sh: Cargo could not load its configuration, and its output is withheld because it \
 can quote a line of a configuration file; check .cargo/config.toml and .cargo/config in the top level and \
 in each directory above it, and config.toml and config in the Cargo home" >&2 || true
