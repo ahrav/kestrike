@@ -32,7 +32,7 @@ pub(super) type MemberSpan = (Range<usize>, Range<usize>);
 use crate::json::{MAX_DEPTH, Text};
 use crate::python;
 use crate::text::try_format;
-use crate::tools::chaos_validate_contract::{fallible, unyielding};
+use crate::tools::chaos_validate_contract::{fallible, unyielding, yielded_to_stack};
 
 /// The digits of the longest integer the interpreter converts.
 const DIGITS: usize = 4300;
@@ -515,6 +515,7 @@ impl Scan<'_> {
                         spans.clear();
                         spans.shrink_to_fit();
                     }
+                    yielded_to_stack();
                     return Ok(None);
                 }
             };

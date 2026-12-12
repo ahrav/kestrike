@@ -135,7 +135,8 @@ impl Family for Decision<'_> {
         )
         .unwrap();
         let (answer, refused) =
-            crate::heap::with_real_retries(|| Validity.decide(row, scenario, evidence));
+            crate::heap::with_real_retries(|| Validity.decide(row, scenario, evidence))
+                .expect("the thread stands in no scope");
         self.refusals = refused;
         assert_eq!(answer.as_ref().unwrap_err().code(), INVALID);
         assert_eq!(

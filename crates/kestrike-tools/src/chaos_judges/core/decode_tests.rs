@@ -760,6 +760,45 @@ fn a_budget_above_the_readers_depth_reads_as_that_depth() {
     assert_eq!(fault(&read, MAX_DEPTH - 1), Some(Fault::Deep));
 }
 
+#[test]
+fn a_budget_above_the_readers_depth_reads_as_that_depth_behind_a_refused_place() {
+    let hooked = nested(Shape::Arrays, MAX_DEPTH - 1, "{}");
+    let read = nested(Shape::Arrays, MAX_DEPTH, "1");
+    let deeper = nested(Shape::Arrays, MAX_DEPTH + 1, "1");
+    let member = |depth| format!(r#"{{"a":{}}}"#, nested(Shape::Arrays, depth, "1"));
+    let (held, over) = (member(MAX_DEPTH - 1), member(MAX_DEPTH));
+    let spans = vec![(1..4, 5..held.len() - 1)];
+    for levels in [MAX_DEPTH, MAX_DEPTH + 1, usize::MAX] {
+        for (limit, met) in [(usize::MAX, 0), (256, 5)] {
+            let (found, refused) = refusals(|| {
+                limited(limit, || {
+                    (
+                        [
+                            fault(&hooked, levels),
+                            fault(&read, levels),
+                            fault(&deeper, levels),
+                        ],
+                        [members(&held, levels), members(&over, levels)],
+                    )
+                })
+            });
+            assert_eq!(
+                found,
+                (
+                    [Some(Fault::Deep), None, Some(Fault::Deep)],
+                    [Ok(Some(spans.clone())), Err(Fault::Deep)]
+                ),
+                "a budget of {levels} levels above {limit}"
+            );
+            assert_eq!(
+                refused, met,
+                "a budget of {levels} levels above {limit}: one refused place for each scan"
+            );
+        }
+    }
+    assert_eq!(fault(&read, MAX_DEPTH - 1), Some(Fault::Deep));
+}
+
 const INNER: &[&str] = &[
     "1",
     "-1",
@@ -887,6 +926,44 @@ fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_plac
     );
 }
 
+#[test]
+fn a_broken_spaced_text_reads_the_same_through_both_scans_behind_a_refused_place() {
+    let repeats = " \n[ [ [ [ { \"a\" : 1 , \"a\" : 2 } ] ] ] ]";
+    let spanned = " \t{ \"a\" : [ [ [ [ 1 , 2 ] ] ] ] , \"b\" : [ 3 ] } ";
+    let broken = " { \"a\" : [ [ [ [ 1 2 ] ] ] ] }";
+    let read = |limit: usize| {
+        refusals(|| {
+            limited(limit, || {
+                (
+                    fault(repeats, MAX_DEPTH),
+                    members(spanned, MAX_DEPTH),
+                    fault(spanned, MAX_DEPTH),
+                    members(broken, MAX_DEPTH),
+                    fault(broken, MAX_DEPTH),
+                )
+            })
+        })
+    };
+    let (free, none) = read(usize::MAX);
+    assert_eq!(none, 0);
+    assert_eq!(free.0, Some(Fault::Repeated(Text::from("a"))));
+    let spans = free.1.as_ref().expect("the object reads").as_ref();
+    let spans = spans.expect("an object has spans");
+    assert_eq!(spans.len(), 2);
+    assert_eq!(&spanned[spans[0].0.clone()], "\"a\"");
+    assert_eq!(&spanned[spans[0].1.clone()], "[ [ [ [ 1 , 2 ] ] ] ]");
+    assert_eq!(&spanned[spans[1].1.clone()], "[ 3 ]");
+    assert_eq!(free.2, None);
+    assert_eq!(free.3, Err(Fault::Decode(COMMA, 19)));
+    assert_eq!(free.4, Some(Fault::Decode(COMMA, 19)));
+    let (refused, met) = read(256);
+    assert_eq!(
+        (refused, met),
+        (free, 5),
+        "each request above 256 bytes refused"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
@@ -903,16 +980,19 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         );
         return;
     }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
     let place = 4 * size_of::<Open>();
     let deep = "[[[[[?]]]]]";
     let value = || Some(Fault::Decode(VALUE, 5));
 
     reserve();
-    let found = with_real_retries(|| fallible(|| fault(deep, MAX_DEPTH)));
+    let found = with_real_retries(|| fallible(|| fault(deep, MAX_DEPTH)))
+        .expect("the thread stands in no scope");
     assert_eq!((found, short()), ((value(), (0, [0; 2])), false));
 
     reserve();
-    let found = with_retries_refusing(place, || fallible(|| fault(deep, MAX_DEPTH)));
+    let found = with_retries_refusing(place, || fallible(|| fault(deep, MAX_DEPTH)))
+        .expect("the thread stands in no scope");
     assert_eq!(
         (found, short()),
         ((value(), (1, [place, 0])), false),
@@ -921,7 +1001,8 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
 
     let named = format!(r#"{{"{}":1}}"#, "a".repeat(100));
     reserve();
-    let found = with_retries_refusing(400, || fallible(|| fault(&named, MAX_DEPTH)));
+    let found = with_retries_refusing(400, || fallible(|| fault(&named, MAX_DEPTH)))
+        .expect("the thread stands in no scope");
     assert_eq!(
         (found, short()),
         ((Some(Fault::Memory), (2, [400, 400])), true),
@@ -931,7 +1012,8 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     let growth = 8 * size_of::<Open>();
     let grown = nested(Shape::Arrays, INLINE + 5, "?");
     reserve();
-    let found = with_retries_refusing(growth, || fallible(|| fault(&grown, MAX_DEPTH)));
+    let found = with_retries_refusing(growth, || fallible(|| fault(&grown, MAX_DEPTH)))
+        .expect("the thread stands in no scope");
     assert_eq!(
         (found, short()),
         (
@@ -943,7 +1025,8 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
 
     let behind = format!(r#"[[[[{{"{}":1}}]]]]"#, "a".repeat(place / 4));
     reserve();
-    let found = with_retries_refusing(place, || fallible(|| fault(&behind, MAX_DEPTH)));
+    let found = with_retries_refusing(place, || fallible(|| fault(&behind, MAX_DEPTH)))
+        .expect("the thread stands in no scope");
     assert_eq!(
         (found, short()),
         ((Some(Fault::Memory), (3, [place, place])), true),
@@ -952,11 +1035,197 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
     );
 
     crate::tools::chaos_validate_contract::arm_on(libc::STDERR_FILENO, "armed\n", 3);
-    let found = with_retries_refusing(place, || fault(deep, MAX_DEPTH));
+    let found = with_retries_refusing(place, || fault(deep, MAX_DEPTH))
+        .expect("the thread stands in no scope");
     crate::tools::chaos_validate_contract::disarm();
     assert_eq!(
         found,
         (value(), (1, [place, 0])),
         "an armed thread outside `fallible` gets the place's null back and reads again"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn outside_fallible_a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
+    use crate::heap::{Plant, with_retries_planting};
+    use crate::tools::chaos_validate_contract::{arm_on, disarm, reserve, short};
+
+    const ROLE: &str = "KESTRIKE_DECODE_RESERVE_OUTSIDE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "outside_fallible_a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it",
+            ROLE,
+        );
+        return;
+    }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    let every = |size: usize| {
+        let left = usize::MAX;
+        Some(Plant { size, left })
+    };
+    let scanned = |plants: [Option<Plant>; 2], text: &str| {
+        reserve();
+        let found = with_retries_planting(plants, || fault(text, MAX_DEPTH))
+            .expect("the thread stands in no scope");
+        (found, short())
+    };
+    let place = 4 * size_of::<Open>();
+    let deep = "[[[[[?]]]]]";
+    let value = || Some(Fault::Decode(VALUE, 5));
+
+    assert_eq!(scanned([None, None], deep), ((value(), (0, [0; 2])), false));
+    assert_eq!(
+        scanned([every(place), None], deep),
+        ((value(), (1, [place, 0])), false),
+        "the place for the fourth open array, refused once with the reserve kept"
+    );
+
+    let name = "a".repeat(100);
+    let unvalued = format!(r#"{{"{name}":?}}"#);
+    assert_eq!(
+        scanned([every(400), None], &unvalued),
+        ((Some(Fault::Memory), (2, [400, 400])), true),
+        "the 400 bytes of a name's code points ahead of a syntax error, refused before and \
+         behind the reserve's release"
+    );
+    let once = Some(Plant { size: 400, left: 1 });
+    assert_eq!(
+        scanned([once, None], &unvalued),
+        ((Some(Fault::Decode(VALUE, 104)), (1, [400, 0])), true),
+        "the name's 400 bytes refused once and granted behind the reserve's release: the \
+         scan reads on to the syntax error, and the flag holds the release"
+    );
+
+    let growth = 8 * size_of::<Open>();
+    let grown = nested(Shape::Arrays, INLINE + 5, "?");
+    assert_eq!(
+        scanned([every(growth), None], &grown),
+        (
+            (Some(Fault::Decode(VALUE, INLINE + 5)), (1, [growth, 0])),
+            false
+        ),
+        "the growth from four entries to eight, refused once with the reserve kept"
+    );
+    let inner = format!(r#"{{"{name}":1}}"#);
+    let grown = nested(Shape::Arrays, INLINE + 5, &inner);
+    assert_eq!(
+        scanned([every(growth), every(400)], &grown),
+        ((Some(Fault::Memory), (3, [growth, 400])), true),
+        "one reserve: the growth refused once, then the name refused, retried behind the \
+         release of the mapping the growth left, and refused again"
+    );
+
+    let behind = format!("[[[[{inner}]]]]");
+    assert_eq!(
+        scanned([every(place), every(400)], &behind),
+        ((Some(Fault::Memory), (3, [place, 400])), true),
+        "one reserve: the place refused once, then the name refused, retried behind the \
+         release of the mapping the place left, and refused again"
+    );
+    let same = format!(r#"[[[[{{"{}":1}}]]]]"#, "a".repeat(place / 4));
+    assert_eq!(
+        scanned([every(place), None], &same),
+        ((Some(Fault::Memory), (3, [place, place])), true),
+        "one reserve: the place refused once, then a name of the same bytes refused, the \
+         reserve released for it, and refused again"
+    );
+
+    arm_on(libc::STDERR_FILENO, "armed\n", 3);
+    let armed = (
+        scanned([every(place), None], deep),
+        scanned([every(400), None], &unvalued),
+    );
+    disarm();
+    assert_eq!(
+        armed,
+        (
+            ((value(), (1, [place, 0])), false),
+            ((Some(Fault::Memory), (2, [400, 400])), true)
+        ),
+        "an armed thread gets the place's null back and reads again, and gets the name's \
+         second null back as the scan's memory fault"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_stands() {
+    use crate::heap::{Plant, limit_address_space, with_retries_planting};
+    use crate::tools::chaos_validate_contract::{reserve, short};
+
+    const ROLE: &str = "KESTRIKE_DECODE_LIMIT_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_releases_the_decision_reserve_where_an_address_space_limit_stands",
+            ROLE,
+        );
+        return;
+    }
+    let place = 4 * size_of::<Open>();
+    let deep = nested(Shape::Arrays, MAX_DEPTH, "?");
+    let found = || (Some(Fault::Decode(VALUE, MAX_DEPTH)), (1, [place, 0]));
+    let every = |size: usize| {
+        let left = usize::MAX;
+        Some(Plant { size, left })
+    };
+    let scanned = |mapped: bool| {
+        if mapped {
+            reserve();
+        }
+        let found = with_retries_planting([every(place), None], || fault(&deep, MAX_DEPTH))
+            .expect("the thread stands in no scope");
+        (found, short())
+    };
+    let inner = format!(r#"{{"{}":1}}"#, "a".repeat(100));
+    let named = format!("[[[[{inner}]]]]");
+    let spanned = format!(r#"{{"k":[[[{inner}]]]}}"#);
+    let named_behind = || {
+        reserve();
+        let plants = [every(place), every(400)];
+        let scans = || (fault(&named, MAX_DEPTH), members(&spanned, MAX_DEPTH));
+        let found = with_retries_planting(plants, scans).expect("the thread stands in no scope");
+        (found, short())
+    };
+    limit_address_space(libc::RLIM_INFINITY);
+    assert_eq!(
+        scanned(true),
+        (found(), false),
+        "with no limit the second reading runs with the reserve mapped"
+    );
+    assert_eq!(
+        named_behind(),
+        (
+            ((Some(Fault::Memory), Err(Fault::Memory)), (5, [place, 400])),
+            true
+        ),
+        "with no limit the walk stops at the fourth container and the second reading's name \
+         is refused, retried behind the reserve's release and refused again: the place and \
+         the name twice, then the second scan's place and name"
+    );
+    limit_address_space(1 << 40);
+    assert_eq!(
+        scanned(true),
+        (found(), true),
+        "under a limit of 2^40 bytes the place is refused once, with no retry, and the \
+         reserve is released ahead of the second reading"
+    );
+    assert_eq!(
+        scanned(false),
+        (found(), false),
+        "under the limit with no reserve mapped the flag stays clear"
+    );
+    assert_eq!(
+        named_behind(),
+        (
+            ((Some(Fault::Memory), Err(Fault::Memory)), (4, [place, 400])),
+            true
+        ),
+        "under the limit the reserve is released ahead of the second reading, so no name's \
+         refusal is retried: a place and a name for each of the two scans"
     );
 }
