@@ -4,10 +4,12 @@
 //! release, each embedded text hashes to the blob the head names for it, each row names a script at
 //! its pinned blob and holds every member, and the row count equals the pinned count.
 //!
-//! [`Tree::build`] writes a row's inputs into a scratch directory of its own. A base file marked
-//! `tree` comes from the checkout. [`Tree::build`] rejects the file if its blob differs from the blob
-//! named in the head. [`Outcome::differs`] compares what a library entry gave with the row: both
-//! streams, the exit code and every entry the run created, changed or removed below the tree.
+//! [`Tree::build`] writes a row's inputs into a scratch directory of its own. [`from_checkout`]
+//! reads a base file marked `tree`: a path below [`RUNS`] as the commit [`COMMIT`] holds it in the
+//! checkout's history, and any other path as the checkout's tree holds it. [`Tree::build`] rejects
+//! the file if its blob differs from the blob named in the head. [`Outcome::differs`] compares what
+//! a library entry gave with the row: both streams, the exit code and every entry the run created,
+//! changed or removed below the tree.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
