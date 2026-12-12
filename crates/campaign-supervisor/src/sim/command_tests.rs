@@ -816,3 +816,52 @@ fn an_artifact_directory_is_made_through_no_symlink_that_takes_its_parent_s_plac
         );
     }
 }
+
+#[test]
+fn an_artifact_store_states_no_path_it_resolved_through_a_symlink() {
+    use crate::step::Step;
+    use crate::store::fixture::{Case, observed, scripted};
+    let options = |case: &Case| Options {
+        artifacts: case.root.join("artifacts"),
+        run_id: Some("fixed".to_owned()),
+        watchdog: None,
+    };
+    let probe = Case::new();
+    std::fs::create_dir(probe.root.join("artifacts")).expect("the artifacts directory");
+    let (clean, steps) = scripted([], || open(&options(&probe)).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed command opens its artifact store"
+    );
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the command makes its artifact directory");
+    let mut refused = 0;
+    for (at, step) in steps.iter().enumerate().skip(made + 1) {
+        let case = Case::new();
+        let artifacts = case.root.join("artifacts");
+        std::fs::create_dir(&artifacts).expect("the artifacts directory");
+        let stated = artifacts.join("fixed");
+        let mut reached = 0_usize;
+        let (parent, away) = (artifacts, case.root.join("aside"));
+        let result = observed(
+            move |_| {
+                if reached == at {
+                    std::fs::rename(&parent, &away).expect("the artifacts directory moves aside");
+                    std::os::unix::fs::symlink(&away, &parent)
+                        .expect("a symlink takes the artifacts directory's place");
+                }
+                reached += 1;
+            },
+            || open(&options(&case)),
+        );
+        match result {
+            Ok((_, store)) => assert_eq!(
+                store.path(),
+                stated,
+                "step {at} ({step:?}): the store states a path it resolved through the link"
+            ),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(refused > 0, "no replacement behind the creation is refused");
+}

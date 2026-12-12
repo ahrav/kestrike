@@ -1348,8 +1348,10 @@ fn a_publication_returns_no_archive_that_took_the_output_s_path_behind_its_recor
         clean.expect("the run returns").is_ok(),
         "premise: an undisturbed publication succeeds"
     );
+    let made = fs::metadata(&output).expect("the published archive's status reads");
+    let made = (made.dev(), made.ino());
     let (closed, closing) = scripted([], || {
-        let mut archive = Archive::load(&output)?;
+        let mut archive = Archive::load_as(&output, made)?;
         archive.verify().map(drop)
     });
     assert!(
@@ -1633,4 +1635,46 @@ fn a_publication_goes_through_no_symlink_that_takes_its_parent_s_place() {
             "step {at} ({step:?}): a build record stands behind the link"
         );
     }
+}
+
+#[test]
+fn a_publication_returns_no_archive_whose_path_resolves_through_a_symlink() {
+    let _processes = processes();
+    let probe = Case::new();
+    let parent = probe.root.join("parent");
+    fs::create_dir(&parent).expect("the parent is made");
+    let built = built();
+    let (clean, steps) = scripted([], || publish(&parent.join("archive"), &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication succeeds"
+    );
+    let mut refused = 0;
+    for (at, step) in steps.iter().enumerate().skip(behind_creation(&steps)) {
+        let case = Case::new();
+        let (parent, aside) = (case.root.join("parent"), case.root.join("aside"));
+        fs::create_dir(&parent).expect("the parent is made");
+        let output = parent.join("archive");
+        let mut reached = 0_usize;
+        let (from, away) = (parent, aside);
+        let result = observed(
+            move |_| {
+                if reached == at {
+                    fs::rename(&from, &away).expect("the parent moves aside");
+                    symlink(&away, &from).expect("a symlink takes the parent's place");
+                }
+                reached += 1;
+            },
+            || publish(&output, &built),
+        );
+        match result {
+            Ok(archive) => assert_eq!(
+                archive.path(),
+                output,
+                "step {at} ({step:?}): the publication returns a path it resolved through the link"
+            ),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(refused > 0, "no replacement behind the creation is refused");
 }

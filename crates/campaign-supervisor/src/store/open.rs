@@ -298,8 +298,22 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
     if !locked {
         return Err(Error::Busy);
     }
-    super::view::ancestors(&path)?;
-    let path = step::call(Step::Open, || path.canonicalize())?;
+    let missing = |error: io::Error| {
+        if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
+            Error::Replaced
+        } else {
+            Error::Io(error)
+        }
+    };
+    super::view::ancestors(&path).map_err(|error| match error {
+        Error::Io(error) => missing(error),
+        error => error,
+    })?;
+    let resolved = step::call(Step::Open, || path.canonicalize()).map_err(missing)?;
+    if expected.is_some() && resolved != super::lexical(&path) {
+        return Err(Error::Replaced);
+    }
+    let path = resolved;
     let status = step::call(Step::Stat, || file.metadata())?;
     mount::check(&file, &status)?;
     let pinned = (status.dev(), status.ino());
