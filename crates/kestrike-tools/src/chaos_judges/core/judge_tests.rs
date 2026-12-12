@@ -1574,7 +1574,7 @@ fn a_second_fallible_refusal_finishes_the_digest_pass_and_files_the_fault() {
 }
 
 struct Status {
-    planted: Option<usize>,
+    plants: [Option<crate::heap::Plant>; 2],
     seen: (usize, [usize; 2]),
 }
 
@@ -1595,27 +1595,16 @@ impl Family for Status {
                 .json("sweep-status.json", INVALID, &reason)
                 .map(drop)
         };
-        let (read, seen) = match self.planted {
-            Some(size) => crate::heap::with_retries_refusing(size, read),
-            None => crate::heap::with_real_retries(read),
-        };
+        let (read, seen) = crate::heap::with_retries_planting(self.plants, read)
+            .expect("the thread stands in no scope");
         self.seen = seen;
         read.map(|()| (HELD, Text::from("read")))
     }
 }
 
-#[test]
-fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_with_a_receipt() {
-    const ROLE: &str = "KESTRIKE_JUDGE_NESTING_RESERVE";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            std::process::Command::new(std::env::current_exe().expect("test executable")),
-            module_path!(),
-            "a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_with_a_receipt",
-            ROLE,
-        );
-        return;
-    }
+type StatusJudged = (u8, String, String, [Option<Value>; 2], (usize, [usize; 2]));
+
+fn status_judged(status: &str, plant: Option<crate::heap::Plant>) -> StatusJudged {
     let arming = |stage: super::Stage<'_>| {
         if let super::Stage::Fault {
             descriptor,
@@ -1631,73 +1620,92 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
             );
         }
     };
-    let judged = |status: &str, planted: Option<usize>| {
-        let tree = Tree::sound();
-        tree.run.write("sweep-status.json", status.as_bytes());
-        let receipt = tree.receipt("verdict.json");
-        let args = [
-            "i-one".into(),
-            "--evidence".into(),
-            tree.run.directory().into(),
-            "--receipt".into(),
-            receipt.clone().into(),
-        ];
-        let hashed = || {
-            Ok(crate::judges::digest("chaos_judges")
-                .expect("the build digest")
-                .to_owned())
-        };
-        let mut family = Status {
-            planted,
-            seen: (0, [0; 2]),
-        };
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let exit = super::judged(
-            &tree.start(),
-            &args,
-            &mut family,
-            &mut out,
-            &mut err,
-            &hashed,
-            78,
-            Some(&arming),
-        );
-        crate::tools::chaos_validate_contract::disarm();
-        let record = object(&fs::read_to_string(receipt).expect("the receipt"));
-        let Some(Value::Object(key)) = record.get("key") else {
-            panic!("receipt key")
-        };
-        let filed = [key.get("outcome").cloned(), key.get("detail").cloned()];
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the judge writes UTF-8");
-        (exit, text(out), text(err), filed, family.seen)
+    let tree = Tree::sound();
+    tree.run.write("sweep-status.json", status.as_bytes());
+    let receipt = tree.receipt("verdict.json");
+    let args = [
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+        "--receipt".into(),
+        receipt.clone().into(),
+    ];
+    let hashed = || {
+        Ok(crate::judges::digest("chaos_judges")
+            .expect("the build digest")
+            .to_owned())
     };
-    let filed =
-        |detail: &str| ["invalid", detail].map(|member| Some(Value::String(Text::from(member))));
+    let mut family = Status {
+        plants: [plant, None],
+        seen: (0, [0; 2]),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = super::judged(
+        &tree.start(),
+        &args,
+        &mut family,
+        &mut out,
+        &mut err,
+        &hashed,
+        78,
+        Some(&arming),
+    );
+    crate::tools::chaos_validate_contract::disarm();
+    let record = object(&fs::read_to_string(receipt).expect("the receipt"));
+    let Some(Value::Object(key)) = record.get("key") else {
+        panic!("receipt key")
+    };
+    let filed = [key.get("outcome").cloned(), key.get("detail").cloned()];
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the judge writes UTF-8");
+    (exit, text(out), text(err), filed, family.seen)
+}
+
+fn status_filed(detail: &str, seen: (usize, [usize; 2])) -> StatusJudged {
+    let filed = ["invalid", detail].map(|member| Some(Value::String(Text::from(member))));
+    let line = format!("i-one: invalid: {detail}\n");
+    (2, line, String::new(), filed, seen)
+}
+
+const STATUS_FAULT: &str = "judge fault: MemoryError: ";
+
+#[test]
+fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_with_a_receipt() {
+    const ROLE: &str = "KESTRIKE_JUDGE_NESTING_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_with_a_receipt",
+            ROLE,
+        );
+        return;
+    }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    let plant = |size: usize, left: usize| Some(crate::heap::Plant { size, left });
     let deep = "[[[[[?]]]]]";
     let words = "sweep-status.json is unreadable: JSONDecodeError: Expecting value: line 1 \
                  column 6 (char 5)";
-    let verdict = |seen| {
-        let line = format!("i-one: invalid: {words}\n");
-        (2, line, String::new(), filed(words), seen)
-    };
-    assert_eq!(judged(deep, None), verdict((0, [0; 2])), "no refusal");
     assert_eq!(
-        judged(deep, Some(288)),
-        verdict((1, [288, 0])),
+        status_judged(deep, None),
+        status_filed(words, (0, [0; 2])),
+        "no refusal"
+    );
+    assert_eq!(
+        status_judged(deep, plant(288, usize::MAX)),
+        status_filed(words, (1, [288, 0])),
         "the 288 bytes of four entries for the fourth open array refused once"
     );
     let named = format!(r#"{{"{}":?}}"#, "a".repeat(100));
-    let fault = "judge fault: MemoryError: ";
     assert_eq!(
-        judged(&named, Some(400)),
-        (
-            2,
-            format!("i-one: invalid: {fault}\n"),
-            String::new(),
-            filed(fault),
-            (2, [400, 400])
-        ),
+        status_judged(&named, plant(400, usize::MAX)),
+        status_filed(STATUS_FAULT, (2, [400, 400])),
         "the 400 bytes of a name's code points refused twice"
+    );
+    assert_eq!(
+        status_judged(&named, plant(400, 1)),
+        status_filed(STATUS_FAULT, (1, [400, 0])),
+        "the 400 bytes of a name's code points refused once and granted behind the reserve's \
+         release, ahead of the syntax error the scan then reads"
     );
 }
 

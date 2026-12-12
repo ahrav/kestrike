@@ -746,16 +746,36 @@ fn a_budget_above_the_readers_depth_reads_as_that_depth() {
     let hooked = nested(Shape::Arrays, MAX_DEPTH - 1, "{}");
     let read = nested(Shape::Arrays, MAX_DEPTH, "1");
     let deeper = nested(Shape::Arrays, MAX_DEPTH + 1, "1");
+    let member = |depth| format!(r#"{{"a":{}}}"#, nested(Shape::Arrays, depth, "1"));
+    let (held, over) = (member(MAX_DEPTH - 1), member(MAX_DEPTH));
+    let spans = vec![(1..4, 5..held.len() - 1)];
     for levels in [MAX_DEPTH, MAX_DEPTH + 1, usize::MAX] {
-        assert_eq!(
-            [
-                fault(&hooked, levels),
-                fault(&read, levels),
-                fault(&deeper, levels)
-            ],
-            [Some(Fault::Deep), None, Some(Fault::Deep)],
-            "a budget of {levels} levels"
-        );
+        for (limit, met) in [(usize::MAX, 0), (256, 5)] {
+            let (found, refused) = refusals(|| {
+                limited(limit, || {
+                    (
+                        [
+                            fault(&hooked, levels),
+                            fault(&read, levels),
+                            fault(&deeper, levels),
+                        ],
+                        [members(&held, levels), members(&over, levels)],
+                    )
+                })
+            });
+            assert_eq!(
+                found,
+                (
+                    [Some(Fault::Deep), None, Some(Fault::Deep)],
+                    [Ok(Some(spans.clone())), Err(Fault::Deep)]
+                ),
+                "a budget of {levels} levels above {limit}"
+            );
+            assert_eq!(
+                refused, met,
+                "a budget of {levels} levels above {limit}: one refused place for each scan"
+            );
+        }
     }
     assert_eq!(fault(&read, MAX_DEPTH - 1), Some(Fault::Deep));
 }
@@ -864,6 +884,7 @@ fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_plac
                     members(spanned, MAX_DEPTH),
                     fault(spanned, MAX_DEPTH),
                     members(broken, MAX_DEPTH),
+                    fault(broken, MAX_DEPTH),
                 )
             })
         })
@@ -878,11 +899,12 @@ fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_plac
     assert_eq!(&spanned[spans[0].1.clone()], "[ [ [ [ 1 , 2 ] ] ] ]");
     assert_eq!(&spanned[spans[1].1.clone()], "[ 3 ]");
     assert_eq!(free.2, None);
-    assert_eq!(free.3, Err(Fault::Decode(COMMA, broken.len() - 11)));
+    assert_eq!(free.3, Err(Fault::Decode(COMMA, 19)));
+    assert_eq!(free.4, Some(Fault::Decode(COMMA, 19)));
     let (refused, met) = read(256);
     assert_eq!(
         (refused, met),
-        (free, 4),
+        (free, 5),
         "each request above 256 bytes refused"
     );
 }
@@ -890,8 +912,8 @@ fn a_spaced_text_behind_leading_white_space_reads_the_same_behind_a_refused_plac
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
-    use crate::heap::{with_real_retries, with_retries_refusing};
-    use crate::tools::chaos_validate_contract::{fallible, reserve, short};
+    use crate::heap::{Plant, with_retries_planting};
+    use crate::tools::chaos_validate_contract::{arm_on, disarm, fallible, reserve, short};
 
     const ROLE: &str = "KESTRIKE_DECODE_RESERVE";
     if crate::restart::started_again(ROLE).is_none() {
@@ -903,60 +925,89 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         );
         return;
     }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    let every = |size: usize| {
+        let left = usize::MAX;
+        Some(Plant { size, left })
+    };
+    let scanned = |plants: [Option<Plant>; 2], text: &str, exempt: bool| {
+        reserve();
+        let scan = || match exempt {
+            true => fallible(|| fault(text, MAX_DEPTH)),
+            false => fault(text, MAX_DEPTH),
+        };
+        let found = with_retries_planting(plants, scan).expect("the thread stands in no scope");
+        (found, short())
+    };
     let place = 4 * size_of::<Open>();
     let deep = "[[[[[?]]]]]";
     let value = || Some(Fault::Decode(VALUE, 5));
 
-    reserve();
-    let found = with_real_retries(|| fallible(|| fault(deep, MAX_DEPTH)));
-    assert_eq!((found, short()), ((value(), (0, [0; 2])), false));
-
-    reserve();
-    let found = with_retries_refusing(place, || fallible(|| fault(deep, MAX_DEPTH)));
     assert_eq!(
-        (found, short()),
+        scanned([None, None], deep, true),
+        ((value(), (0, [0; 2])), false)
+    );
+    assert_eq!(
+        scanned([every(place), None], deep, true),
         ((value(), (1, [place, 0])), false),
         "the place for the fourth open array, refused once with the reserve kept"
     );
 
-    let named = format!(r#"{{"{}":1}}"#, "a".repeat(100));
-    reserve();
-    let found = with_retries_refusing(400, || fallible(|| fault(&named, MAX_DEPTH)));
+    let name = "a".repeat(100);
+    let named = format!(r#"{{"{name}":?}}"#);
     assert_eq!(
-        (found, short()),
+        scanned([every(400), None], &named, true),
         ((Some(Fault::Memory), (2, [400, 400])), true),
         "the 400 bytes of a name's code points, refused before and behind the reserve's release"
+    );
+    let once = Some(Plant { size: 400, left: 1 });
+    assert_eq!(
+        scanned([once, None], &named, true),
+        ((Some(Fault::Decode(VALUE, 104)), (1, [400, 0])), true),
+        "the name's 400 bytes refused once and granted behind the reserve's release: the \
+         scan reads on to the syntax error, and the flag holds the release"
     );
 
     let growth = 8 * size_of::<Open>();
     let grown = nested(Shape::Arrays, INLINE + 5, "?");
-    reserve();
-    let found = with_retries_refusing(growth, || fallible(|| fault(&grown, MAX_DEPTH)));
     assert_eq!(
-        (found, short()),
+        scanned([every(growth), None], &grown, true),
         (
             (Some(Fault::Decode(VALUE, INLINE + 5)), (1, [growth, 0])),
             false
         ),
         "the growth from four entries to eight, refused once with the reserve kept"
     );
-
-    let behind = format!(r#"[[[[{{"{}":1}}]]]]"#, "a".repeat(place / 4));
-    reserve();
-    let found = with_retries_refusing(place, || fallible(|| fault(&behind, MAX_DEPTH)));
+    let inner = format!(r#"{{"{name}":1}}"#);
+    let grown = nested(Shape::Arrays, INLINE + 5, &inner);
     assert_eq!(
-        (found, short()),
-        ((Some(Fault::Memory), (3, [place, place])), true),
-        "one reserve: the place refused once, then a name of the same bytes refused, the \
-         reserve released for it, and refused again"
+        scanned([every(growth), every(400)], &grown, true),
+        ((Some(Fault::Memory), (3, [growth, 400])), true),
+        "one reserve: the growth refused once, then the name refused, retried behind the \
+         release of the mapping the growth left, and refused again"
     );
 
-    crate::tools::chaos_validate_contract::arm_on(libc::STDERR_FILENO, "armed\n", 3);
-    let found = with_retries_refusing(place, || fault(deep, MAX_DEPTH));
-    crate::tools::chaos_validate_contract::disarm();
+    let behind = format!("[[[[{inner}]]]]");
     assert_eq!(
-        found,
-        (value(), (1, [place, 0])),
-        "an armed thread outside `fallible` gets the place's null back and reads again"
+        scanned([every(place), every(400)], &behind, true),
+        ((Some(Fault::Memory), (3, [place, 400])), true),
+        "one reserve: the place refused once, then the name refused, retried behind the \
+         release of the mapping the place left, and refused again"
+    );
+
+    arm_on(libc::STDERR_FILENO, "armed\n", 3);
+    let armed = (
+        scanned([every(place), None], deep, false),
+        scanned([every(400), None], &named, false),
+    );
+    disarm();
+    assert_eq!(
+        armed,
+        (
+            ((value(), (1, [place, 0])), false),
+            ((Some(Fault::Memory), (2, [400, 400])), true)
+        ),
+        "an armed thread outside `fallible` gets the place's null back and reads again, and \
+         gets the name's second null back as the scan's memory fault"
     );
 }
