@@ -3700,6 +3700,47 @@ fn a_retired_replacement_owes_its_host_no_attachment_slot() {
     );
 }
 
+/// ATTACH-ENTRY on the survey's read, with the surveyed spare cleared ahead of the actuation: the survey reads
+/// shard 1's other spare, and another reconciler retires that spare before the actuation or leaves it. Either way
+/// shard 1's step raises `Spare` and writes no attach event, and shard 3's step writes the one attach record on
+/// the owner.
+#[test]
+fn a_surveyed_spare_cleared_ahead_of_the_actuation_raises_spare_and_writes_no_attach_event() {
+    for cleared in [false, true] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            second,
+            other,
+        } = one_slot(true);
+        cell.fixture.headroom.attachments = gauge(62);
+        let survey = cell.survey();
+        assert_eq!(
+            replace_hosts(&survey),
+            [(1, Some(owner)), (3, Some(owner))],
+            "cleared {cleared}"
+        );
+        if cleared {
+            clear_spare(&cell, other.unwrap());
+        }
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(owner), Verdict::Alarm(Reason::Spare), None),
+            "cleared {cleared}: shard 1"
+        );
+        assert_eq!(
+            replace_step(&outcomes, 3),
+            (Some(owner), Verdict::Advance, Some(Replaced::Recorded)),
+            "cleared {cleared}: shard 3"
+        );
+        assert!(record_of(&cell, first).events.is_empty(), "{cleared}");
+        assert_eq!(attach_requests(&cell, first), 0, "cleared {cleared}");
+        assert_eq!(attachers(&cell, second), [owner], "cleared {cleared}");
+    }
+}
+
 /// REPLACE and the deploy phase: shard 1 holds a created replacement with no attach event, and the gate takes a
 /// handoff of shard 2 on the tick whose plan names that replacement's host. With no other spare the step writes
 /// the replacement's attach record, the deploy phase reads it as a designation and the gate refuses the handoff
