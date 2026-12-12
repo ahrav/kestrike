@@ -31,7 +31,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
 use crate::pre_push_checks::push::fresh;
@@ -367,11 +366,12 @@ pub(super) fn finished(mut child: Child, label: &str) -> (Vec<u8>, Vec<u8>, Opti
 /// as the SHA-256 and the length of a longer output.
 fn same(row: &Object, stream: &str, written: &[u8]) -> bool {
     match member(row, stream) {
-        Value::Object(digest) => {
-            text(member(digest, "sha256")) == hexdigest(written)
-                && count(member(digest, "length")) == written.len()
-        }
-        whole => unhex(text(whole)) == written,
+        Value::Object(digest) => super::freeze_help::matches_digest(
+            text(member(digest, "sha256")),
+            count(member(digest, "length")),
+            written,
+        ),
+        whole => super::freeze_help::current(&unhex(text(whole))).as_ref() == written,
     }
 }
 
