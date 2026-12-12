@@ -813,7 +813,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
+own tool image for the case whose span exceeds the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -842,20 +842,42 @@ cutoffs are read from the kernel's stable tags: the loader that maps file bytes 
 has some stands in 6.7, 6.6.92 and 6.1.140, and in no release of 5.4, 5.10, 5.15 or 6.2 to 6.5 up to
 5.4.302, 5.10.276, 5.15.227, 6.2.16, 6.3.13, 6.4.16 and 6.5.13. The other releases' rule was run on
 no such kernel, and a vendor kernel that carries the loader under another number is counted by its
-number. That file's
-`tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
+number. A Debian release such as `6.1.0-37-amd64` holds an ABI number where the stable patch
+number stands, so it reads as patch 0 and counts the older loader's page whatever its kernel maps:
+the release is a heuristic for a vendor's build. That file's
+`tool_room` holds one entry for each architecture, `aarch64` and `x86_64`, and a host of another
+architecture fails each limited start by name. The entry of `aarch64` holds both extents of the
+image the rows were checked against, the sizes the limits are
 counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
-on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
+on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The entry of
+`x86_64` holds one size for both extents, 23,828 KiB: the kept pages of the AArch64 entry less
+328 KiB. On x86-64 the image's span equals its kept pages, and a start needs more room above its
+image than on AArch64: counted from the AArch64 sizes, the starts nearest the image hold their
+classes under their limits and two of three lose them with the headroom less (Linux 6.18, pages of
+4 KiB, Rust 1.99.0, the release profile and the `workspace` lane's profile values). The x86-64
+sizes stand lower by the 328 KiB those starts have to spare on AArch64. The moved
 limit is the row's limit plus the larger of two differences: the image's kept pages less
 `base_kept_kib`, and its span less `base_span_kib`. A binary that gains a tool, or a build under
 another profile, then has at least the room above each extent that each row had on that image, and
 exactly that room above the extent that grew more; an image of another size is no reason to change
 a base. Where the span grows more than the kept pages, a start has that difference more above its
-kept pages than its row had. The witness case
+kept pages than its row had. A span that grew over 1,024 KiB more than the kept pages moves no
+limit: each limited start then fails and names both extents and both bases, because the rows'
+classes were read with at most that much more room. Lowering both bases leaves that excess as it
+is: find what widened the span against the kept pages, such as a segment alignment or a linker
+script, and remove it. A larger bound needs runs at it, recorded in `docs/DECISIONS.md`. The bound
+applies ahead of the rounding: each moved limit is rounded up to a whole
+number of the host's pages, since the kernel counts whole pages under an address space limit, which
+adds less than one page. A reduced start loses its reduction rounded up to whole pages. The
+image's read (`Image::read`) returns each refusal by name, among them a listing whose `LOAD`
+segments overlap or descend, whose first segment holds
+no file bytes, or whose file type is not `DYN`, and the case
+`an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_s_release` plants
+each refusal the read returns. The witness case
 `chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
 prints the image's two extents and both bases as its first line under `--nocapture`.
 
-`tool_room` also names `headroom_kib`. The case
+`tool_room` also names `headroom_kib` for each architecture. The case
 `the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
 starts nearest the image's size under their limits and again with that much less, and requires the
 same class. A start with no class under its own limit is reported apart, and the witness case
@@ -863,12 +885,17 @@ reports it too. When a start loses its class only with the headroom less, the to
 more address space above its image than the rows leave to spare. The failure alone does not name the
 cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
 judge's own among them, or a host whose loader, C library or page size differs from the measured
-one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
-Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
+one. The sizes are unmeasured on targets other than the two `tool_room` names. Find what the start
+gained before changing a size.
+Where the gain stays, lowering `base_kept_kib` and `base_span_kib` of that architecture by the same
+size gives every
 start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
-image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
-`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
-record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
+image's span, and those at 25,000 KiB short of mapping a shared library. The case
+`chaos_recorded::limits::a_tool_room_of_other_members_or_sizes_is_refused` pins the three sizes of
+each architecture, so change its figures with the file's. Run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, whose witness case shows
+whether the start at 21,500 KiB still ends at its span and those at 25,000 KiB at a shared library.
+Record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
 bases differ from the measured extents by what was granted.
 
 ## The Kani judge
