@@ -1342,11 +1342,22 @@ fn an_invalidation_of_a_class_past_the_wire_s_lengths_is_sent() {
     };
     let classes = [shape().classes[0], wide];
     let ends = (near, net);
+    let (plant, log) = logged(Plant::default());
+    PLANT.with(|planted| *planted.borrow_mut() = plant);
     let mut wire = ops::Wire::new((&memory, &pool), ends, shard, (SEED, &classes)).unwrap();
     let mut ended = Vec::new();
     assert_eq!(wire.start(3, asked(Op::Invalidate, 1, 1, 1)), None);
     wire.settle(&mut ended);
     assert_eq!((ended.len(), wire.in_flight()), (0, 1), "{ended:?}");
+    wire.poll();
+    wire.settle(&mut ended);
+    assert_eq!(ended, [(3, Outcome::Error)]);
+    let asked = [Seen::Refused(Op::Invalidate)];
+    assert_eq!(
+        seen(&log),
+        asked,
+        "the client was asked to send the INVALIDATE"
+    );
 }
 
 #[test]
@@ -1385,7 +1396,7 @@ fn an_upload_reads_acked_only_when_published_and_a_get_hits_only_when_complete_i
     assert_eq!(ops::fetched(timed_out, true), Outcome::Error);
     let short = Fetched::Incomplete(Status::TimedOut);
     assert_eq!(ops::fetched(short, true), Outcome::Error);
-    assert_eq!(ops::bounded(Outcome::Hit, 9, 9), Outcome::Hit);
-    assert_eq!(ops::bounded(Outcome::Hit, 10, 9), Outcome::Error);
-    assert_eq!(ops::bounded(Outcome::Miss, 10, 9), Outcome::Miss);
+    assert_eq!(ops::bounded(Outcome::Hit, false), Outcome::Hit);
+    assert_eq!(ops::bounded(Outcome::Hit, true), Outcome::Error);
+    assert_eq!(ops::bounded(Outcome::Miss, true), Outcome::Miss);
 }

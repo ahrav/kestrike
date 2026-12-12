@@ -290,6 +290,7 @@ struct Getting {
     get: Option<RequestId>,
     bytes: Vec<u8>,
     ordered: bool,
+    over: bool,
 }
 
 impl Getting {
@@ -317,11 +318,7 @@ impl Getting {
             }
             return Step::default();
         };
-        let outcome = bounded(
-            fetched(fetched_as, self.ordered),
-            self.bytes.len(),
-            self.largest,
-        );
+        let outcome = bounded(fetched(fetched_as, self.ordered), self.over);
         let seen = Seen::Fetched(fetched_as, self.bytes.len());
         let verified = (outcome == Outcome::Hit).then(|| Verified {
             version: 0,
@@ -335,8 +332,11 @@ impl Getting {
 
     fn taken(&mut self, client: &mut Wired<'_>, id: RequestId) {
         while let Some(fragment) = client.take(id) {
+            let fits = self.bytes.len().saturating_add(fragment.bytes().len()) <= self.largest;
+            self.over |= !fits;
             match fragment.offset() == self.bytes.len() as u64 {
-                true => self.bytes.extend_from_slice(fragment.bytes()),
+                true if fits => self.bytes.extend_from_slice(fragment.bytes()),
+                true => {}
                 false => self.ordered = false,
             }
         }
@@ -366,9 +366,9 @@ pub(super) fn fetched(outcome: Fetched, ordered: bool) -> Outcome {
     }
 }
 
-pub(super) fn bounded(outcome: Outcome, taken: usize, largest: usize) -> Outcome {
+pub(super) fn bounded(outcome: Outcome, over: bool) -> Outcome {
     match outcome {
-        Outcome::Hit if taken > largest => Outcome::Error,
+        Outcome::Hit if over => Outcome::Error,
         outcome => outcome,
     }
 }
@@ -583,6 +583,7 @@ impl Ops for Wire<'_, '_> {
                 get: None,
                 bytes: Vec::new(),
                 ordered: true,
+                over: false,
             }),
             (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
                 self.last = Some(request);
