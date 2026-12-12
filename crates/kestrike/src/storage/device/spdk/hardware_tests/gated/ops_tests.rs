@@ -854,7 +854,11 @@ fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let (requested, sent) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (requested, sent, queued) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    );
     let socket = setup.state.join(super::super::cell::channel::SOCKET);
     let line = super::super::cell::channel::request_line(1, RUN, CYCLE, fill(17, 1, 0));
     let opened = |_: &Setup| {
@@ -862,6 +866,7 @@ fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
         while !sent.load(Ordering::Acquire) && started.elapsed() < SPAN {
             std::thread::sleep(Duration::from_millis(1));
         }
+        queued.store(sent.load(Ordering::Acquire), Ordering::Release);
         requested.store(true, Ordering::Release);
     };
     let first = Run {
@@ -891,7 +896,10 @@ fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
         let tenured = tenured_by(&mut rig, &mut doubled, &setup, first);
         (tenured, client.join().unwrap())
     });
-    assert!(sent.load(Ordering::Acquire), "the client wrote its fill");
+    assert!(
+        queued.load(Ordering::Acquire),
+        "the fill was written ahead of the stop request"
+    );
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     assert_eq!(answer, b"", "the owner answered the fill");
 
