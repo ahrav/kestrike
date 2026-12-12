@@ -1,9 +1,8 @@
 //! The surroundings of a quarantine run: the directory its commands start in, its environment,
 //! the host's names and the start of a command with both of its streams captured.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -91,19 +90,11 @@ pub fn started(
 ///
 /// `names` returns the error of a failed `uname`.
 pub fn names() -> io::Result<(Text, Text)> {
-    // SAFETY: all-zero bytes are a valid `utsname`, which `uname` fills; it outlives the call.
-    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
-    // SAFETY: `name` is a writable `utsname` that outlives the call.
-    if unsafe { libc::uname(&mut name) } != 0 {
-        return Err(io::Error::last_os_error());
+    #[cfg(target_os = "linux")]
+    {
+        let [_, node, _, _, machine, _] = crate::hardware_host::Kernel::words()?;
+        Ok((node, machine))
     }
-    let word = |field: &[libc::c_char]| {
-        let bytes: Vec<u8> = field
-            .iter()
-            .take_while(|&&byte| byte != 0)
-            .map(|&byte| u8::from_ne_bytes(byte.to_ne_bytes()))
-            .collect();
-        Text::from_os(OsStr::from_bytes(&bytes))
-    };
-    Ok((word(&name.nodename), word(&name.machine)))
+    #[cfg(not(target_os = "linux"))]
+    Err(io::ErrorKind::Unsupported.into())
 }

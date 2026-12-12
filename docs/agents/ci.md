@@ -170,7 +170,8 @@ Pull requests and pushes to `main` run, in dependency order:
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
    library test executable's close-on-exec marking, Linux 6.9 for its
    watcher's group signal, and a user namespace that its user can make for
-   one run of the in-flight case: on an older kernel the cases of
+   one run of the in-flight case and for the quarantine tool's case of a node
+   named `unknown`: on an older kernel the cases of
    `restart::watcher::tests` that end a role and require its stand-ins' end
    fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build

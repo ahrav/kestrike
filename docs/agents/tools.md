@@ -768,8 +768,10 @@ fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
 test executable, Linux 6.9 for the cases of `restart::watcher::tests` that end a role, and a kernel
 that lets its user make a user namespace (`unshare` with `CLONE_NEWUSER`) for the third run of
-`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit`; a test process that holds
-`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that run with no namespace
+`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit` and for
+`tools::lane_quarantine::tests::a_node_named_unknown_gives_the_heading_an_empty_word`, which sets the
+node name of a UTS namespace it makes with the user namespace; a test process that holds
+`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that third run with no namespace
 ([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
