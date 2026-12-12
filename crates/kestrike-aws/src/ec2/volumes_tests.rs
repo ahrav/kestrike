@@ -1904,10 +1904,12 @@ fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unl
         "<item><key/><value>x</value></item>".to_owned(),
         "<item><key>Name</key><value><v>x</v></value></item>".to_owned(),
         "<item><key>Name</key><tag><key>Name</key></tag><value>x</value></item>".to_owned(),
+        "<item><key>Name</key><value>x</value>text</item>".to_owned(),
     ];
-    let nested = [
+    let unread = [
         format!("<item><key>{LAYOUT_TAG}</key><value><v>64/3/2/1</v></value></item>"),
         format!("<item><key>{LAYOUT_TAG}</key><tag><v>x</v></tag><value>64/3/2/1</value></item>"),
+        format!("<item>text<key>{LAYOUT_TAG}</key><value>64/3/2/1</value></item>"),
     ];
     let pages = zone_bodies();
     let placed = |copy: &str, others: &str| {
@@ -1948,7 +1950,7 @@ fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unl
         }
         agrees(item, &first);
     }
-    for item in &nested {
+    for item in &unread {
         for none in [
             format!("{second}{item}"),
             format!("{item}{second}"),

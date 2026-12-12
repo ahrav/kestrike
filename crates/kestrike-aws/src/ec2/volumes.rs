@@ -27,8 +27,9 @@
 //!   `storage::IO_UNIT` bytes, and the layout its `LAYOUT_TAG` tag states,
 //!   which the loop holds a created replacement to (LAYOUT-LISTED in
 //!   `failover::records`). An item of a row's `tagSet` is readable when
-//!   it holds one non-empty key as text and no element under any of its
-//!   fields. A row states a layout when exactly one of its items is under
+//!   whitespace is the only text outside its fields, it holds one
+//!   non-empty key as text and each of its fields holds text alone. A
+//!   row states a layout when exactly one of its items is under
 //!   the key `LAYOUT_TAG`, that item is readable and its value is the
 //!   text `VolumeActions` writes for a layout; a row with no such item,
 //!   with several or with another value states none. An unreadable item
@@ -262,8 +263,9 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
     Ok((u64::from(gib) << 30) / IO_UNIT as u64)
 }
 
-/// An item of the row's `tagSet` is readable when it holds one non-empty
-/// key as text and no element under any of its fields. A layout item is
+/// An item of the row's `tagSet` is readable when whitespace is the only
+/// text outside its fields, it holds one non-empty key as text and each
+/// of its fields holds text alone. A layout item is
 /// one whose single key is the text `LAYOUT_TAG`. The row states a layout
 /// when it holds exactly one layout item, that item is readable and its
 /// value is a layout's tag text. A row reads as the layout or absence it
@@ -273,7 +275,11 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
 /// that is no set of items is `Unlisted`.
 fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
     fn key(tag: &Element) -> Option<&str> {
-        tag.text_of("key").filter(|key| !key.is_empty())
+        let mut keys = tag.children.iter().filter(|field| field.name == "key");
+        let (Some(key), None) = (keys.next(), keys.next()) else {
+            return None;
+        };
+        key.leaf_text().filter(|key| !key.is_empty())
     }
     if !volume.children.iter().any(|child| child.name == "tagSet") {
         return Ok(Tags {
@@ -282,7 +288,10 @@ fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
         });
     }
     let tags = volume.items("tagSet").ok_or(Unlisted)?;
-    let flat = |tag: &Element| tag.children.iter().all(|field| field.children.is_empty());
+    let flat = |tag: &Element| {
+        let fields = tag.elements();
+        fields.is_some_and(|fields| fields.iter().all(|field| field.children.is_empty()))
+    };
     let unread = !tags.iter().all(|tag| key(tag).is_some() && flat(tag));
     let layouts: Vec<&Element> = (tags.iter())
         .filter(|tag| key(tag) == Some(LAYOUT_TAG))
