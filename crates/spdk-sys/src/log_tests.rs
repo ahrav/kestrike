@@ -1,15 +1,22 @@
 //! The child exercises the log hold; the parent checks the child's standard error.
 
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::format;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::string::String;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use std::vec::Vec;
 
 use crate::{
-    spdk_nvme_transport_id, spdk_nvme_transport_id_parse, spdk_sys_log_disable_syslog,
-    spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_take,
+    rte_eth_dev_get_port_by_name, spdk_nvme_transport_id, spdk_nvme_transport_id_parse,
+    spdk_sys_log_disable_syslog, spdk_sys_log_hold, spdk_sys_log_release, spdk_sys_log_take,
 };
+
+type Render = unsafe extern "C" fn(*mut c_void, *const c_void, *const *const c_void) -> c_int;
+type Arguments = unsafe extern "C" fn(*const c_void, usize, *mut c_int, *mut c_int) -> c_int;
 
 unsafe extern "C" {
     fn spdk_log(
@@ -20,6 +27,9 @@ unsafe extern "C" {
         format: *const c_char,
         ...
     );
+    fn rte_log(level: u32, logtype: u32, format: *const c_char, ...) -> c_int;
+    fn register_printf_specifier(spec: c_int, render: Render, arguments: Arguments) -> c_int;
+    fn fputs(text: *const c_char, stream: *mut c_void) -> c_int;
 }
 
 /// `ERROR`, `NOTICE`, and `DEBUG` correspond to `SPDK_LOG_ERROR`, `SPDK_LOG_NOTICE`, and `SPDK_LOG_DEBUG` in `spdk/log.h`.
@@ -87,6 +97,7 @@ fn taken(capacity: usize) -> (String, u64) {
     let mut refused = u64::MAX;
     // SAFETY: `out` is writable for `capacity` bytes and `refused` for one count.
     let len = unsafe { spdk_sys_log_take(out.as_mut_ptr().cast(), capacity, &raw mut refused) };
+    assert!(len <= capacity, "a take of {len} bytes into {capacity}");
     out.truncate(len);
     (String::from_utf8(out).unwrap(), refused)
 }
@@ -216,4 +227,300 @@ fn held_lines_stay_off_standard_error_and_lines_outside_a_hold_reach_it_whole() 
     };
     assert_eq!(unstamped(native), unstamped(printed));
     assert_eq!(&lines[4][STAMP..], format!("{SAID}{}\n", "x".repeat(4000)));
+}
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// `child_stderr` returns the child's standard error when `case` passes in isolation and panics when `case` fails.
+fn child_stderr(case: &str) -> String {
+    fn drained<R: Read + Send + 'static>(mut stream: R) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = stream.read_to_end(&mut text);
+            text
+        })
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", case, "--test-threads=1", "--nocapture"])
+        .env(MARKER, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = drained(child.stdout.take().unwrap());
+    let err = drained(child.stderr.take().unwrap());
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if began.elapsed() >= LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{case}: the child ran past {LIMIT:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = String::from_utf8_lossy(&out.join().unwrap()).into_owned();
+    let stderr = String::from_utf8(err.join().unwrap()).unwrap();
+    assert!(
+        status.success(),
+        "{case}: the child exited {status:?}:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "{case}: the child ran its case:\n{stdout}"
+    );
+    stderr
+}
+
+const DPDK_ERROR: u32 = 4;
+const DPDK_EAL: u32 = 0;
+
+const REFUSED_PORT: &str = "ETHDEV: Cannot get port ID to NULL for none\n";
+
+fn refused_port() {
+    // SAFETY: the name is NUL-terminated, and the lookup returns at its check of the null port pointer.
+    let found = unsafe { rte_eth_dev_get_port_by_name(c"none".as_ptr(), std::ptr::null_mut()) };
+    assert!(found < 0);
+}
+
+fn dpdk_said(text: &str) {
+    let text = CString::new(text).unwrap();
+    // SAFETY: both strings are NUL-terminated and outlive the call, and the format's one `%s` reads `text`.
+    unsafe { rte_log(DPDK_ERROR, DPDK_EAL, c"%s".as_ptr(), text.as_ptr()) };
+}
+
+const DPDK_CHILD: &str = "log_tests::a_dpdk_child_writes_under_a_hold_and_behind_it";
+
+#[test]
+fn a_dpdk_child_writes_under_a_hold_and_behind_it() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    refused_port();
+    hold();
+    refused_port();
+    assert_eq!(taken(HELD), (String::from(REFUSED_PORT), 0));
+
+    dpdk_said("one\ntwo\n");
+    said(ERROR, c"between");
+    dpdk_said("three\n");
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert_eq!((lines.len(), refused), (4, 0), "{held:?}");
+    assert_eq!(
+        (lines[0], lines[1], lines[3]),
+        ("one\n", "two\n", "three\n")
+    );
+    assert_eq!(&lines[2][STAMP..], format!("{SAID}between\n"));
+
+    dpdk_said(&format!("{}\n", "x".repeat(4000)));
+    let (held, refused) = taken(HELD);
+    assert_eq!(
+        (held.len(), held.ends_with("x\n"), refused),
+        (LINE, true, 0)
+    );
+
+    let body = "y".repeat(999);
+    for _ in 0..65 {
+        dpdk_said(&format!("{body}\n"));
+    }
+    let last = format!("{}\n", "z".repeat(535));
+    dpdk_said(&last);
+    dpdk_said("refused one\nrefused two\n");
+    said(ERROR, c"refused three");
+    let (held, refused) = taken(HELD);
+    assert_eq!((held.len(), refused), (HELD, 3));
+    assert!(held.ends_with(&format!("y\n{last}")), "the last held line");
+
+    release();
+    refused_port();
+    dpdk_said(&format!("{}\n", "w".repeat(4000)));
+    assert_eq!(taken(HELD), (String::new(), 0));
+
+    hold();
+    refused_port();
+    assert_eq!(taken(HELD), (String::from(REFUSED_PORT), 0));
+    release();
+}
+
+#[test]
+fn dpdk_s_lines_wait_in_the_hold_and_reach_standard_error_whole_outside_it() {
+    let stderr = child_stderr(DPDK_CHILD);
+    let printed = format!("{REFUSED_PORT}{REFUSED_PORT}{}\n", "w".repeat(4000));
+    assert_eq!(stderr, printed);
+}
+
+static NESTS: AtomicBool = AtomicBool::new(false);
+static RENDERS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn rendered(
+    stream: *mut c_void,
+    _: *const c_void,
+    _: *const *const c_void,
+) -> c_int {
+    RENDERS.fetch_add(1, Ordering::Relaxed);
+    if NESTS.load(Ordering::Relaxed) {
+        said(ERROR, c"nested");
+    }
+    let text = c"rendered";
+    unsafe { fputs(text.as_ptr(), stream) };
+    c_int::try_from(text.count_bytes()).unwrap()
+}
+
+unsafe extern "C" fn no_arguments(
+    _: *const c_void,
+    _: usize,
+    _: *mut c_int,
+    _: *mut c_int,
+) -> c_int {
+    0
+}
+
+fn said_rendered() {
+    let (file, func, format) = (c"case.c", c"said", c"%K\n");
+    unsafe { spdk_log(ERROR, file.as_ptr(), 7, func.as_ptr(), format.as_ptr()) };
+}
+
+const FORMATTER_CHILD: &str = "log_tests::a_formatter_child_logs_from_inside_a_held_line_s_format";
+
+#[test]
+fn a_formatter_child_logs_from_inside_a_held_line_s_format() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    let registered =
+        unsafe { register_printf_specifier(c_int::from(b'K'), rendered, no_arguments) };
+    assert_eq!(registered, 0);
+    hold();
+    NESTS.store(true, Ordering::Relaxed);
+    said_rendered();
+    NESTS.store(false, Ordering::Relaxed);
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert_eq!((lines.len(), refused), (2, 0), "{held:?}");
+    assert_eq!(&lines[0][STAMP..], format!("{SAID}nested\n"));
+    assert_eq!(&lines[1][STAMP..], format!("{SAID}rendered\n"));
+    assert_eq!(RENDERS.swap(0, Ordering::Relaxed), 1);
+
+    let body = "y".repeat(1000 - STAMP - SAID.len() - 1);
+    for _ in 0..66 {
+        said(ERROR, &CString::new(&*body).unwrap());
+    }
+    said_rendered();
+    assert_eq!(
+        RENDERS.load(Ordering::Relaxed),
+        0,
+        "a refused line's format ran"
+    );
+    let (held, refused) = taken(HELD);
+    assert_eq!((held.len(), refused), (65_000, 2));
+    release();
+}
+
+#[test]
+fn a_format_that_logs_is_held_with_its_line_and_a_refused_line_is_not_formatted() {
+    assert_eq!(child_stderr(FORMATTER_CHILD), "");
+}
+
+const LIMIT_CHILD: &str = "log_tests::a_limit_child_offers_a_line_at_the_buffer_s_last_byte";
+
+#[test]
+fn a_limit_child_offers_a_line_at_the_buffer_s_last_byte() {
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    hold();
+    let line = |len: usize| CString::new("y".repeat(len - STAMP - SAID.len() - 1)).unwrap();
+    for (last, kept, counted) in [(536, HELD, 1), (537, 65_000, 2)] {
+        for _ in 0..65 {
+            said(ERROR, &line(1000));
+        }
+        said(ERROR, &line(last));
+        said(ERROR, &line(536));
+        let (held, refused) = taken(HELD);
+        assert_eq!(
+            (held.len(), refused),
+            (kept, counted),
+            "a last line of {last} bytes"
+        );
+    }
+    release();
+}
+
+/// With 536 bytes free, the buffer holds a 536-byte line and refuses the next line; it refuses a 537-byte line and every line behind it.
+#[test]
+fn a_line_that_ends_at_the_buffer_s_last_byte_is_held_and_one_a_byte_longer_is_refused() {
+    assert_eq!(child_stderr(LIMIT_CHILD), "");
+}
+
+const THREADS_CHILD: &str = "log_tests::a_threads_child_holds_from_two_threads_and_logs_from_five";
+
+#[test]
+fn a_threads_child_holds_from_two_threads_and_logs_from_five() {
+    const WRITERS: usize = 4;
+    const LINES: usize = 100;
+    if std::env::var_os(MARKER).is_none() {
+        return;
+    }
+    unsafe { spdk_sys_log_disable_syslog() };
+    let gate = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                gate.wait();
+                hold();
+            });
+        }
+    });
+    let gate = Barrier::new(WRITERS + 1);
+    std::thread::scope(|scope| {
+        for writer in 0..WRITERS {
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                for line in 0..LINES {
+                    said(
+                        ERROR,
+                        &CString::new(format!("s{writer} {line:03}")).unwrap(),
+                    );
+                }
+            });
+        }
+        scope.spawn(|| {
+            gate.wait();
+            for line in 0..LINES {
+                dpdk_said(&format!("d {line:03}\n"));
+            }
+        });
+    });
+    let (held, refused) = taken(HELD);
+    assert_eq!(refused, 0);
+    let mut next = [0usize; WRITERS + 1];
+    for line in held.split_inclusive('\n') {
+        let (writer, text) = match line.strip_prefix("d ") {
+            Some(text) => (WRITERS, text),
+            None => {
+                let said = line[STAMP..]
+                    .strip_prefix(SAID)
+                    .and_then(|said| said.strip_prefix('s'));
+                let (writer, text) = said.and_then(|said| said.split_once(' ')).expect(line);
+                (writer.parse::<usize>().expect(line), text)
+            }
+        };
+        assert_eq!(text, format!("{:03}\n", next[writer]), "{line:?}");
+        next[writer] += 1;
+    }
+    assert_eq!(next, [LINES; WRITERS + 1]);
+    release();
+}
+
+#[test]
+fn two_threads_start_one_hold_and_the_lines_of_five_threads_are_each_held_whole_in_their_order() {
+    assert_eq!(child_stderr(THREADS_CHILD), "");
 }
