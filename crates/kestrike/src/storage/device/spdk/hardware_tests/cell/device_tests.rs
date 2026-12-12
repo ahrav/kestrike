@@ -2243,6 +2243,61 @@ fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_s
     }
 }
 
+/// A draw compares the marker with the identity of the directory at the kept and at the staging name, so a directory there that the marker does not name keeps no marker. Beside a kept store, or a directory at the staging name, that stood while the removed store stood, a marker left by that store's cut removal names no directory: the draw removes it, gives the first sessions of a new store, and leaves the other directory, its records and the keep marker as they stood.
+#[test]
+fn a_draw_removes_a_marker_that_names_no_directory_beside_a_kept_or_a_staged_directory_it_does_not_name()
+ {
+    for side in [KEPT, "soak-store.removed"] {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let aside = dir.join("held-aside");
+        if side == KEPT {
+            assert_eq!(keep_store(dir), Ok(()));
+            assert_eq!(numbers(&taken_authorities(&mut lock, 1)), [earlier[0]]);
+        } else {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&aside)
+                .unwrap();
+        }
+        let removed = identity_of(&dir.join("soak-store"));
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut), "{side}");
+        if side != KEPT {
+            std::fs::rename(&aside, dir.join(side)).unwrap();
+        }
+        let beside = || {
+            let keeping = state::read(dir, KEEPING).unwrap();
+            (
+                identity_of(&dir.join(side)),
+                entries(&dir.join(side)),
+                keeping,
+            )
+        };
+        let stands = beside();
+        assert_ne!(
+            stands.0, removed,
+            "premise: the marker names another: {side}"
+        );
+        assert_eq!(
+            state::read(dir, RETIRING).unwrap(),
+            Some(removed),
+            "premise: the marker names the removed store: {side}"
+        );
+        assert!(!dir.join("soak-store").exists(), "{side}");
+
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{side}");
+        assert_eq!(state::read(dir, RETIRING).unwrap(), None, "{side}");
+        assert_eq!(beside(), stands, "{side}");
+        let mut left = vec!["soak-store", side];
+        left.extend((side == KEPT).then_some(KEEPING));
+        left.sort_unstable();
+        assert_eq!(leftovers(dir), left, "{side}");
+    }
+}
+
 /// A draw with no live store reads the entries at the kept and the staging name before it reads the marker as naming either. Beside a kept store the marker names, an entry at the staging name that is no directory refuses the draw as `store`, and the marker, both entries and the absent live name stay.
 #[test]
 fn a_draw_beside_a_kept_store_the_marker_names_is_refused_where_the_staging_name_holds_no_directory()
