@@ -1,9 +1,10 @@
 //! [`judged`] reads one tree out of Git and returns its faults by the rule.
 //!
 //! A tree is the index of a checkout or the tree of one commit. One Git child lists its entries
-//! and one `git cat-file --batch` gives each regular file's bytes. The rule reads a file whole
-//! where it reads its lines, and its first two bytes where it reads only whether the file is a
-//! script. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
+//! and one `git cat-file --batch` gives each regular file's bytes. Line checks and the port
+//! list require the whole file. For other files, the rule reads the first line if the file
+//! starts with `#!` and the first two bytes otherwise. [`WHOLE`] bounds the bytes held of one
+//! file. The port list is read from the tree being judged, the file at [`LEFT_PATH`], so a
 //! tree is held to its own list whatever checkout built the caller. Every record of a listing
 //! and every reply of the batch has the one form Git writes, and a child that fails, a record
 //! of another form or a reply for another object is an error with no verdict. The module names
@@ -11,12 +12,54 @@
 //! file as the tool does.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin};
+use std::process::{Child, ChildStdin, ExitStatus};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use super::rule::{Finding, faults, findings, listed, scanned};
+use super::rule::{Finding, bounded, faults, listed, scanned, shown};
 
 /// The port list's path from the top of a tree.
 pub const LEFT_PATH: &str = "crates/kestrike-tools/src/tools/no_python/left.rs";
+
+/// `GIT_NO_REPLACE_OBJECTS` makes Git read each object as the repository stores it.
+/// `GIT_NO_LAZY_FETCH` disables the fetch of an object that a partial clone lacks, and the
+/// empty `GIT_ALLOW_PROTOCOL` denies every transport to a Git that starts that fetch anyway.
+/// The four pathspec variables keep `:/` matching all paths from the repository root, and
+/// `LC_ALL` keeps Git's `error:` and `fatal:` prefixes in English.
+pub const SETS: [(&str, &str); 8] = [
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+    ("GIT_LITERAL_PATHSPECS", "0"),
+    ("GIT_GLOB_PATHSPECS", "0"),
+    ("GIT_NOGLOB_PATHSPECS", "0"),
+    ("GIT_ICASE_PATHSPECS", "0"),
+    ("LC_ALL", "C"),
+];
+
+/// [`STORED`] overrides a repository's `core.useReplaceRefs=true` setting so Git reads the
+/// stored object.
+pub const STORED: [&str; 2] = ["-c", "core.useReplaceRefs=false"];
+
+/// [`STALL`] caps the wait for the next sign of a Git child.
+pub const STALL: Duration = Duration::from_secs(120);
+
+/// [`WHOLE`] caps the bytes of a whole-file read and of a retained first line.
+pub const WHOLE: u64 = 1 << 27;
+
+/// The reader keeps up to [`SAID`] bytes from the start of Git's standard error and can also
+/// retain one error line that extends past that limit.
+const SAID: u64 = 1 << 16;
+
+/// [`WORDS`] caps the wait for a killed child's standard error.
+const WORDS: Duration = Duration::from_secs(1);
+
+/// [`REAP`] caps the wait for a killed child's exit.
+const REAP: Duration = Duration::from_secs(5);
+
+/// [`FOUND`] caps the bytes charged for the findings of one tree.
+pub const FOUND: u64 = 1 << 27;
 
 /// `Start` starts `git` with the arguments it is given in the entry's environment and working
 /// directory, with pipes as standard output and standard error. Standard input is a pipe where
@@ -40,26 +83,207 @@ pub fn is_object_id(text: &[u8]) -> bool {
     matches!(text.len(), 40 | 64) && text.iter().all(digit)
 }
 
-fn shown(args: &[&str]) -> String {
+fn command(args: &[&str]) -> String {
     format!("git {}", args.join(" "))
 }
 
-/// `output` returns the standard output of `git args`.
-///
-/// # Errors
-///
-/// `output` returns the command and the system's error where Git does not start or its streams
-/// cannot be read, and the command and Git's standard error where Git exits with a failure.
-pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
-    let failed = |error: io::Error| format!("{}: {error}", shown(args));
-    let done = start(args, false)
-        .and_then(Child::wait_with_output)
-        .map_err(failed)?;
-    if done.status.success() {
-        return Ok(done.stdout);
+/// A thread that reads or writes one stream of a Git child sends its result as a `Sign`.
+enum Sign {
+    Output(io::Result<Vec<u8>>),
+    Said(io::Result<Vec<u8>>),
+    Asked(io::Result<()>),
+    /// The reader signals progress after each complete batch reply.
+    Reply,
+    Read(Result<Held, String>),
+}
+
+/// The caller drops the handle so it can continue while a process that outlives a killed Git
+/// holds the pipe open. A blocked thread ends when the pipe closes or this process exits.
+fn threaded(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    thread::Builder::new().spawn(work).map(drop)
+}
+
+fn said(errors: impl Read) -> io::Result<Vec<u8>> {
+    let mut errors = BufReader::new(errors);
+    let mut kept = Vec::new();
+    errors.by_ref().take(SAID).read_to_end(&mut kept)?;
+    let cut = kept
+        .rsplit(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let mut starts = cut.len() < 8;
+    let (mut piece, mut more) = (cut[..cut.len().min(7)].to_vec(), true);
+    loop {
+        if errors.by_ref().take(256).read_until(b'\n', &mut piece)? == 0 {
+            return Ok(kept);
+        }
+        if more && starts && reported(&piece).is_some() {
+            kept.push(b'\n');
+            kept.extend_from_slice(&piece);
+            more = false;
+        }
+        starts = piece.ends_with(b"\n");
+        piece.clear();
     }
-    let said = String::from_utf8_lossy(&done.stderr);
-    Err(format!("{}: {}: {}", shown(args), done.status, said.trim()))
+}
+
+fn sign(taken: &Receiver<Sign>, limit: Duration, name: &str) -> Result<Sign, String> {
+    taken.recv_timeout(limit).map_err(|error| match error {
+        RecvTimeoutError::Timeout => format!(
+            "{name}: Git gave no sign for {} seconds and is stopped",
+            limit.as_secs_f64()
+        ),
+        RecvTimeoutError::Disconnected => {
+            format!("{name}: a thread that reads Git ended with no result")
+        }
+    })
+}
+
+trait Stoppable {
+    fn status(&mut self) -> io::Result<Option<ExitStatus>>;
+    fn signal(&mut self) -> io::Result<()>;
+}
+
+impl Stoppable for Child {
+    fn status(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.try_wait()
+    }
+
+    fn signal(&mut self) -> io::Result<()> {
+        self.kill()
+    }
+}
+
+/// `stopped` signals the child only when the initial status check returns `Ok(None)`: after
+/// a status error, the process ID may belong to another process. After signaling, `stopped`
+/// reports a timeout if a poll still finds the child running at or after `grace`.
+fn stopped(child: &mut impl Stoppable, grace: Duration) -> Option<String> {
+    let unread =
+        |error: io::Error| format!("Git's exit cannot be read, so it is not killed: {error}");
+    match child.status() {
+        Ok(Some(_)) => return None,
+        Ok(None) => {}
+        Err(error) => return Some(unread(error)),
+    }
+    if let Err(error) = child.signal() {
+        return Some(format!("Git cannot be killed: {error}"));
+    }
+    let began = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    loop {
+        match child.status() {
+            Ok(Some(_)) => return None,
+            Ok(None) if began.elapsed() < grace => {}
+            Ok(None) => {
+                return Some(format!(
+                    "Git did not exit within {} seconds of its kill",
+                    grace.as_secs_f64()
+                ));
+            }
+            Err(error) => {
+                return Some(format!(
+                    "Git was killed and its exit cannot be read: {error}"
+                ));
+            }
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
+    }
+}
+
+/// Each refusal reuses the result of the first stop attempt, including any error.
+struct Git {
+    child: Child,
+    stop: Option<Option<String>>,
+}
+
+impl Git {
+    fn stop(&mut self) {
+        if self.stop.is_none() {
+            self.stop = Some(stopped(&mut self.child, REAP));
+        }
+    }
+
+    fn refused(&mut self, sentence: String) -> String {
+        self.stop();
+        match self.stop.iter().flatten().next() {
+            Some(note) => format!("{sentence}; {note}"),
+            None => sentence,
+        }
+    }
+}
+
+fn exited(child: &mut Child, limit: Duration, name: &str) -> Result<ExitStatus, String> {
+    let began = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if began.elapsed() < limit => {}
+            Ok(None) => {
+                return Err(format!(
+                    "{name}: Git closed its streams, did not exit within {} seconds and is stopped",
+                    limit.as_secs_f64()
+                ));
+            }
+            Err(error) => return Err(format!("{name}: {error}")),
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
+    }
+}
+
+fn reported(words: &[u8]) -> Option<String> {
+    let lines = String::from_utf8_lossy(words);
+    let told = |line: &&str| line.starts_with("error:") || line.starts_with("fatal:");
+    lines.lines().find(told).map(str::to_owned)
+}
+
+pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
+    output_within(start, args, STALL)
+}
+
+pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
+    let name = command(args);
+    let failed = |error: io::Error| format!("{name}: {error}");
+    let child = start(args, false).map_err(failed)?;
+    let mut git = Git { child, stop: None };
+    let ended = (|| {
+        let streams = (git.child.stdout.take(), git.child.stderr.take());
+        let (Some(mut listed), Some(errors)) = streams else {
+            return Err(format!("{name}: the child holds no pipe"));
+        };
+        let (send, taken) = mpsc::channel();
+        let listing = send.clone();
+        threaded(move || {
+            let mut bytes = Vec::new();
+            let read = listed.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = listing.send(Sign::Output(read));
+        })
+        .map_err(failed)?;
+        threaded(move || drop(send.send(Sign::Said(said(errors))))).map_err(failed)?;
+        let (mut output, mut words) = (None, None);
+        while output.is_none() || words.is_none() {
+            match sign(&taken, limit, &name)? {
+                Sign::Output(read) => output = Some(read.map_err(failed)?),
+                Sign::Said(read) => words = Some(read.map_err(failed)?),
+                Sign::Asked(_) | Sign::Reply | Sign::Read(_) => {}
+            }
+        }
+        let status = exited(&mut git.child, limit, &name)?;
+        let (output, words) = (output.unwrap_or_default(), words.unwrap_or_default());
+        if !status.success() {
+            let words = String::from_utf8_lossy(&words);
+            return Err(format!("{name}: {status}: {}", words.trim()));
+        }
+        match reported(&words) {
+            Some(line) => Err(format!(
+                "{name}: Git exited with success and reported: {line}"
+            )),
+            None => Ok(output),
+        }
+    })();
+    ended.map_err(|sentence| git.refused(sentence))
 }
 
 /// One entry of a listing: its path, and its object id where it is a regular file.
@@ -69,49 +293,124 @@ type Entry = (Vec<u8>, Option<Vec<u8>>);
 /// the path for the index, and `<mode> <type> <id>`, a tab and the path for a commit. The mode
 /// is 100644 or 100755 for a regular file, 120000 for a link and 160000 for a submodule. Of an
 /// unmerged path of the index, `entries` keeps one record: stage 2, else stage 3, else stage 1.
-fn entries(listing: &[u8], tree: Tree<'_>) -> Option<Vec<Entry>> {
+///
+/// # Errors
+///
+/// `entries` returns an error for a malformed record or a record that violates the order Git
+/// lists in: paths ascend by their bytes, a path at stage 0 has one record, and the stages of
+/// an unmerged path ascend.
+fn entries(listing: &[u8], tree: Tree<'_>) -> Result<Vec<Entry>, String> {
+    let form = || "a record has another form".to_owned();
     let Some(whole) = listing.strip_suffix(b"\0") else {
-        return listing.is_empty().then(Vec::new);
+        return listing.is_empty().then(Vec::new).ok_or_else(form);
     };
-    let mut found: Vec<(Entry, u8)> = Vec::new();
+    let mut found: Vec<Entry> = Vec::new();
+    let mut last = b'0';
     for record in whole.split(|&byte| byte == 0) {
-        let tab = record.iter().position(|&byte| byte == b'\t')?;
-        let (fields, path) = (&record[..tab], &record[tab + 1..]);
-        let fields: Vec<&[u8]> = fields.split(|&byte| byte == b' ').collect();
-        let (mode, kind, id, stage) = match (tree, fields.as_slice()) {
-            (Tree::Staged, [mode, id, [stage @ b'0'..=b'3']]) => (mode, None, id, *stage),
-            (Tree::Commit(_), [mode, kind, id]) => (mode, Some(*kind), id, b'0'),
-            _ => return None,
+        let tab = record.iter().position(|&byte| byte == b'\t');
+        let tab = tab.ok_or_else(form)?;
+        let (header, path) = (&record[..tab], &record[tab + 1..]);
+        let mut fields = header.split(|&byte| byte == b' ');
+        let fields = [fields.next(), fields.next(), fields.next(), fields.next()];
+        let (mode, kind, id, stage) = match (tree, fields) {
+            (Tree::Staged, [Some(mode), Some(id), Some([stage @ b'0'..=b'3']), None]) => {
+                (mode, None, id, *stage)
+            }
+            (Tree::Commit(_), [Some(mode), Some(kind), Some(id), None]) => {
+                (mode, Some(kind), id, b'0')
+            }
+            _ => return Err(form()),
         };
-        // A submodule's entry names a commit and every other entry a blob.
-        let regular = match (*mode, kind) {
+        let regular = match (mode, kind) {
             (b"100644" | b"100755", None | Some(b"blob")) => true,
             (b"120000", None | Some(b"blob")) | (b"160000", None | Some(b"commit")) => false,
-            _ => return None,
+            _ => return Err(form()),
         };
-        if !is_object_id(id) || path.is_empty() {
-            return None;
+        if !is_object_id(id) || !canonical(path) {
+            return Err(form());
+        }
+        if let Tree::Commit(named) = tree
+            && named.len() != id.len()
+        {
+            return Err(format!(
+                "the listing's ids have {} digits and the id {named} has {}, so Git read it as \
+                 another name",
+                id.len(),
+                named.len()
+            ));
         }
         let entry = (path.to_vec(), regular.then(|| id.to_vec()));
-        // The stages of an unmerged path stand together in ascending order. The path is read
-        // once: at stage 2 where it has one, else at stage 3, else at stage 1.
-        match (stage, found.last_mut()) {
-            (b'2' | b'3', Some((last, taken))) if last.0 == path => {
-                if stage == b'2' || *taken != b'2' {
-                    (*last, *taken) = (entry, stage);
+        let ordered = match found.last_mut() {
+            Some(kept) if kept.0 == path => {
+                let ascends = last != b'0' && last < stage;
+                if ascends && (stage == b'2' || last == b'1') {
+                    *kept = entry;
                 }
+                ascends
             }
-            _ => found.push((entry, stage)),
+            Some(kept) if kept.0.as_slice() > path => false,
+            _ => {
+                found.push(entry);
+                true
+            }
+        };
+        if !ordered {
+            return Err(format!(
+                "the record of the path {} repeats a path or breaks Git's order",
+                shown(path)
+            ));
         }
+        last = stage;
     }
-    Some(found.into_iter().map(|(entry, _)| entry).collect())
+    Ok(found)
 }
 
-/// `reply` reads one reply of `git cat-file --batch` for the blob `id`: the line `<id> blob
-/// <size>`, that many bytes and one line feed. It returns the blob's bytes where `whole` is set
-/// or the blob opens with `#!`, and its first two bytes otherwise, the rest read and dropped.
-fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, String> {
-    let failed = |error: io::Error| format!("git cat-file --batch: {error}");
+fn canonical(path: &[u8]) -> bool {
+    let whole = |piece: &[u8]| !matches!(piece, b"" | b"." | b"..");
+    path.split(|&byte| byte == b'/').all(whole)
+}
+
+fn first_line(batch: &mut impl BufRead, held: &mut Vec<u8>, most: u64) -> io::Result<bool> {
+    let mut left = most;
+    while left > 0 {
+        let chunk = match batch.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if chunk.is_empty() {
+            return Ok(false);
+        }
+        let span = usize::try_from(left).map_or(chunk.len(), |left| chunk.len().min(left));
+        let feed = chunk[..span].iter().position(|&byte| byte == b'\n');
+        let taken = feed.map_or(span, |at| at + 1);
+        if held.try_reserve(taken).is_err() {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        held.extend_from_slice(&chunk[..taken]);
+        batch.consume(taken);
+        left = left.saturating_sub(u64::try_from(taken).unwrap_or(u64::MAX));
+        if feed.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `reply` reads one reply of `git cat-file --batch` for the blob `id` at `path`: the line
+/// `<id> blob <size>`, that many bytes and one line feed. It returns the blob's bytes where
+/// `list` is set or `scanned` selects the file. When the path alone does not select a `#!`
+/// blob, `reply` passes the first line to `scanned` to decide whether to retain the whole
+/// blob. Otherwise, `reply` returns the first line, including its line feed if present. For
+/// other unselected blobs, `reply` returns the first `min(size, 2)` bytes.
+fn reply(
+    batch: &mut impl BufRead,
+    id: &[u8],
+    path: &[u8],
+    list: bool,
+    bound: u64,
+) -> Result<Vec<u8>, String> {
+    let failed = |error: io::Error| format!("{BATCH}: {error}");
     let mut header = Vec::new();
     batch
         .by_ref()
@@ -120,8 +419,8 @@ fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, St
         .map_err(failed)?;
     let other = || {
         format!(
-            "git cat-file --batch: the reply for the object {} is {:?}, which is not that \
-             blob's header and bytes",
+            "{BATCH}: the reply for the object {} is {:?}, which is not that blob's header and \
+             bytes",
             String::from_utf8_lossy(id),
             String::from_utf8_lossy(&header)
         )
@@ -134,21 +433,48 @@ fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, St
         .filter(|size| !size.is_empty() && size.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|size| size.parse::<u64>().ok())
         .ok_or_else(other)?;
+    let large = |part: &str| {
+        format!(
+            "{}: {part} of the file of {size} bytes is larger than the {bound} bytes the rule \
+             holds of one file",
+            shown(path)
+        )
+    };
+    let unfit = || {
+        format!(
+            "{BATCH}: the blob {} of {size} bytes does not fit in memory",
+            String::from_utf8_lossy(id)
+        )
+    };
     let mut held = Vec::new();
     batch
         .by_ref()
         .take(size.min(2))
         .read_to_end(&mut held)
         .map_err(failed)?;
+    let mut whole = list || scanned(path, b"");
+    if !whole && held == b"#!" {
+        let behind = size.saturating_sub(2);
+        let most = behind.min(bound.saturating_sub(2));
+        let ended = first_line(batch, &mut held, most).map_err(|error| match error.kind() {
+            io::ErrorKind::OutOfMemory => unfit(),
+            _ => failed(error),
+        })?;
+        let read = u64::try_from(held.len()).map_err(|_| other())?;
+        if !ended && read.saturating_sub(2) == most && most < behind {
+            return Err(large("the first line"));
+        }
+        whole = scanned(path, held.strip_suffix(b"\n").unwrap_or(&held));
+    }
     let peeked = u64::try_from(held.len()).map_err(|_| other())?;
     let rest = size.saturating_sub(peeked);
-    let taken = if whole || held == b"#!" {
+    let taken = if whole {
+        if size > bound {
+            return Err(large("the whole"));
+        }
         let fits = usize::try_from(rest).is_ok_and(|rest| held.try_reserve_exact(rest).is_ok());
         if !fits {
-            return Err(format!(
-                "git cat-file --batch: the blob {} of {size} bytes does not fit in memory",
-                String::from_utf8_lossy(id)
-            ));
+            return Err(unfit());
         }
         let taken = batch.by_ref().take(rest).read_to_end(&mut held);
         taken.map(|taken| u64::try_from(taken).unwrap_or(u64::MAX))
@@ -168,16 +494,10 @@ fn reply(batch: &mut impl BufRead, id: &[u8], whole: bool) -> Result<Vec<u8>, St
     Ok(held)
 }
 
-/// `asked` writes each id and a line feed to the batch's standard input, the ids as one run of
-/// bytes, and closes it. A closed pipe ends the writing with no error: the reader then meets the
-/// end of the replies early and reports it.
-fn asked(mut input: ChildStdin, ids: &[&[u8]]) -> io::Result<()> {
-    let lines: Vec<u8> = ids
-        .iter()
-        .flat_map(|id| id.iter().chain(b"\n"))
-        .copied()
-        .collect();
-    match input.write_all(&lines) {
+/// `asked` writes `lines`, each id of the batch and a line feed, to the batch's standard input
+/// and closes it. `asked` treats `BrokenPipe` as success; the reader reports any missing reply.
+fn asked(mut input: ChildStdin, lines: &[u8]) -> io::Result<()> {
+    match input.write_all(lines) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => written,
     }
@@ -192,128 +512,145 @@ pub struct Held {
     pub list: Option<Vec<u8>>,
 }
 
-/// `listing` returns the arguments that list `tree` from its top. For the index it asks Git
-/// for the way from the working directory up to the work tree's top and lists from there, so a
-/// caller below the top reads the whole index.
-fn listing(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
-    let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+/// Both listings use paths relative to the repository root. For the index, the pathspec `:/`
+/// selects the whole work tree from any directory of it, and `--no-literal-pathspecs` makes
+/// Git read that pathspec's magic whatever pathspec mode the environment sets.
+fn listing(tree: Tree<'_>) -> Result<Vec<&str>, String> {
     match tree {
         Tree::Commit(id) if is_object_id(id.as_bytes()) => {
-            Ok(words(&["ls-tree", "-r", "-z", "--full-tree", id]))
+            Ok(vec!["ls-tree", "-r", "-z", "--full-tree", id])
         }
         Tree::Commit(id) => Err(format!("{id:?} is no full object id")),
-        Tree::Staged => {
-            let reply = output(start, &["rev-parse", "--show-cdup"])?;
-            let up = reply
-                .strip_suffix(b"\n")
-                .and_then(|up| std::str::from_utf8(up).ok())
-                .ok_or("git rev-parse --show-cdup: the reply is no line of UTF-8")?;
-            Ok(match up {
-                "" => words(&["ls-files", "--stage", "-z"]),
-                up => words(&["-C", up, "ls-files", "--stage", "-z"]),
-            })
-        }
+        Tree::Staged => Ok(vec![
+            "--no-literal-pathspecs",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--full-name",
+            "--",
+            ":/",
+        ]),
     }
 }
 
-/// `read` returns the findings of every entry of `tree` and the bytes of its port list.
-///
-/// # Errors
-///
-/// `read` returns one sentence where a Git child does not start, fails or cannot be read, where
-/// `tree` names a commit by anything but a full object id, where a record of the listing has
-/// another form than Git writes, where the entry at [`LEFT_PATH`] is no regular file, where a
-/// file the rule reads whole does not fit in memory, and where the batch answers an id with
-/// anything but that blob or writes a byte behind its last reply.
-pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
-    let args = listing(start, tree)?;
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let listing = output(start, &args)?;
-    let listed = entries(&listing, tree)
-        .ok_or_else(|| format!("{}: a record has another form", shown(&args)))?;
-    let ids: Vec<&[u8]> = listed.iter().filter_map(|(_, id)| id.as_deref()).collect();
-    let failed = |error: io::Error| format!("git cat-file --batch: {error}");
-    let mut child = start(&["cat-file", "--batch"], true).map_err(failed)?;
-    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let (Some(input), Some(replies), Some(mut errors)) = pipes else {
-        return Err("git cat-file --batch: the child holds no pipe".to_owned());
-    };
-    let mut replies = BufReader::new(replies);
+const BATCH: &str = "git cat-file --batch";
+
+fn replied(
+    mut replies: impl BufRead,
+    listed: &[Entry],
+    send: &Sender<Sign>,
+) -> Result<Held, String> {
     let mut held = Held {
         found: Vec::new(),
         list: None,
     };
-    let threads = std::thread::Builder::new;
-    let joined = std::thread::scope(|scope| {
-        let writer = threads().spawn_scoped(scope, || asked(input, &ids))?;
-        // Git's standard error is read while the replies are, so a Git that writes more than a
-        // pipe holds there goes on to its exit.
-        let reader = threads().spawn_scoped(scope, move || {
-            let mut said = Vec::new();
-            errors.read_to_end(&mut said).map(|_| said)
-        });
-        let reader = match reader {
-            Ok(reader) => reader,
-            Err(error) => {
-                // With the replies closed Git exits, and the writer ends at its closed pipe.
-                drop(replies);
-                return Err(error);
-            }
+    let mut room = FOUND;
+    for (path, id) in listed {
+        let list = path == LEFT_PATH.as_bytes();
+        let bytes = match id {
+            Some(id) => Some(reply(&mut replies, id, path, list, WHOLE)?),
+            None if list => return Err(format!("{LEFT_PATH} is no regular file")),
+            None => None,
         };
-        let answered = (|| {
-            for (path, id) in &listed {
-                let list = path == LEFT_PATH.as_bytes();
-                let bytes = match id {
-                    Some(id) => Some(reply(&mut replies, id, list || scanned(path, b""))?),
-                    None if list => return Err(format!("{LEFT_PATH} is no regular file")),
-                    None => None,
-                };
-                held.found.extend(findings(path, bytes.as_deref()));
-                if list {
-                    held.list = bytes;
-                }
-            }
-            let mut rest = [0];
-            match replies.read(&mut rest).map_err(failed)? {
-                0 => Ok(()),
-                _ => Err("git cat-file --batch: bytes follow the last reply".to_owned()),
-            }
-        })();
-        // Dropping the reader closes the replies, so a writer that still holds ids meets a
-        // closed pipe once Git exits and the joins return.
-        drop(replies);
-        Ok((writer.join(), reader.join(), answered))
-    });
-    // A thread that does not start leaves the batch unread: the child is stopped and reaped.
-    let (written, said, answered) = match joined {
-        Ok(joined) => joined,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(failed(error));
+        let found = bounded(path, bytes.as_deref(), &mut room);
+        let found = found.ok_or_else(|| {
+            format!("the findings of the tree take more than the {FOUND} bytes the rule holds")
+        })?;
+        held.found.extend(found);
+        if list {
+            held.list = bytes;
         }
-    };
-    let status = child.wait().map_err(failed)?;
-    let said = match said {
-        Ok(said) => String::from_utf8_lossy(&said.map_err(failed)?)
-            .trim()
-            .to_owned(),
-        Err(_) => return Err("git cat-file --batch: a reading thread panicked".to_owned()),
-    };
-    // Git's own words stand behind a reply the reader refused, since a batch that fails ends its
-    // replies early.
-    answered.map_err(|sentence| match said.as_str() {
+        if send.send(Sign::Reply).is_err() {
+            return Err(format!("{BATCH}: the caller left"));
+        }
+    }
+    let mut rest = [0];
+    match replies.read(&mut rest) {
+        Ok(0) => Ok(held),
+        Ok(_) => Err(format!("{BATCH}: bytes follow the last reply")),
+        Err(error) => Err(format!("{BATCH}: {error}")),
+    }
+}
+
+fn worded(
+    git: &mut Git,
+    taken: &Receiver<Sign>,
+    words: Option<Vec<u8>>,
+    sentence: String,
+) -> String {
+    git.stop();
+    let began = Instant::now();
+    let mut words = words;
+    while words.is_none() {
+        match taken.recv_timeout(WORDS.saturating_sub(began.elapsed())) {
+            Ok(Sign::Said(Ok(read))) => words = Some(read),
+            Ok(Sign::Said(Err(_))) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let words = words.unwrap_or_default();
+    match String::from_utf8_lossy(&words).trim() {
         "" => sentence,
-        said => format!("{sentence}; git cat-file --batch: {said}"),
-    })?;
-    match written {
-        Ok(written) => written.map_err(failed)?,
-        Err(_) => return Err("git cat-file --batch: the writing thread panicked".to_owned()),
+        words => format!("{sentence}; {BATCH}: {words}"),
     }
-    if !status.success() {
-        return Err(format!("git cat-file --batch: {status}: {said}"));
+}
+
+fn answered(git: &mut Git, listed: Vec<Entry>, limit: Duration) -> Result<Held, String> {
+    let failed = |error: io::Error| format!("{BATCH}: {error}");
+    let child = &mut git.child;
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (Some(input), Some(replies), Some(errors)) = pipes else {
+        return Err(format!("{BATCH}: the child holds no pipe"));
+    };
+    let ids = listed.iter().filter_map(|(_, id)| id.as_deref());
+    let lines: Vec<u8> = ids.flat_map(|id| id.iter().chain(b"\n")).copied().collect();
+    let (send, taken) = mpsc::channel();
+    let (asking, saying) = (send.clone(), send.clone());
+    threaded(move || drop(asking.send(Sign::Asked(asked(input, &lines))))).map_err(failed)?;
+    threaded(move || drop(saying.send(Sign::Said(said(errors))))).map_err(failed)?;
+    threaded(move || {
+        let read = replied(BufReader::new(replies), &listed, &send);
+        let _ = send.send(Sign::Read(read));
+    })
+    .map_err(failed)?;
+    let (mut held, mut words, mut written) = (None, None, false);
+    while held.is_none() || words.is_none() || !written {
+        match sign(&taken, limit, BATCH)? {
+            Sign::Reply | Sign::Output(_) => {}
+            Sign::Asked(asked) => {
+                asked.map_err(failed)?;
+                written = true;
+            }
+            Sign::Said(read) => words = Some(read.map_err(failed)?),
+            Sign::Read(Ok(read)) => held = Some(read),
+            Sign::Read(Err(sentence)) => return Err(worded(git, &taken, words, sentence)),
+        }
     }
-    Ok(held)
+    let status = exited(&mut git.child, limit, BATCH)?;
+    let words = words.unwrap_or_default();
+    match held {
+        Some(held) if status.success() && reported(&words).is_none() => Ok(held),
+        _ => {
+            let words = String::from_utf8_lossy(&words);
+            Err(format!("{BATCH}: {status}: {}", words.trim()))
+        }
+    }
+}
+
+pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
+    read_within(start, tree, STALL)
+}
+
+pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
+    let args = listing(tree)?;
+    let listed = {
+        let records = output_within(start, &args, limit)?;
+        entries(&records, tree).map_err(|sentence| format!("{}: {sentence}", command(&args)))?
+    };
+    let child =
+        start(&["cat-file", "--batch"], true).map_err(|error| format!("{BATCH}: {error}"))?;
+    let mut git = Git { child, stop: None };
+    answered(&mut git, listed, limit).map_err(|sentence| git.refused(sentence))
 }
 
 /// `rows` returns the port-list rows from `held`'s tree, or `Ok(None)` if [`LEFT_PATH`] is absent.
@@ -354,4 +691,228 @@ pub fn judged(start: Start<'_>, tree: Tree<'_>) -> Result<Vec<String>, String> {
     let held = read(start, tree)?;
     let rows = rows(&held)?.ok_or_else(|| format!("the tree holds no port list at {LEFT_PATH}"))?;
     Ok(verdict(&held, &rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Cursor};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+    use std::time::{Duration, Instant};
+
+    use super::{Stoppable, Tree, entries, reply, stopped};
+
+    struct Scripted {
+        statuses: Vec<io::Result<Option<ExitStatus>>>,
+        signal: Option<io::Error>,
+        signals: usize,
+    }
+
+    impl Stoppable for Scripted {
+        fn status(&mut self) -> io::Result<Option<ExitStatus>> {
+            match self.statuses.len() {
+                0 => Ok(None),
+                _ => self.statuses.remove(0),
+            }
+        }
+
+        fn signal(&mut self) -> io::Result<()> {
+            self.signals += 1;
+            self.signal.take().map_or(Ok(()), Err)
+        }
+    }
+
+    fn scripted(statuses: Vec<io::Result<Option<ExitStatus>>>) -> Scripted {
+        Scripted {
+            statuses,
+            signal: None,
+            signals: 0,
+        }
+    }
+
+    const GRACE: Duration = Duration::from_millis(50);
+    #[test]
+    fn a_child_whose_status_is_lost_or_read_gets_no_signal() {
+        let lost = || io::Error::from_raw_os_error(10);
+        let mut child = scripted(vec![Err(lost())]);
+        let note = stopped(&mut child, GRACE).expect("the lost status is reported");
+        assert!(
+            note.starts_with("Git's exit cannot be read, so it is not killed: "),
+            "{note}"
+        );
+        assert_eq!(child.signals, 0);
+        let mut child = scripted(vec![Ok(Some(ExitStatus::from_raw(0)))]);
+        assert_eq!(stopped(&mut child, GRACE), None);
+        assert_eq!(child.signals, 0);
+        let mut child = scripted(vec![Ok(None), Err(lost())]);
+        let note = stopped(&mut child, GRACE).expect("the lost status is reported");
+        assert!(
+            note.starts_with("Git was killed and its exit cannot be read"),
+            "{note}"
+        );
+        assert_eq!(child.signals, 1);
+    }
+
+    #[test]
+    fn a_kill_that_fails_or_a_child_that_stays_is_reported_within_the_grace() {
+        let mut child = scripted(vec![Ok(None)]);
+        child.signal = Some(io::Error::from_raw_os_error(1));
+        let began = Instant::now();
+        let note = stopped(&mut child, GRACE).expect("the failed kill is reported");
+        assert!(note.starts_with("Git cannot be killed: "), "{note}");
+        assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+        let mut child = scripted(Vec::new());
+        let began = Instant::now();
+        let note = stopped(&mut child, GRACE);
+        let sentence = "Git did not exit within 0.05 seconds of its kill";
+        assert_eq!(note.as_deref(), Some(sentence));
+        assert_eq!(child.signals, 1);
+        assert!(began.elapsed() < GRACE * 20, "{:?}", began.elapsed());
+        let mut child = scripted(vec![Ok(None), Ok(None), Ok(Some(ExitStatus::from_raw(9)))]);
+        assert_eq!(stopped(&mut child, GRACE), None);
+    }
+
+    const ID: &str = "0123456789012345678901234567890123456789";
+
+    fn replied(path: &str, body: &[u8], bound: u64) -> Result<Vec<u8>, String> {
+        let mut batch = format!("{ID} blob {}\n", body.len()).into_bytes();
+        batch.extend_from_slice(body);
+        batch.extend_from_slice(b"\nnext");
+        let mut batch = Cursor::new(batch);
+        let held = reply(&mut batch, ID.as_bytes(), path.as_bytes(), false, bound);
+        let behind = usize::try_from(batch.position()).expect("the position fits");
+        assert!(
+            held.is_err() || batch.get_ref()[behind..] == *b"next",
+            "{path}"
+        );
+        held
+    }
+
+    #[test]
+    fn a_whole_file_and_a_first_line_pass_at_the_bound_and_fail_one_byte_above_it() {
+        let larger = |held: Result<Vec<u8>, String>, part: &str| {
+            let sentence = held.expect_err("the read is refused");
+            assert!(
+                sentence.contains(part) && sentence.contains("is larger than the 16 bytes"),
+                "{sentence}"
+            );
+        };
+        assert_eq!(replied("scripts/x", &[b'a'; 16], 16), Ok(vec![b'a'; 16]));
+        larger(
+            replied("scripts/x", &[b'a'; 17], 16),
+            "the whole of the file of 17 bytes",
+        );
+        let line = |length: usize, feed: bool, more: &[u8]| {
+            let mut body = b"#![".to_vec();
+            body.resize(length - usize::from(feed), b'a');
+            if feed {
+                body.push(b'\n');
+            }
+            (body.clone(), [body, more.to_vec()].concat())
+        };
+        for (feed, more) in [(false, &b""[..]), (true, b""), (true, b"more\nlines\n")] {
+            let (first, body) = line(16, feed, more);
+            assert_eq!(
+                replied("data/x.rs", &body, 16),
+                Ok(first),
+                "{feed} {more:?}"
+            );
+            let (_, body) = line(17, feed, more);
+            larger(
+                replied("data/x.rs", &body, 16),
+                "the first line of the file",
+            );
+            let (_, body) = line(18, feed, more);
+            larger(
+                replied("data/x.rs", &body, 16),
+                "the first line of the file",
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_that_ends_inside_its_first_line_is_read_to_its_end() {
+        assert_eq!(replied("data/x", b"#!", 16), Ok(b"#!".to_vec()));
+        assert_eq!(replied("data/x", b"#![a]", 16), Ok(b"#![a]".to_vec()));
+        assert_eq!(
+            replied("data/x", b"#!/bin/python", 16),
+            Ok(b"#!/bin/python".to_vec())
+        );
+    }
+
+    fn staged(stages: &[(u8, char)]) -> Result<Vec<Option<Vec<u8>>>, String> {
+        let record = |(stage, digit): &(u8, char)| {
+            let id: String = std::iter::repeat_n(*digit, 40).collect();
+            format!("100644 {id} {stage}\tnotes.txt\0")
+        };
+        let listing: String = stages.iter().map(record).collect();
+        let listed = entries(listing.as_bytes(), Tree::Staged)?;
+        Ok(listed.into_iter().map(|(_, id)| id).collect())
+    }
+
+    #[test]
+    fn an_unmerged_path_is_kept_at_stage_2_else_3_else_1_and_its_stages_ascend() {
+        let kept = |digit: u8| Ok(vec![Some(vec![digit; 40])]);
+        assert_eq!(staged(&[(1, 'a'), (2, 'b'), (3, 'c')]), kept(b'b'));
+        assert_eq!(staged(&[(2, 'b'), (3, 'c')]), kept(b'b'));
+        assert_eq!(staged(&[(1, 'a'), (3, 'c')]), kept(b'c'));
+        for stages in [
+            &[(2, 'b'), (3, 'c'), (3, 'd')][..],
+            &[(0, 'a'), (0, 'b')],
+            &[(0, 'a'), (2, 'b')],
+            &[(3, 'c'), (2, 'b')],
+            &[(1, 'a'), (1, 'b')],
+        ] {
+            let refused = staged(stages).expect_err("the order is refused");
+            assert!(
+                refused.contains("repeats a path or breaks Git's order"),
+                "{stages:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_of_more_fields_or_of_a_path_with_an_empty_or_dot_component_is_refused() {
+        let id = "a".repeat(40);
+        let form = Err("a record has another form".to_owned());
+        for path in [
+            "./scripts/x",
+            "scripts//x",
+            "/scripts/x",
+            "scripts/x/",
+            "a/../x",
+            "..",
+        ] {
+            let staged = format!("100644 {id} 0\t{path}\0");
+            assert_eq!(entries(staged.as_bytes(), Tree::Staged), form, "{path}");
+            let listed = format!("100644 blob {id}\t{path}\0");
+            assert_eq!(
+                entries(listed.as_bytes(), Tree::Commit(&id)),
+                form,
+                "{path}"
+            );
+        }
+        let spaced = format!("100644 {id} 0 \tx\0");
+        assert_eq!(entries(spaced.as_bytes(), Tree::Staged), form);
+        let dotted = format!("100644 {id} 0\t.github/a..b/...\0");
+        assert_eq!(
+            entries(dotted.as_bytes(), Tree::Staged).map(|listed| listed.len()),
+            Ok(1)
+        );
+        let named = "b".repeat(64);
+        let listed = format!("100644 blob {id}\tx\0");
+        let refused = entries(listed.as_bytes(), Tree::Commit(&named)).expect_err("the width");
+        assert!(
+            refused.contains("so Git read it as another name"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn an_error_line_past_the_kept_bytes_of_standard_error_is_kept() {
+        let noise = [vec![b'h'; 65_533], b"\nerror: lost\nmore\n".to_vec()].concat();
+        let kept = super::said(Cursor::new(noise)).expect("the stream reads");
+        assert_eq!(super::reported(&kept).as_deref(), Some("error: lost"));
+        assert_eq!(kept.len(), 65_536 + 1 + 12);
+    }
 }
