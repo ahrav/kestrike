@@ -109,6 +109,10 @@
 //! - LAYOUT-CREATED: a layout [`Layout::check_created`] admits meets PREFIX-FLOOR, holds one delta block or more
 //!   and has a prefix of at most `storage::PREFIX_UNIT_MAX` units. The zone configuration holds its replacement
 //!   layout to it and the single-reach successor step its successor's.
+//! - LAYOUT-LISTED: a layout [`Layout::check_listed`] admits on a listed volume is one
+//!   [`Layout::check_created_on`] admits for the volume's listed capacity and the one the volume's layout tag
+//!   states. The zone loop holds a created replacement to it before each attach record, attach request, spare
+//!   naming and flip.
 
 use core::num::{NonZeroU16, NonZeroU32, NonZeroU64};
 
@@ -607,8 +611,9 @@ pub const ACTIVATION_UNIT: u64 = ROOT_UNITS;
 /// The first unit of slot 0, past the root area and the activation record.
 pub const FIRST_SLOT_UNIT: u64 = ACTIVATION_UNIT + 1;
 
-/// Why [`Layout::check_floor`] refuses a recorded layout, or [`Layout::check_created`] the layout of a volume to
-/// create. `check_floor` returns the first three variants; `check_created` and `check_created_on` return all five.
+/// Why [`Layout::check_floor`] refuses a recorded layout, [`Layout::check_created`] the layout of a volume to
+/// create, or [`Layout::check_listed`] a layout on a listed volume. `check_floor` returns the first three variants;
+/// `check_created` and `check_created_on` return the first five; `check_listed` returns all six.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutRefusal {
     /// `K` is below [`MIN_SLOTS`].
@@ -623,6 +628,8 @@ pub enum LayoutRefusal {
     /// `M` is above `max`: the widest prefix a validated volume holds (`storage::PREFIX_UNIT_MAX`), or, from
     /// [`Layout::check_created_on`], the widest prefix its volume holds.
     TooWide { units: u64, max: u64 },
+    /// The listed volume's layout tag states `listed`, another layout than the one judged, or no layout (`None`).
+    Tag { listed: Option<Layout> },
 }
 
 /// The units `S = 1 + ⌈entries / q⌉` of a slot that holds `entries` checkpoint entries.
@@ -720,6 +727,25 @@ impl Layout {
         let max = volume_units.saturating_sub(crate::storage::PAYLOAD_UNIT_MIN);
         if units > max {
             return Err(LayoutRefusal::TooWide { units, max });
+        }
+        Ok(())
+    }
+
+    /// LAYOUT-LISTED: admits the layout on a volume as a listing shows it, with a capacity of `volume_units` units
+    /// and the layout `tag` its layout tag states, `None` for a volume whose listing states none.
+    /// [`Layout::check_created_on`] admits the layout for that capacity, and the tag states this layout.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Layout::check_created_on`], then [`LayoutRefusal::Tag`].
+    pub fn check_listed(
+        &self,
+        volume_units: u64,
+        tag: Option<Layout>,
+    ) -> Result<(), LayoutRefusal> {
+        self.check_created_on(volume_units)?;
+        if tag != Some(*self) {
+            return Err(LayoutRefusal::Tag { listed: tag });
         }
         Ok(())
     }
