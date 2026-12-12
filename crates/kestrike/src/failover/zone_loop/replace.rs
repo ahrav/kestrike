@@ -86,11 +86,14 @@
 //! - ATTACH-ENTRY: the replacement's attach record and its attach request each follow two reads of the shard
 //!   record. The survey's read names no spare other than the replacement under its attaching host: a step whose
 //!   survey names another spare makes neither effect, and raises `Reason::Spare` once the checks of the
-//!   replacement's record and of its attaching host pass. A shard read of the same step holds the survey's
-//!   `(g, owner, E)`, active volume and spare slot at reach `Shared`; a read that differs waits `Reason::Moved`. A
-//!   flip, or a spare another reconciler named, since the survey leaves the receipt as it stood: the step's
-//!   receipt read shows neither and its shard read shows both, so a replacement the shard record superseded since
-//!   the survey takes no attach record and no attach request.
+//!   replacement's record and of its attaching host pass, also where that spare has left the record since. A
+//!   shard read of the same step (`Self::shard_unmoved`) holds the survey's `(g, owner, E)`, active volume and
+//!   spare slot at reach `Shared`; a read that differs waits `Reason::Moved`. A flip, or a spare another
+//!   reconciler named, between the survey and that read leaves the receipt as it stood: the step's receipt read
+//!   shows neither and its shard read shows both, so a replacement the shard record superseded by that read takes
+//!   no attach record and no attach request. Neither effect carries a condition on the shard record's version: a
+//!   flip or a naming that commits behind the step's shard read meets one attach record or one attach request of
+//!   the replacement, and the next survey reads it.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
@@ -141,7 +144,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{
-    complete_loss, hold_due, listed_layout, pending, unissuable,
+    complete_loss, hold_due, listed_layout, names_other_spare, pending, unissuable,
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
@@ -574,7 +577,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
-    /// `observed`'s tenure and spare slot (`Self::tenure`), for a host `admits` admits on the tick's view. An
+    /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
     /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY).
     fn record_replacement(
         &mut self,
@@ -596,7 +599,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if era < MIN_ERA {
             return (Verdict::Alarm(Reason::Era), None);
         }
-        if let Err(verdict) = self.tenure(observed) {
+        if let Err(verdict) = self.shard_unmoved(observed) {
             return (verdict, None);
         }
         if !budget.spend_write() {
@@ -612,7 +615,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Sends the replacement's attach request after a read of the shard record, in this call, that holds
-    /// `observed`'s tenure and spare slot (`Self::tenure`). The caller passes an `observed` that names no spare.
+    /// `observed`'s tenure and spare slot (`Self::shard_unmoved`). The caller passes an `observed` that names no
+    /// spare.
     fn attach_replacement(
         &mut self,
         now_us: u64,
@@ -629,7 +633,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if let Err(verdict) = self.tenure(observed) {
+        if let Err(verdict) = self.shard_unmoved(observed) {
             return (verdict, None);
         }
         if !budget.spend_call() {
@@ -671,16 +675,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The step's read of the shard record: `Ok` while it holds the `(g, owner, E)`, active volume and spare slot of
     /// `observed`, the survey's read, at reach `Shared`, and `Moved` otherwise. A flip to another spare, and a spare
     /// another reconciler named, since the survey each leave the receipt as it stood, so the receipt read alone
-    /// shows neither (ATTACH-ENTRY).
-    fn tenure(&mut self, observed: &ShardRecord) -> Result<(), Verdict> {
-        let tenure = |record: &ShardRecord| (Target::of(record), record.active, record.spare);
+    /// shows neither (ATTACH-ENTRY). The effect that follows acts on the shard record as this read held it; a flip
+    /// or a naming that commits after it is the next step's to read.
+    fn shard_unmoved(&mut self, observed: &ShardRecord) -> Result<(), Verdict> {
+        let held = |record: &ShardRecord| (Target::of(record), record.active, record.spare);
         match self
             .reconciler
             .read::<ShardRecord>(Key::Shard(observed.shard))
         {
             Ok(read)
-                if tenure(read.value()) == tenure(observed)
-                    && read.value().reach == Reach::Shared =>
+                if held(read.value()) == held(observed) && read.value().reach == Reach::Shared =>
             {
                 Ok(())
             }
@@ -834,11 +838,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => (self.failed(error), None),
         }
     }
-}
-
-/// Whether `record` names a spare other than `volume` under its attaching `host`.
-fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Host) -> bool {
-    record.spare.is_some_and(|spare| spare != (volume, host))
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory
