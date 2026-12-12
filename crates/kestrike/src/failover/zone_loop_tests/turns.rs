@@ -1377,3 +1377,62 @@ fn a_fresh_need_s_retry_keeps_the_call_from_a_standby_need_until_a_listed_detach
         assert!(each(0).abs_diff(each(1)) <= 1, "{turns:?}");
     }
 }
+
+/// CALL-ROTATION's request time of a detach across surveys whose directory omits its shard. The fixture's five
+/// detaches stay listed at one call a tick beside shard 1's attach, which is accepted without landing on every
+/// request, and the directory omits shards 2 and 3 on one tick and shards 4 and 5 on the next, in turn. Each
+/// detach keeps its place across the ticks that omit its shard, so the attach goes out again behind one call of
+/// each detach, on the seventh, the thirteenth and the nineteenth tick. A directory that then lists shard 1 alone
+/// for longer than `attach_stuck_us`, the longer of the two times here, ends the request time of every detach of
+/// the shards it omits.
+#[test]
+fn a_directory_that_omits_two_shards_in_turn_leaves_each_listed_detach_its_place() {
+    let mut cell = five_detaches_listed(1);
+    let lost = cell.shard(1).standby.unwrap();
+    cell.drops = false;
+    cell.lose(lost.get());
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 256]);
+    let listed = cell.fixture.listing.clone().unwrap().shards;
+    let mut turns: Vec<(Vec<u32>, usize)> = Vec::new();
+    for tick in 0..80 {
+        let omitted = if tick % 2 == 0 { [2, 3] } else { [4, 5] };
+        relist(&mut cell, |shards| {
+            *shards = listed.clone();
+            shards.retain(|entry| omitted.iter().all(|number| entry.shard != shard(*number)));
+        });
+        let from = cell.fixture.world.events().len();
+        let (survey, _) = cell.tick();
+        let planned = survey.plan.steps.iter().filter(attaching).count();
+        if !turns.is_empty() || planned > 0 {
+            assert_eq!(planned, 1);
+            turns.push(calls_since(&cell, from));
+        }
+        if turns.len() == 19 {
+            break;
+        }
+    }
+    let sent = |(at, turn): (usize, &(Vec<u32>, usize))| (turn.1 > 0).then_some(at + 1);
+    let sends: Vec<usize> = turns.iter().enumerate().filter_map(sent).collect();
+    assert_eq!(sends.first(), Some(&1), "{turns:?}");
+    assert_eq!(sends, [1, 7, 13, 19], "{turns:?}");
+    for retry in turns[1..].chunks(6) {
+        let mut detaches: Vec<u32> = (retry.iter())
+            .flat_map(|(detaches, _)| detaches.clone())
+            .collect();
+        detaches.sort_unstable();
+        assert_eq!(detaches, [1, 2, 3, 4, 5], "{turns:?}");
+    }
+    relist(&mut cell, |shards| {
+        *shards = listed.clone();
+        shards.retain(|entry| entry.shard == shard(1));
+    });
+    let config = cell.bounds.config();
+    let delisted_us = config.attach_stuck_us.max(config.detach_settle_us);
+    for _ in 0..=delisted_us / config.tick_us {
+        cell.tick();
+    }
+    let kept: Vec<_> = (cell.zone.detach_turns.values())
+        .map(|(of, _)| *of)
+        .collect();
+    assert!(kept.iter().all(|of| *of == shard(1)), "{kept:?}");
+}

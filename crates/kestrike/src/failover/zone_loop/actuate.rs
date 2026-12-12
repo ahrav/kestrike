@@ -59,8 +59,10 @@
 //!   ahead of a fresh need's retry and of every standby need's attach: an instance that leaves the zone frees
 //!   its volume first. A detach whose instance stays listed comes due again each `detach_settle_us`
 //!   (DETACH-LISTED in `zone_loop::reclaim`) and then takes its turn in the third band by its last request: it
-//!   keeps its request time through its settle time, while the plan holds it and across each survey that lists
-//!   its shard and reads no records of it or no whole listing of its volume, which plans no detach. From the
+//!   keeps its request time through its settle time, while the plan holds it, across each survey that lists
+//!   its shard and reads no records of it or no whole listing of its volume, which plans no detach, and, while
+//!   the directory omits its shard, for the longer of `attach_stuck_us` and `detach_settle_us` after that
+//!   request, the time `forget` keeps an omitted shard's request for. From the
 //!   tick such a detach is due again until it sends, each fresh need's retry that went out after the detach's
 //!   last request runs in the third band by its own last request, behind that detach; a retry sent no later than
 //!   every such detach keeps the second band. The steps of the third band so take its calls in turn, and neither
@@ -699,8 +701,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             _ => None,
         };
         let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
-        (self.detach_turns)
-            .retain(|entry, (shard, _)| planned.contains(entry) || unread(view, *shard, entry.0));
+        let delisted_us = config.attach_stuck_us.max(config.detach_settle_us);
+        let omitted = |shard: Shard, at: u64| {
+            let listed = view.shards.iter().any(|held| held.shard == shard);
+            !listed && now_us.saturating_sub(at) < delisted_us
+        };
+        self.detach_turns.retain(|entry, &mut (shard, at)| {
+            planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, at)
+        });
         let order = self.order(survey, view, now_us);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
@@ -972,7 +980,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
     /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
-    /// `actuate` keeps while the plan holds the detach or the survey leaves it [`unread`]. A detach with such a
+    /// `actuate` keeps while the plan holds the detach, the survey leaves it [`unread`], or the directory omits
+    /// its shard and the request is younger than the longer of `attach_stuck_us` and `detach_settle_us`. A
+    /// detach with such a
     /// time runs in the third band, behind the attaches and detaches of that band that were requested before it;
     /// a detach with none runs in the second band. A fresh need's retry runs in the third band when its last
     /// request is later than that of a detach of the plan that is due again at `now_us`, which is where the
