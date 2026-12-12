@@ -1388,11 +1388,21 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
     unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) }
 }
 
-fn status_answered(errno: libc::c_int) {
+/// `call_answered` installs on the calling thread a filter that answers each call of number
+/// `call` with `errno`.
+///
+/// # Panics
+///
+/// `call_answered` panics if `errno` is negative or `filtered` returns a nonzero value.
+pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
     let action = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    let installed = filtered(call, action, 0);
+    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+}
+
+fn status_answered(errno: libc::c_int) {
     for call in [libc::SYS_newfstatat, libc::SYS_fstat] {
-        let installed = filtered(call, action, 0);
-        assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+        call_answered(call, errno);
     }
 }
 

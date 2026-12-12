@@ -1104,8 +1104,9 @@ and uses that descriptor to poll, signal and reap the direct child. If the open 
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
 second signal. Where the kernel's `waitid` takes no process descriptor, or the descriptor's wait
-fails with another error, the supervisor polls for the killed child's reap by its process ID
-within the five seconds the reap has from the signal. It reports a failed descriptor wait once the
+fails with an error other than `ESRCH` or `ECHILD`, which count as the child's reap, the
+supervisor polls for the killed child's reap by its process ID within the five seconds the reap
+has from the signal. It reports a failed descriptor wait once the
 child is reaped, and that failure joined to the reap's failure or timeout otherwise. On error, a
 direct-child reap and a bounded worker join can follow the deadline.
 

@@ -466,7 +466,7 @@ impl LaunchedJava {
                     Err(error) => failed = Some(error),
                 }
             }
-            reaped_by_id(child)
+            reaped_by_id(child.id())
         });
         match (failed, ended) {
             (None, ended) => ended,
@@ -485,22 +485,24 @@ impl LaunchedJava {
 /// seconds after the SIGKILL.
 fn ended_by_id(child: &mut Child) -> io::Result<()> {
     child.kill()?;
-    reaped_within(REAP, || reaped_by_id(child))
+    reaped_within(REAP, || reaped_by_id(child.id()))
 }
 
 fn reaped_within(limit: Duration, step: impl FnMut() -> io::Result<Option<()>>) -> io::Result<()> {
     process::polled(limit, process::POLL, &|| false, step)?.ok_or_else(unended)
 }
 
-/// `Child::try_wait` caches the first status it collects, and `waitpid` reports a traced child's
-/// stop as a status.
-fn reaped_by_id(child: &mut Child) -> io::Result<Option<()>> {
-    match process::held(child.id())? {
-        process::Held::Running => Ok(None),
-        process::Held::Ended(_) | process::Held::Gone => {
-            child.try_wait().map(|status| status.map(drop))
-        }
-    }
+/// `reaped_by_id` polls `id` with `waitpid` and `WNOHANG` and returns `Some(())` when the wait
+/// consumes a terminal status. `reaped_by_id` returns `None` for a reported stop. Only `Some(())`
+/// means the wait reaped the child.
+///
+/// # Errors
+///
+/// `reaped_by_id` returns the conversion error for an `id` above `pid_t::MAX` and propagates
+/// errors from `crate::peak_rss::waited`.
+fn reaped_by_id(id: u32) -> io::Result<Option<()>> {
+    let id = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+    Ok(crate::peak_rss::waited(id, libc::WNOHANG)?.map(drop))
 }
 
 fn unended() -> io::Error {

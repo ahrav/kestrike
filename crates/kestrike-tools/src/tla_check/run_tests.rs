@@ -1511,7 +1511,7 @@ fn assert_joined(error: &io::Error, later: &io::Error) {
 }
 
 /// The stand-in descriptor wait reaps the killed Java by its id and then returns `ESRCH` or
-/// `ECHILD`. A wait through the child handle after that reap fails with `ECHILD`, so `Ok` from
+/// `ECHILD`. A wait by Java's id after that reap fails with `ECHILD`, so `Ok` from
 /// `end_by` shows that it returned at the descriptor wait's error.
 #[test]
 fn a_descriptor_wait_that_finds_java_gone_ends_with_no_wait_through_the_child() {
@@ -1534,20 +1534,21 @@ fn a_descriptor_wait_that_finds_java_gone_ends_with_no_wait_through_the_child() 
     }
 }
 
-/// `end_by` propagates the descriptor wait error only after reaping the child through its handle.
 #[test]
 fn a_failed_descriptor_wait_returns_its_error_behind_a_reap_through_the_child() {
     let (mut java, pin) = sleeping_java();
-    let ended = java.end_by(REAP, |_| Err(eio()));
+    let id = java.child.id();
+    let ended = java.end_by(REAP, |_| match process::held(id)? {
+        process::Held::Running => Ok(None),
+        held => {
+            assert_eq!(held, process::Held::Ended(-libc::SIGKILL));
+            Err(eio())
+        }
+    });
     assert!(pin.reaped());
     assert_eq!(
         ended.map_err(|error| error.raw_os_error()),
         Err(Some(libc::EIO))
-    );
-    let status = java.child.try_wait().unwrap();
-    assert_eq!(
-        status.and_then(|status| status.signal()),
-        Some(libc::SIGKILL)
     );
     pin.released();
 }
@@ -1661,10 +1662,44 @@ fn a_failed_reap_through_the_child_names_the_failed_descriptor_wait() {
         Err(eio())
     });
     assert_joined(
-        &ended.expect_err("the child handle finds no child to reap"),
+        &ended.expect_err("the wait by Java's id finds no child to reap"),
         &io::Error::from_raw_os_error(libc::ECHILD),
     );
     pin.released();
+}
+
+const REFUSED_WAITID: &str = "KESTRIKE_TLC_REFUSED_WAITID";
+
+/// The thread's filter returns `ENOSYS` for `waitid`.
+#[test]
+fn a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id() {
+    if crate::restart::started_again(REFUSED_WAITID).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id",
+            REFUSED_WAITID,
+        );
+        return;
+    }
+    let (mut java, pin) = sleeping_java();
+    let mut unpinned = sleeper();
+    let other = Pinned::child(&unpinned);
+    crate::process_support::call_answered(libc::SYS_waitid, libc::ENOSYS);
+    let refused = |answer: io::Result<process::Held>| answer.map_err(|error| error.raw_os_error());
+    assert_eq!(
+        refused(process::held(java.child.id())),
+        Err(Some(libc::ENOSYS)),
+        "premise"
+    );
+    let ended = java.end();
+    let killed = ended_by_id(&mut unpinned);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(pin.reaped());
+    assert!(killed.is_ok(), "{killed:?}");
+    assert!(other.reaped());
+    pin.released();
+    other.released();
 }
 
 fn trapped() -> (Child, Pinned) {
