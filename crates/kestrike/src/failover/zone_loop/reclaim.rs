@@ -20,7 +20,10 @@
 //!   `actuate`), which follows the return however long the call ran. When this loop holds no request time for the
 //!   entry, `tick_us` after its first survey serves as the return: a call of an earlier run of the process that
 //!   began before that survey has returned or reached its deadline by then, so a restart preserves or postpones
-//!   the earliest release time. Each listing uses its survey's time.
+//!   the earliest release time. Each listing uses its survey's time. The step keeps a first listing, and writes,
+//!   only behind a listing of the volume read in the same call that omits the instance and parses whole: the
+//!   one an attach or detach step of the call read, or one the release reads itself. A failed read waits
+//!   `Unlisted`; a listing that shows the instance drops the kept listing and waits `Moved`.
 //! - SIGHTING-RESETS: [`ZoneLoop::forget_sighted`] drops a kept listing at each survey whose listing row of the volume
 //!   shows the entry's instance, and the attach and detach steps drop it when their own listing of the volume shows
 //!   the instance; a release later in that call waits `Moved`, and the next qualifying absence starts the pair
@@ -282,10 +285,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn release_attach(
         &mut self,
         gate: &StandbyGate,
-        tick: &Tick<'_>,
+        tick: &mut Tick<'_>,
         shard: Shard,
         host: Host,
         budget: &mut Budget,
+        effects: &mut impl ControlPlane,
     ) -> (Verdict, Option<Reclaim>) {
         let Some(records) = records(tick.view, shard) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -316,6 +320,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let at = tick.surveyed_us;
         if at < requested.saturating_add(settle_us) {
             return (Verdict::Wait(Reason::Settling), None);
+        }
+        if !tick.fresh.contains_key(&volume) {
+            match effects.attachments(&volume) {
+                Ok(read) => self.saw(&mut tick.fresh, volume, &read),
+                Err(Unlisted) => return (Verdict::Wait(Reason::Unlisted), None),
+            }
+        }
+        let fresh = tick.fresh.get(&volume).into_iter().flatten();
+        if fresh.clone().any(|id| id == instance.as_str()) {
+            return (Verdict::Wait(Reason::Moved), None);
+        }
+        if fresh.clone().any(|id| InstanceId::new(id).is_none()) {
+            return (Verdict::Wait(Reason::Unlisted), None);
         }
         let Some(kept) = self.clean.get(&(volume, seq)) else {
             let kept = Kept {

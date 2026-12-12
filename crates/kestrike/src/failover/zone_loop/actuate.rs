@@ -1448,7 +1448,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, None, reclaim)
             }
             Step::ReleaseAttach { shard, host } => {
-                let (verdict, reclaim) = self.release_attach(gate, tick, shard, host, budget);
+                let (verdict, reclaim) =
+                    self.release_attach(gate, tick, shard, host, budget, effects);
                 (verdict, None, reclaim)
             }
             Step::Replace { .. } => {

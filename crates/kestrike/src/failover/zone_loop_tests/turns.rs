@@ -16,7 +16,7 @@ use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
-use super::actuate::{Cell, plant_record, reconciler_client, relist, shard};
+use super::actuate::{Cell, owner, plant_record, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::{S, ZONE, error, in_use, volume};
@@ -1472,4 +1472,93 @@ fn a_directory_that_omits_two_shards_in_turn_leaves_each_listed_detach_its_place
         .map(|(of, _)| *of)
         .collect();
     assert!(kept.iter().all(|of| *of == shard(1)), "{kept:?}");
+}
+
+/// Drops the pairs of the ended entries of shard `number`'s active volume.
+fn drop_pairs(cell: &Cell, number: u32) {
+    let mut client = owner(cell.store());
+    let key = Key::Volume(cell.shard(number).active);
+    let read = client.read::<VolumeRecord>(key).unwrap();
+    let held = read.value();
+    let ended =
+        |attach: u32| (held.event(attach)).is_some_and(|event| event.kind == EventKind::Ended);
+    let mut next = held.clone();
+    next.pairs.retain(|pair| !ended(pair.attach));
+    if next.pairs.len() < held.pairs.len() {
+        client.replace(&read, next).unwrap();
+    }
+}
+
+/// RELEASE-SETTLED's listing read of the release step, at one call a tick. Shard 1 holds an ended entry with its
+/// first clean listing kept and the attach step of a new standby, requested once. Shard 2's ended entry loses
+/// its pair, so its detach, never requested, runs ahead of shard 1's attach step and spends the call. The ended
+/// entry's instance attaches again behind the survey. Shard 1's attach step waits `Budget` with its listing
+/// unread. The release reads the listing in its own step, drops the kept listing and waits `Moved`, and the
+/// entry stays ended.
+#[test]
+fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_call_budget() {
+    let bounds = config_of(8).validate().unwrap().with_calls(1);
+    let mut cell = Cell::with(12, 2, true, bounds);
+    spread_partitions(&mut cell);
+    cell.run_until(400, Cell::designated);
+    let left = cell.shard(2).standby.unwrap();
+    cell.drops = false;
+    cell.lose(left.get());
+    cell.run_until(200, |cell| {
+        let named = cell.shard(2).standby;
+        cell.volume(2).ended(left) && named.is_some_and(|named| named != left)
+    });
+    let first = cell.shard(1).standby.unwrap();
+    assert_ne!(first, left);
+    cell.lose(first.get());
+    for _ in 0..300 {
+        if !cell.zone.clean.is_empty() {
+            break;
+        }
+        cell.tick();
+        drop_pairs(&cell, 1);
+    }
+    let second = cell.shard(1).standby.unwrap();
+    assert_ne!(second, first);
+    cell.lose(second.get());
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 8]);
+    let shown = instance(first.get());
+    let (seq, _) = cell.volume(1).latest(first).unwrap();
+    let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(1));
+    let releases = |step: &Step| matches!(step, Step::ReleaseAttach { host, .. } if *host == first);
+    let detach = Step::Detach {
+        shard: shard(2),
+        host: left,
+    };
+    let mut read = None;
+    for _ in 0..120 {
+        let survey = cell.survey();
+        let steps = &survey.plan.steps;
+        let attaching = steps.iter().any(attaches) && steps.iter().any(releases);
+        if !(attaching && steps.contains(&detach)) {
+            cell.actuate(&survey);
+            cell.after_actuate();
+            if attaching {
+                drop_pairs(&cell, 2);
+            }
+            continue;
+        }
+        assert!(cell.zone.clean.contains_key(&(volume(1), seq)));
+        cell.fixture.world.attach(volume(1), shown);
+        let from = cell.fixture.world.events().len();
+        let outcomes = cell.actuate(&survey);
+        let verdict = |wanted: &dyn Fn(&Step) -> bool| {
+            let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
+            found.map(|outcome| outcome.verdict)
+        };
+        let kept = cell.zone.clean.contains_key(&(volume(1), seq));
+        let sent = calls_since(&cell, from);
+        read = Some((sent, verdict(&attaches), verdict(&releases), kept));
+        break;
+    }
+    let budget = Some(Verdict::Wait(Reason::Budget));
+    let moved = Some(Verdict::Wait(Reason::Moved));
+    assert_eq!(read, Some(((vec![2], 0), budget, moved, false)));
+    let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
+    assert_eq!(latest, Some(EventKind::Ended));
 }
