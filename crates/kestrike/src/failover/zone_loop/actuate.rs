@@ -570,6 +570,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.tried
             .retain(|(tried, _)| steps.iter().any(|held| tried_key(*held) == *tried));
         let order = self.order(survey, view);
+        let kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
             .into_iter()
             .partition(|&at| outside(view, &steps[at]));
@@ -588,13 +589,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let spent = match step {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
-                    let free = records(view, shard).is_some_and(hold_due)
-                        || self.alarms(view, shard)
-                        || refused_listing(view, shard);
-                    exhausted && !free
+                    exhausted && !self.free(view, shard)
                 }
                 _ if writes(&step) => budget.writes == 0,
-                _ => budget.calls == 0,
+                _ => budget.calls <= kept,
             };
             let (left, calls) = (budget.writes, budget.calls);
             let ran = !stopped.contains(&shard) && !spent;
@@ -693,6 +691,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn charged(&self, view: &ZoneView, step: &Step) -> bool {
         let alarms = matches!(step, Step::Replace { shard, .. } if self.alarms(view, *shard));
         writes(step) && !outside(view, step) && !alarms
+    }
+
+    /// A `free` result keeps `shard`'s `Replace` step eligible when both `budget.writes` and `budget.calls` are
+    /// zero.
+    fn free(&self, view: &ZoneView, shard: Shard) -> bool {
+        records(view, shard).is_some_and(hold_due)
+            || self.alarms(view, shard)
+            || refused_listing(view, shard)
+    }
+
+    /// A matching step reserves one call in `kept`.
+    fn calls(&self, view: &ZoneView, step: &Step) -> bool {
+        self.replace_call(view, step).is_some() && !self.free(view, step.shard())
     }
 
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.

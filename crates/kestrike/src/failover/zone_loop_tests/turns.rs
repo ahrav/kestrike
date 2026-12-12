@@ -11,8 +11,9 @@ use crate::storage::store::Key;
 use super::actuate::{Cell, relist, shard};
 use super::config::config_of;
 use super::observe::{S, error};
-use super::reclaim::{record_entry, spread_partitions};
+use super::reclaim::{record_entry, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, receipt, record_of};
+use super::units::{empty_census, slot_host};
 use super::world::AttachFault;
 
 fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
@@ -378,4 +379,78 @@ fn a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it
         [requests(&cell, 1), requests(&cell, 2)],
         [sent[0] + 1, sent[1] + 1]
     );
+}
+
+/// CALL-ROTATION's kept call at `enroll_inflight_max = 1` and `calls_per_tick = 2`, the lowest budget validation
+/// admits. Shard 1's named standby is past `attach_stuck_us` and holds no unit, shard 2's start holds the one
+/// unit, and every attach request is accepted without landing, so both attach steps request on each tick. Shard
+/// 3's active volume then reads lost. Its `Replace` step waits on the budget on no tick and sends its create on
+/// the second tick, the first whose survey admits the loss, while the two attach steps take the other call in
+/// turn.
+#[test]
+fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.attach_stuck_us = 12 * config.tick_us;
+    config.enroll_inflight_max = 1;
+    config.calls_per_tick = 2;
+    let mut cell = Cell::with(8, 3, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let before = cell.shard(3);
+    let standby = cell.shard(1).standby.unwrap();
+    let requests = |host: Host| move |step: &Step| matches!(step, Step::Attach { host: at, .. } if *at == host);
+    release_named(&mut cell, 1, standby);
+    cell.planned(requests(standby));
+    let other = cell.shard(2).standby.unwrap();
+    release_named(&mut cell, 2, other);
+    empty_census(&cell);
+    cell.run_until(5, |cell| slot_host(cell, 1).is_some());
+    assert_eq!(slot_host(&cell, 1), Some(standby));
+    cell.fixture
+        .world
+        .faults
+        .attach
+        .extend([AttachFault::Unlanded; 256]);
+    let attaching = |step: &&Step| matches!(step, Step::Attach { .. });
+    let sent = |outcomes: &[Outcome], number: u32| {
+        let requested = |outcome: &&Outcome| {
+            outcome.step.shard() == shard(number)
+                && attaching(&&outcome.step)
+                && outcome.reply.is_some()
+        };
+        outcomes.iter().filter(requested).count()
+    };
+    let mut both = false;
+    for _ in 0..40 {
+        let (survey, outcomes) = cell.tick();
+        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let requests = sent(&outcomes, 1) + sent(&outcomes, 2);
+        both = (planned, survey.plan.inflight, requests) == (2, 1, 2);
+        if both {
+            break;
+        }
+    }
+    assert!(
+        both,
+        "the standby past its bound and shard 2's start each request on one tick"
+    );
+    lose_volume(&mut cell, &before);
+    let (mut created, mut waits) = (None, 0);
+    let mut turns = [0_usize; 2];
+    for tick in 1..=10 {
+        let (_, outcomes) = cell.tick();
+        for number in [1, 2] {
+            turns[number as usize - 1] += sent(&outcomes, number);
+        }
+        let step = replace_of(&outcomes, 3);
+        let verdict = step.map(|step| step.verdict);
+        waits += usize::from(verdict == Some(Verdict::Wait(Reason::Budget)));
+        let made = step.and_then(|step| step.replaced) == Some(Replaced::Created(Ok(())));
+        if created.is_none() && made {
+            created = Some(tick);
+        }
+    }
+    assert_eq!((created, waits), (Some(2), 0), "{turns:?}");
+    assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
+    assert!(cell.volume(1).enrolled(standby).is_none());
 }
