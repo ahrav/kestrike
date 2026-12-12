@@ -12,7 +12,7 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
     }
 }
 
-pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
+pub(super) fn single_name(pat: &Pat) -> Option<&syn::PatIdent> {
     fn wildcard(pat: &Pat) -> bool {
         match pat {
             Pat::Paren(pat) => wildcard(&pat.pat),
@@ -21,9 +21,7 @@ pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
         }
     }
     match pat {
-        Pat::Ident(pat) if pat.subpat.as_ref().is_none_or(|(_, pat)| wildcard(pat)) => {
-            Some(&pat.ident)
-        }
+        Pat::Ident(pat) if pat.subpat.as_ref().is_none_or(|(_, pat)| wildcard(pat)) => Some(pat),
         Pat::Paren(pat) => single_name(&pat.pat),
         Pat::Type(pat) => single_name(&pat.pat),
         _ => None,
@@ -41,8 +39,8 @@ pub(super) fn has_at_pattern(pat: &Pat) -> bool {
 
 type Slot = (usize, Option<usize>);
 
-fn by_value_mut(pat: &syn::PatIdent) -> bool {
-    pat.mutability.is_some() && pat.by_ref.is_none()
+fn writable(pat: &syn::PatIdent) -> bool {
+    pat.mutability.is_some()
 }
 
 struct Names<'a, F> {
@@ -109,23 +107,24 @@ impl Index {
                 Binding::Callable(_, true)
                 | Binding::Rule(_, true)
                 | Binding::ConditionalFunction => &mut scope.items,
-                _ => &mut scope.locals,
+                _ => {
+                    scope.mutable.remove(&name(ident));
+                    &mut scope.locals
+                }
             };
-            scope.mutable.remove(&name(ident));
             names.insert(name(ident), binding);
         }
     }
 
-    /// Binds `ident` and records whether its pattern declares it `mut` by value.
-    fn declare(&mut self, ident: &Ident, mutable: bool, binding: Binding) {
+    /// Binds a local and records whether its pattern exposes a writable place.
+    pub(super) fn declare(&mut self, ident: &Ident, mutable: bool, binding: Binding) {
         self.bind(ident, binding);
         if mutable && let Some(scope) = self.scopes.last_mut() {
             scope.mutable.insert(name(ident));
         }
     }
 
-    /// Whether the binding `name` resolves to is declared `mut` by value, the
-    /// one declaration a method call can borrow mutably as its receiver.
+    /// Whether `name` resolves to a local that permits a write to the value or referent.
     pub(super) fn mutable(&self, name: &str) -> bool {
         self.scopes
             .iter()
@@ -159,7 +158,7 @@ impl Index {
             bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
                 let value = value(&pat.ident, projection);
                 let binding = Binding::rule(value, pat.mutability.is_some());
-                self.declare(&pat.ident, by_value_mut(pat), binding)
+                self.declare(&pat.ident, writable(pat), binding)
             },
             projection: Some(Vec::new()),
         }
@@ -184,7 +183,7 @@ impl Index {
             found.push((
                 pat.ident.clone(),
                 pat.mutability.is_some(),
-                by_value_mut(pat),
+                writable(pat),
                 value,
             ));
         };
@@ -194,8 +193,8 @@ impl Index {
         }
         .visit_pat(pat);
         self.borrow(pat, expr);
-        for (ident, mutable, by_value, value) in found {
-            self.declare(&ident, by_value, Binding::rule(value, mutable));
+        for (ident, mutable, writable, value) in found {
+            self.declare(&ident, writable, Binding::rule(value, mutable));
         }
     }
 

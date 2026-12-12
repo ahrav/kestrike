@@ -30,8 +30,13 @@ impl fmt::Display for Place {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ScopeId(pub(super) usize);
+
 pub(super) struct Site {
     pub(super) place: Place,
+    pub(super) scope: Option<ScopeId>,
+    pub(super) ordinal: usize,
     pub(super) owner: usize,
     pub(super) inline: String,
     pub(super) impl_owner: Option<Vec<String>>,
@@ -62,7 +67,7 @@ pub(super) struct ConstantRead {
 pub(super) struct Bound {
     pub(super) value: Value,
     pub(super) changed: AtomicBool,
-    pub(super) declaration: Option<(Place, Place)>,
+    pub(super) declaration: Option<ScopeId>,
 }
 
 pub(super) struct Function {
@@ -71,9 +76,11 @@ pub(super) struct Function {
     pub(super) visible: bool,
     pub(super) method: bool,
     pub(super) associated: bool,
+    pub(super) conditional: bool,
     pub(super) arity: usize,
     pub(super) min_arity: usize,
     pub(super) local: bool,
+    pub(super) block: Option<ScopeId>,
     pub(super) changed: bool,
     pub(super) returns: Vec<(Site, Value)>,
 }
@@ -102,9 +109,11 @@ pub(super) enum Event {
     Reference(Vec<String>, Option<usize>),
     PathImport {
         name: String,
-        source: Vec<String>,
-        block: Option<(Place, Place)>,
+        source: Option<Vec<String>>,
+        block: Option<ScopeId>,
         type_only: bool,
+        conditional: bool,
+        quoted: Option<String>,
     },
     HistoryName(String),
     Text(String),
@@ -112,11 +121,18 @@ pub(super) enum Event {
         name: String,
         words: BTreeSet<String>,
         constants: BTreeSet<String>,
+        qualifiers: BTreeSet<String>,
         sink: bool,
         module: bool,
         item: bool,
-        block: Option<(Place, Place)>,
+        definition: bool,
+        block: Option<ScopeId>,
     },
+    MacroInvocation {
+        name: String,
+        block: Option<ScopeId>,
+    },
+    TypeDeclaration(String),
     Error(String),
 }
 
@@ -128,6 +144,8 @@ pub(super) struct Owner {
 
 pub(super) struct File {
     pub(super) path: String,
+    pub(super) includes_root_body: bool,
+    pub(super) scope_parents: Vec<Option<ScopeId>>,
     pub(super) found: Vec<(Site, Event)>,
     pub(super) owners: Vec<Owner>,
     pub(super) functions: Vec<Function>,
