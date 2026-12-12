@@ -116,10 +116,11 @@ TLC_MEASURED_SECONDS=6300
 # that class that takes longer than this figure moves the figure, and with it the `timeout` of the workflow's
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
-# The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
-# The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
-# namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
-# body. The workspace lane runs the case outside the hold in a step of its own.
+# The workspace lane runs MOUNT_CASE in a separate unheld step. The case hides a process behind a `hidepid` procfs in
+# its own namespaces. The kernel denies mount(2) to each process of a Landlock domain that handles file-system
+# rights, even in the process's own user namespace. Under the hold, each case that mounts takes its skip path
+# and reports a pass after skipping the case body. `docs/agents/ci.md` names cases of the suite that mount; the
+# lane runs them with the suite, under the hold.
 MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
@@ -657,7 +658,7 @@ runner_variable() {
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
-# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# the tools' binary and sources among them. The kernel denies mount(2) to each process of the domain, so `unheld_case` runs MOUNT_CASE outside the hold. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`

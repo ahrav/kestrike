@@ -2029,13 +2029,103 @@ fn a_record_on_another_mount_is_refused() {
     );
 }
 
-/// `held_numbers` counts the open descriptor numbers below 4096 with
-/// `fcntl`, so the count reads no file of `/proc`.
+fn descriptor_limit() -> libc::rlimit {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes `limit`, storage for one `rlimit`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0, "premise: the case reads its descriptor limit");
+    limit
+}
+
+/// `COUNTED` caps the soft `RLIMIT_NOFILE` limit for leak-case children.
+const COUNTED: libc::rlim_t = 1 << 12;
+
+/// `counted_limit` sets the soft limit of `RLIMIT_NOFILE` to [`COUNTED`],
+/// or to the hard limit where that is lower, and returns it. While the
+/// returned limit applies, the kernel assigns each newly opened or
+/// duplicated descriptor a number below it.
+fn counted_limit() -> RawFd {
+    let mut limit = descriptor_limit();
+    let counted = limit.rlim_max.min(COUNTED);
+    if limit.rlim_cur != counted {
+        limit.rlim_cur = counted;
+        // SAFETY: `setrlimit` reads `limit`, which lives through the call.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(set, 0, "premise: the case sets its soft descriptor limit");
+    }
+    RawFd::try_from(counted).expect("the counted limit fits a descriptor number")
+}
+
+/// The scan covers every number the kernel can assign while
+/// [`counted_limit`] applies, at most [`COUNTED`] numbers. A descriptor
+/// opened at a higher number before the first count is outside every
+/// count. Each probe is one `fcntl` call, so the count works where a mount
+/// hides `/proc`.
 fn held_numbers() -> usize {
+    let limit = counted_limit();
     // SAFETY: `F_GETFD` takes a descriptor number by value and returns
     // `EBADF` for an unassigned one.
     let open = |number: &RawFd| unsafe { libc::fcntl(*number, libc::F_GETFD, 0) } != -1;
-    (0..4096).filter(open).count()
+    (0..limit).filter(open).count()
+}
+
+/// Capping the soft limit bounds each count to at most [`COUNTED`] `fcntl`
+/// calls.
+#[test]
+fn a_count_of_held_numbers_probes_a_range_the_case_bounds() {
+    let id = "child::tests::descriptor::a_count_of_held_numbers_probes_a_range_the_case_bounds";
+    run(id, DEADLINE, || {
+        let mut limit = descriptor_limit();
+        limit.rlim_cur = limit.rlim_max;
+        // SAFETY: `setrlimit` reads `limit`, which lives through the call.
+        let lifted = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(lifted, 0, "premise: the case lifts its soft limit");
+        held_numbers();
+        let probed = descriptor_limit().rlim_cur;
+        assert!(
+            probed <= COUNTED,
+            "a count probes the {probed} numbers below the host's limit"
+        );
+    });
+}
+
+/// A leak case compares two counts, so the count must change for a
+/// descriptor at any number the kernel can give. The case places one at
+/// the highest such number because a plain open takes the lowest free
+/// number.
+#[test]
+fn the_count_of_held_numbers_holds_the_highest_number_the_limit_admits() {
+    let id = "child::tests::descriptor::the_count_of_held_numbers_holds_the_highest_number_the_limit_admits";
+    run(id, DEADLINE, || {
+        let highest = counted_limit() - 1;
+        let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
+        let before = held_numbers();
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let high = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD_CLOEXEC, highest) };
+        assert_eq!(
+            high,
+            highest,
+            "premise: the pipe is duplicated at the limit's highest number: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(
+            held_numbers(),
+            before + 1,
+            "the count misses descriptor {high}"
+        );
+        // SAFETY: `high` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        drop(unsafe { OwnedFd::from_raw_fd(high) });
+        assert_eq!(
+            held_numbers(),
+            before,
+            "the count holds the closed descriptor {high}"
+        );
+    });
 }
 
 fn under_mounts(id: &str, case: impl FnOnce()) {
@@ -2406,6 +2496,66 @@ fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
             held_numbers(),
             before,
             "{ROUNDS} refused status calls of opened numbers left descriptors open"
+        );
+    });
+}
+
+/// Two `statx` calls of a name bracket its open. If the second fails,
+/// the module must close the descriptor the open returned. Both calls
+/// match the `AT_SYMLINK_NOFOLLOW` filter, so a listener tells them
+/// apart by their order: it lets the first run and fails the second with
+/// `EPERM`. At the second call the listener requires a descriptor at the
+/// lowest number that was free at the first, the number the open took.
+#[test]
+fn a_refused_second_status_of_the_name_leaves_no_descriptor_open() {
+    let id =
+        "child::tests::descriptor::a_refused_second_status_of_the_name_leaves_no_descriptor_open";
+    run(id, DEADLINE, || {
+        let root = proc();
+        let before = held_numbers();
+        let unfollowed = u32::try_from(libc::AT_SYMLINK_NOFOLLOW).unwrap();
+        let mut of_names = comparison(
+            libc::SYS_statx,
+            2,
+            (libc::BPF_JEQ, unfollowed),
+            libc::SECCOMP_RET_USER_NOTIF,
+            libc::SECCOMP_RET_ALLOW,
+        );
+        let mut free = None;
+        let answer = move |_: &libc::seccomp_notif| match free.take() {
+            None => {
+                free = (0..).find(|number| closed(*number));
+                Ok(Some(continued()))
+            }
+            Some(taken) if closed(taken) => Err(format!(
+                "premise: an open took {taken} ahead of its name's second status"
+            )),
+            Some(_) => Ok(Some(failure(libc::EPERM))),
+        };
+        let refuser = answering(
+            id,
+            listener(&mut of_names),
+            libc::SYS_statx,
+            4 * ROUNDS,
+            answer,
+        );
+        for _ in 0..ROUNDS {
+            let read = record(&root, Path::new("thread-self/status"), STATUS_LIMIT)
+                .expect_err("a record passes a refused second status of its name");
+            assert_eq!(read.kind(), io::ErrorKind::PermissionDenied, "{read}");
+            let checked = check_proc()
+                .expect_err("an open of `/proc` passes a refused second status of its name");
+            assert_eq!(checked.kind(), io::ErrorKind::PermissionDenied, "{checked}");
+            assert!(
+                checked.to_string().starts_with("check `/proc`: "),
+                "{checked}"
+            );
+        }
+        refuser.join().unwrap().unwrap();
+        assert_eq!(
+            held_numbers(),
+            before,
+            "{ROUNDS} refused second status calls of names left descriptors open"
         );
     });
 }

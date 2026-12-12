@@ -229,8 +229,6 @@ impl Custody {
         self.launch_checked(&proc, store, directory, launch)
     }
 
-    /// A caller runs `check_proc` ahead of an attempt's first effect and
-    /// passes the returned `/proc` root to [`Self::launch_checked`].
     /// `check_proc` polls `unreaped_gates` without waiting for running
     /// gates to exit.
     pub(crate) fn check_proc(&mut self) -> Result<kept_threads::descriptor::Proc, Error> {

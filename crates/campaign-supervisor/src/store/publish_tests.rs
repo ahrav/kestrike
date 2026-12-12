@@ -1135,3 +1135,279 @@ fn a_path_creation_changes_no_directory_renamed_onto_the_path_it_made() {
     let kind = result.as_ref().map(drop).map_err(std::io::Error::kind);
     assert_eq!(kind, Err(std::io::ErrorKind::InvalidData), "{result:?}");
 }
+
+#[test]
+fn a_path_creation_refuses_a_directory_that_holds_an_entry_renamed_onto_the_path_it_made() {
+    let case = Case::new();
+    let substitute = case.root.join("substitute");
+    fs::create_dir(&substitute).expect("the substitute is made");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes the mode of a made directory");
+    fs::write(substitute.join("kept"), b"kept").expect("the substitute takes an entry");
+    let entries = snapshot(&substitute);
+    let output = case.root.join("output");
+    let (from, onto) = (substitute, output.clone());
+    let mut made = false;
+    let result = observed(
+        move |step| {
+            if made && step == Step::Open {
+                fs::rename(&from, &onto).expect("the substitute takes the made path");
+            }
+            made = step == Step::Mkdir;
+        },
+        || super::create_dir(&output),
+    );
+    let refused = result
+        .map(drop)
+        .expect_err("a directory that holds an entry is admitted");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    assert!(
+        refused.to_string().contains("holds an entry"),
+        "the refusal names another property: {refused}"
+    );
+    assert_eq!(snapshot(&output), entries);
+}
+
+#[test]
+fn a_vacant_entry_is_refused_where_its_parent_holds_the_name_or_the_path_has_none() {
+    let case = Case::new();
+    let parent = case.root.join("parent");
+    fs::create_dir(&parent).expect("the parent is made");
+    fs::create_dir(parent.join("directory")).expect("a directory takes a name");
+    fs::write(parent.join("file"), b"file").expect("a file takes a name");
+    std::os::unix::fs::symlink(parent.join("absent"), parent.join("dangling"))
+        .expect("a dangling symlink takes a name");
+    for taken in ["directory", "file", "dangling", "directory/"] {
+        let refused = super::vacant_entry(&parent.join(taken)).map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::AlreadyExists),
+            "{taken}"
+        );
+    }
+    let mounted = super::vacant_entry(Path::new("/proc")).map(drop);
+    assert_eq!(
+        mounted.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a mount point at the name"
+    );
+    let nameless = super::vacant_entry(&parent.join("..")).map(drop);
+    assert_eq!(
+        nameless.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::InvalidInput)
+    );
+    let vacant = super::vacant_entry(&parent.join("directory/../new")).expect("a vacant name");
+    assert_eq!(vacant.path(), super::lexical(&parent).join("new"));
+    assert!(!parent.join("new").exists(), "the lookup made an entry");
+    drop(
+        vacant
+            .create_dir()
+            .expect("the name is made in the held parent"),
+    );
+    assert!(parent.join("new").is_dir());
+}
+
+#[test]
+fn a_held_directory_is_named_by_its_own_name_and_by_no_symlink_to_it() {
+    let case = Case::new();
+    let root = case.root.canonicalize().expect("the case root resolves");
+    let real = root.join("real");
+    let held = super::create_dir(&real).expect("the directory is made");
+    fs::create_dir(real.join("sub")).expect("a subdirectory is made");
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&real, &link).expect("a symlink to the held directory");
+    for (path, named) in [(&real, true), (&link, false)] {
+        for tail in ["", "/", "/.", "//"] {
+            let spelled = PathBuf::from(format!("{}{tail}", path.display()));
+            assert_eq!(
+                held.named_by(&spelled).expect("the status reads"),
+                named,
+                "{}",
+                spelled.display()
+            );
+        }
+    }
+    for other in [
+        real.join("sub/.."),
+        link.join("sub/.."),
+        root.join("absent"),
+    ] {
+        let named = held.named_by(&other).expect("the status reads");
+        assert!(!named, "{}", other.display());
+    }
+}
+
+#[test]
+fn a_tree_removal_takes_files_directories_and_links_and_follows_no_link() {
+    let case = Case::new();
+    let (tree, outside) = (case.root.join("tree"), case.root.join("outside"));
+    fs::create_dir_all(tree.join("sub/deeper")).expect("the tree is made");
+    fs::create_dir(&outside).expect("a directory outside the tree");
+    fs::write(outside.join("kept"), b"kept").expect("a file outside the tree");
+    fs::write(tree.join("file"), b"file").expect("a file in the tree");
+    fs::write(tree.join("sub/deeper/inner"), b"inner").expect("a file below");
+    std::os::unix::fs::symlink(&outside, tree.join("sub/link")).expect("a link out of the tree");
+    super::remove_tree(&tree).expect("the tree is removed");
+    assert!(!tree.exists());
+    assert_eq!(
+        fs::read(outside.join("kept")).expect("the file reads"),
+        b"kept"
+    );
+    super::remove_tree(&tree).expect("a missing path counts as removed");
+    let link = case.root.join("link");
+    std::os::unix::fs::symlink(&outside, &link).expect("a link at the removal's path");
+    super::remove_tree(&link).expect("the link is unlinked");
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        fs::read(outside.join("kept")).expect("the file reads"),
+        b"kept"
+    );
+}
+
+#[test]
+fn a_tree_removal_refuses_a_file_at_its_path_and_leaves_it() {
+    use std::os::unix::fs::FileTypeExt;
+    let case = Case::new();
+    let file = case.root.join("file");
+    fs::write(&file, b"kept").expect("a file at the removal's path");
+    let refused = super::remove_tree(&file);
+    assert_eq!(
+        fs::read(&file).ok().as_deref(),
+        Some(&b"kept"[..]),
+        "the removal took the file at its path"
+    );
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTDIR))
+    );
+    let root = fs::File::open(&case.root).expect("the case's root opens");
+    sys::mkfifo(&root, c"pipe").expect("a FIFO at the removal's path");
+    let pipe = case.root.join("pipe");
+    let refused = super::remove_tree(&pipe);
+    let kept = fs::symlink_metadata(&pipe).map(|status| status.file_type().is_fifo());
+    assert_eq!(
+        (refused.map_err(|error| error.raw_os_error()), kept.ok()),
+        (Err(Some(libc::ENOTDIR)), Some(true)),
+        "the removal's result for a FIFO at its path, and whether the FIFO stands"
+    );
+}
+
+#[test]
+fn a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent() {
+    use std::os::fd::AsRawFd;
+    const ID: &str = "store::publish_tests::\
+        a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent";
+    let _processes = super::fixture::processes();
+    if !kept_threads::child::enters(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let tree = case.root.join("tree");
+    fs::create_dir_all(tree.join("sub")).expect("the tree is made");
+    fs::write(tree.join("file"), b"file").expect("a file beside the directory");
+    let free: Vec<fs::File> = (0..3)
+        .map(|_| fs::File::open("/dev/null").expect("premise: a file opens"))
+        .collect();
+    let third = free[2].as_raw_fd();
+    drop(free);
+    sys::tests::listing_is_refused_as_absent(third);
+    let removal = super::remove_tree(&tree);
+    assert_eq!(
+        (
+            removal.map_err(|error| error.raw_os_error()),
+            tree.join("file").exists(),
+            tree.join("sub").exists(),
+        ),
+        (Err(Some(libc::ENOTEMPTY)), false, true),
+        "the removal's result, the file beside `sub`, and `sub`"
+    );
+}
+
+#[test]
+fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
+    use std::process::{Command, Stdio};
+    const ID: &str =
+        "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
+    const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
+    let _processes = super::fixture::processes();
+    let unshared = ["--user", "--map-root-user", "--mount"];
+    if std::env::var(MOUNTED).ok().as_deref() != Some(ID) {
+        let bounded = |seconds: &str| {
+            let mut command = Command::new("timeout");
+            command.args(["--kill-after=5s", seconds, "unshare"]);
+            command.args(unshared).stdin(Stdio::null());
+            command
+        };
+        let probe = bounded("20s").arg("true").output();
+        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+            println!(
+                "not run: `unshare --user --map-root-user --mount` makes no namespace on this \
+                 host: {probe:?}"
+            );
+            return;
+        }
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let output = bounded("60s")
+            .arg(exe)
+            .args(["--exact", ID, "--nocapture", "--test-threads=1"])
+            .env(MOUNTED, ID)
+            .output()
+            .expect("premise: the test executable starts in the namespace");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let case = Case::new();
+    let tree = case.root.join("tree");
+    let mount = tree.join("sub/mount");
+    fs::create_dir_all(&mount).expect("the tree is made");
+    fs::write(tree.join("sub/inner"), b"inner").expect("a file beside the mount point");
+    let mounted = Command::new("mount")
+        .args(["-t", "tmpfs", "none"])
+        .arg(&mount)
+        .status();
+    assert!(
+        mounted.is_ok_and(|status| status.success()),
+        "premise: a tmpfs mounts in the tree"
+    );
+    fs::write(mount.join("kept"), b"kept").expect("a file behind the mount");
+    let refused = super::remove_tree(&tree);
+    let kept = fs::read(mount.join("kept")).ok();
+    let unmounted = Command::new("umount").arg(&mount).status();
+    assert!(
+        unmounted.is_ok_and(|status| status.success()),
+        "premise: the tmpfs unmounts"
+    );
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EXDEV))
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"kept"[..]),
+        "the removal crossed the mount"
+    );
+    super::remove_tree(&tree).expect("the tree is removed once no mount stands in it");
+    assert!(!tree.exists());
+}
+
+#[test]
+fn a_vacant_name_is_made_in_the_parent_that_was_opened_for_it() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let (parent, aside) = (case.root.join("parent"), case.root.join("aside"));
+    fs::create_dir(&parent).expect("the parent is made");
+    let vacant = super::vacant_entry(&parent.join("new")).expect("a vacant name");
+    fs::rename(&parent, &aside).expect("the parent moves aside");
+    fs::create_dir(&parent).expect("a plain directory takes the parent's path");
+    let made = vacant.create_dir().expect("the name is made");
+    let moved = fs::symlink_metadata(aside.join("new")).expect("the moved parent holds the name");
+    assert_eq!(made.identity(), (moved.dev(), moved.ino()));
+    assert!(
+        snapshot(&parent).is_empty(),
+        "the creation went to the directory that took the parent's path"
+    );
+}
