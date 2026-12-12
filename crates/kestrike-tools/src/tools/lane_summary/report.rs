@@ -1,0 +1,302 @@
+//! The step summary of a lane: [`report`] prints the lane's heading, its revision and the lines
+//! of its judgment from the files of the lane's evidence directory. A lane that was refused, or
+//! whose judgment did not run, prints a red heading with the reason and no line of credit.
+//!
+//! [`Host`] holds what the summary reads beside the evidence: the directory its relative paths
+//! start from, the environment and the commands it starts.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+
+use super::checkers;
+use super::suites;
+use super::values::shown;
+use crate::environ::Environ;
+use crate::json::{self, Value};
+use crate::python::{returncode, truthy};
+use crate::text::{Text, newlines, text};
+use crate::tools::json_field::document::{Stop, get, members, printing, utf8};
+
+/// How a command the summary started ended.
+pub struct Ran {
+    /// The exit code, or a signal's number below zero.
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The surroundings of a summary.
+pub struct Host<'h> {
+    /// The directory the summary's relative paths start from and its commands run in.
+    pub top: &'h Path,
+    pub env: &'h dyn Fn(&str) -> Option<OsString>,
+    /// Starts the command of the given words and waits for it.
+    pub run: &'h dyn Fn(&[&OsStr]) -> Result<Ran, Stop>,
+}
+
+/// `command` starts `words` in `top` with `environ` as its environment and the null device as
+/// its standard input, and returns its exit and its two streams as UTF-8. The start is
+/// [`crate::git::spawned`], which searches a program named without a `/` along the `PATH` of
+/// `environ`.
+///
+/// # Errors
+///
+/// `command` refuses a program that cannot start, a failed read of a stream or wait for the
+/// program, and a stream that is no UTF-8.
+pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, Stop> {
+    let shown = Path::new(words[0]).display();
+    let ended = crate::git::spawned(environ, words[0], |command| {
+        command
+            .args(&words[1..])
+            .current_dir(top)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)
+    .map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
+    let decoded = |bytes: Vec<u8>| {
+        String::from_utf8(bytes)
+            .map(newlines)
+            .map_err(|_| Stop::refused(format!("{shown} wrote bytes that are no UTF-8")))
+    };
+    Ok(Ran {
+        code: returncode(ended.status),
+        stdout: decoded(ended.stdout)?,
+        stderr: decoded(ended.stderr)?,
+    })
+}
+
+/// What one run of the summary read ahead of its lane's lines.
+pub(super) struct Summary<'h> {
+    pub(super) host: &'h Host<'h>,
+    pub(super) lane: Text,
+    pub(super) evidence: PathBuf,
+    pub(super) module: Text,
+    /// The text of the evidence's `failure.txt` without the white space around it, where the
+    /// file stands.
+    pub(super) failure: Option<Text>,
+    pub(super) revision: Text,
+}
+
+fn refused(path: &Path, error: &io::Error) -> Stop {
+    Stop::refused(format!("{}: {error}", path.display()))
+}
+
+impl Summary<'_> {
+    /// Whether an entry stands at `name` in the evidence directory, links followed.
+    ///
+    /// # Errors
+    ///
+    /// `exists` refuses a status the system denies for another reason than an absent entry.
+    pub(super) fn exists(&self, name: &str) -> Result<bool, Stop> {
+        let path = self.evidence.join(name);
+        match fs::metadata(&path) {
+            Ok(_) => Ok(true),
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(refused(&path, &error)),
+        }
+    }
+
+    /// The text of the evidence file `name` as UTF-8, with `\r\n` and a lone `\r` read as `\n`.
+    ///
+    /// # Errors
+    ///
+    /// `read` refuses a file that cannot be read or is no UTF-8.
+    pub(super) fn read(&self, name: &str) -> Result<String, Stop> {
+        read_text(&self.evidence.join(name))
+    }
+
+    /// `load` returns `Ok(Some(value))` for the evidence file `name` when parsing yields a
+    /// non-null JSON value. Read errors, invalid UTF-8, malformed JSON, and top-level `null`
+    /// yield `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// `load` refuses a document nested past the reader's depth.
+    pub(super) fn load(&self, name: &str) -> Result<Option<Value>, Stop> {
+        let Ok(text) = self.read(name) else {
+            return Ok(None);
+        };
+        match json::parse(&text) {
+            Ok(Value::Null) => Ok(None),
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.reason() == json::DEPTH_REASON => {
+                Err(Stop::refused(format!("{name}: {error}")))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// The failure where it holds a character.
+    pub(super) fn failed(&self) -> Option<&Text> {
+        self.failure.as_ref().filter(|failure| !failure.is_empty())
+    }
+
+    /// The reason of a red heading: the failure, else the `reason` of `result` where that is
+    /// true, else `otherwise`.
+    ///
+    /// # Errors
+    ///
+    /// `reason` refuses a `result` that is true and no object.
+    pub(super) fn reason(&self, result: Option<&Value>, otherwise: &str) -> Result<Text, Stop> {
+        if let Some(failure) = self.failed() {
+            return Ok(failure.clone());
+        }
+        let stated = match result.filter(|result| truthy(result)) {
+            Some(result) => get(result, "reason")?.filter(|reason| truthy(reason)),
+            None => None,
+        };
+        Ok(stated.map_or_else(|| Text::from(otherwise), |reason| shown(Some(reason))))
+    }
+
+    /// The lines of the evidence's `pins.txt` without the white space behind them, where the
+    /// file stands.
+    ///
+    /// # Errors
+    ///
+    /// `pins` refuses what [`Summary::exists`] and [`Summary::read`] refuse.
+    pub(super) fn pins(&self, out: &mut String) -> Result<(), Stop> {
+        if self.exists("pins.txt")? {
+            let pins = Text::from(self.read("pins.txt")?.as_str());
+            line(out, &rstrip(&pins))?;
+        }
+        Ok(())
+    }
+
+    /// Whether the judged `result` earns the lane's credited heading: no failure stands and the
+    /// result is an object whose `credited` is true.
+    ///
+    /// # Errors
+    ///
+    /// `credited` refuses a result that is no object, where no failure stands.
+    pub(super) fn credited(&self, result: Option<&Value>) -> Result<bool, Stop> {
+        if self.failed().is_some() {
+            return Ok(false);
+        }
+        match result {
+            Some(result) => Ok(get(result, "credited")?.is_some_and(truthy)),
+            None => Ok(false),
+        }
+    }
+}
+
+/// The text of the file at `path` as UTF-8, with `\r\n` and a lone `\r` read as `\n`.
+///
+/// # Errors
+///
+/// `read_text` refuses a file that cannot be read or is no UTF-8.
+pub(super) fn read_text(path: &Path) -> Result<String, Stop> {
+    let bytes = fs::read(path).map_err(|error| refused(path, &error))?;
+    String::from_utf8(bytes)
+        .map(newlines)
+        .map_err(|_| Stop::refused(format!("{}: bytes that are no UTF-8", path.display())))
+}
+
+/// The text of the file at `path` as UTF-8 with each ill-formed sequence replaced, and with
+/// `\r\n` and a lone `\r` read as `\n`.
+///
+/// # Errors
+///
+/// `read_replaced` refuses a file that cannot be read.
+pub(super) fn read_replaced(path: &Path) -> Result<String, Stop> {
+    crate::genmc::input::read_replaced(path).map_err(|error| refused(path, &error))
+}
+
+/// `text` without the white space at its end, as Python's `str.rstrip()` leaves it.
+pub(super) fn rstrip(text: &Text) -> Text {
+    let codes: Vec<u32> = text.code_points().collect();
+    let kept = codes
+        .iter()
+        .rposition(|&code| !crate::text::is_space(code))
+        .map_or(0, |last| last + 1);
+    Text::from_code_points(codes[..kept].iter().copied()).expect("code points of a text")
+}
+
+/// Appends `text` and a line feed to `out`, as one `print` writes them.
+///
+/// # Errors
+///
+/// `line` refuses a text that holds a lone surrogate.
+pub(super) fn line(out: &mut String, text: &Text) -> Result<(), Stop> {
+    out.push_str(&utf8(text)?);
+    out.push('\n');
+    Ok(())
+}
+
+/// The standard output of the summary of `lane` over the evidence directory `evidence`, with
+/// `module` as the lane's profile or module.
+///
+/// # Errors
+///
+/// `report` ends with exit 1 behind a red heading where the declared inventory cannot be read,
+/// and refuses, behind the lines it has printed, a file or a document of another form than the
+/// lane's lines read.
+pub fn report(
+    host: &Host<'_>,
+    lane: &Text,
+    evidence: &OsStr,
+    module: &Text,
+) -> Result<String, Stop> {
+    let evidence = host.top.join(evidence);
+    let mut summary = Summary {
+        host,
+        lane: lane.clone(),
+        evidence,
+        module: module.clone(),
+        failure: None,
+        revision: Text::new(),
+    };
+    if summary.exists("failure.txt")? {
+        summary.failure = Some(Text::from(summary.read("failure.txt")?.as_str()).strip());
+    }
+    let git = (host.run)(&[
+        OsStr::new("git"),
+        OsStr::new("rev-parse"),
+        OsStr::new("HEAD"),
+    ])?;
+    let revision = Text::from(git.stdout.as_str()).strip();
+    summary.revision = if revision.is_empty() {
+        Text::from("unknown")
+    } else {
+        revision
+    };
+    printing(|out| {
+        if checkers::summarized(&summary, out)? {
+            return Ok(());
+        }
+        suites::summarized(&summary, out)
+    })
+}
+
+/// The `### <title>: red` heading with the revision and `rest` behind `- `.
+pub(super) fn red(summary: &Summary<'_>, title: &Text, rest: &Text) -> Text {
+    text!(
+        "### ",
+        title,
+        ": red\n- revision ",
+        summary.revision,
+        "\n- ",
+        rest
+    )
+}
+
+/// `value[key]` as a formatted line shows it.
+///
+/// # Errors
+///
+/// `at` refuses a value without the member.
+pub(super) fn at(value: &Value, key: &str) -> Result<Text, Stop> {
+    Ok(shown(Some(members(value, &[key])?)))
+}

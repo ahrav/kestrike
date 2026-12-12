@@ -2,11 +2,13 @@
 //! own, runs the Rust form on the row's words there and compares what it gives with what the
 //! row's Python program gave on the same files.
 //!
-//! A recorded document holds under `recorded` the commit whose inline program each row ran, the
+//! A recorded document holds under `common` the files of every row's directory, which a row's
+//! own file of the same path replaces, under `recorded` the commit whose inline program each row ran, the
 //! interpreter's release, the command and each program's text, and under `rows` one object for
 //! each run: its `name`, the `program`, the `argv` the program got, the `files` and `dirs` of
-//! its directory, the `tool` words of the Rust form, and the program's
-//! `stdout`, `stderr` and `code` with the files it left under `written`. A row whose program
+//! its directory, its `env`, the `tool` words of the Rust form, and the program's `stdout`,
+//! `stderr` and `code` with the files it left under `written`. A file of `bin/` whose name holds
+//! no dot is a stand-in for a command the program starts, made executable. A row whose program
 //! ended in a traceback holds the traceback's last line under `raised` in the place of
 //! `stderr`. `{dir}` stands for the row's directory in every text.
 
@@ -15,6 +17,7 @@ use std::fs;
 use std::path::Path;
 
 use super::document::Stop;
+use crate::fixtures::tests::script;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 
@@ -59,6 +62,17 @@ impl Row<'_> {
             })
             .collect()
     }
+
+    /// The value of `name` in the row's `env`.
+    pub(crate) fn env(&self, name: &str) -> Option<String> {
+        let Some(Value::Object(env)) = self.row.get("env") else {
+            return None;
+        };
+        match env.get(name)? {
+            Value::String(text) => Some(self.placed(text.to_str().expect("a recorded value"))),
+            other => panic!("{}: the variable {name} is {other:?}", self.name),
+        }
+    }
 }
 
 fn bytes(name: &str, content: &Value) -> Vec<u8> {
@@ -91,6 +105,10 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
         panic!("the recorded document holds rows");
     };
     assert!(!rows.is_empty(), "the recorded document holds a row");
+    let common = match document.get("common") {
+        Some(Value::Object(files)) => Some(files),
+        _ => None,
+    };
     for row in rows {
         let Value::Object(row) = row else {
             panic!("a row is an object");
@@ -105,12 +123,29 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
             row,
             dir: &scratch.0,
         };
-        if let Some(Value::Object(files)) = row.get("files") {
-            for (path, content) in files.iter() {
+        let own = match row.get("files") {
+            Some(Value::Object(files)) => Some(files),
+            _ => None,
+        };
+        let shared = common
+            .iter()
+            .flat_map(|files| files.iter())
+            .filter(|(path, _)| own.is_none_or(|own| own.get_text(path).is_none()));
+        {
+            for (path, content) in shared.chain(own.iter().flat_map(|files| files.iter())) {
                 let path = scratch.0.join(path.to_str().expect("a recorded path"));
                 fs::create_dir_all(path.parent().expect("a file stands in a directory"))
                     .expect("the file's directory is made");
-                fs::write(&path, bytes(name, content)).expect("the row's file is written");
+                let stand_in = path.parent().is_some_and(|bin| bin.ends_with("bin"))
+                    && path.extension().is_none();
+                // A stand-in is written by a child process, so no thread of this process holds
+                // it open for writing while another forks: `execve` refuses such a file.
+                match content {
+                    Value::String(text) if stand_in => {
+                        script(&path, text.to_str().expect("a recorded stand-in"));
+                    }
+                    _ => fs::write(&path, bytes(name, content)).expect("the row's file is written"),
+                }
             }
         }
         for dir in placed.list("dirs") {
@@ -157,4 +192,77 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
             }
         }
     }
+}
+
+/// The variable that marks a test's second run, the one [`rerun_with_open_input`] starts.
+const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
+
+/// [`rerun_with_open_input`] kills the second run if a poll finds it still running and elapsed
+/// time exceeds this limit.
+const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `rerun_with_open_input` reruns `module`'s test `name` in this test executable; `module` is a
+/// value of `module_path!()`. The second run's standard input is an open, empty pipe. The call
+/// returns `Some(Ok(()))` if it observes exit status 0 before it enforces [`OPEN_INPUT_LIMIT`]
+/// and the run's standard output contains `test result: ok. 1 passed`. Every other ending
+/// returns `Some(Err(report))`, where `report` holds the fault and both of the run's streams.
+/// If `name` matches no test, the second run exits 0 with zero tests passed, so
+/// `rerun_with_open_input` returns `Some(Err(report))`. In the second run itself the call
+/// returns `None`, so the test can continue with the open input pipe.
+pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(), String>> {
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    if std::env::var_os(OPEN_INPUT).is_some() {
+        return None;
+    }
+    let test = crate::restart::case_id(module, name);
+    // Output files let the parent poll for exit without having to drain stdout and stderr
+    // concurrently.
+    let scratch = Scratch::new("open-input");
+    let stream =
+        |file: &str| fs::File::create_new(scratch.0.join(file)).expect("the stream's file is made");
+    let streams = [stream("stdout"), stream("stderr")];
+    let executable = std::env::current_exe().expect("the test executable's path");
+    let environ: crate::environ::Environ = std::env::vars_os().collect();
+    // The start calls its settings once for each command it builds, so each call hands the
+    // command a duplicate of the two files.
+    let mut second = crate::git::spawned(&environ, executable, |second| {
+        second
+            .args([test.as_str(), "--exact", "--test-threads=1"])
+            .env(OPEN_INPUT, "1")
+            .stdin(Stdio::piped())
+            .stdout(streams[0].try_clone()?)
+            .stderr(streams[1].try_clone()?);
+        Ok(())
+    })
+    .expect("the test executable starts");
+    let began = Instant::now();
+    let ended = loop {
+        if let Some(status) = second.try_wait().expect("the second run is waited for") {
+            break Some(status);
+        }
+        if began.elapsed() > OPEN_INPUT_LIMIT {
+            second.kill().expect("the second run is stopped");
+            second.wait().expect("the second run is reaped");
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let read = |file: &str| {
+        let bytes = fs::read(scratch.0.join(file)).expect("the stream's file is read");
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let (stdout, stderr) = (read("stdout"), read("stderr"));
+    let fault = match ended {
+        None => format!("ran past {OPEN_INPUT_LIMIT:?}"),
+        Some(status) if !status.success() => format!("ended with {status}"),
+        Some(_) if !stdout.contains("test result: ok. 1 passed") => {
+            "passed another count of tests than one".to_owned()
+        }
+        Some(_) => return Some(Ok(())),
+    };
+    Some(Err(format!(
+        "the second run of {test} {fault}\nstandard output:\n{stdout}\nstandard error:\n{stderr}"
+    )))
 }

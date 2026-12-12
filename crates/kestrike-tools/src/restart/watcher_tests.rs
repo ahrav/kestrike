@@ -22,8 +22,7 @@ use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
 use crate::process_support::{Pinned, marker};
 use crate::restart::bounded::{bounded, bounded_started};
-use crate::restart::guard::case_id;
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, case_id, started_again};
 use crate::stand_in::waitable;
 
 const START: &str = "KESTRIKE_TOOLS_WATCHER_ROLE";
