@@ -1298,19 +1298,21 @@ fn a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent() {
     const ID: &str = "store::publish_tests::\
         a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent";
     let _processes = super::fixture::processes();
-    if !kept_threads::child::enters(ID, std::time::Duration::from_secs(60)) {
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
     }
     let case = Case::new();
     let tree = case.root.join("tree");
     fs::create_dir_all(tree.join("sub")).expect("the tree is made");
     fs::write(tree.join("file"), b"file").expect("a file beside the directory");
-    let free: Vec<fs::File> = (0..3)
+    // The probe releases all four descriptors so the removal can reuse
+    // their numbers.
+    let free: Vec<fs::File> = (0..4)
         .map(|_| fs::File::open("/dev/null").expect("premise: a file opens"))
         .collect();
-    let third = free[2].as_raw_fd();
+    let fourth = free[3].as_raw_fd();
     drop(free);
-    sys::tests::listing_is_refused_as_absent(third);
+    sys::tests::listing_is_refused_as_absent(fourth);
     let removal = super::remove_tree(&tree);
     assert_eq!(
         (
@@ -1331,7 +1333,9 @@ fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
     let _processes = super::fixture::processes();
     let unshared = ["--user", "--map-root-user", "--mount"];
-    if std::env::var(MOUNTED).ok().as_deref() != Some(ID) {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let marked = std::env::var(MOUNTED).ok().as_deref() == Some(ID);
+    if !(marked && super::fixture::selects_alone(ID, &arguments)) {
         let bounded = |seconds: &str| {
             let mut command = Command::new("timeout");
             command.args(["--kill-after=5s", seconds, "unshare"]);
@@ -1409,5 +1413,227 @@ fn a_vacant_name_is_made_in_the_parent_that_was_opened_for_it() {
     assert!(
         snapshot(&parent).is_empty(),
         "the creation went to the directory that took the parent's path"
+    );
+}
+
+fn returned(pipe: &Path, call: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (done, result) = std::sync::mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        let _ = done.send(call());
+    });
+    let prompt = result.recv_timeout(std::time::Duration::from_secs(10));
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(pipe);
+    caller.join().expect("the call's thread ends");
+    drop(writer);
+    prompt
+        .is_ok_and(|result| result.is_err_and(|error| error.raw_os_error() == Some(libc::ENOTDIR)))
+}
+
+#[test]
+fn a_removal_and_a_parent_s_sync_return_enotdir_for_a_fifo_at_the_parent_s_name() {
+    let case = Case::new();
+    let root = fs::File::open(&case.root).expect("the case's root opens");
+    sys::mkfifo(&root, c"pipe").expect("a FIFO at the parent's name");
+    let pipe = case.root.join("pipe");
+    let inside = pipe.join("tree");
+    assert!(
+        returned(&pipe, move || super::remove_tree(&inside)),
+        "the removal waited on the FIFO at its parent's name or returned another result"
+    );
+    let inside = pipe.join("entry");
+    assert!(
+        returned(&pipe, move || super::sync_parent(&inside)),
+        "the sync waited on the FIFO at the parent's name or returned another result"
+    );
+}
+
+#[test]
+fn a_tree_removal_reads_no_entry_of_its_path_s_parent() {
+    let case = Case::new();
+    let parent = case.root.join("parent");
+    fs::create_dir_all(parent.join("tree/sub")).expect("the tree is made");
+    fs::write(parent.join("tree/file"), b"file").expect("a file in the tree");
+    let mode = |mode| fs::set_permissions(&parent, fs::Permissions::from_mode(mode));
+    mode(0o300).expect("the parent loses its read permission");
+    let removal = super::remove_tree(&parent.join("tree"));
+    mode(0o700).expect("the parent's permissions return");
+    assert_eq!(
+        (
+            removal.map_err(|error| error.raw_os_error()),
+            parent.join("tree").exists()
+        ),
+        (Ok(()), false),
+        "the removal's result beneath a parent of mode 0300, and whether the tree stands"
+    );
+}
+
+#[test]
+fn a_tree_removal_holds_no_list_of_a_directory_s_entries() {
+    const ID: &str = "store::publish_tests::a_tree_removal_holds_no_list_of_a_directory_s_entries";
+    const ENTRIES: usize = 40_000;
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(120)) {
+        return;
+    }
+    let case = Case::new();
+    let tree = case.root.join("tree");
+    fs::create_dir(&tree).expect("the tree is made");
+    let long = "n".repeat(200);
+    for number in 0..ENTRIES {
+        fs::File::create(tree.join(format!("{long}{number}"))).expect("an entry is made");
+    }
+    let before = sys::tests::peak_resident();
+    super::remove_tree(&tree).expect("the tree is removed");
+    let grown = sys::tests::peak_resident() - before;
+    assert!(!tree.exists(), "the tree stands");
+    assert!(
+        grown < 2048,
+        "the peak resident set grew {grown} KiB during the removal of {ENTRIES} entries, whose \
+         names hold over 8192 KiB"
+    );
+}
+
+#[test]
+fn a_tree_removal_leaves_a_file_that_takes_its_directory_s_name() {
+    const ID: &str =
+        "store::publish_tests::a_tree_removal_leaves_a_file_that_takes_its_directory_s_name";
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let (tree, aside) = (case.root.join("tree"), case.root.join("aside"));
+    fs::create_dir(&tree).expect("the tree is made");
+    let (told, swaps) = std::sync::mpsc::channel();
+    let (from, to) = (tree.clone(), aside);
+    let mut first = true;
+    sys::tests::reported(libc::SYS_statx, move |_| {
+        if std::mem::take(&mut first) {
+            let swapped = fs::rename(&from, &to).and_then(|()| fs::write(&from, b"kept"));
+            let _ = told.send(swapped.is_ok());
+        }
+    });
+    let removal = super::remove_tree(&tree);
+    assert_eq!(
+        swaps.try_recv().ok(),
+        Some(true),
+        "premise: a file takes the name at the removal's read of the directory's type"
+    );
+    assert_eq!(
+        (removal.is_err(), fs::read(&tree).ok().as_deref()),
+        (true, Some(&b"kept"[..])),
+        "whether the removal failed, and the file that took its directory's name"
+    );
+}
+
+#[test]
+fn a_tree_removal_leaves_a_directory_that_takes_the_name_of_the_one_it_emptied() {
+    const ID: &str = "store::publish_tests::\
+        a_tree_removal_leaves_a_directory_that_takes_the_name_of_the_one_it_emptied";
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let (tree, aside) = (case.root.join("tree"), case.root.join("aside"));
+    fs::create_dir(&tree).expect("the tree is made");
+    fs::write(tree.join("file"), b"file").expect("a file in the tree");
+    let (told, swaps) = std::sync::mpsc::channel();
+    let (from, to) = (tree.clone(), aside);
+    let mut listings = 0;
+    sys::tests::reported(libc::SYS_getdents64, move |_| {
+        listings += 1;
+        if listings == 2 {
+            let swapped = fs::rename(&from, &to).and_then(|()| fs::create_dir(&from));
+            let _ = told.send(swapped.is_ok());
+        }
+    });
+    let removal = super::remove_tree(&tree);
+    assert_eq!(
+        swaps.try_recv().ok(),
+        Some(true),
+        "premise: a directory takes the name at the listing call that ends the tree's listing"
+    );
+    assert_eq!(
+        (removal.is_err(), tree.is_dir()),
+        (true, true),
+        "whether the removal failed, and the directory that took the emptied one's name"
+    );
+}
+
+#[test]
+fn libtest_arguments_select_a_case_alone_only_in_its_child_s_form() {
+    let arguments = |list: &[&str]| list.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
+    let selects = |list: &[&str]| super::fixture::selects_alone("case", &arguments(list));
+    assert!(selects(&[
+        "--exact",
+        "case",
+        "--test-threads=1",
+        "--nocapture"
+    ]));
+    assert!(selects(&[
+        "case",
+        "--exact",
+        "--test-threads=1",
+        "--include-ignored"
+    ]));
+    let legs: [(&str, &[&str]); 7] = [
+        (
+            "a run of every case that matches",
+            &["case", "--test-threads=1"],
+        ),
+        ("cases on several threads", &["--exact", "case"]),
+        (
+            "two named cases",
+            &["--exact", "case", "other", "--test-threads=1"],
+        ),
+        (
+            "the case named twice",
+            &["--exact", "case", "case", "--test-threads=1"],
+        ),
+        (
+            "an option whose value is the case's name",
+            &["--exact", "--test-threads=1", "--skip", "case"],
+        ),
+        (
+            "an option with a value beside the case",
+            &["--exact", "case", "--test-threads=1", "--logfile", "log"],
+        ),
+        (
+            "the options in a value's place",
+            &["--skip", "--exact", "--logfile", "--test-threads=1", "case"],
+        ),
+    ];
+    for (leg, list) in legs {
+        assert!(!selects(list), "{leg}");
+    }
+}
+
+#[test]
+fn a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace() {
+    use std::process::{Command, Stdio};
+    const MOUNT: &str =
+        "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
+    let _processes = super::fixture::processes();
+    let exe = std::env::current_exe().expect("the test executable has a path");
+    let output = Command::new(exe)
+        .args([MOUNT, "--test-threads=1", "--nocapture"])
+        .env("CAMPAIGN_STORE_MOUNT_CASE", MOUNT)
+        .stdin(Stdio::null())
+        .output()
+        .expect("premise: the test executable starts");
+    let (out, err) = (
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    assert!(
+        output.status.success()
+            && out.contains("test result: ok. 1 passed;")
+            && !err.contains("premise: a tmpfs mounts in the tree"),
+        "the case's body ran in the process that inherited its marker: {output:?}"
     );
 }

@@ -851,7 +851,13 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let parent = step::call(Step::Open, || fs::File::open(parent))?;
+    let open = || {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(parent)
+    };
+    let parent = step::call(Step::Open, open)?;
     step::call(Step::Sync, || parent.sync_all())
 }
 
@@ -897,7 +903,13 @@ fn removed(path: &Path) -> io::Result<()> {
         .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    let parent = match fs::File::open(above) {
+    // An `O_PATH` open returns at once for a FIFO and needs search
+    // permission alone; `O_DIRECTORY` fails a parent of another type.
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+        .open(above);
+    let parent = match held {
         Err(error) if absent(&error) => return Ok(()),
         parent => parent?,
     };
@@ -905,21 +917,26 @@ fn removed(path: &Path) -> io::Result<()> {
         Err(error) if absent(&error) => return Ok(()),
         top => top?.metadata()?.file_type(),
     };
-    if !kind.is_dir() && !kind.is_symlink() {
+    if kind.is_symlink() {
+        return gone(sys::unlink(&parent, &name));
+    }
+    if !kind.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
-    remove_entry(&parent, &name, TREE_DEPTH + 1)
+    remove_dir(&parent, &name, TREE_DEPTH + 1)
 }
 
-fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
-    let gone = |result: io::Result<()>| match result {
+fn gone(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
-    };
-    match sys::unlink(parent, name) {
-        Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {}
-        result => return gone(result),
     }
+}
+
+/// Each removal level buffers up to `LISTED` bytes of directory records.
+const LISTED: usize = 8 << 10;
+
+fn remove_dir(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
     if depth == 0 {
         return Err(io::Error::other(format!(
             "the tree is deeper than the {TREE_DEPTH} levels a removal descends"
@@ -930,8 +947,7 @@ fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         dir => dir?,
     };
-    let mut entries = Vec::new();
-    let mut buffer = vec![0; 32 << 10];
+    let mut buffer = vec![0; LISTED];
     loop {
         // `getdents64` returns `ENOENT` for a directory removed while held.
         let filled = match sys::entries(&dir, &mut buffer) {
@@ -942,11 +958,25 @@ fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> 
             break;
         }
         for entry in sys::names(&buffer[..filled]).filter(|&name| name != b"." && name != b"..") {
-            entries.push(CString::new(entry).map_err(io::Error::other)?);
+            let entry = CString::new(entry).map_err(io::Error::other)?;
+            match sys::unlink(&dir, &entry) {
+                Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
+                    remove_dir(&dir, &entry, depth - 1)?;
+                }
+                result => gone(result)?,
+            }
         }
     }
-    for entry in entries {
-        remove_entry(&dir, &entry, depth - 1)?;
+    let drained = dir.metadata()?;
+    match sys::identity(parent, name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(named) if named == (drained.dev(), drained.ino()) => {}
+        Ok(_) => {
+            return Err(io::Error::other(
+                "another entry took the name of a directory the removal emptied",
+            ));
+        }
+        Err(error) => return Err(error),
     }
     gone(sys::rmdir(parent, name))
 }

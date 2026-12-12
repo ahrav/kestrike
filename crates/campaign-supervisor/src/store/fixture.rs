@@ -140,6 +140,47 @@ impl Drop for Processes {
     }
 }
 
+/// Returns whether the libtest arguments select `id` alone: `id` once,
+/// `--exact` and `--test-threads=1` each at least once, and any remaining
+/// arguments drawn from `--nocapture` and `--include-ignored`.
+pub(crate) fn selects_alone(id: &str, arguments: &[String]) -> bool {
+    let own = |word: &str| {
+        arguments
+            .iter()
+            .filter(|argument| *argument == word)
+            .count()
+    };
+    let known = [
+        "--exact",
+        "--test-threads=1",
+        "--nocapture",
+        "--include-ignored",
+    ];
+    own(id) == 1
+        && own("--exact") > 0
+        && own("--test-threads=1") > 0
+        && arguments
+            .iter()
+            .all(|argument| argument == id || known.contains(&argument.as_str()))
+}
+
+/// As [`kept_threads::child::enters`], for a case whose body changes its
+/// whole process, such as its descriptor 0 or its seccomp filter.
+///
+/// # Panics
+///
+/// [`kept_threads::child::enters`] can propagate a panic. If it returns
+/// `true`, [`selects_alone`] must also return `true`.
+pub(crate) fn enters_alone(id: &str, deadline: std::time::Duration) -> bool {
+    let entered = kept_threads::child::enters(id, deadline);
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    assert!(
+        !entered || selects_alone(id, &arguments),
+        "the marker names {id} in a process that runs other cases: {arguments:?}"
+    );
+    entered
+}
+
 /// A test's own directory, removed on drop, and its mode-0700 `state`
 /// directory inside it. A case stays on the thread that made it, whose
 /// count of live cases it keeps, and other threads may borrow it.
