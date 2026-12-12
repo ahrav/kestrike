@@ -1971,6 +1971,7 @@
             "failover::zone_loop::tests::tick::store_outcomes_count_from_the_loop_s_construction",
             "failover::zone_loop::tests::tick::the_loop_s_store_alarm_and_tally_reach_its_part",
             "failover::zone_loop::tests::turns::a_replace_step_that_alarms_on_every_tick_stops_no_yielding_step_of_its_shard",
+            "failover::zone_loop::tests::turns::an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach_steps",
             "failover::zone_loop::tests::turns::a_shard_whose_end_fails_on_every_tick_keeps_its_replacement_s_attach_request_in_the_rotation",
             "failover::zone_loop::tests::turns::a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it_called_for",
             "failover::zone_loop::tests::turns::two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call",

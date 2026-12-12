@@ -381,14 +381,11 @@ fn a_token_the_loop_never_called_for_reads_ahead_of_two_relisted_replacements_it
     );
 }
 
-/// CALL-ROTATION's kept call at `enroll_inflight_max = 1` and `calls_per_tick = 2`, the lowest budget validation
-/// admits. Shard 1's named standby is past `attach_stuck_us` and holds no unit, shard 2's start holds the one
-/// unit, and every attach request is accepted without landing, so both attach steps request on each tick. Shard
-/// 3's active volume then reads lost. Its `Replace` step waits on the budget on no tick and sends its create on
-/// the second tick, the first whose survey admits the loss, while the two attach steps take the other call in
-/// turn.
-#[test]
-fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
+/// A zone at `enroll_inflight_max = 1` and `calls_per_tick = 2`, the lowest budget validation admits, in which two
+/// attach steps request on one tick: shard 1's named standby, past `attach_stuck_us` with no unit, and shard 2's
+/// start, which holds the one unit. Every attach request is accepted without landing. Returns the cell, shard
+/// 3's record and the standby.
+fn two_attaches_requesting() -> (Cell, ShardRecord, Host) {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     config.attach_stuck_us = 12 * config.tick_us;
@@ -406,20 +403,7 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
     empty_census(&cell);
     cell.run_until(5, |cell| slot_host(cell, 1).is_some());
     assert_eq!(slot_host(&cell, 1), Some(standby));
-    cell.fixture
-        .world
-        .faults
-        .attach
-        .extend([AttachFault::Unlanded; 256]);
-    let attaching = |step: &&Step| matches!(step, Step::Attach { .. });
-    let sent = |outcomes: &[Outcome], number: u32| {
-        let requested = |outcome: &&Outcome| {
-            outcome.step.shard() == shard(number)
-                && attaching(&&outcome.step)
-                && outcome.reply.is_some()
-        };
-        outcomes.iter().filter(requested).count()
-    };
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 256]);
     let mut both = false;
     for _ in 0..40 {
         let (survey, outcomes) = cell.tick();
@@ -430,15 +414,56 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
             break;
         }
     }
-    assert!(
-        both,
-        "the standby past its bound and shard 2's start each request on one tick"
-    );
+    assert!(both, "both attach steps request on one tick");
+    (cell, before, standby)
+}
+
+fn attaching(step: &&Step) -> bool {
+    matches!(step, Step::Attach { .. })
+}
+
+/// The attach requests shard `number`'s `Attach` steps sent among `outcomes`.
+fn sent(outcomes: &[Outcome], number: u32) -> usize {
+    let requested = |outcome: &&Outcome| {
+        outcome.step.shard() == shard(number)
+            && attaching(&&outcome.step)
+            && outcome.reply.is_some()
+    };
+    outcomes.iter().filter(requested).count()
+}
+
+/// One tick, with its outcomes and the attachment listings of shards 1 and 2's active volumes it read.
+fn listed_tick(cell: &mut Cell) -> (Vec<Outcome>, [usize; 2]) {
+    let from = cell.fixture.world.events().len();
+    let (_, outcomes) = cell.tick();
+    let events = cell.fixture.world.events();
+    let listings = [1, 2].map(|number| {
+        let read = super::world::Event::Attachments(super::observe::volume(number));
+        events[from..]
+            .iter()
+            .filter(|event| **event == read)
+            .count()
+    });
+    (outcomes, listings)
+}
+
+/// CALL-ROTATION's kept call beside the fixture's two attach steps. Shard 3's active volume reads lost. Its
+/// `Replace` step waits on the budget on no tick and sends its create on the second tick, the first whose survey
+/// admits the loss. From the first tick on, one attach step sends its request and the other waits `Budget`
+/// behind its own attachment listing, and the two take the call in turn.
+#[test]
+fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
+    let (mut cell, before, standby) = two_attaches_requesting();
     lose_volume(&mut cell, &before);
     let (mut created, mut waits) = (None, 0);
     let mut turns = [0_usize; 2];
     for tick in 1..=10 {
-        let (_, outcomes) = cell.tick();
+        let (outcomes, listings) = listed_tick(&mut cell);
+        assert_eq!(
+            listings,
+            [1, 1],
+            "tick {tick}: each attach step lists its volume"
+        );
         for number in [1, 2] {
             turns[number as usize - 1] += sent(&outcomes, number);
         }
@@ -453,4 +478,29 @@ fn two_attach_requests_on_every_tick_leave_a_replacement_s_create_a_call() {
     assert_eq!((created, waits), (Some(2), 0), "{turns:?}");
     assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
     assert!(cell.volume(1).enrolled(standby).is_none());
+}
+
+/// A ranked `Replace` step that cannot send a call keeps none. Shard 3 holds a released open receipt while its
+/// active volume reads in use, so its step waits `Unconfirmed` on every tick, and both attach steps of the
+/// fixture send their requests on each of six ticks.
+#[test]
+fn an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach_steps() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before, layout, true);
+    for tick in 1..=6 {
+        let (_, outcomes) = cell.tick();
+        let verdict = replace_of(&outcomes, 3).map(|step| step.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Wait(Reason::Unconfirmed)),
+            "tick {tick}"
+        );
+        assert_eq!(
+            [sent(&outcomes, 1), sent(&outcomes, 2)],
+            [1, 1],
+            "tick {tick}"
+        );
+    }
+    assert_eq!(cell.fixture.world.provider.calls, 0);
 }

@@ -239,7 +239,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Ok(_) => return (Verdict::Advance, None),
         }
-        if !budget.spend_call() {
+        if !budget.spend_shared_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let reply = effects.detach(witness);

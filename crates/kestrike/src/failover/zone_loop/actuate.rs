@@ -56,13 +56,15 @@
 //!   through every attempt and phase of the receipt and while the directory omits the shard, so a replacement
 //!   that returns to the view takes its turn by the loop's last call for it. The plan lists the `Replace` steps
 //!   together behind every other step of the view's shards. In a call whose plan holds a ranked `Replace` step
-//!   that can send a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps:
-//!   each of them waits `Budget` once one call is left. Every ranked step can send a call but one whose effect on
-//!   the tick is the hold's write or an alarm that needs no budget. A validated configuration so leaves the
-//!   `Attach` and `Detach` steps `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call
-//!   moves its `Replace` step behind the other ranked steps, so of `m` ranked steps outside the yielding ones
-//!   that are each due a call on every tick, each sends one within `m` ticks on which it finds the write that a
-//!   create or a settling read spends with its call. Outcomes keep plan order.
+//!   that keeps a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps: each
+//!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
+//!   ranked step keeps a call unless its effect on the tick is the hold's write or an alarm that needs no
+//!   budget, or its receipt is open or created over a loss the survey does not admit; the call is kept whether
+//!   or not the step sends one on the tick. A validated configuration so leaves the `Attach` and `Detach` steps
+//!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
+//!   behind the other ranked steps, so of `m` ranked steps outside the yielding ones that are each due a call on
+//!   every tick, each sends one within `m` ticks on which it finds the write that a create or a settling read
+//!   spends with its call. Outcomes keep plan order.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
 //!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
@@ -102,7 +104,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
-use crate::failover::loss::Provider;
+use crate::failover::loss::{Phase, Provider};
 use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, Reach, ShardRecord, VolumeId, VolumeRecord,
@@ -114,12 +116,12 @@ use crate::failover::standbys::{
     Attach, Entry, Need, Population, Refusal as PopulationRefusal, Slot,
 };
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
 use crate::failover::zone_loop::plan::{
-    Step, Survey, displaced, drained, hold_due, listed_layout, pending, unissuable,
+    Step, Survey, complete_loss, displaced, drained, hold_due, listed_layout, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -492,6 +494,8 @@ fn outside(view: &ZoneView, step: &Step) -> bool {
 pub(super) struct Budget {
     writes: u32,
     calls: u32,
+    /// The calls the `Attach` and `Detach` steps leave to the `Replace` steps (CALL-ROTATION).
+    kept: u32,
 }
 
 impl Budget {
@@ -503,6 +507,14 @@ impl Budget {
 
     pub(super) fn spend_call(&mut self) -> bool {
         let left = self.calls > 0;
+        self.calls -= u32::from(left);
+        left
+    }
+
+    /// Spends one call for the request of an `Attach` or `Detach` step, or none once only the kept calls are
+    /// left.
+    pub(super) fn spend_shared_call(&mut self) -> bool {
+        let left = self.calls > self.kept;
         self.calls -= u32::from(left);
         left
     }
@@ -585,6 +597,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut budget = Budget {
             writes: config.writes_per_tick,
             calls: config.calls_per_tick,
+            kept: 0,
         };
         let mut stopped = BTreeSet::new();
         let steps = &survey.plan.steps;
@@ -592,7 +605,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.tried
             .retain(|(tried, _)| steps.iter().any(|held| tried_key(*held) == *tried));
         let order = self.order(survey, view);
-        let kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
+        budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
             .into_iter()
             .partition(|&at| outside(view, &steps[at]));
@@ -614,7 +627,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     exhausted && !self.free(view, shard)
                 }
                 _ if writes(&step) => budget.writes == 0,
-                _ => budget.calls <= kept,
+                _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
             let ran = !stopped.contains(&shard) && !spent;
@@ -723,9 +736,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             || refused_listing(view, shard)
     }
 
-    /// A matching step reserves one call in `kept`.
+    /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps: a ranked `Replace` step
+    /// outside `Self::free` whose receipt is issued, or is open or created over a loss `complete_loss` admits.
+    /// An issued receipt can make its settling read on a survey that admits no loss; an open or created one
+    /// sends no call there.
     fn calls(&self, view: &ZoneView, step: &Step) -> bool {
-        self.replace_call(view, step).is_some() && !self.free(view, step.shard())
+        let shard = step.shard();
+        if self.replace_call(view, step).is_none() || self.free(view, shard) {
+            return false;
+        }
+        let needed = loss_run(self.bounds.config().loss_ticks);
+        records(view, shard).is_some_and(|held| {
+            let issued = pending(held).is_some_and(|receipt| receipt.phase == Phase::Issued);
+            issued || complete_loss(&held.judgement, needed)
+        })
     }
 
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.
@@ -1428,7 +1452,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return (Verdict::Wait(Reason::Settling), None);
             }
         }
-        if !budget.spend_call() {
+        if !budget.spend_shared_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let reply = effects.attach(volume, instance);
