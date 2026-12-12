@@ -66,10 +66,10 @@ enum Binding {
 }
 
 impl Binding {
-    fn rule(value: Value) -> Self {
+    fn rule(value: Value, mutable: bool) -> Self {
         Self::Rule(Arc::new(Bound {
             value,
-            changed: false.into(),
+            changed: mutable.into(),
         }))
     }
 }
@@ -198,8 +198,8 @@ impl Index {
         for (arg, input) in inputs.enumerate() {
             if let FnArg::Typed(input) = input {
                 self.bind_pattern(&input.pat, |_, projection| match projection {
-                    Some([]) => Binding::rule(Value::Parameter(id, arg)),
-                    _ => Binding::rule(Value::Unknown("unsupported parameter pattern")),
+                    Some([]) => Value::Parameter(id, arg),
+                    _ => Value::Unknown("unsupported parameter pattern"),
                 });
             }
         }
@@ -232,9 +232,9 @@ impl Index {
         self.scopes.push(BTreeMap::new());
         for (index, pat) in closure.inputs.iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
-                (Some(id), Some([])) => Binding::rule(Value::Parameter(id, index)),
-                (None, _) => Binding::rule(Value::Unbound(name(ident), previous)),
-                _ => Binding::rule(Value::Unknown("unsupported closure parameter")),
+                (Some(id), Some([])) => Value::Parameter(id, index),
+                (None, _) => Value::Unbound(name(ident), previous),
+                _ => Value::Unknown("unsupported closure parameter"),
             });
         }
         visit::visit_expr_closure(self, closure);
@@ -572,7 +572,7 @@ impl<'ast> Visit<'ast> for Index {
                 } else {
                     Value::Unknown("a macro's input declares the rule constant")
                 };
-                self.bind(&item.ident, Binding::rule(value));
+                self.bind(&item.ident, Binding::rule(value, false));
             }
         }
         for stmt in &block.stmts {

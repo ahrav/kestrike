@@ -2043,7 +2043,7 @@ fn fields_bindings_and_call_slots_follow_their_ast() {
         fn caller(rule: &str) {
             let mut inside = move |ref r#rule: &str| Violation { r#rule };
             inside("closure");
-            let (i, mut rule): (usize, &str) = match check() {
+            let (mut i, rule): (usize, &str) = match check() {
                 0 if pair::<A, B>() => (0, "guarded tuple"),
                 _ => return,
             };
@@ -2219,6 +2219,18 @@ fn module_identity_refuses_cycles_conflicts_and_unknown_paths() {
         (
             r#"#[cfg_attr(test, cfg_attr(not(any()), path = "a.rs"))] mod a;"#,
             "conditional module path",
+        ),
+        (
+            r#"#[path = "a.rs"suffix] mod a;"#,
+            "expected a module path literal",
+        ),
+        (
+            r#"#[path = concat!("a.rs")] mod a;"#,
+            "expected a module path literal",
+        ),
+        (
+            r#"#[path = b"a.rs"] mod a;"#,
+            "expected a module path literal",
         ),
     ] {
         let report = ast_fixture(&[("a.rs", first), ("b.rs", other)], false).scan();
@@ -2437,6 +2449,47 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "rule binding can be changed",
         ),
         (
+            r#"fn run() { let mut rule = "old"; let ref mut alias = rule; *alias = "new"; Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let mut rule = "old"; rule.clone_from(&"new"); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"struct W(&'static str); fn run() { let mut rule = "old"; W(rule) = W("new"); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let mut rule = "old"; let slot = &raw mut rule; unsafe { *slot = "new" }; Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"macro_rules! set { ($place:ident) => { $place = "new" }; }
+               fn run() { let mut rule = "old"; set!(rule); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let mut rule = "old"; macro_rules! set { () => { rule = "new" }; } set!(); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let (i, mut rule): (usize, &str) = (0, "old"); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run(mut rule: &str) { rule.clone_from(&"new"); Violation { rule }; } fn dispatch() { run("old"); }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let send = |mut rule: &str| { rule.clone_from(&"new"); Violation { rule }; }; send("old"); }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { match pick() { Some(mut rule) => { Violation { rule }; } None => {} } }"#,
+            "rule binding can be changed",
+        ),
+        (
             r#"fn run() { let mut send = |rule| Violation { rule }; send = replace(); send("old"); }"#,
             "send can be reassigned",
         ),
@@ -2474,6 +2527,13 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
         assert!(report.failures[0].ends_with(expected), "{report:?}");
     }
+    for source in [
+        r#"fn run() { let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "shadowed"; let rule = "kept"; Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; { let mut rule = "inner"; rule = "other"; } Violation { rule }; }"#,
+    ] {
+        assert_ast_rules(ast_scan(source), &["kept"]);
+    }
     let report = ast_scan(
         "fn run() { let rule = match choice() { 1 => return_rule(), _ => \"real\" }; Failure::Violation(0, rule); }",
     );
@@ -2488,36 +2548,37 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
 #[test]
 fn forwarded_rules_resolve_each_returned_value() {
     let forwarding = |body: &str| {
-        Source::new(
-            "net/world_tests/cluster.rs",
-            format!(
-                "fn binding_rule(&self) -> Option<&'static str> {{\n{body}\n}}\nfn check(&self, first: \
-            &FirstFailure) {{\n    let rule = match self.binding_rule() {{\n        Some(rule) => rule,\n        \
-            None => return,\n    }};\n    first.record(Failure::Violation(Obligation::Bytes, rule));\n}}\n"
-            ),
-        )
+        let source = format!(
+            "impl Cluster {{
+            fn binding_rule(&self) -> Option<&str> {{ {body} }}
+            fn check(&self) {{
+                let rule = match self.binding_rule() {{ Some(rule) => rule, None => return }};
+                Failure::Violation(0, rule);
+            }}
+        }}"
+        );
+        ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan()
     };
-    let scanned = scan(&[forwarding(
+    let scanned = forwarding(
         r##"    let note = r#"Some("decoy")"#;
-    if a { return Some("x"); }
-    if c { return r#Some("raw wrapper"); }
-    b.then_some("y")"##,
-    )]);
+        if a { return Some("x"); }
+        if c { return r#Some("raw wrapper"); }
+        b.then_some("y")"##,
+    );
     assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
     assert_eq!(
         scanned.rules,
         ["x", "raw wrapper", "y"].map(String::from).into()
     );
-    let scanned = scan(&[forwarding(
-        "    if a { return Some(\"x\"); }\n    Some(pick())",
-    )]);
-    let failed = |scanned: &Scan, end: &str| scanned.failures.iter().any(|f| f.ends_with(end));
+    let scanned = forwarding("if a { return Some(\"x\"); } Some(pick())");
+    let failed =
+        |scanned: &syntax::Report, end: &str| scanned.failures.iter().any(|f| f.ends_with(end));
     assert!(
-        failed(&scanned, "unsupported expression"),
+        failed(&scanned, "unsupported rule expression"),
         "{:?}",
         scanned.failures
     );
-    let scanned = scan(&[forwarding("    None")]);
+    let scanned = forwarding("None");
     assert!(
         failed(&scanned, "the forwarded function returns no rule"),
         "{:?}",
@@ -2717,17 +2778,7 @@ fn a_history_source_that_raises_a_catalog_constant_writes_its_text() {
 /// world's source writes outside its tests. `HISTORY_SHARED` contains
 /// exactly the oracle texts that originate in a history source's own
 /// check, and every `HISTORY_SHARED` text is scoped `history` then
-/// `oracle`. A history source writes a text when it holds the quoted
-/// text or names a catalog constant of it outside its `use`
-/// declarations, its comments and its declared endings, as
-/// [`history_written`] reads it: a constant handed to `fail` behind the
-/// history's own comparison raises the text as the quoted text does, and
-/// a constant a history only declares as an ending forwards another
-/// producer's verdict. The two restart verdicts, the restore verdict, the
-/// publication verdict and the abandonment verdict belong exclusively to
-/// the `oracle` scope, and the verdict
-/// the handout step takes from the world's read check is scoped `world`
-/// then `oracle`.
+/// `oracle`.
 /// The cluster texts a history shares are exactly the cluster's texts a
 /// history source writes, each scoped `cluster` then `history`.
 /// The cluster scope's texts are exactly the cataloged texts the cluster
