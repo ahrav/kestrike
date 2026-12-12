@@ -234,10 +234,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// ```
     ///
     /// A reopened phase takes over the open phase's queued commands, so each command [`ZoneLoop::command`] accepted
-    /// gets a decision. A reopen withdraws the identity of the loop's latest survey (TICK-ORDER in
+    /// gets a decision. An accepted reopen withdraws the identity of the loop's latest survey (TICK-ORDER in
     /// `zone_loop::actuate`): that survey's plan read the earlier gate, so [`ZoneLoop::actuate`] refuses it
-    /// `Superseded` and the loop's next survey is the first one the new gate's phase carries out. A first open
-    /// replaces no gate and leaves the latest survey admissible.
+    /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
+    /// gate and withdraws nothing, and neither does an open the loop refuses.
     ///
     /// # Errors
     ///
@@ -296,8 +296,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// the gate. `None` while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's
     /// latest survey (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
     /// before it, so [`ZoneLoop::actuate`] refuses that survey `Superseded` whether or not the rebuild changed the
-    /// loop's reading of the moves. A rebuild that fails changes no row or move of the gate and leaves the identity
-    /// as it stands.
+    /// loop's reading of the moves. A rebuild that fails changes no row or move of the gate and withdraws no
+    /// identity. On a gate that had rebuilt it turns the loop's reading of the moves to unknown
+    /// ([`ZoneLoop::moving`]), so `actuate` refuses `Superseded` a survey taken under the known reading; on a gate
+    /// that had not, the reading stands and the failure supersedes nothing.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,

@@ -2395,19 +2395,43 @@ pub(crate) struct Memory {
 /// identity and holds equal parts. `Survey::edit`, the one way to change a part, is compiled into test builds
 /// alone.
 ///
+/// A caller outside the crate reads each part through its accessor:
+///
+/// ```
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn steps(survey: &Survey) -> usize {
+///     let _ = (survey.observation(), survey.status());
+///     survey.plan().steps.len()
+/// }
+/// ```
+///
+/// It borrows no part as a field, and it finds no editor:
+///
 /// ```compile_fail,E0616
 /// # use kestrike::failover::zone_loop::plan::Survey;
-/// fn emptied(mut survey: Survey) -> Survey {
-///     survey.plan.steps.clear();
-///     survey
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.plan;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.observation;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.status;
 /// }
 /// ```
 ///
 /// ```compile_fail,E0599
 /// # use kestrike::failover::zone_loop::plan::Survey;
-/// fn emptied(mut survey: Survey) -> Survey {
-///     survey.edit().plan.steps.clear();
-///     survey
+/// fn part(survey: &mut Survey) {
+///     let _ = survey.edit();
 /// }
 /// ```
 #[derive(Debug, Clone)]
@@ -2438,9 +2462,11 @@ impl Survey {
     }
 
     /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
-    /// of the moves, so `ZoneLoop::actuate` admits it as it admits the survey the loop issued.
+    /// of the moves, so `ZoneLoop::actuate` admits it as it admits the survey the loop issued. The method is public
+    /// under `cfg(test)`, so the doctest of [`Survey`] that calls it compiles only where a build outside the
+    /// crate's tests holds it.
     #[cfg(test)]
-    pub(crate) fn edit(&mut self) -> Edit<'_> {
+    pub fn edit(&mut self) -> Edit<'_> {
         Edit {
             observation: &mut self.observation,
             plan: &mut self.plan,
@@ -2451,7 +2477,7 @@ impl Survey {
 
 /// The parts of a [`Survey`] that a case changes through [`Survey::edit`].
 #[cfg(test)]
-pub(crate) struct Edit<'a> {
+pub struct Edit<'a> {
     pub(crate) observation: &'a mut Observation,
     pub(crate) plan: &'a mut Plan,
     pub(crate) status: &'a mut ZoneStatus,
@@ -2464,7 +2490,7 @@ impl Memory {
     }
 
     /// Whether `survey` carries the identity the loop issued its last survey under and no
-    /// [`Memory::revoke`] followed that survey.
+    /// [`Memory::revoke`] followed that survey (TICK-ORDER in `zone_loop::actuate`).
     pub(super) fn issued(&self, survey: &Survey) -> bool {
         (self.issued.as_ref()).is_some_and(|issued| Arc::ptr_eq(issued, &survey.issued))
     }

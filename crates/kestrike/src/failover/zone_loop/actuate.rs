@@ -3,10 +3,17 @@
 //! - TICK-ORDER: `actuate` acts only on the survey this loop issued last, as the loop issued it, once, at an
 //!   elapsed time no earlier than that survey's and less than `tick_us` after it. Each survey carries the identity
 //!   its loop issued it under and the reading of the moves outside the gate its plan was made under (SERVED in
-//!   `zone_loop::deploy`). The loop holds the identity of its latest survey until its next survey, a reopen of its
-//!   deploy phase (`ZoneLoop::open_deploy` over an open phase) or a `ZoneLoop::rebuild_deploy` that succeeds, each
-//!   of which withdraws it. `ZoneLoop::admits` requires that identity, the loop's tick number and a reading of the
-//!   moves equal to the loop's own at the call. A survey's observation, plan and status are private to
+//!   `zone_loop::deploy`). The loop holds the identity of its latest survey until one of these withdraws it: its
+//!   next survey; an accepted reopen of its deploy phase (`ZoneLoop::open_deploy` over an open phase); a
+//!   `ZoneLoop::rebuild_deploy` that succeeds; and a `ZoneLoop::observe` outside a survey that accepts a host's
+//!   report, or that admits a later directory which turns the operator's hold on or changes a host's report key or
+//!   request key. Each changes what the survey's plan or its deploy phase reads: the gate, the hold, the keys its
+//!   reports opened under and its requests are sealed under, and the report memory the deploy phase reads a
+//!   host's freshness from. An `observe` that admits a directory with other changes leaves the identity, and the
+//!   step that reads the loop's directory checks it (END-BINDS in `zone_loop::reclaim`). `ZoneLoop::admits`
+//!   requires that identity, the loop's tick number and a reading of the moves equal to the loop's own at the
+//!   call; the reading alone refuses a survey taken ahead of an open the loop refused `Unserved` or of a failed
+//!   rebuild of a rebuilt gate. A survey's observation, plan and status are private to
 //!   `zone_loop::plan`, whose `ZoneLoop::survey` is their one writer outside test builds (ISSUED-WHOLE), so the
 //!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
 //!   [`Discard`] before its first effect. `actuate` reads `now_us` once, at entry; the caller keeps the call's
@@ -112,9 +119,10 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
-    /// The survey does not hold the identity of the loop's latest survey, as after a later survey, a reopen of the
-    /// deploy phase, a rebuild of its gate, or for a survey of another loop; or its tick number or its reading of
-    /// the moves differs from the loop's.
+    /// The survey does not hold the identity of the loop's latest survey (TICK-ORDER): a later survey, an accepted
+    /// reopen of the deploy phase, a rebuild of its gate that succeeded, or an `observe` that accepted a report or
+    /// admitted a hold or a key withdrew it, or another loop issued the survey. Or its tick number or its reading
+    /// of the moves differs from the loop's.
     Superseded,
     /// The loop already actuated this survey.
     Repeated,
