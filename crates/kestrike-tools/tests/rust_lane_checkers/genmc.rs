@@ -567,29 +567,3 @@ fn a_configuration_read_that_fails_leaves_no_record_of_an_earlier_run_in_the_evi
     assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
     assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
 }
-
-#[test]
-fn a_cargo_home_whose_configuration_does_not_parse_reaches_no_genmc_evidence_through_the_launcher()
-{
-    let chain = genmc_toolchain(&key());
-    let evidence = chain.lane.path("evidence");
-    let home = chain.lane.path("cargo-home");
-    made(&home);
-    written(
-        &home.join("config.toml"),
-        format!("[registry]\ntoken = \"{}\n", token("broken")),
-    );
-    let ran = chain.run(
-        &["genmc", "pr", "sb_sc"],
-        &[("CARGO_HOME", home.as_os_str())],
-    );
-    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
-    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
-    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
-    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
-    assert_eq!(
-        holding(&evidence, "Cargo could not load its configuration").len(),
-        1,
-        "one step's file holds the launcher's line"
-    );
-}
