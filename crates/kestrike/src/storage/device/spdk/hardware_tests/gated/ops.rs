@@ -7,7 +7,8 @@
 //! - ACK-BY-OWNER: a fill reads `Acked` only on `UploadOutcome::Published`, and an invalidation only on an
 //!   `Invalidated` that names its key, its interval and a request number this operation sent.
 //! - HIT-ON-COMPLETE: a get reads `Hit` only where the client's get ended `Complete` with its fragments taken in
-//!   order, and only such a get hands its bytes on as `Verified`.
+//!   order. `Getting::step` builds a `Verified` from the taken bytes only for a `Hit`.
+//! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
 //! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
 
 use std::cell::RefCell;
@@ -535,32 +536,31 @@ impl Ops for Wire<'_, '_> {
         self.verified = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
         let class = self.classes.get(request.class).copied();
-        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
-        let stage = match (request.op, shaped) {
-            (Op::Invalidate, _) => Stage::Invalidate(Invalidating {
+        let Some((class, lengths)) = class.and_then(|class| Some((class, lengths(class)?))) else {
+            self.last = Some(request);
+            self.ended = Some((id, Outcome::Error));
+            return None;
+        };
+        let stage = match request.op {
+            Op::Invalidate => Stage::Invalidate(Invalidating {
                 key: key_bytes(request.key),
                 high: request.version,
                 sent: Vec::new(),
                 due_us: self.now_us,
             }),
-            (Op::Fill, Some((class, lengths))) => Stage::Fill(Filling {
+            Op::Fill => Stage::Fill(Filling {
                 lengths,
                 body: content(self.seed, request.key, request.version, class.staged()),
                 put: None,
                 prepared: false,
                 next: 0,
             }),
-            (Op::Get, Some((_, lengths))) => Stage::Get(Getting {
+            Op::Get => Stage::Get(Getting {
                 lengths,
                 get: None,
                 bytes: Vec::new(),
                 ordered: true,
             }),
-            (Op::Fill | Op::Get, None) => {
-                self.last = Some(request);
-                self.ended = Some((id, Outcome::Error));
-                return None;
-            }
         };
         self.flight = Some(Flight {
             id,

@@ -324,6 +324,58 @@ fn one_fill_and_one_get_of_the_largest_class_complete() {
 }
 
 #[test]
+fn a_request_whose_class_names_no_class_of_the_shape_reads_error_and_sends_nothing() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let outside = shape().classes.len();
+    let requests = [
+        fill(13, 1, 0),
+        asked(Op::Invalidate, 13, 1, outside),
+        get(13, 0),
+        fill(14, 1, outside),
+        get(14, outside),
+        get(14, 0),
+        fill(14, 1, 0),
+        get(14, 0),
+    ];
+    let (plant, log) = logged(Plant::default());
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(
+        [&told[0], &told[1], &told[3], &told[4], &told[5], &told[6]],
+        [
+            &Replied::Acked,
+            &Replied::Error,
+            &Replied::Error,
+            &Replied::Error,
+            &Replied::Miss,
+            &Replied::Acked
+        ],
+        "{told:?}"
+    );
+    assert_eq!(hit(&told[2]), Some(&bytes(13, 1, 0)[..]), "{told:?}");
+    assert_eq!(hit(&told[7]), Some(&bytes(14, 1, 0)[..]), "{told:?}");
+    let sent = |seen: &&Seen| !matches!(seen, Seen::Uploaded(_) | Seen::Fetched(..));
+    let others: Vec<_> = seen(&log).iter().filter(sent).copied().collect();
+    assert_eq!(others, [], "the refused requests reached the client");
+    let ends = seen(&log).len();
+    assert_eq!(
+        ends,
+        5,
+        "two fills and three gets reached the client: {:?}",
+        log.borrow()
+    );
+}
+
+#[test]
 fn a_get_two_minutes_of_the_storage_clock_behind_its_fill_hits() {
     const STEP_NS: u64 = 120_000_000_000;
     let setup = owner_setup();
