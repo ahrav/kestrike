@@ -762,25 +762,26 @@ fn a_stop_raised_with_no_finished_drain_reads_unfinished() {
         (&mut rig, &mut doubled, &setup),
         run,
         plant,
-        &[fill(18, 1, 0)],
+        &[fill(18, 1, 0), get(18, 0)],
     );
-    let Stopped::Unfinished(cut) = &tenured.stopped else {
-        panic!("a stop raised outside the drain: {tenured:?}");
-    };
-    let undrained = [
-        "the serving loop ended with no drain",
-        "the serving loop ended ahead of the drain",
-    ];
-    assert!(undrained.iter().any(|why| cut.starts_with(why)), "{cut}");
+    let undrained = Stopped::Unfinished("the serving loop ended with no drain".to_owned());
+    assert_eq!(tenured.stopped, undrained, "{tenured:?}");
 
     let (stop, requested) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    let flying = |asked: Request, ended: Option<Outcome>| asked.key == 19 && ended.is_none();
-    let flags = vec![Arc::clone(&stop), Arc::clone(&requested)];
+    let (stopping, asking) = (Arc::clone(&stop), Arc::clone(&requested));
+    let mut flying = 0_u32;
+    let link: Link = Box::new(move |(request, ended), _| {
+        if ended.is_none() && request.is_some_and(|request| request.key == 19) {
+            flying += 1;
+            asking.store(true, Ordering::Release);
+            stopping.store(flying > 2, Ordering::Release);
+        }
+    });
     let plant = Plant {
-        link: Some(raising(flags, flying)),
+        link: Some(link),
         ..Plant::default()
     };
     let run = Run {
@@ -792,7 +793,7 @@ fn a_stop_raised_with_no_finished_drain_reads_unfinished() {
         (&mut rig, &mut doubled, &setup),
         run,
         plant,
-        &[fill(19, 1, 0)],
+        &[fill(19, 1, largest_class())],
     );
     let Stopped::Unfinished(cut) = &tenured.stopped else {
         panic!("a stop raised while the drain waited: {tenured:?}");
