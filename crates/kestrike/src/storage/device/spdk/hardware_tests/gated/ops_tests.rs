@@ -1313,7 +1313,6 @@ fn a_failed_link_ends_the_tenure_through_the_operations() {
     );
 }
 
-/// When `blocked(request, ended)` returns `true`, every client send on that turn would block.
 fn blocking(mut blocked: impl FnMut(Option<Request>, Option<Outcome>) -> bool + 'static) -> Link {
     Box::new(move |(request, ended), net| {
         let would_block = if blocked(request, ended) { 100 } else { 0 };
