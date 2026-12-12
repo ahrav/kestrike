@@ -85,7 +85,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 23] = [
+const CREDITED: [&str; 24] = [
     "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
@@ -108,6 +108,7 @@ const CREDITED: [&str; 23] = [
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
+    "tools_tests.rs a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys spawn crate::exact_child",
     "units.rs ran .spawn() quiet",
 ];
 

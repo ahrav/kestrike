@@ -80,6 +80,10 @@ pub(crate) enum AttachFault {
     Listed,
 }
 
+/// The capacity a listing of the double gives a volume unless the test sets another: 16 TiB in units of
+/// `storage::IO_UNIT` bytes, which holds a prefix of up to `UNITS - storage::PAYLOAD_UNIT_MIN` units.
+pub(crate) const UNITS: u64 = 1 << 32;
+
 /// `World` shares zone state across host reports, instance listings, volume listings, and per-volume attachment
 /// listings.
 pub(crate) struct World {
@@ -179,8 +183,16 @@ impl World {
                 volume,
                 condition,
                 attachments: Vec::new(),
+                units: UNITS,
+                layout: None,
             }),
         }
+    }
+
+    /// Lists `volume` with a capacity of `units` and the layout tag `layout`, as a resized or retagged volume lists.
+    pub(crate) fn shape(&mut self, volume: VolumeId, units: u64, layout: Option<Layout>) {
+        let listed = self.listed(volume);
+        (listed.units, listed.layout) = (units, layout);
     }
 
     fn listed(&mut self, volume: VolumeId) -> &mut ListedVolume {
@@ -307,14 +319,17 @@ impl World {
     }
 
     /// `list_created` preserves the condition of an existing listing; `Available` and `Ok` are the defaults for
-    /// a new listing.
-    fn list_created(&mut self, volume: VolumeId) {
+    /// a new listing. A new listing holds the capacity the provider creates, `Provisioner::volume_units` or
+    /// [`UNITS`], and `layout` as its layout tag; an existing listing keeps its capacity and tag.
+    fn list_created(&mut self, volume: VolumeId, layout: Layout) {
         if self.volumes.iter().all(|listed| listed.volume != volume) {
             let available = VolumeCondition {
                 state: crate::failover::zone_loop::evidence::ListedVolumeState::Available,
                 status: crate::failover::zone_loop::evidence::VolumeStatus::Ok,
             };
             self.volume(volume, available);
+            let units = self.provider.volume_units.unwrap_or(UNITS);
+            self.shape(volume, units, Some(layout));
         }
     }
 
@@ -372,7 +387,7 @@ impl Provider for World {
             .find(|(made, _)| made == token)
             .map(|&(_, volume)| volume);
         if let Some(volume) = made {
-            self.list_created(volume);
+            self.list_created(volume, layout);
         }
         created
     }
@@ -387,7 +402,7 @@ impl Provider for World {
         self.check_issued(token);
         let settled = self.provider.settle(token, layout);
         if let Ok(Some(volume)) = settled {
-            self.list_created(volume);
+            self.list_created(volume, layout);
         }
         settled
     }
@@ -441,7 +456,7 @@ impl Attacher for World {
 /// creates, and `layouts` records the token and layout of every create, including those that return `Unknown`.
 ///
 /// When `volume_units` is `Some(units)`, `Layout::check_created_on(units)` determines which layouts the provider
-/// admits. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
+/// admits; the next `refuse_next` calls of `admits` refuse every layout first. `create` returns `Unknown` on admission refusal, after it counts the call in `calls` and logs it in
 /// `layouts`. `settles` logs the token and layout of each settling read. The next `unread` settling reads return `Unread`. While `refuses` holds an error, each later settling read returns it. After a readable query, `settle` returns the
 /// sole volume in `created` matching the token, `None` for zero matches, or `Ambiguous` for two or more
 /// matches. `reads` counts the settling reads.
@@ -454,6 +469,7 @@ pub(crate) struct Provisioner {
     pub(crate) lose: usize,
     pub(crate) calls: usize,
     pub(crate) volume_units: Option<u64>,
+    pub(crate) refuse_next: std::cell::Cell<usize>,
     pub(crate) unread: usize,
     pub(crate) refuses: Option<SettleError>,
     pub(crate) reads: usize,
@@ -514,6 +530,12 @@ impl Provider for Provisioner {
     }
 
     fn admits(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
+        let left = self.refuse_next.get();
+        if left > 0 {
+            self.refuse_next.set(left - 1);
+            let units = layout.units;
+            return Err(LayoutRefusal::TooWide { units, max: 0 });
+        }
         self.volume_units
             .map_or(Ok(()), |units| layout.check_created_on(units))
     }

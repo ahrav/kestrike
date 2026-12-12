@@ -6,7 +6,7 @@
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::reconcile::{Detachable, Relisted};
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Layout, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::evidence::{Instance, VolumeCondition};
 
@@ -40,13 +40,19 @@ pub trait InstanceSource {
     fn instances(&mut self, zone: Zone) -> Result<Vec<Instance>, Unlisted>;
 }
 
-/// One volume row of a zone listing: its state and status and the instance ID of every attachment record, in
-/// every state the control plane reports, as `attachments::ControlPlane::attachments` lists them.
+/// One volume row of a zone listing: its state and status, the instance ID of every attachment record, in
+/// every state the control plane reports, as `attachments::ControlPlane::attachments` lists them, its capacity and
+/// the layout its layout tag states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedVolume {
     pub volume: VolumeId,
     pub condition: VolumeCondition,
     pub attachments: Vec<String>,
+    /// The volume's capacity in units of `storage::IO_UNIT` bytes, a partial unit dropped.
+    pub units: u64,
+    /// The layout the volume's layout tag states, `None` for a volume that carries no such tag or whose tag states
+    /// no layout. `Layout::check_listed` reads both fields (LAYOUT-LISTED in `failover::records`).
+    pub layout: Option<Layout>,
 }
 
 pub trait VolumeSource {
