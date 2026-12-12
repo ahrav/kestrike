@@ -1204,7 +1204,7 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         .expect("premise: `sleep` starts");
     let child = Reaped(child);
     let pid = libc::pid_t::try_from(child.0.id()).expect("a process id fits pid_t");
-    if std::env::var_os(MOUNTED).is_none() {
+    if std::env::var(MOUNTED).ok().as_deref() != Some(id.as_str()) {
         for none in [0, -1] {
             let refused = opened(none).expect_err("an id of no one process gives a pidfd");
             assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
@@ -1221,16 +1221,24 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
             .arg("true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if !probe.is_ok_and(|status| status.success()) {
+            .stderr(Stdio::piped())
+            .output();
+        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+            let refusal = match &probe {
+                Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
+                Err(error) => error.to_string(),
+            };
+            eprintln!(
+                "not run: `unshare {}` makes no namespace on this host: {refusal}",
+                unshared.join(" ")
+            );
             return;
         }
         let output = Command::new("unshare")
             .args(unshared)
             .arg(std::env::current_exe().expect("the test executable has a path"))
             .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(MOUNTED, "1")
+            .env(MOUNTED, &id)
             .stdin(Stdio::null())
             .output()
             .expect("premise: `unshare` starts");
