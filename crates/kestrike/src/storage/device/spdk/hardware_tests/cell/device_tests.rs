@@ -2915,7 +2915,7 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     assert_eq!(device.matches(header).count(), 1);
     let opened = device.find(header).unwrap() + header.len() - 1;
     let start = body(&device[opened..], "\n", "\n    }\n");
-    let forward = "self.start_by(pair,ArenaRegistration::register,attach)";
+    let forward = "self.start_by((pair,Medium::Canary),ArenaRegistration::register,attach)";
     assert_eq!(start.concat(), forward, "{start:?}");
     let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
     let admitted = body(device, "\n    pub(super) fn admitted(", "\n    }\n").concat();
@@ -2948,7 +2948,16 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         "{tried}"
     );
     assert_eq!(tried.matches("pair").count(), 0, "{tried}");
-    let admitting = "{letpair=self.admitted(authority)?;self.start_by(pair,register,bind)";
+    let admitting =
+        "{letpair=self.admitted(authority)?;self.start_by((pair,Medium::Gate),register,bind)";
+    let gated = concat!(
+        ".and_then(|()|{ifmedium==Medium::Gate{returnOk(());}",
+        "letcanary=(self.arena.acquire(PoolKind::ReadResponse))",
+    );
+    let read = started.concat();
+    assert_eq!(read.matches(gated).count(), 1, "{read}");
+    assert_eq!(read.matches("disk.canary(").count(), 1, "{read}");
+    assert_eq!(read.matches("submit_").count(), 0, "{read}");
     assert!(under.ends_with(admitting), "{under}");
     assert_eq!(under.matches("pair").count(), 2, "{under}");
     assert!(driven.ends_with("{self.start(self.pair)"), "{driven}");
@@ -3103,7 +3112,7 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
 fn handoff<'a, 'l>(rig: &mut Spdk<'a, 'l>, accepted: Pair) -> (Option<Pair>, Option<String>) {
     let handed = Cell::new(None);
     let refused = rig.start_by(
-        accepted,
+        (accepted, super::device::Medium::Canary),
         |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
         |_, _, _, _, pair, reserved| {
             handed.set(Some((pair, reserved)));

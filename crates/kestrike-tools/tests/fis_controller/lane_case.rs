@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::ops::{Deref, DerefMut};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -640,14 +640,14 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
         assert_eq!(ended, None, "the case ended before it wrote its id");
         thread::sleep(Duration::from_millis(10));
     };
-    // SAFETY: `pidfd_open` takes the PID and flags by value.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    // The value `pidfd_open` returns is owned once `/proc` shows it as a pidfd of the process that
+    // holds `id`.
+    let opened = crate::process_support::opened(id);
     assert!(
-        opened >= 0,
-        "a descriptor names the case's process: {}",
-        std::io::Error::last_os_error()
+        opened.is_ok(),
+        "a descriptor names the case's process: {opened:?}"
     );
-    let process = libc::c_int::try_from(opened).expect("a descriptor is a C int");
+    let process = opened.expect("the open's descriptor");
     assert_eq!(case.ended().expect("the look reads"), None, "the case runs");
     nocldwait();
     fs::write(scratch.path().join("go"), "").expect("the gate opens");
@@ -666,14 +666,12 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     let again = case.ended().expect_err("the look finds no child");
     assert_eq!(again.raw_os_error(), Some(libc::ECHILD));
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal 0 and the flags by value, and a
-    // null `siginfo_t` pointer that selects kernel-generated signal information.
+    // null `siginfo_t` pointer that selects kernel-generated signal information. `process` stays
+    // open across each call.
     let probe = || unsafe {
-        libc::syscall(
+        crate::process_support::raw(
             libc::SYS_pidfd_send_signal,
-            process,
-            0,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
+            [libc::c_long::from(process.as_raw_fd()), 0, 0, 0, 0, 0],
         )
     };
     let begun = Instant::now();
@@ -689,8 +687,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
         Some(libc::ESRCH),
         "the case's process is gone, so a signal to it would fail"
     );
-    // SAFETY: `process` is a descriptor this case opened and closes once.
-    unsafe { libc::close(process) };
+    drop(process);
     case.terminate()
         .expect("no signal is sent to a lost case, so none fails");
     let delivered = Delivered::new();

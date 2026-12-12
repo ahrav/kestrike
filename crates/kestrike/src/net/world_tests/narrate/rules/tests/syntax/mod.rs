@@ -1,3 +1,7 @@
+//! The rule-catalog scan over Rust syntax trees: `index` records each
+//! source file's rule events, `modules` labels each file with its module,
+//! and `resolve` attributes rules across files.
+//!
 //! The rule scan keeps each recorded event's source location for diagnostics.
 
 mod config;
@@ -42,15 +46,24 @@ struct Site {
     inline: String,
 }
 
+/// The rule an expression supplies, as its own file shows it.
 #[derive(Clone)]
 enum Value {
+    /// The value of a cooked string literal.
     Text(String),
+    /// Each string represents one segment of the constant path.
     Constant(Vec<String>),
+    /// The first index identifies the function and the second its parameter.
     Parameter(usize, usize),
+    /// The file leaves the name's rule unresolved.
     Unbound(String, Option<usize>),
+    /// The value of each branch of an `if` or a `match`.
     Branches(Arc<[Self]>),
+    /// The rule a local binding holds, with the record of a later write to it.
     Binding(Arc<Bound>),
+    /// The expression transfers control instead of supplying a rule value.
     Diverges,
+    /// The message describes why the expression's rule value is unknown.
     Unknown(&'static str),
 }
 
@@ -78,6 +91,7 @@ struct Call {
     shadowed: bool,
 }
 
+/// One fact of a source file that rule attribution reads.
 enum Event {
     Sink(Value),
     Const {

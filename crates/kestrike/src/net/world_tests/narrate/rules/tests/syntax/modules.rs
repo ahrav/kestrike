@@ -1,3 +1,5 @@
+//! The rule scan derives each scanned file's module label.
+//!
 //! A file loaded through an explicit path uses its containing directory
 //! as the base for child module lookup.
 
