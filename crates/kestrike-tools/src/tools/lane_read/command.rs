@@ -9,6 +9,7 @@ use super::declared::{
     INVENTORY, fuzz_seconds, isa, loom_crate, loom_modules, miri_controls, qualified,
     quint_apalache, quint_archives, quint_prefix, tlc_digests, tlc_prefix, tlc_urls, verus,
 };
+use super::listed::other_features;
 use crate::text::Text;
 use crate::tools::json_field::document::{Stop, finish};
 
@@ -19,7 +20,8 @@ usage: lane-read loom-modules | miri-controls
        lane-read verus FILE | tlc-urls FILE | tlc-digests FILE | tlc-prefix FILE
        lane-read quint-archives FILE | quint-apalache FILE | quint-prefix FILE
        lane-read build-record FILE | check-record FILE | test-executable FILE
-       lane-read worker-executables FILE";
+       lane-read worker-executables FILE
+       lane-read other-features WHOLE PART";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
 ///
@@ -62,6 +64,7 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         }),
         ("test-executable", [file]) => test_executable(file),
         ("worker-executables", [file]) => target_executables(file, "sim_worker"),
+        ("other-features", [whole, part]) => other_features(whole, part),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }
