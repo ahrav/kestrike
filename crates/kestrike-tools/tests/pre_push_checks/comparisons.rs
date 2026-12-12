@@ -198,7 +198,9 @@ fn only_newly_failing_named_cases_refuse_the_judges_row() {
 /// The hook starts a base's launcher only where the tip's history holds the base and the base's
 /// tree holds the ledger. For a base older than the ledger and for a base outside the tip's
 /// history, each finding at the tip is new, and a refused row replays the tip's output on
-/// standard output.
+/// standard output. On Linux the receipt replay's row compares with no empty report: it refuses
+/// the base older than the ledger and replays the base outside the tip's history with the hook's
+/// own image.
 #[test]
 fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher() {
     const STARTED: &str = "echo started >> \"$STUB_LOG.base\"\n";
@@ -225,26 +227,43 @@ fn a_base_outside_the_tips_history_or_older_than_the_ledger_starts_no_launcher()
         );
         let skipped =
             format!("pre-push: {label}: {why}, so each finding at the tip counts as new\n");
+        let unreplayed: Vec<String> = (cfg!(target_os = "linux") && base == &early)
+            .then(|| unreplayed(base))
+            .into_iter()
+            .collect();
         let run = fx.push(&[(&clean, base)]);
-        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(run.failures(), unreplayed, "{}", run.stderr);
+        assert_eq!(
+            run.code,
+            Some(i32::from(!unreplayed.is_empty())),
+            "{}",
+            run.stderr
+        );
         assert!(run.stderr.contains(&skipped), "{}", run.stderr);
         assert_eq!(run.stdout, "");
         let run = fx.push(&[(&found, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         assert!(run.stderr.contains(&skipped), "{}", run.stderr);
-        assert_eq!(
-            run.failures(),
-            [format!(
-                "{label}: new: chaos/ledger.json: {}",
-                finding.trim_end()
-            )],
-            "{}",
-            run.stderr
-        );
+        let mut failures = vec![format!(
+            "{label}: new: chaos/ledger.json: {}",
+            finding.trim_end()
+        )];
+        failures.extend(unreplayed);
+        assert_eq!(run.failures(), failures, "{}", run.stderr);
         assert_eq!(run.stdout, finding);
         assert_eq!(fx.worktrees(), 1);
     }
     assert_eq!(fx.lines(".base"), [""; 0], "a base's launcher started");
+}
+
+/// The receipt replay's refusal of `base`, whose tree lacks the ledger that the tip's tree holds.
+fn unreplayed(base: &str) -> String {
+    format!(
+        "bash scripts/tool.sh chaos-receipt-replay: refs/heads/x: remote base {}: the tip adds \
+         chaos/ledger.json to this commit's tree, so the base has no receipt replay to compare \
+         the tip's with",
+        &base[..12]
+    )
 }
 
 /// An entry in `$STUB_LOG.base` reveals that the hook ran the base's launcher, whose exit 2 gives
@@ -367,7 +386,8 @@ fn a_listing_of_the_base_that_fails_or_is_malformed_refuses_the_row() {
 
 /// When the base predates the judges' library, the hook runs cases only at the tip. Passing cases
 /// at the tip satisfy the judges' row, and each failing case leaves the comparison incomplete. The
-/// links check fails for both tips, independently of the judges' result.
+/// links check fails for both tips, independently of the judges' result, and so does the receipt
+/// replay's row, since the base's tree lacks the ledger too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_base_older_than_the_judges_library_starts_no_cases() {
@@ -379,8 +399,14 @@ fn a_base_older_than_the_judges_library_starts_no_cases() {
          the tip leaves the comparison incomplete\n"
     );
     let links = "bash scripts/tool.sh model-links check";
+    let unreplayed = unreplayed(&fx.base);
     let run = fx.push(&[(&tip, &fx.base)]);
-    assert_eq!(run.failures(), [links], "{}", run.stderr);
+    assert_eq!(
+        run.failures(),
+        [links, unreplayed.as_str()],
+        "{}",
+        run.stderr
+    );
     assert!(run.stderr.contains(&skipped), "{}", run.stderr);
     assert_eq!(run.stdout, "");
     assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
@@ -393,6 +419,7 @@ fn a_base_older_than_the_judges_library_starts_no_cases() {
         run.failures(),
         [
             links.to_owned(),
+            unreplayed,
             format!(
                 "{label}: incomplete comparison: the base ran no case chaos_case, which fails at the tip"
             )

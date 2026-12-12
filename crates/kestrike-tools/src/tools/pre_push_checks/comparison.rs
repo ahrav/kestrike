@@ -87,13 +87,14 @@ pub(super) enum Report {
 }
 
 impl Report {
-    /// When the hook skips `check` at the base, it compares the tip's report with this empty one.
+    /// When the hook skips the contract check or the judges' test at the base, it compares the tip's
+    /// report with this empty one. The receipt replay has no such report: the hook replays each base
+    /// or refuses the row.
     pub(super) fn empty(check: Check) -> Self {
         match check {
             Check::Contract => Self::Findings(BTreeSet::new()),
-            Check::Replay => Self::Diagnostics(BTreeSet::new()),
             Check::Judges => Self::Cases(BTreeMap::new()),
-            _ => unreachable!("only the three chaos rows compare outputs"),
+            _ => unreachable!("only the contract check and the judges' test compare with no base"),
         }
     }
 
@@ -580,7 +581,7 @@ mod tests {
             [format!("new: {changed}")]
         );
         assert_eq!(
-            replayed(&[STALE]).refusals(&Report::empty(Check::Replay)),
+            replayed(&[STALE]).refusals(&replayed(&[])),
             [format!("new: {STALE}")]
         );
         assert_eq!(replayed(&[STALE, &moved]).count(), 2);

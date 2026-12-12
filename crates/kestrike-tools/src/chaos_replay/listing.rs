@@ -10,6 +10,11 @@ use crate::text::Text;
 /// `receipts` lists `<root>/chaos/receipts/*/*.json`: each directory under `chaos/receipts`, a link to
 /// one included, and in it each entry whose name ends in `.json`, of any kind. The paths are relative to
 /// `root` and ordered by their components.
+///
+/// # Errors
+///
+/// The errors of [`found`], and the path and the error of a directory under `chaos/receipts` whose
+/// listing fails, a denied listing included.
 pub(super) fn receipts(root: &Path) -> Result<Vec<PathBuf>, PathError> {
     found(root, Path::new("chaos/receipts"), |directory| {
         let mut names = Vec::new();
@@ -26,21 +31,31 @@ pub(super) fn receipts(root: &Path) -> Result<Vec<PathBuf>, PathError> {
 /// `runs` lists `<root>/chaos/runs/*/run.json`: each directory under `chaos/runs`, a link to one
 /// included, with its entry `run.json` wherever `fs::metadata` resolves that entry, whatever the
 /// target's kind. The paths are relative to `root` and ordered by their components.
+///
+/// # Errors
+///
+/// The errors of [`found`], and the path and the error of a `run.json` whose status read fails for
+/// another reason than a missing entry, a denied read included.
 pub(super) fn runs(root: &Path) -> Result<Vec<PathBuf>, PathError> {
     found(root, Path::new("chaos/runs"), |directory| {
         let path = directory.join("run.json");
         match fs::metadata(&path) {
             Ok(_) => Ok(vec!["run.json".into()]),
-            Err(error) if ignored(&error) || denied(&error) => Ok(Vec::new()),
+            Err(error) if ignored(&error) => Ok(Vec::new()),
             Err(error) => Err(PathError::new(&path, error)),
         }
     })
 }
 
 /// `found` gives `top/<directory>/<name>` for each directory under `root/top` and each name `names`
-/// gives for it. A `root/top` that a status read finds missing or of another kind gives no path. A
-/// denied listing of `root/top`, or a denied status read of one of its entries, ends the walk with the
-/// paths found so far.
+/// gives for it. A `root/top` that a status read finds missing or of another kind gives no path, and
+/// so does an entry of it that a status read finds missing. The list is whole: it holds every path
+/// under `root/top` or `found` returns an error.
+///
+/// # Errors
+///
+/// The path and the error of a status read or a listing that fails for another reason than a missing
+/// entry, a denied one included, and each error of `names`.
 fn found(
     root: &Path,
     top: &Path,
@@ -66,7 +81,6 @@ fn found(
         let directory = match kind {
             Ok(kind) => kind.is_dir(),
             Err(error) if ignored(&error) => false,
-            Err(error) if denied(&error) => break,
             Err(error) => return Err(PathError::new(&path, error)),
         };
         if directory {
@@ -85,17 +99,9 @@ fn found(
 }
 
 fn entries(directory: &Path) -> Result<Vec<fs::DirEntry>, PathError> {
-    let listed =
-        fs::read_dir(directory).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
-    match listed {
-        Ok(entries) => Ok(entries),
-        Err(error) if denied(&error) => Ok(Vec::new()),
-        Err(error) => Err(PathError::new(directory, error)),
-    }
-}
-
-fn denied(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::PermissionDenied
+    fs::read_dir(directory)
+        .and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
+        .map_err(|error| PathError::new(directory, error))
 }
 
 pub(super) fn run_of(path: &Path) -> &OsStr {

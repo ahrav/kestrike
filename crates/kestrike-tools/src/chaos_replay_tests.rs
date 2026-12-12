@@ -819,7 +819,7 @@ fn the_receipts_are_the_entries_the_pattern_names() {
 }
 
 #[test]
-fn a_denied_receipt_directory_and_a_dangling_run_record_give_no_line() {
+fn a_dangling_run_record_gives_no_line_and_a_denied_receipt_listing_gives_its_one_line() {
     let tree = Tree::new("replay-denied");
     tree.stored(&receipt("x", "held", "valid"));
     tree.judge(COPY);
@@ -833,26 +833,40 @@ fn a_denied_receipt_directory_and_a_dangling_run_record_give_no_line() {
         "the readable receipt and the reached run record"
     );
     fs::remove_file(&target).expect("the link's target is removed");
+    let judged = [path_of(
+        " has system_build 'x', not 64 lowercase hexadecimal digits",
+    )];
     assert_eq!(
         lines_of(&tree),
-        [path_of(
-            " has system_build 'x', not 64 lowercase hexadecimal digits"
-        )],
+        judged,
         "the dangling run record gives no line"
     );
-    let directory = tree.root().join(format!("chaos/receipts/{RUN}"));
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o0)).expect("denied");
-    let denied = fs::read_dir(&directory).is_err();
-    let calls = tree.calls();
-    let lines = lines_of(&tree);
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("opened again");
-    if denied {
-        assert_eq!(lines, Vec::<String>::new());
+    // A listing the system denies names no receipt, so the replay judges none and says so: the
+    // one line stands for the whole tree, and the readable receipt's line is not beside it.
+    let receipts = tree.root().join("chaos/receipts");
+    for directory in [receipts.join(RUN), receipts] {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o0)).expect("denied");
+        let denied = fs::read_dir(&directory).is_err();
+        let calls = tree.calls();
+        let lines = lines_of(&tree);
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).expect("opened again");
+        if !denied {
+            eprintln!("the denied listing is passed over: root lists the locked directory");
+            return;
+        }
+        assert_eq!(
+            lines,
+            [format!(
+                "cannot list the receipts or the runs: {}: Permission denied (os error 13)",
+                directory.display()
+            )]
+        );
         assert_eq!(
             tree.calls(),
             calls,
             "the denied directory's receipt starts no judge"
         );
+        assert_eq!(lines_of(&tree), judged, "the listing is whole again");
     }
 }
 
@@ -1544,87 +1558,72 @@ fn a_tree_whose_receipts_start_no_judge_needs_no_source_of_the_judges() {
 }
 
 #[test]
-fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it() {
+fn a_denied_status_read_of_a_run_or_of_its_record_gives_its_one_line_and_no_run_line() {
     let tree = Tree::new("replay-denied-entry");
     fs::remove_dir_all(tree.root().join("chaos/runs")).expect("the runs are cleared");
     let locked = tree.path("locked");
     fs::create_dir_all(locked.join("inner")).expect("made");
+    fs::write(locked.join("run.json"), r#"{"system_build": "x"}"#).expect("written");
     let runs_dir = tree.root().join("chaos/runs");
     fs::create_dir(&runs_dir).expect("the runs directory is made");
     let runs: Vec<String> = (0..20).map(|at| format!("r{at:02}")).collect();
-    let record = |run: &String| {
+    for run in &runs {
         tree.write(
             &format!("chaos/runs/{run}/run.json"),
             r#"{"system_build": "x"}"#,
         );
-    };
-    let listed = || -> Vec<String> {
-        fs::read_dir(&runs_dir)
-            .expect("the runs list")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect()
-    };
-    // The file system determines the listing's order, and the case needs a run on each side of the
-    // denied link in that order.
-    runs[..10].iter().for_each(record);
-    let mut between = None;
-    for at in 0..32 {
-        let name = format!("r09-denied-{at}");
-        symlink(locked.join("inner"), runs_dir.join(&name)).expect("linked");
-        if at == 0 {
-            runs[10..].iter().for_each(record);
-        }
-        let place = listed().iter().position(|entry| *entry == name);
-        if place.is_some_and(|place| (1..runs.len()).contains(&place)) {
-            between = Some(name);
-            break;
-        }
-        fs::remove_file(runs_dir.join(&name)).expect("the link is removed");
     }
-    let denied = between.expect("one link name of 32 lists between two runs");
     let line = |run: &str| {
         format!(
             "chaos/runs/{run}/run.json has system_build 'x', not 64 lowercase hexadecimal digits"
         )
     };
     let all: Vec<String> = runs.iter().map(|run| line(run)).collect();
-    assert_eq!(
-        lines_of(&tree),
-        all,
-        "every run is read beside a readable link"
-    );
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("denied");
-    let order = listed();
-    let lines = lines_of(&tree);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("opened again");
-    if rooted() {
-        eprintln!("the denied walk is passed over: root reads the locked directory");
-        return;
+    // `r09-entry` links to a directory below `locked`, whose status the system denies once
+    // `locked` grants no search; `r09-record` links to `locked` itself, whose status stays
+    // readable while that of its `run.json` is denied.
+    for (name, target, denied_path) in [
+        ("r09-entry", locked.join("inner"), "r09-entry".to_owned()),
+        (
+            "r09-record",
+            locked.clone(),
+            "r09-record/run.json".to_owned(),
+        ),
+    ] {
+        let link = runs_dir.join(name);
+        symlink(&target, &link).expect("linked");
+        let mut readable = all.clone();
+        if name == "r09-record" {
+            readable.insert(10, line(name));
+        }
+        assert_eq!(
+            lines_of(&tree),
+            readable,
+            "every run is read beside a readable link"
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).expect("denied");
+        let lines = lines_of(&tree);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).expect("opened again");
+        if rooted() {
+            eprintln!("the denied walk is passed over: root reads the locked directory");
+            return;
+        }
+        // The walk names no run behind a denied read, so no run's line stands beside the
+        // refusal, the lines of the runs listed ahead of the link included.
+        assert_eq!(
+            lines,
+            [format!(
+                "cannot list the receipts or the runs: {}: Permission denied (os error 13)",
+                runs_dir.join(&denied_path).display()
+            )]
+        );
+        fs::remove_file(&link).expect("the link is removed");
     }
-    let before = order
-        .iter()
-        .position(|name| *name == denied)
-        .expect("the link lists");
-    assert!(
-        (1..order.len() - 1).contains(&before),
-        "a run lists ahead of {denied} and a run behind it in {order:?}"
-    );
-    let mut expected: Vec<String> = order[..before].iter().map(|run| line(run)).collect();
-    expected.sort();
-    assert_eq!(
-        lines, expected,
-        "the walk ends at the denied link of {order:?}"
-    );
+    assert_eq!(lines_of(&tree), all);
 }
 
 #[test]
-fn a_denied_listing_of_chaos_runs_gives_no_line() {
+fn a_denied_listing_of_chaos_runs_gives_its_one_line() {
     let tree = Tree::new("replay-denied-runs");
     tree.write(
         &format!("chaos/runs/{RUN}/run.json"),
@@ -1638,9 +1637,9 @@ fn a_denied_listing_of_chaos_runs_gives_no_line() {
     if !rooted() {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
-            lines[0].starts_with("cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ")
+            lines[0].starts_with("cannot list the receipts or the runs: ")
                 && lines[0].ends_with("/chaos/runs: Permission denied (os error 13)"),
-            "the copy's line alone, and no run line: {lines:?}"
+            "the listing's line alone, in place of the copy's, and no run line: {lines:?}"
         );
     } else {
         eprintln!("the denied listing is passed over: root lists the locked directory");

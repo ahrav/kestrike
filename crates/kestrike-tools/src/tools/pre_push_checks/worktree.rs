@@ -707,6 +707,13 @@ fn checks_in(
                             format!("{command}: {}: {source} {}", pair.reference, short(base));
                         say(&format!("pre-push: {}: {label}", short(tip)))
                             .map_err(Ended::Stream)?;
+                        if *check == Check::Replay
+                            && pair.new_ref
+                            && let Err(reason) = fresh_base(plan.environ(), tree, base, tip)?
+                        {
+                            failures.push(format!("{label}: {reason}"));
+                            continue;
+                        }
                         let arms = Arms {
                             tip_tree: tree,
                             tip,
@@ -784,11 +791,159 @@ fn compared(check: Check) -> bool {
 }
 
 fn alone(check: Check) -> &'static str {
-    match check {
-        Check::Contract => "each finding at the tip counts as new",
-        Check::Replay => "each diagnostic at the tip counts as new",
-        _ => "each failing case at the tip leaves the comparison incomplete",
+    if check == Check::Contract {
+        "each finding at the tip counts as new"
+    } else {
+        "each failing case at the tip leaves the comparison incomplete"
     }
+}
+
+/// The remote whose branch [`MAIN`] a new ref's base is read against, and that branch.
+const ORIGIN: &str = "origin";
+const MAIN: &str = "refs/heads/main";
+
+/// `git_read` runs `git args` with its standard output on an unlinked file in `tree` and returns
+/// that output where Git exits 0.
+///
+/// # Errors
+///
+/// The inner error is a reason that refuses the row: Git's exit status where it is not 0, or the
+/// output's read error. The outer error ends the push: the output file cannot be created, Git
+/// cannot start, or the wait for Git gives no status.
+fn git_read(
+    environ: &Environ,
+    tree: &Path,
+    args: &[&OsStr],
+) -> Result<Result<String, String>, Ended> {
+    let label = git::label(args);
+    let file =
+        comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
+    let started = git::git_spawned(environ, |git| {
+        git.args(args)
+            .stdin(Stdio::null())
+            .stdout(file.try_clone()?)
+            .process_group(0);
+        Ok(())
+    });
+    let mut child = started.map_err(|error| Ended::Fault(format!("git: {error}")))?;
+    let status = cancel::wait(&mut child, || true).map_err(|unwaited| ended("git", unwaited))?;
+    if !status.success() {
+        return Ok(Err(format!("{label} ended with {status}")));
+    }
+    Ok(comparison::text(file).map_err(|reason| format!("{label}: {reason}")))
+}
+
+/// `listed_main` reads `listing`, the whole standard output of `git ls-remote --refs` for
+/// [`MAIN`], and returns the commit the remote holds there.
+///
+/// # Errors
+///
+/// `listed_main` refuses every listing but one record of a full object id, a tab, [`MAIN`] and a
+/// line feed: an empty listing, a second record, a record of another ref and a cut record.
+pub(super) fn listed_main(listing: &str) -> Result<&str, String> {
+    listing
+        .strip_suffix('\n')
+        .and_then(|record| record.split_once('\t'))
+        .filter(|(id, name)| git::is_object_id(id) && *name == MAIN)
+        .map(|(id, _)| id)
+        .ok_or_else(|| format!("unexpected listing {listing:?}"))
+}
+
+/// `fresh_base` holds where `base`, the merge base the plan read from this clone's record of
+/// `origin/main`, is the merge base of `tip` and the commit at which the remote [`ORIGIN`] holds
+/// [`MAIN`] now. It asks the remote with `git ls-remote` and Git for the merge base of that commit
+/// and `tip`, and changes no ref. The wait for the remote's answer ends with the answer, with
+/// Git's own failure of the connection or with a signal to the hook.
+///
+/// # Errors
+///
+/// The inner error is a reason that refuses the row: the listing fails or [`listed_main`] refuses
+/// it, this clone lacks the listed commit or the commit shares no history with `tip`, so that
+/// `git merge-base` exits other than 0, or the merge base is another commit than `base`. The outer
+/// errors are those of [`git_read`].
+fn fresh_base(
+    environ: &Environ,
+    tree: &Path,
+    base: &Text,
+    tip: &Text,
+) -> Result<Result<(), String>, Ended> {
+    let again = "fetch origin's main and push again";
+    let list = ["ls-remote", "--refs", "--", ORIGIN, MAIN].map(OsStr::new);
+    let listing = match git_read(environ, tree, &list)? {
+        Ok(listing) => listing,
+        Err(reason) => {
+            return Ok(Err(format!(
+                "the base's freshness is unread: {reason}; the replay compares a new ref with \
+                 the merge base of origin's main as the remote holds it"
+            )));
+        }
+    };
+    let main = match listed_main(&listing) {
+        Ok(main) => main,
+        Err(reason) => {
+            return Ok(Err(format!(
+                "the base's freshness is unread: {}: {reason}",
+                git::label(&list)
+            )));
+        }
+    };
+    let tip = argument(tip);
+    let merge = [OsStr::new("merge-base"), main.as_ref(), &tip];
+    let found = match git_read(environ, tree, &merge)? {
+        Ok(found) => found,
+        Err(reason) => {
+            return Ok(Err(format!(
+                "origin's main stands at {main}, which this clone lacks or which shares no \
+                 history with the tip: {reason}; {again}"
+            )));
+        }
+    };
+    let fresh = found.strip_suffix('\n').unwrap_or(&found);
+    if *base == fresh {
+        Ok(Ok(()))
+    } else {
+        Ok(Err(format!(
+            "origin's main stands at {main}, whose merge base with the tip is {fresh:?} and not \
+             this commit, which this clone's record of origin/main gave; {again}"
+        )))
+    }
+}
+
+/// `unlinked` refuses `path`, a path below the worktree `tree`, where a directory above it in
+/// `tree` is a symbolic link, so that a read, a removal or a write at `path` stays inside `tree`.
+/// The walk ends at the first directory `tree` does not hold. The worktree is the hook's own, in
+/// a directory of mode 0700, so no other writer replaces a directory behind the walk.
+///
+/// # Errors
+///
+/// `path` with the linked directory, a component of `path` that is no plain name, or the error of
+/// a status read that fails for another reason than a missing entry.
+fn unlinked(tree: &Path, path: &str) -> Result<(), String> {
+    let mut at = tree.to_path_buf();
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(format!("{path}: the path holds a part that is no name"));
+        };
+        if parts.peek().is_none() {
+            break;
+        }
+        at.push(name);
+        match fs::symlink_metadata(&at) {
+            Ok(status) if status.is_symlink() => {
+                return Err(format!(
+                    "{path}: {} is a symbolic link, and the hook reads, removes and writes a \
+                     judged source only below directories of the worktree's own",
+                    shown(at.strip_prefix(tree).unwrap_or(&at))
+                ));
+            }
+            Ok(status) if status.is_dir() => (),
+            Ok(_) => break,
+            Err(error) if ignored(&error) => break,
+            Err(error) => return Err(format!("{path}: {error}")),
+        }
+    }
+    Ok(())
 }
 
 /// `judged_alike` gives `base_tree` the tip's entry at each path the judges' digest covers, the
@@ -796,11 +951,14 @@ fn alone(check: Check) -> &'static str {
 /// it holds none. The replay copies those paths beside the tree's `chaos/` for its judges, which
 /// refuse to start on sources their image was not built from. With the tip's entries the hook's
 /// image judges the base's `chaos/` as it judges the tip's, so a diagnostic differs between the
-/// two arms only through the trees' `chaos/`.
+/// two arms only through the trees' `chaos/`. Each read, removal and write stays inside its
+/// worktree: [`unlinked`] refuses a path below a linked directory of either tree, and the last
+/// part of a path is removed as an entry and opened without following a link.
 ///
 /// # Errors
 ///
-/// The path and the error of a removal, a directory creation, a read or a write that fails.
+/// The refusal of [`unlinked`] for the path in either tree, and the path and the error of a
+/// removal, a directory creation, a read or a write that fails.
 fn judged_alike(tip_tree: &Path, base_tree: &Path) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let files =
@@ -809,6 +967,8 @@ fn judged_alike(tip_tree: &Path, base_tree: &Path) -> Result<(), String> {
         let path = crate::judges::below_top(file);
         let (from, to) = (tip_tree.join(&path), base_tree.join(&path));
         let named = |error: io::Error| format!("{path}: {error}");
+        unlinked(tip_tree, &path)?;
+        unlinked(base_tree, &path)?;
         match fs::remove_file(&to) {
             Err(error) if !ignored(&error) => return Err(named(error)),
             _ => (),
@@ -985,6 +1145,8 @@ fn base_results(
     };
     match in_history(environ, base, head)? {
         Ok(true) => (),
+        // The replay runs at a base outside the tip's history as it runs at any other.
+        Ok(false) if check == Check::Replay => (),
         Ok(false) => return skipped("the tip's history ends short of this commit"),
         Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
     }
@@ -1003,6 +1165,12 @@ fn base_results(
         let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?));
         match added {
             Ok(false) => (),
+            Ok(true) if check == Check::Replay => {
+                return Ok(vec![format!(
+                    "{label}: the tip adds {marker} to this commit's tree, so the base has no \
+                     receipt replay to compare the tip's with"
+                )]);
+            }
             Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
             Err(error) => return Ok(vec![format!("{label}: {marker}: {error}")]),
         }

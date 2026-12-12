@@ -131,14 +131,19 @@ block device.
   receipt replay, the hook replays the base with the image it runs itself, at
   the tip's copies of the files the judges' digest covers. A replay
   diagnostic that the base's replay lacks refuses the push, and so does one
-  at the tip or at the base that says the replay judged nothing, a replay
+  at the tip or at the base that says the replay judged nothing, a denied
+  listing of the receipts or the runs among them, a replay
   that ends with an error or without its completion record and a
-  missing base. See
+  missing base. The replay's row compares with no empty report: it replays
+  a base outside the tip's history, refuses a base without the ledger and,
+  for a new ref, refuses a base that is not the merge base of the tip and
+  `main` as the remote `origin` holds it now; fetch `origin`'s `main` and
+  push again. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
-  The row runs at a base that the tip's history holds and whose tree holds
-  the row's marker file wherever the tip's tree holds it; against any other
-  base every finding at the tip is new and a failing case leaves the
-  comparison incomplete. The same holds for the contract check against a
+  The contract check and the judges' row run at a base that the tip's
+  history holds and whose tree holds the row's marker file wherever the
+  tip's tree holds it; against any other base every finding at the tip is
+  new and a failing case leaves the comparison incomplete. The same holds for the contract check against a
   base whose tree holds the ledger and no entry at the validator's tool
   root, a commit older than the validator.
   The Linux integration case

@@ -4061,12 +4061,35 @@ Such a line can come from the host, the image or the scratch tree, which
 both replays share, so an equal line at the base shows nothing about the
 tip's receipt, and a base whose receipt, run or tree went unjudged is no
 base to compare a tip with. It covers a judge that refuses its start because the pushing
-checkout's image was built from other sources than the tip holds. The row
-keeps the rules above for a missing base, which refuses the push, and for a
-base outside the tip's history or one whose tree lacks `chaos/ledger.json`:
-the hook prints the reason and each diagnostic at the tip counts as new. One
-limit stands. A receipt the tip changes passes where its diagnostic stays
-equal byte for byte.
+checkout's image was built from other sources than the tip holds. It also
+covers a listing the system denies: the replay lists `chaos/receipts` and
+`chaos/runs` whole, and a listing or a status read under either that fails
+for another reason than a missing entry gives the one line
+`cannot list the receipts or the runs: ` with the path and the error, in
+place of every other line.
+
+The replay's row compares with no empty report. A missing base refuses the
+push, as above. The hook replays a base outside the tip's history as it
+replays any other, since the base's replay starts the hook's own image and
+its judge tools and no launcher, Cargo or build script of that commit. A
+base whose tree lacks `chaos/ledger.json` where the tip's holds it refuses
+the row, a tip with no diagnostic included. For a new ref the row first asks
+the remote `origin` for its `refs/heads/main` with
+`git ls-remote --refs -- origin refs/heads/main` and reads
+`git merge-base` of the listed commit and the tip. It compares only where
+that merge base is the base named above, which the plan read from this
+clone's record of `origin/main`. A listing that fails or holds anything but
+one record of that ref, a listed commit this clone lacks or one that shares
+no history with the tip, and another merge base each refuse the row with
+the advice to fetch `origin`'s `main` and push again. The read changes no
+ref, and its wait ends with the remote's answer, with Git's failure of the
+connection or with a signal to the hook. The other rows read the recorded
+base as they did. Before the hook gives the base's checkout the tip's entry
+at a path the judges' digest covers, it refuses the row where a directory
+above that path is a symbolic link in the tip's worktree or in the base's,
+so each read, removal and write stays inside its worktree. One limit
+stands. A receipt the tip changes passes where its diagnostic stays equal
+byte for byte.
 
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start

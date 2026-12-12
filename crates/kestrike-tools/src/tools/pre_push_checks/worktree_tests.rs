@@ -2,8 +2,8 @@ use std::io::Cursor;
 
 use super::{
     Entries, Exposure, Gap, Kernel, Mapping, Reading, Root, Status, Taken, Unusable, VALIDATOR,
-    Walk, advice, barred, exposed, letters, mapping, placed, planted, predates_validator, remapped,
-    taken, unrunnable, walked, writable,
+    Walk, advice, barred, exposed, letters, listed_main, mapping, placed, planted,
+    predates_validator, remapped, taken, unlinked, unrunnable, walked, writable,
 };
 use crate::hook::{Check, ORDER};
 
@@ -6028,4 +6028,86 @@ fn the_validator_s_root_is_the_file_of_the_tool_the_contract_row_starts() {
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(top.join(root).is_file(), "{VALIDATOR}");
     assert_eq!(Check::Contract.row().held, Some(LEDGER));
+}
+
+/// The remote's `main` is read from one whole record of that ref alone. An empty listing, a cut
+/// record, a short id, another ref and a second record each leave the base's freshness unread.
+#[test]
+fn only_one_whole_record_of_main_names_the_remote_s_commit() {
+    let id = "a".repeat(40);
+    assert_eq!(
+        listed_main(&format!("{id}\trefs/heads/main\n")),
+        Ok(id.as_str())
+    );
+    let long = "b".repeat(64);
+    assert_eq!(
+        listed_main(&format!("{long}\trefs/heads/main\n")),
+        Ok(long.as_str())
+    );
+    for listing in [
+        String::new(),
+        "\n".to_owned(),
+        format!("{id}\trefs/heads/main"),
+        format!("{id} refs/heads/main\n"),
+        format!("{}\trefs/heads/main\n", &id[..39]),
+        format!("{id}\trefs/heads/mainline\n"),
+        format!("{id}\trefs/remotes/x/refs/heads/main\n"),
+        format!("{id}\trefs/heads/main\n{id}\trefs/heads/main\n"),
+        format!("{id}\trefs/heads/main\n\n"),
+    ] {
+        assert_eq!(
+            listed_main(&listing),
+            Err(format!("unexpected listing {listing:?}")),
+        );
+    }
+}
+
+/// A path is confined to its worktree where no directory above it is a link. The walk refuses a
+/// linked directory at any depth, a link to a directory inside the tree included, passes a path
+/// whose own last part is a link, and ends at a missing directory or an entry of another kind.
+#[test]
+fn a_path_below_a_linked_directory_is_refused_at_any_depth() {
+    let scratch = crate::temp_dir::make_temp_dir("unlinked-", &std::env::temp_dir())
+        .expect("the scratch directory is made");
+    let tree = scratch.join("tree");
+    std::fs::create_dir_all(tree.join("a/b")).expect("made");
+    std::fs::create_dir(scratch.join("outside")).expect("made");
+    std::fs::write(tree.join("a/file"), "f").expect("written");
+    let link = |target: &std::path::Path, name: &str| {
+        std::os::unix::fs::symlink(target, tree.join(name)).expect("linked");
+    };
+    link(&scratch.join("outside"), "out");
+    link(&scratch.join("outside"), "a/b/out");
+    link(&tree.join("a"), "inner");
+    link(&scratch.join("outside"), "a/last");
+    for path in [
+        "top",
+        "a/b/c",
+        "a/b/missing/c",
+        "a/last",
+        "a/file/c",
+        "none/c/d",
+    ] {
+        assert_eq!(unlinked(&tree, path), Ok(()), "{path}");
+    }
+    let refusal = |path: &str, linked: &str| {
+        Err(format!(
+            "{path}: {linked} is a symbolic link, and the hook reads, removes and writes a \
+             judged source only below directories of the worktree's own"
+        ))
+    };
+    assert_eq!(unlinked(&tree, "out/c"), refusal("out/c", "out"));
+    assert_eq!(
+        unlinked(&tree, "a/b/out/c/d"),
+        refusal("a/b/out/c/d", "a/b/out")
+    );
+    assert_eq!(unlinked(&tree, "inner/b/c"), refusal("inner/b/c", "inner"));
+    assert_eq!(unlinked(&tree, "a/last/c"), refusal("a/last/c", "a/last"));
+    for path in ["../c", "a/../c", "/a/c", "./c"] {
+        assert_eq!(
+            unlinked(&tree, path),
+            Err(format!("{path}: the path holds a part that is no name")),
+        );
+    }
+    std::fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
