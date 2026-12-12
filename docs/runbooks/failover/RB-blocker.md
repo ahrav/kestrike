@@ -1180,8 +1180,10 @@ While the remedy is open, the operator does not:
   read of the item by hand checks none of the three. So the count is unknown, and step M3 serves no flip, in
   three cases: the latest `status.json` reads `client` `ClientWithdrawn` or a `store_alarm` other than `Clear`;
   the row of any shard of the zone reads `Unobserved` with `source` `Store` and an `error` other than
-  `Unavailable` or `Absent`, as one that names `Codec`, `Namespace` or `Regression`; or a decoded receipt names
-  another shard than its key, or another namespace than its shard record. For a withdrawn client open
+  `Unavailable` or `Absent`, as one that names `Codec`, `Namespace` or `Regression`; or a decoded receipt or
+  shard record names another shard than its key, or another namespace than the served shard's own record
+  carries. The loop's client admitted that record on the tick whose row of the served shard reads
+  `RetirementRequested`, so its namespace is the store's. For a withdrawn client open
   [RB-store-degraded](RB-store-degraded.md); in each other case escalate to `{escalation_owner}` with the row
   and the items. A row that reads `Unobserved` with an `error` of `Unavailable` or `Absent` is one the two reads
   resolve: count its receipt by the rule once both reads return.
