@@ -220,17 +220,22 @@ prepare() {
       built=yes
     else
       # Cargo ends a failed call with its own message: the line `error: <summary>` and, for each cause, an
-      # empty line, the line `Caused by:` and lines indented by two spaces. Where Cargo cannot load a
-      # configuration file, the summary is `could not load Cargo configuration` and a cause can quote a
-      # line of the file, such as a token. The launcher prints one fixed line in place of a Cargo log
-      # that ends with that message and prints every other log whole, the `rustc -vV` output included.
+      # empty line, the line `Caused by:` and the cause's lines, each indented by two spaces. Where Cargo
+      # cannot load a configuration file, the summary is `could not load Cargo configuration` and a cause
+      # can quote a line of the file, such as a token. The launcher prints one fixed line in place of a
+      # Cargo log that ends with that message and prints every other log whole, the `rustc -vV` output
+      # included.
       # Splitting at line feeds with pathname expansion off gives the log's nonempty lines. `withheld`
-      # ends as `causes` when those lines end with the header, then `Caused by:`, then lines that are
-      # each `Caused by:` or indented by two spaces. The second header comparison matches Cargo's colored
-      # header under `CLICOLOR_FORCE`. Each pattern comparison limits the prefix removal after it to a
-      # line of the pattern's length, and the removal matches case even when `nocasematch` is set.
-      # Every other line clears `withheld`: the same words in a diagnostic, in a build script's output
-      # or before another unindented line.
+      # ends as `cause` when those lines end with the header and then one or more causes, each a
+      # `Caused by:` line with one or more lines indented by two spaces under it. The value is `header`
+      # after the header, `marker` after a `Caused by:` line that follows the header or an indented line
+      # of a cause, and `cause` after an indented line that follows a `Caused by:` line or another
+      # indented line of a cause. The second header comparison matches Cargo's colored header under
+      # `CLICOLOR_FORCE`. Each pattern comparison limits the prefix removal after it to a line of the
+      # pattern's length, and the removal matches case even when `nocasematch` is set.
+      # Every other line clears `withheld`: a `Caused by:` line under another `Caused by:` line, and
+      # the same words in a diagnostic, in a build script's output or before another unindented line.
+      # A log whose last nonempty line is `Caused by:` prints whole.
       plain='error: could not load Cargo configuration'
       colored=$'\e[1m\e[91merror\e[0m: could not load Cargo configuration'
       set -f
@@ -242,11 +247,11 @@ prepare() {
         if [[ ($line == "$plain" && -z ${line#"$plain"}) ||
           ($line == "$colored" && -z ${line#"$colored"}) ]]; then
           withheld=header
-        elif [[ $withheld == header && $line == 'Caused by:' && -z ${line#'Caused by:'} ]]; then
-          withheld=causes
-        elif [[ $withheld == causes &&
-          ($line == '  '* || ($line == 'Caused by:' && -z ${line#'Caused by:'})) ]]; then
-          :
+        elif [[ ($withheld == header || $withheld == cause) &&
+          $line == 'Caused by:' && -z ${line#'Caused by:'} ]]; then
+          withheld=marker
+        elif [[ ($withheld == marker || $withheld == cause) && $line == '  '* ]]; then
+          withheld=cause
         else
           withheld=
         fi
@@ -254,10 +259,10 @@ prepare() {
     fi
   fi
   if [[ -z $built ]]; then
-    if [[ $withheld == causes ]]; then
+    if [[ $withheld == cause ]]; then
       printf '%s\n' "tool.sh: Cargo could not load its configuration, and its output is withheld because it \
-can quote a line of a configuration file; check .cargo/config.toml in the top level and in each directory \
-above it, and config.toml in the Cargo home" >&2 || true
+can quote a line of a configuration file; check .cargo/config.toml and .cargo/config in the top level and \
+in each directory above it, and config.toml and config in the Cargo home" >&2 || true
     else
       printf '%s\n' "$log" >&2 || true
     fi

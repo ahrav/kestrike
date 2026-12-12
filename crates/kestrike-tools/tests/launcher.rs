@@ -2255,8 +2255,9 @@ fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
 }
 
 const WITHHELD: &str = "tool.sh: Cargo could not load its configuration, and its output is withheld \
-                        because it can quote a line of a configuration file; check .cargo/config.toml in \
-                        the top level and in each directory above it, and config.toml in the Cargo home\n";
+                        because it can quote a line of a configuration file; check .cargo/config.toml and \
+                        .cargo/config in the top level and in each directory above it, and config.toml \
+                        and config in the Cargo home\n";
 const FAILED: &str = "tool.sh: the build of kestrike-tools failed\n";
 const HEADER: &str = "error: could not load Cargo configuration";
 const COLORED: &str = "\x1b[1m\x1b[91merror\x1b[0m: could not load Cargo configuration";
@@ -2365,11 +2366,6 @@ fn cargo_s_message_for_a_configuration_it_cannot_load_is_withheld() {
             "",
         ),
         ("color sequences around error", unparsed(COLORED), ""),
-        (
-            "no cause under the last Caused by: line",
-            joined(&[HEADER, "", "Caused by:"]),
-            "",
-        ),
         (
             "nocasematch set",
             unparsed(HEADER),
@@ -2618,6 +2614,160 @@ fn a_failed_build_with_another_message_of_cargo_s_prints_whole() {
     assert_eq!(differing, [], "each row's standard error is its whole log");
 }
 
+const MARKER: &str = "Caused by:";
+const UNPARSED: &str = "  could not parse TOML configuration in `/cargo-home/config.toml`";
+const REFUSED: &str = "  kestrike-tools build script: /top/crates/kestrike-tools/tests/stray: an entry that is no case";
+
+fn quoting() -> String {
+    format!("  2 | token = \"{QUOTED}-unterminated")
+}
+
+/// `printed_otherwise` gives each row's bytes to the launcher as the stand-in Cargo's failed output
+/// and returns each row whose standard error differs from the row's lines followed by the launcher's
+/// last line.
+fn printed_otherwise(rows: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    let mut differing = Vec::new();
+    for (row, said) in rows {
+        let stderr = failed_with(row, Says::Cargo, said, "");
+        if stderr != whole(said) {
+            differing.push((*row, stderr));
+        }
+    }
+    differing
+}
+
+#[test]
+fn a_log_that_ends_at_a_caused_by_line_prints_whole() {
+    let rows = [
+        (
+            "the header and a Caused by: line",
+            joined(&[HEADER, "", MARKER]),
+        ),
+        (
+            "the colored header and a Caused by: line",
+            joined(&[COLORED, "", MARKER]),
+        ),
+        (
+            "a cause and a last Caused by: line",
+            joined(&[HEADER, "", MARKER, UNPARSED, "", MARKER]),
+        ),
+        (
+            "a cause that quotes a line and a last Caused by: line",
+            unparsed(HEADER) + &joined(&["", MARKER]),
+        ),
+        (
+            "empty lines after the last Caused by: line",
+            joined(&[HEADER, "", MARKER, "", ""]),
+        ),
+    ];
+    assert_eq!(
+        printed_otherwise(&rows),
+        [],
+        "each row's standard error is its whole log"
+    );
+}
+
+#[test]
+fn a_caused_by_line_with_no_indented_line_under_it_prints_whole() {
+    let quoting = quoting();
+    let rows = [
+        (
+            "two Caused by: lines and a cause",
+            joined(&[HEADER, "", MARKER, "", MARKER, UNPARSED, &quoting]),
+        ),
+        (
+            "two Caused by: lines and a cause under the colored header",
+            joined(&[COLORED, "", MARKER, "", MARKER, UNPARSED, &quoting]),
+        ),
+        (
+            "a cause, two Caused by: lines and a cause",
+            joined(&[
+                HEADER, "", MARKER, UNPARSED, "", MARKER, "", MARKER, &quoting,
+            ]),
+        ),
+        (
+            "a Caused by: line, an unindented line and an indented line",
+            joined(&[HEADER, "", MARKER, "note: the cause follows", &quoting]),
+        ),
+        (
+            "a cause, a Caused by: line, an unindented line and an indented line",
+            joined(&[
+                HEADER,
+                "",
+                MARKER,
+                UNPARSED,
+                "",
+                MARKER,
+                "note: the cause follows",
+                &quoting,
+            ]),
+        ),
+    ];
+    assert_eq!(
+        printed_otherwise(&rows),
+        [],
+        "each row's standard error is its whole log"
+    );
+}
+
+#[test]
+fn a_build_script_s_lines_with_the_header_and_caused_by_lines_print_whole() {
+    let exited = "  process didn't exit successfully: `/top/target/tools/debug/build/kestrike-tools-1/build-script-build` (exit status: 1)";
+    let ran = "error: failed to run custom build command for `kestrike-tools v0.1.0 (/top/crates/kestrike-tools)`";
+    let rows = [
+        (
+            "the header, two Caused by: lines and the script's indented lines",
+            joined(&[HEADER, MARKER, MARKER, exited, "  --- stderr", REFUSED]),
+        ),
+        (
+            "the header, a cause, two Caused by: lines and the script's indented lines",
+            joined(&[
+                HEADER,
+                MARKER,
+                UNPARSED,
+                MARKER,
+                MARKER,
+                exited,
+                "  --- stderr",
+                REFUSED,
+            ]),
+        ),
+        (
+            "the header, two Caused by: lines and Cargo's message for the script",
+            joined(&[
+                HEADER,
+                MARKER,
+                MARKER,
+                ran,
+                "",
+                MARKER,
+                exited,
+                "  --- stderr",
+                REFUSED,
+            ]),
+        ),
+        (
+            "the header, a cause and Cargo's message for the script",
+            joined(&[
+                HEADER,
+                MARKER,
+                UNPARSED,
+                ran,
+                "",
+                MARKER,
+                exited,
+                "  --- stderr",
+                REFUSED,
+            ]),
+        ),
+    ];
+    assert_eq!(
+        printed_otherwise(&rows),
+        [],
+        "each row's standard error is its whole log"
+    );
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -2638,9 +2788,10 @@ fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withhe
     let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let [(rustup_home, rustup_path), _] = crate::rust_lane::tool::homes();
     let unterminated = format!("[registry]\n{} = \"{QUOTED}-unterminated\n", "token");
-    let rows: [(&str, &[&str], Option<&str>); 3] = [
+    let rows: [(&str, &[&str], Option<&str>); 4] = [
         ("config.toml", &["config.toml"], None),
         ("CLICOLOR_FORCE set", &["config.toml"], Some("1")),
+        ("config", &["config"], None),
         (
             "config beside config.toml",
             &["config", "config.toml"],
