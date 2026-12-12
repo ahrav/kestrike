@@ -531,17 +531,21 @@ fn a_panic_that_unwinds_past_a_sleeper_ends_its_child() {
 /// Marks a process of the test executable that runs one case alone.
 const ALONE: &str = "REACH_MEASURE_ALONE";
 
-/// `alone` returns `true` in a process that [`ALONE`] marks. In an
-/// unmarked process it runs the case `id` in a marked child of the test
-/// executable, requires that the case passes there, and returns `false`.
+/// `alone` returns `true` where [`runs_alone`] accepts the process's
+/// [`ALONE`] value and its arguments for the case `id`. In every other
+/// process it runs the case `id` in a child of the test executable whose
+/// [`ALONE`] value is `id`, requires that the case passes there, and
+/// returns `false`.
 /// A filter that the case installs stays the child's.
 fn alone(id: &str) -> bool {
-    if std::env::var_os(ALONE).is_some() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let marker = std::env::var(ALONE).ok();
+    if runs_alone(id, marker.as_deref(), &arguments) {
         return true;
     }
     let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
         .args(["--exact", id, "--nocapture", "--test-threads=1"])
-        .env(ALONE, "1")
+        .env(ALONE, id)
         .stdin(Stdio::null())
         .output()
         .expect("premise: the test executable starts");
@@ -551,6 +555,51 @@ fn alone(id: &str) -> bool {
         "{output:?}"
     );
     false
+}
+
+fn runs_alone(id: &str, marker: Option<&str>, arguments: &[String]) -> bool {
+    let named = arguments
+        .iter()
+        .filter(|argument| !argument.starts_with("--"));
+    marker == Some(id)
+        && named.eq([id])
+        && ["--exact", "--test-threads=1"]
+            .iter()
+            .all(|option| arguments.iter().any(|argument| argument == option))
+}
+
+#[test]
+fn a_case_runs_alone_only_under_its_own_marker_and_its_exact_arguments() {
+    let arguments = |list: &[&str]| list.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
+    let own = arguments(&["--exact", "case", "--nocapture", "--test-threads=1"]);
+    assert!(runs_alone("case", Some("case"), &own));
+    let legs = [
+        (
+            "an inherited marker of another value",
+            Some("1"),
+            own.clone(),
+        ),
+        ("another case's marker", Some("other"), own.clone()),
+        ("no marker", None, own.clone()),
+        (
+            "a run of every case that matches",
+            Some("case"),
+            arguments(&["case", "--test-threads=1"]),
+        ),
+        (
+            "two named cases",
+            Some("case"),
+            arguments(&["--exact", "case", "other", "--test-threads=1"]),
+        ),
+        (
+            "cases on several threads",
+            Some("case"),
+            arguments(&["--exact", "case"]),
+        ),
+    ];
+    for (leg, marker, arguments) in legs {
+        assert!(!runs_alone("case", marker, &arguments), "{leg}");
+    }
 }
 
 /// On the calling thread, `filtered` installs a seccomp filter that
