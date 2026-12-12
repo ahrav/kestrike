@@ -1270,6 +1270,7 @@ fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     const ID: &str =
         "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
     const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
+    let _processes = super::fixture::processes();
     let unshared = ["--user", "--map-root-user", "--mount"];
     if std::env::var(MOUNTED).ok().as_deref() != Some(ID) {
         let bounded = |seconds: &str| {
