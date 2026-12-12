@@ -1441,7 +1441,6 @@ fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() 
 /// Linux 5.3 opens a process descriptor and sends a signal through it, and its `waitid` takes no
 /// descriptor. Where the wait through the descriptor fails with `EINVAL` or `ENOSYS` behind an
 /// accepted SIGKILL, `end` reaps the killed Java through its child handle and returns `Ok`.
-/// Another error of that wait is `end`'s own, and Java then stays for the caller's reap.
 #[test]
 fn a_descriptor_wait_the_kernel_lacks_reaps_the_killed_java_through_its_child() {
     let scratch = Scratch::new("tlc-unwaited-java");
@@ -1461,18 +1460,114 @@ fn a_descriptor_wait_the_kernel_lacks_reaps_the_killed_java_through_its_child() 
         assert!(ended.is_ok(), "{code}: {ended:?}");
         assert_eq!(process::held(id).unwrap(), process::Held::Gone, "{code}");
     }
+}
+
+/// After the kernel accepts SIGKILL, the descriptor wait returns `EIO`. `end_by` calls the
+/// descriptor wait exactly once and returns `EIO` after reaping the child. The child handle
+/// retains the SIGKILL status.
+#[test]
+fn a_failed_descriptor_wait_returns_its_error_behind_a_reap_through_the_child() {
+    let scratch = Scratch::new("tlc-failed-wait-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
     let mut launched = job.spawn(|| Ok(Stdio::null())).unwrap();
     let id = launched.child.id();
-    let ended = launched.end_by(|_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    let waits = std::cell::Cell::new(0);
+    let ended = launched.end_by(|_| {
+        waits.set(waits.get() + 1);
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert_eq!(process::held(id).unwrap(), process::Held::Gone);
     assert_eq!(
         ended.map_err(|error| error.raw_os_error()),
         Err(Some(libc::EIO))
     );
-    let killed = process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-        Ok(matches!(process::held(id)?, process::Held::Ended(_)).then_some(()))
+    assert_eq!(waits.get(), 1);
+    let status = launched.child.try_wait().unwrap();
+    assert_eq!(
+        status.and_then(|status| status.signal()),
+        Some(libc::SIGKILL)
+    );
+}
+
+fn sleeper() -> Child {
+    Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("sleep starts")
+}
+
+#[test]
+fn a_java_alive_at_the_deadline_behind_a_failed_descriptor_wait_times_out() {
+    let mut other = sleeper();
+    let mut launched = LaunchedJava {
+        child: sleeper(),
+        descriptor: process::pidfd(other.id()).unwrap(),
+        started: Instant::now(),
+    };
+    let ended = launched.end_by(|_| Err(io::Error::from_raw_os_error(libc::EIO)));
+    let alive = launched.child.try_wait();
+    launched.child.kill().unwrap();
+    launched.child.wait().unwrap();
+    let signal = other.wait().unwrap().signal();
+    let error = ended.expect_err("the child handle's process outlives the deadline");
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert_eq!(error.raw_os_error(), None, "{error}");
+    let text = error.to_string();
+    assert!(text.starts_with(&unended().to_string()), "{text}");
+    assert!(
+        text.ends_with(&io::Error::from_raw_os_error(libc::EIO).to_string()),
+        "{text}"
+    );
+    assert!(matches!(alive, Ok(None)), "{alive:?}");
+    assert_eq!(signal, Some(libc::SIGKILL));
+}
+
+/// The stand-in descriptor wait reaps the killed Java by its id and then returns `EIO`, so the
+/// child handle's wait fails with `ECHILD`. The `end_by` error identifies the failed descriptor
+/// wait.
+#[test]
+fn a_failed_reap_through_the_child_names_the_failed_descriptor_wait() {
+    let scratch = Scratch::new("tlc-unreaped-java");
+    let env = java(&scratch.0, "#!/bin/sh\nexec /usr/bin/sleep 30\n");
+    let job = Java {
+        args: &[],
+        directory: Some(&scratch.0),
+        environ: &env,
+        limit: Duration::from_secs(5),
+        interrupt: None,
+        expiry: "TLC deadline",
+    };
+    let mut launched = job.spawn(|| Ok(Stdio::null())).unwrap();
+    let id = libc::pid_t::try_from(launched.child.id()).unwrap();
+    let ended = launched.end_by(|_| {
+        let mut status = 0;
+        // SAFETY: `waitpid` writes the status of the child `id` through a pointer to a live local.
+        let reaped = unsafe { libc::waitpid(id, &raw mut status, 0) };
+        assert_eq!(reaped, id, "{}", io::Error::last_os_error());
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL);
+        Err(io::Error::from_raw_os_error(libc::EIO))
     });
-    assert_eq!(killed.unwrap(), Some(()), "the SIGKILL ends Java");
-    assert!(launched.child.try_wait().unwrap().is_some());
+    let gone = io::Error::from_raw_os_error(libc::ECHILD);
+    let error = ended.expect_err("the child handle finds no child to reap");
+    assert_eq!(error.kind(), gone.kind(), "{error}");
+    assert_eq!(error.raw_os_error(), None, "{error}");
+    let text = error.to_string();
+    assert!(text.starts_with(&gone.to_string()), "{text}");
+    assert!(
+        text.ends_with(&io::Error::from_raw_os_error(libc::EIO).to_string()),
+        "{text}"
+    );
 }
 
 #[test]

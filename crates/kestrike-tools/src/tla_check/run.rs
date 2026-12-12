@@ -417,6 +417,10 @@ impl LaunchedJava {
     /// If the kernel takes the signal and its `waitid` takes no process descriptor, as on Linux
     /// 5.3, `end` reaps the killed Java through `child`.
     ///
+    /// After an accepted signal, `end` retains the first descriptor wait error for which
+    /// [`java_ended`] and [`wait_unsupported`] are both false, reaps the killed Java through
+    /// `child` within the original five-second deadline, and returns an error.
+    ///
     /// Each reap through `child` waits by Java's process id. The id names Java while this process
     /// is Java's only waiter, the premise [`run_case`] states for its caller; `end` checks no
     /// other waiter.
@@ -425,14 +429,17 @@ impl LaunchedJava {
     ///
     /// Returns the signal's error when the id names no child of this process, an error of the
     /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
+    /// With a retained descriptor wait error, `end` returns that error once `child` reaps Java,
+    /// and the error of [`unreaped`] when that reap fails or times out.
     fn end(&mut self) -> io::Result<()> {
         self.end_by(reap_java)
     }
 
-    /// `end_by` is [`LaunchedJava::end`] with `reap` as the wait through the descriptor. Where
-    /// `reap` fails as [`wait_unsupported`] reads it, each poll reaps through `child`. Under the
-    /// premise of [`LaunchedJava::end`], Java stands unreaped until that wait, so `child`'s id
-    /// still names it.
+    /// `end_by` implements [`LaunchedJava::end`] using `reap` for descriptor waits. When
+    /// [`wait_unsupported`] recognizes a `reap` error, `end_by` calls `child.try_wait()` in the
+    /// same poll and `reap` again in the next. After `end_by` retains a `reap` error, it calls
+    /// `child.try_wait()` alone. Under the premise of [`LaunchedJava::end`], Java stands unreaped
+    /// until that wait, so `child`'s id still names it.
     fn end_by(
         &mut self,
         reap: impl Fn(&OwnedFd) -> io::Result<Option<ExitStatus>>,
@@ -450,16 +457,25 @@ impl LaunchedJava {
         let Self {
             child, descriptor, ..
         } = self;
-        let reaped = || match reap(descriptor) {
-            Ok(status) => Ok(status.map(drop)),
-            Err(error) if java_ended(&error) => Ok(Some(())),
-            Err(error) if wait_unsupported(&error) => {
-                child.try_wait().map(|status| status.map(drop))
+        let mut failed = None;
+        let reaped = || {
+            if failed.is_none() {
+                match reap(descriptor) {
+                    Ok(status) => return Ok(status.map(drop)),
+                    Err(error) if java_ended(&error) => return Ok(Some(())),
+                    Err(error) if wait_unsupported(&error) => {}
+                    Err(error) => failed = Some(error),
+                }
             }
-            Err(error) => Err(error),
+            child.try_wait().map(|status| status.map(drop))
         };
-        process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)?
-            .ok_or_else(unended)
+        let ended = process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)
+            .and_then(|ended| ended.ok_or_else(unended));
+        match (failed, ended) {
+            (None, ended) => ended,
+            (Some(error), Ok(())) => Err(error),
+            (Some(error), Err(later)) => Err(unreaped(later, &error)),
+        }
     }
 }
 
@@ -480,6 +496,15 @@ fn ended_by_id(child: &mut Child) -> io::Result<()> {
 
 fn unended() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
+}
+
+/// `unreaped` combines a fallback wait failure or timeout (`later`) with the preceding
+/// descriptor wait error (`wait`).
+fn unreaped(later: io::Error, wait: &io::Error) -> io::Error {
+    io::Error::new(
+        later.kind(),
+        format!("{later}, behind a failed wait through Java's process descriptor: {wait}"),
+    )
 }
 
 fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {
