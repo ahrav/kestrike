@@ -57,11 +57,11 @@ const FORM: &str = "a line of the lock file has none of the forms Cargo writes f
 const NAMELESS: &str = "an entry of the lock file lacks its name or its version";
 const TWICE: &str = "two entries of the lock file have one name, version and source";
 const ROOT: &str = "the lock file holds no single `kestrike-tools` entry";
-const UNNAMED: &str = "a dependency string of a reached entry names no entry";
-const AMBIGUOUS: &str = "a dependency string of a reached entry is ambiguous: it names several \
+const UNNAMED: &str = "a dependency string of the lock file names no entry";
+const AMBIGUOUS: &str = "a dependency string of the lock file is ambiguous: it names several \
                          entries, or is no name, name and version, or name, version and source";
 const UNCHECKED: &str = "a reached entry of the lock file has no checksum";
-const UNPINNED: &str = "the workflow pins no single STABLE toolchain of printable ASCII";
+const UNPINNED: &str = "the workflow pins no single STABLE toolchain free of white space";
 
 impl Input {
     /// `of` gives the projection of a hashed path relative to the package's directory. `None`
@@ -133,9 +133,12 @@ struct Entry<'a> {
 /// file with no entry or several entries named `kestrike-tools`. Of a reached entry it refuses a
 /// dependency string that names no entry, one that names several, one of more than three words
 /// or with a third word outside parentheses, and a missing checksum, except at the start entry.
+/// `closure` requires every dependency string to name exactly one entry, regardless of
+/// reachability.
 fn closure(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let (header, entries) = entries(bytes)?;
-    let reached = reached(bytes, &entries)?;
+    let edges = edges(bytes, &entries)?;
+    let reached = reached(&entries, &edges)?;
     sink(&bytes[header]);
     for (entry, _) in entries
         .iter()
@@ -310,9 +313,21 @@ fn close<'a>(open: Open<'a>, end: usize, before: &[Entry<'a>]) -> Result<Entry<'
     })
 }
 
-/// `reached` marks each entry the walk from the `kestrike-tools` entry reaches, that entry
-/// included.
-fn reached(bytes: &[u8], entries: &[Entry<'_>]) -> Result<Vec<bool>, Refused> {
+/// `edges` resolves every dependency string before `reached` determines reachability.
+fn edges(bytes: &[u8], entries: &[Entry<'_>]) -> Result<Vec<Vec<usize>>, Refused> {
+    let listed = |entry: &Entry<'_>| {
+        let lines = bytes[entry.dependencies.clone()].split_inclusive(|byte| *byte == b'\n');
+        let named = lines
+            .zip(entry.listed..)
+            .map(|(line, number)| named(line, entries).map_err(|reason| refused(number, reason)));
+        named.collect()
+    };
+    entries.iter().map(listed).collect()
+}
+
+/// `reached` marks the entries reachable from the `kestrike-tools` entry along `edges`, that
+/// entry included.
+fn reached(entries: &[Entry<'_>], edges: &[Vec<usize>]) -> Result<Vec<bool>, Refused> {
     let mut starts = entries
         .iter()
         .enumerate()
@@ -328,12 +343,10 @@ fn reached(bytes: &[u8], entries: &[Entry<'_>]) -> Result<Vec<bool>, Refused> {
         if at != start && !entry.checksum {
             return Err(refused(entry.line, UNCHECKED));
         }
-        let lines = bytes[entry.dependencies.clone()].split_inclusive(|byte| *byte == b'\n');
-        for (line, number) in lines.zip(entry.listed..) {
-            let named = named(line, entries).map_err(|reason| refused(number, reason))?;
-            if !reached[named] {
-                reached[named] = true;
-                pending.push(named);
+        for named in &edges[at] {
+            if !reached[*named] {
+                reached[*named] = true;
+                pending.push(*named);
             }
         }
     }
@@ -380,7 +393,8 @@ fn named(line: &[u8], entries: &[Entry<'_>]) -> Result<usize, &'static str> {
 ///
 /// # Errors
 ///
-/// `pin` refuses a text with no pin or several, and a pin with a byte outside `!` to `~`.
+/// `pin` refuses a text with no pin or several, and a pin with a space, a tab, a vertical tab or
+/// a form feed.
 fn pin(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let quote = |from: usize| Some(from + bytes[from..].iter().position(|byte| *byte == b'"')?);
     let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
@@ -409,10 +423,8 @@ fn pin(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let Some((start, pinned)) = found.filter(|_| pins == 1) else {
         return Err(refused(0, UNPINNED));
     };
-    if !bytes[pinned.clone()]
-        .iter()
-        .all(|byte| matches!(byte, b'!'..=b'~'))
-    {
+    let spaces = |byte: &u8| matches!(byte, b'\t'..=b'\r' | b' ');
+    if bytes[pinned.clone()].iter().any(spaces) {
         return Err(refused(0, UNPINNED));
     }
     let rest = &bytes[pinned.end..];

@@ -622,6 +622,26 @@ fn the_pin_is_read_by_the_line_rule() {
             Pin::NoneSingle,
         ),
         (
+            "value with a vertical tab",
+            lf.replace(&quoted, "\"1.99\u{b}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "value with a form feed",
+            lf.replace(&quoted, "\"1.99\u{c}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "a control byte in the value",
+            lf.replace(&quoted, "\"1.99\u{2}.0\u{7f}\""),
+            Pin::NotInstalled("1.99\u{2}.0\u{7f}"),
+        ),
+        (
+            "bytes above ASCII in the value",
+            lf.replace(&quoted, "\"1.99\u{a0}.0\u{2003}\""),
+            Pin::NotInstalled("1.99\u{a0}.0\u{2003}"),
+        ),
+        (
             "an empty value on the line before",
             lf.replace("env:\n", "env:\n  STABLE: \"\"\n"),
             Pin::Read,

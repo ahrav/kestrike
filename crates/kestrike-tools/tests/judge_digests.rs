@@ -1374,7 +1374,11 @@ fn each_fault_names_the_change_that_puts_it_right() {
 /// the blocks between blank lines, the `version` line of the first, and each block the tools
 /// package's block reaches through its quoted dependency lines.
 fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
-    let blocks: Vec<&str> = lock.split("\n\n").map(|block| block.trim_end()).collect();
+    let blocks: Vec<&str> = lock
+        .split("\n\n")
+        .map(|block| block.trim_matches('\n'))
+        .filter(|block| !block.is_empty())
+        .collect();
     let field = |block: &str, key: &str| {
         let line = block.lines().find_map(|line| line.strip_prefix(key));
         line.map(|rest| rest.trim_matches('"').to_owned())
@@ -1435,13 +1439,14 @@ fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
 /// `pin_line_of` gives the workflow's line that starts, behind spaces and tabs, with
 /// `STABLE: "`, and a line feed.
 fn pin_line_of(workflow: &str) -> String {
-    let mut lines = workflow.split(['\n', '\r']).filter(|line| {
+    let pinned = |line: &&str| {
         let rest = line.trim_start_matches([' ', '\t']);
-        rest.starts_with("STABLE: \"")
-    });
-    let line = lines.next().expect("the workflow's pin line");
-    assert_eq!(lines.next(), None, "one pin line");
-    format!("{line}\n")
+        let value = rest.strip_prefix("STABLE: \"");
+        value.is_some_and(|value| value.find('"').is_some_and(|end| end > 0))
+    };
+    let lines: Vec<&str> = workflow.split(['\n', '\r']).filter(pinned).collect();
+    assert_eq!(lines.len(), 1, "one line with a pin: {lines:?}");
+    format!("{}\n", lines[0])
 }
 
 /// `projected` names the two build inputs a digest holds as a projection, by the case's own list.
@@ -3107,7 +3112,6 @@ fn planted(judge: &str) -> (Scratch, Vec<(&'static str, Vec<u8>)>) {
 
 /// The lock file of a planted tree: the tools package depends on `held`, and `beside` is an
 /// entry no dependency list names.
-#[cfg(target_os = "linux")]
 const PLANTED_LOCK: &str = "\
 version = 4
 
@@ -3129,8 +3133,81 @@ dependencies = [
 ]
 ";
 
-#[cfg(target_os = "linux")]
 const PLANTED_WORKFLOW: &str = "name: checks\nenv:\n  STABLE: \"1.99.0\"\njobs:\n";
+
+#[test]
+fn the_case_s_readings_and_the_reader_agree_behind_blank_lines_and_beside_lines_like_a_pin() {
+    let lock = "../../Cargo.lock";
+    let beside = "[[package]]\nname = \"beside\"\nversion = \"0.1.0\"\n\n";
+    let held = PLANTED_LOCK.replacen(beside, "", 1);
+    assert_ne!(held, PLANTED_LOCK);
+    let closure = hashed(lock, PLANTED_LOCK.as_bytes());
+    assert_eq!(closure, hexdigest(held.as_bytes()));
+    let entry = "\n\n[[package]]";
+    let spaced = [
+        (
+            "two blank lines ahead of each entry",
+            PLANTED_LOCK.replace(entry, "\n\n\n[[package]]"),
+        ),
+        (
+            "three blank lines ahead of each entry",
+            PLANTED_LOCK.replace(entry, "\n\n\n\n[[package]]"),
+        ),
+        (
+            "two blank lines ahead of the last entry",
+            PLANTED_LOCK.replace(
+                "\n\n[[package]]\nname = \"k",
+                "\n\n\n[[package]]\nname = \"k",
+            ),
+        ),
+        ("blank lines at the head", format!("\n\n\n{PLANTED_LOCK}")),
+        ("blank lines at the end", format!("{PLANTED_LOCK}\n\n\n")),
+    ];
+    for (row, text) in &spaced {
+        assert_ne!(text, PLANTED_LOCK, "{row}");
+        let (_, packages) = closure_of(text);
+        let names: Vec<&str> = packages.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["held", "kestrike-tools"], "{row}");
+        assert_eq!(hashed(lock, text.as_bytes()), closure, "{row}");
+    }
+
+    let workflow = "../../.github/workflows/agent-checks.yml";
+    let pin = hashed(workflow, PLANTED_WORKFLOW.as_bytes());
+    assert_eq!(pin, hexdigest(b"  STABLE: \"1.99.0\"\n"));
+    let with = |from: &str, to: &str| PLANTED_WORKFLOW.replace(from, to);
+    let alike = [
+        (
+            "an empty value on the line before",
+            with("env:\n", "env:\n  STABLE: \"\"\n"),
+        ),
+        (
+            "an unclosed value on the line before",
+            with("env:\n", "env:\n  STABLE: \"x\n"),
+        ),
+        (
+            "an unclosed value before a lone carriage return",
+            with("env:\n", "env:\n  STABLE: \"x\r"),
+        ),
+        (
+            "an empty value on the line behind",
+            with("jobs:\n", "  STABLE: \"\"\njobs:\n"),
+        ),
+        (
+            "an unclosed value on the last line",
+            format!("{PLANTED_WORKFLOW}  STABLE: \"x"),
+        ),
+    ];
+    for (row, text) in &alike {
+        assert_ne!(text, PLANTED_WORKFLOW, "{row}");
+        assert_eq!(hashed(workflow, text.as_bytes()), pin, "{row}");
+    }
+    let nul = with("1.99.0", "1.99\0.0");
+    assert_eq!(
+        hashed(workflow, nul.as_bytes()),
+        hexdigest(b"  STABLE: \"1.99\0.0\"\n"),
+        "a NUL byte in the pin"
+    );
+}
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -3311,7 +3388,7 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
         fs::create_dir(absent.0.join(&below)).expect("a directory");
         entry_at(absent.digest(judge), &absent, &below);
     }
-    let refused: [(&str, String, &str); 5] = [
+    let refused: [(&str, String, &str); 6] = [
         (
             "Cargo.lock",
             PLANTED_LOCK.replace("source = ", "replaced = "),
@@ -3331,6 +3408,14 @@ fn a_tree_digest_stops_where_the_build_script_stops() {
             "Cargo.lock",
             PLANTED_LOCK.replace(" \"held\",", " \"held 2.0.0\","),
             "names no entry",
+        ),
+        (
+            "Cargo.lock",
+            PLANTED_LOCK.replace(
+                "name = \"beside\"\nversion = \"0.1.0\"\n",
+                "name = \"beside\"\nversion = \"0.1.0\"\ndependencies = [\n \"held 1.0.0 x\",\n]\n",
+            ),
+            "ambiguous",
         ),
         (
             ".github/workflows/agent-checks.yml",

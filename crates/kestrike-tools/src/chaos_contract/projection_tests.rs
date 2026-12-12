@@ -182,6 +182,37 @@ fn a_dependency_string_names_its_entry_by_name_by_version_and_by_source() {
 }
 
 #[test]
+fn a_dependency_string_of_an_unreached_entry_names_one_entry_too() {
+    let entries = [
+        entry("campaign-monitor", "0.1.0", true, &["sha2 0.11.3"]),
+        entry("kestrike-tools", "0.1.0", true, &["sha2 0.11.3"]),
+        entry("sha2", "0.10.9", false, &[]),
+        entry("sha2", "0.11.3", false, &[]),
+    ];
+    let base = lock(&entries);
+    let projected = closure(&base).expect("each string names one entry");
+    assert!(projected.contains("0.11.3"));
+    assert!(!projected.contains("campaign-monitor") && !projected.contains("0.10.9"));
+    let rows = [
+        ("a name of two entries", "sha2", "ambiguous"),
+        ("four words", "sha2 0.11.3 (x) y", "ambiguous"),
+        ("a bare source word", "sha2 0.11.3 x", "ambiguous"),
+        ("two spaces", "sha2  0.11.3", "ambiguous"),
+        ("a version of no entry", "sha2 0.12.0", "names no entry"),
+        ("a name of no entry", "sha3", "names no entry"),
+    ];
+    for (row, string, word) in rows {
+        let text = base.replacen(" \"sha2 0.11.3\",", &format!(" \"{string}\","), 1);
+        assert!(
+            text.contains("name = \"campaign-monitor\"\nversion = \"0.1.0\"\ndependencies = [\n ")
+        );
+        let (line, reason) = closure(&text).expect_err(row);
+        assert_eq!(line, 9, "{row}: {reason}");
+        assert!(reason.contains(word), "{row}: {reason}");
+    }
+}
+
+#[test]
 fn each_form_outside_the_reader_s_lines_is_refused_at_its_line() {
     let base = lock(&sample());
     let tools = entry("kestrike-tools", "0.1.0", true, &["direct"]);
@@ -423,8 +454,6 @@ fn pin(text: &str) -> Option<String> {
     projection(Input::Pin, text.as_bytes()).ok()
 }
 
-/// The rows follow the launcher's cases of `the_pin_is_read_by_the_line_rule`. The launcher reads a
-/// pin with a NUL byte; this reader refuses it, since the pin holds a byte outside `!` to `~`.
 #[test]
 fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
     let lf = workflow("\n");
@@ -488,6 +517,21 @@ fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
             "  STABLE: \"*\"\n",
         ),
         (
+            "NUL in the value",
+            lf.replace(quoted, "\"1.99\0.0\""),
+            "  STABLE: \"1.99\0.0\"\n",
+        ),
+        (
+            "a control byte in the value",
+            lf.replace(quoted, "\"1.99\u{2}.0\u{7f}\""),
+            "  STABLE: \"1.99\u{2}.0\u{7f}\"\n",
+        ),
+        (
+            "bytes above ASCII in the value",
+            lf.replace(quoted, "\"1.99\u{a0}.0\u{2003}\""),
+            "  STABLE: \"1.99\u{a0}.0\u{2003}\"\n",
+        ),
+        (
             "the closing quote at the end",
             format!("name: x\n  STABLE: {quoted}"),
             "  STABLE: \"1.99.0\"\n",
@@ -497,6 +541,11 @@ fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
         assert_eq!(pin(&text).as_deref(), Some(expected), "{row}");
     }
     assert_eq!(pin(&lf), line);
+    let raw = b"env:\r\n  STABLE: \"1.99\xff.0\"\r\n";
+    let mut taken = Vec::new();
+    let read = Input::Pin.project(raw, &mut |part| taken.extend_from_slice(part));
+    assert_eq!(read, Ok(()), "a byte that is no UTF-8");
+    assert_eq!(taken, b"  STABLE: \"1.99\xff.0\"\n");
     let refused: Vec<(&str, String)> = vec![
         ("text before the key", lf.replace("  STABLE", "  x STABLE")),
         (
@@ -516,11 +565,14 @@ fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
             "two pins",
             lf.replace("env:\n", "env:\n  STABLE: \"1.99.0\"\n"),
         ),
-        ("NUL in the value", lf.replace(quoted, "\"1.99\0.0\"")),
         ("value with a tab", lf.replace(quoted, "\"1.99\t.0\"")),
         (
-            "a byte above ASCII in the value",
-            lf.replace(quoted, "\"1.99\u{a0}.0\""),
+            "value with a vertical tab",
+            lf.replace(quoted, "\"1.99\u{b}.0\""),
+        ),
+        (
+            "value with a form feed",
+            lf.replace(quoted, "\"1.99\u{c}.0\""),
         ),
         ("an empty file", String::new()),
     ];

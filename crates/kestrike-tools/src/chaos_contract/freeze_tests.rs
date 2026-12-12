@@ -658,6 +658,12 @@ fn each_reader_of_a_tree_gives_one_digest_for_each_change_of_a_projected_input()
             "ambiguous",
         ),
         (
+            "an ambiguous string in another member's list",
+            &lock,
+            with(&locked, member, &format!("{member} \"sha2\",\n")),
+            "ambiguous",
+        ),
+        (
             "a metadata table",
             &lock,
             format!("{locked}\n[metadata]\n"),
