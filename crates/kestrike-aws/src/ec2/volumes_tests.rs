@@ -1818,42 +1818,62 @@ fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_l
     assert_eq!(retagged, Err(Unlisted), "two readable copies that differ");
 }
 
-#[test]
-fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
-    let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
-    let unread = format!("{first}<item><key><k>Name</k></key><value>x</value></item>");
-    let id = "vol-00000000000000d01";
-    let row = |tags: &str| {
-        let row = volume_row(id, "in-use", &[]);
+/// The ID of the three volume rows that `copied` builds.
+const COPIED: &str = "vol-00000000000000d01";
+
+type Copies = (Result<Vec<Option<Layout>>, Unlisted>, usize);
+
+fn copied(pages: &[String], copies: [&str; 3]) -> [Copies; 2] {
+    let row = |tags: &&str| {
+        let row = volume_row(COPIED, "in-use", &[]);
         let tags = format!("<size>500</size><tagSet>{tags}</tagSet>");
         row.replacen("<size>500</size>", &tags, 1)
     };
-    let one_page = |copies: [&str; 3]| {
-        let rows: String = copies.iter().map(|tags| row(tags)).collect();
-        let volumes = ok(&format!(
-            "<DescribeVolumesResponse><volumeSet>{rows}</volumeSet></DescribeVolumesResponse>"
-        ));
-        let statuses =
-            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
-        zone(vec![volumes, statuses], 1).0
-    };
-    let three_pages = |copies: [&str; 3]| {
-        let mut bodies = zone_bodies();
-        for (page, tags) in copies.iter().enumerate() {
-            bodies[page] = prepended(&bodies[page], "volumeSet", &row(tags));
-        }
-        zone(answers(&bodies), 3).0
-    };
+    let rows: String = copies.iter().map(row).collect();
+    let volumes = ok(&format!(
+        "<DescribeVolumesResponse><volumeSet>{rows}</volumeSet></DescribeVolumesResponse>"
+    ));
+    let statuses =
+        ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+    let mut bodies = pages.to_vec();
+    for (page, tags) in copies.iter().enumerate() {
+        bodies[page] = prepended(&bodies[page], "volumeSet", &row(tags));
+    }
+    [(vec![volumes, statuses], 1), (answers(&bodies), 3)].map(|(answers, pages)| {
+        let (view, replay) = zone(answers, pages);
+        let own = |view: Vec<ListedVolume>| {
+            let own = view.iter().filter(|row| row.volume.as_str() == COPIED);
+            own.map(|row| row.layout).collect()
+        };
+        (view.map(own), replay.sent().len())
+    })
+}
+
+fn unlisted(requests: usize) -> [Copies; 2] {
+    [(Err(Unlisted), 1), (Err(Unlisted), requests)]
+}
+
+fn unstated() -> [Copies; 2] {
+    [(Ok(vec![None; 3]), 2), (Ok(vec![None; 3]), 5)]
+}
+
+#[test]
+fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
+    let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
+    let bare = "<item><key><k>Name</k></key><value>x</value></item>".to_owned();
+    let unread = format!("{first}{bare}");
+    let pages = zone_bodies();
     let differing = [
-        [&first, &unread, &second],
-        [&unread, &first, &second],
-        [&first, &second, &unread],
-        [&second, &unread, &first],
+        ([&first, &unread, &second], 3),
+        ([&unread, &first, &second], 3),
+        ([&first, &second, &unread], 2),
+        ([&second, &unread, &first], 2),
+        ([&first, &bare, &second], 3),
+        ([&second, &bare, &first], 3),
     ];
-    for order in differing {
+    for (order, requests) in differing {
         let copies = order.map(String::as_str);
-        assert_eq!(one_page(copies), Err(Unlisted), "{copies:?}");
-        assert_eq!(three_pages(copies), Err(Unlisted), "{copies:?}");
+        assert_eq!(copied(&pages, copies), unlisted(requests), "{copies:?}");
     }
     let agreeing = [
         [&first, &unread, &first],
@@ -1862,12 +1882,87 @@ fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_un
     ];
     for order in agreeing {
         let copies = order.map(String::as_str);
-        for view in [one_page(copies), three_pages(copies)] {
-            let view = view.unwrap();
-            let own = view.iter().filter(|row| row.volume.as_str() == id);
-            let layouts: Vec<Option<Layout>> = own.map(|row| row.layout).collect();
-            assert_eq!(layouts, [None; 3], "{copies:?}");
+        assert_eq!(copied(&pages, copies), unstated(), "{copies:?}");
+    }
+}
+
+/// The zone read returns `Err(Unlisted)` when two rows of `COPIED`
+/// identify different layouts, even if one row also contains an
+/// unreadable item.
+#[test]
+fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unlisted() {
+    let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
+    let unlaid = tag("Name", "64/3/2/2");
+    let short = tag(LAYOUT_TAG, "64/3/2");
+    let twice = format!("{second}{second}");
+    let hidden = [
+        "<item><key><k>Name</k></key><value>x</value></item>".to_owned(),
+        "<item><key>Name</key><key>Name</key><value>x</value></item>".to_owned(),
+        format!("<item><key>Name</key><key>{LAYOUT_TAG}</key><value>64/3/2/1</value></item>"),
+        format!("<item><key>{LAYOUT_TAG}</key><key>Name</key><value>64/3/2/1</value></item>"),
+        "<item><value>x</value></item>".to_owned(),
+        "<item><key/><value>x</value></item>".to_owned(),
+        "<item><key>Name</key><value><v>x</v></value></item>".to_owned(),
+        "<item><key>Name</key><tag><key>Name</key></tag><value>x</value></item>".to_owned(),
+        "<item><key>Name</key><value>x</value>text</item>".to_owned(),
+    ];
+    let unread = [
+        format!("<item><key>{LAYOUT_TAG}</key><value><v>64/3/2/1</v></value></item>"),
+        format!("<item><key>{LAYOUT_TAG}</key><tag><v>x</v></tag><value>64/3/2/1</value></item>"),
+        format!("<item>text<key>{LAYOUT_TAG}</key><value>64/3/2/1</value></item>"),
+    ];
+    let pages = zone_bodies();
+    let placed = |copy: &str, others: &str| {
+        [0, 1, 2].map(|at| {
+            let mut copies = [others; 3];
+            copies[at] = copy;
+            copied(&pages, copies)
+        })
+    };
+    let differs = |copy: &str, others: &str| {
+        let stopped = [unlisted(2), unlisted(2), unlisted(3)];
+        assert_eq!(placed(copy, others), stopped, "{copy} among {others}");
+    };
+    let agrees = |copy: &str, others: &str| {
+        let listed = [unstated(), unstated(), unstated()];
+        assert_eq!(placed(copy, others), listed, "{copy} among {others}");
+    };
+    for item in &hidden {
+        let (ahead, behind) = (format!("{first}{item}"), format!("{item}{first}"));
+        for (other, same) in [
+            (format!("{second}{item}"), &ahead),
+            (format!("{item}{second}"), &behind),
+        ] {
+            for others in [&first, same, &unlaid] {
+                differs(&other, others);
+            }
+            agrees(same, &first);
         }
+        agrees(&ahead, &behind);
+        agrees(&behind, &ahead);
+        for none in [
+            format!("{item}{short}"),
+            format!("{second}{item}{second}"),
+            format!("{second}{short}{item}"),
+        ] {
+            differs(&none, &first);
+            agrees(&none, &unlaid);
+        }
+        agrees(item, &first);
+    }
+    for item in &unread {
+        for none in [
+            format!("{second}{item}"),
+            format!("{item}{second}"),
+            format!("{first}{item}"),
+            format!("{item}{first}"),
+        ] {
+            differs(&none, &first);
+            agrees(&none, &unlaid);
+            agrees(&none, &twice);
+        }
+        agrees(item, &first);
+        agrees(item, &second);
     }
 }
 

@@ -260,18 +260,27 @@ of the executable, whether or not the case uses `Start`:
   its opener gives it, so a case that hands a descriptor to a program clears the flag in the child, in
   a `pre_exec` hook.
 - A child that the process forks through the C library's `fork` requests SIGKILL at the exit of the
-  thread that forked it, and starts its program once a watcher process holds a process descriptor
-  of it. The standard library forks for a `Command` that carries a `pre_exec` hook, that sets a
+  thread that forked it and, where a watcher process answered at the start of the test process,
+  starts its program once that watcher holds a process descriptor of it. The standard library forks
+  for a `Command` that carries a `pre_exec` hook, that sets a
   user or group id, or that names its program with no slash and changes `PATH`, which
   `env("PATH", ..)` and `env_clear()` both do. Where a user or group id setting changes the
   child's effective id, the kernel clears the child's request for SIGKILL at that change, which
-  follows the fork handler, and the watcher's SIGKILL reaches a child of another user id only
-  where the watcher holds `CAP_KILL`. A case
+  follows the fork handler. The kernel also clears the request where the child's `exec` starts a
+  set-user-ID program, a set-group-ID program or a program with file capabilities. The kernel
+  permits the watcher's SIGKILL where the watcher's real or effective user id equals the child's
+  real or saved set-user-ID, or where the watcher holds `CAP_KILL` in the child's user namespace.
+  A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
-  run. A child whose handoff to the watcher fails ends by SIGKILL before its program starts, or by
+  run. A child whose request for SIGKILL the kernel refuses, or whose handoff to the watcher fails,
+  writes one line on descriptor 2, where that descriptor takes it at once, and ends by SIGKILL
+  before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
-  later, to the process group the child leads.
+  later, to the process group the child leads. Where no watcher answered at the start of the
+  process, `arranged` records it and a child hands nothing over. Its request for SIGKILL at the
+  exit of its forking thread is then the only cleanup, and a child whose request the kernel
+  cleared is not ended.
 
 A child that the standard library starts through `posix_spawn`, a
 process that left its starter's group and a child of a process that forked and ran on without `exec`
@@ -758,7 +767,10 @@ user service manager that gives `systemd-run --user --scope -p Delegate=yes`, si
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
 fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
-test executable and Linux 6.9 for the cases of `restart::watcher::tests` that end a role
+test executable, Linux 6.9 for the cases of `restart::watcher::tests` that end a role, and a kernel
+that lets its user make a user namespace (`unshare` with `CLONE_NEWUSER`) for the third run of
+`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit`; a test process that holds
+`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that run with no namespace
 ([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
@@ -773,8 +785,11 @@ records which of the descriptors 0, 1 and 2 the process started without during `
 processing on Linux alone (`record` of `crates/kestrike-tools/src/tools/chaos_validate_contract.rs`);
 on another target each standard descriptor reads as open, and a tool writes to the null device the
 Rust runtime opened where the script's interpreter holds `None`. That recorder is the one initializer
-the package's sources register, and the validator, the judges, the harness and the fence probe read it
-through `closed_at_start` of the same file. The case
+the tools binary's sources register, and the validator, the judges, the harness and the fence probe read it
+through `closed_at_start` of the same file. The library's test executable registers a second
+initializer, `ARRANGE` of `crates/kestrike-tools/src/restart/watcher.rs`, which `src/lib.rs` declares
+under `#[cfg(test)] mod restart;` and `src/restart/mod.rs` under
+`#[cfg(all(target_os = "linux", not(miri)))] mod watcher;`. The case
 `the_package_registers_one_initializer_and_defines_closed_at_start_once` of
 `cargo test -p kestrike-tools --test tools -- start_recorder::` reads the tokens of each `.rs` file under
 the package's `src/` whose text holds `link_section` or `closed_at_start`. It compares the direct tokens
@@ -783,8 +798,12 @@ as it is written and each braced group as `{..}`: a pass covers the registration
 identifier `link_section` in those files. It says nothing of an initializer that a
 dependency or the Rust runtime links in, of which function a tool calls, of a source compiled from
 another place or under another suffix, or of a `cfg` on a whole file, since an inner attribute stays
-out of the item's tokens. It fails on a second `link_section`, whatever section it names; on
-a `link_section` whose item, with its outer attributes, is other than
+out of the item's tokens. It compares the report with the recorder's three lines and three more: the
+line of `ARRANGE` and one line for each of those two declarations, read from the two files that
+hold them. It fails on a `link_section` in any further source, whatever section it names; on a
+declaration of `restart` or of `watcher` in those two files that is changed, repeated, missing or
+inside a group, and where either file is unread; on
+a `link_section` of the recorder's file whose item, with its outer attributes, is other than
 `#[cfg(target_os = "linux")] #[used] #[unsafe(link_section = ".init_array")] static RECORD: extern "C" fn() = record;`
 at the file's top level; on a second `fn closed_at_start`; on operands in the recorder's file that
 directly follow the identifier `fcntl`, name `F_GETFD` and differ in their tokens from
@@ -796,7 +815,9 @@ what it leads to fails. A hidden entry of that kind fails no walk, an editor's l
 nowhere among them, and the walk passes over each other visible one, as a backup link that leads to a
 file; it opens no entry it passes over. The case
 `the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
-report. On Linux, the case
+report, and the case
+`the_test_executable_s_initializer_is_recorded_under_its_two_declarations_alone` each form of those
+two declarations. On Linux, the case
 `the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
 form of the walk in a tree, and two cases start the built `chaos-run-scenario` through
 `restart::bounded`, which needs a kernel with `pidfd_open` and `waitid` with `P_PIDFD`. The case
@@ -1468,12 +1489,14 @@ it and, for a relative path, the working directory.
 ## The no-Python rule
 
 ```sh
-bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT)
+bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT [--since BASE])
 ```
 
 No tree that an entry below reads holds Python. One function, `judged` of
-`crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults, and every
-entry below calls it. It reads the tree alone: it takes no base commit and compares no count, and the
+`crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults. The
+hooks, the build script and a bare `--commit` call it. With `--since`, the tool reads each commit's
+tree by the same rule and compares the commit's port list and shell files with its first parent's.
+`judged` reads the tree alone: it takes no base commit and compares no count, and the
 one list it reads is the rule's own source file in the tree it judges. A tree fails:
 
 - for each tracked path that ends in `.py`, `.pyi`, `.pyw` or `.ipynb`, in any ASCII case, whatever the
@@ -1556,26 +1579,76 @@ replaces while it waits behind a running one of the workflow's concurrency group
 push reads its own head. `main` moves by one merge for each pull request, whose test merge the step
 read ahead of it.
 
-The package `no-python` holds the build script and a library with no item, whose test target holds
-no case and makes a test build of the workspace build the package. The script compiles the rule's two source
-files `rule.rs` and `tree.rs`, which name only the standard library, and reads the port list from
-the index as every entry does. It runs Git in the
-checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
-`GIT_OBJECT_DIRECTORY`, and tells Cargo to watch the index file, so Cargo runs it again after each
-`git add`, commit or checkout and rebuilds no other crate for it. It stops the build with one line for
-each fault, and with `the index has no verdict` where the directory is not the top of a Git work
-tree: a copy of the tree without its repository, or below another repository's top, does not build
-the workspace. Of a regular file whose lines the rule does not read, an entry reads the first two
-bytes, which say whether the file opens as a script, and reads a script whole. Every entry starts
-Git with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_NO_LAZY_FETCH=1`, so it reads each object as the
-repository stores it, and an object that a partial clone lacks is a failed read with no verdict. A file that is in the work tree and not in the
+The package `no-python` holds the build script `check-index.rs` and a library with no item, whose
+test target holds no case and makes a test build of the workspace build the package. The script
+compiles the rule's two source files `rule.rs` and `tree.rs`, which name only the standard library,
+and reads the port list from the index as every entry does. It runs Git in the checkout's top
+directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+`GIT_OBJECT_DIRECTORY`. Cargo runs the script in every build that holds the package and rebuilds
+the package's empty library behind it and no other crate: the script names Cargo the path
+`/dev/null/every-build`, which is missing on every Unix host, and Cargo runs a script again when a
+path it names is missing. The path is absolute because Cargo leaves a path below
+`$CARGO_HOME/git` or `$CARGO_HOME/registry` unchecked. The verdict is therefore the index's at each
+build. A second checkout that builds into the same target directory gets the verdict of its own
+index, and so does an index file whose modification time is older than the last build. The script
+is not named `build.rs`: a target directory that holds a run of a script of that name, as the
+script was before it ran in every build, compiles and runs this one anew.
+
+Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
+takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
+in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
+2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured.
+
+The script stops the build with one line for each fault, and with `the index has no verdict` where
+the directory is not the top of a Git work tree: a copy of the tree without its repository, or
+below another repository's top, does not build the workspace.
+
+Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
+which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
+`GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
+have another length than the id the entry named: Git then read the name as a ref or an
+abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
+list, for a file the rule selects by its path, and for a script. Of any other file it keeps the
+first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
+at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
+line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
+each with its path and its line, and a tree whose findings take more has no verdict.
+
+Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
+`GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
+`GIT_ALLOW_PROTOCOL`, the four pathspec variables set to 0 and `LC_ALL=C`. Git then reads each
+object as the repository stores it, also where the repository's configuration sets
+`core.useReplaceRefs=true`, and an object that a partial clone lacks is a failed read with
+no verdict. A Git older than 2.45.0 does not read `GIT_NO_LAZY_FETCH` and starts the fetch, which
+the empty protocol list refuses. A Git child that exits with success and writes a line that opens
+with `error:` or `fatal:` to standard error has no verdict: Git lists a sparse index whose folded
+tree it cannot read without that directory and exits 0.
+
+A child that gives no sign for 120 seconds is killed, and the tree has no verdict. A sign is the
+end of a listing, one reply of the batch read and judged, or the child's exit after its last byte,
+so the limit runs from one sign to the next and is no limit on the whole read. Every read that
+ends in an error kills its child where the child's status says it still runs, and waits at most
+five seconds for its exit; a child whose status cannot be read gets no signal, and the refusal
+says what the stop found. The threads that read a child's streams are not joined, so a refusal
+returns while another process holds a stream open, and such a thread stays until that process
+closes the stream or the tool exits. On Linux the tool refuses a start with SIGCHLD ignored, under
+which the kernel reaps a child and may give its process id to another process.
+
+`--pushed` reads a ref line from its right: the remote id, the remote ref name and the local id
+are its last three fields with one space between two, and every byte before them is the push
+source, which may hold spaces. A remote ref name may hold any white space but an ASCII control
+byte. The local id's tree is listed by that id, and the listing's ids must have its length. The
+hook's second reader, `pre-push-checks`, cuts a line at any white space and refuses a line that
+this reader takes for its white space. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, the tree's port list has another form than the rule reads, a file the rule reads whole does not fit in memory, `COMMIT` or `BASE` names no single commit, or a ref line is not two ref names and two full object ids in four fields | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or of the tree's findings, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
@@ -1585,7 +1658,10 @@ names an interpreter, a workflow line that starts one and a new starting line in
 `scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
-row, and on a commit that adds a shell file with no Python.
+row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
+the build script to the index of each build, the listings to Git's order, the ref lines to Git's
+fields and the repository's id length, the reads to the bound on one file, and each Git child to
+its limit and to no fetch.
 
 ## The readiness word tables
 
