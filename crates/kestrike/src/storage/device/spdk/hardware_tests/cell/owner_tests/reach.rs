@@ -496,44 +496,48 @@ fn a_shard_record_that_does_not_decode_ends_the_exercise_loop_with_the_store_s_r
     );
 }
 
+/// A zeroing behind an enrolled tenure removes the rig's store, and the next open enrolls a label of its own in the store it makes, whether that store reads its own identity or repeats the removed store's.
 #[test]
 fn a_single_reach_rig_zeroes_behind_an_enrolled_tenure_and_the_next_open_enrolls_again() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
     use crate::failover::records::LabelState;
     let _gated = crate::storage::gated();
-    let mut setup = crate::bind::authority_tests::Setup::new();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let state = setup.state.clone();
-    let store = state.join(crate::soak::STORE_DIR);
-    let mut rig = single_reach(&mut setup, &arena, &state, false);
-    let label = |rig: &mut Sim<'_>| {
-        let records = rig.records().expect("the tenure's store handle");
-        let label = records.enrolled().and_then(|read| read.value().label);
-        label.expect("the open enrolled a label")
-    };
-    let storages = Storages::default();
-    let (first, tenure) = opened(&mut rig, &state, &storages);
-    assert_eq!(first.open, Opened::Cold, "{first:?}");
-    let earlier = label(&mut rig);
-    clean_stop(&mut rig, tenure).unwrap();
-    let enrolled = identity_of(&store);
-    assert_eq!(zero(&mut rig, &state, &shape()), Ok(()));
-    assert!(!store.exists(), "the zeroing removed the rig's store");
-    let storages = Storages::default();
-    let (second, tenure) = opened(&mut rig, &state, &storages);
-    assert_eq!(
-        (second.open, second.reason_code.as_str()),
-        (Opened::Cold, "Open"),
-        "{second:?}"
-    );
-    let fresh = label(&mut rig);
-    assert_eq!(
-        (earlier.state, fresh.state),
-        (LabelState::Committed, LabelState::Committed)
-    );
-    assert_ne!(fresh.id, earlier.id);
-    assert_ne!(identity_of(&store), enrolled);
-    clean_stop(&mut rig, tenure).unwrap();
+    for repeats in [false, true] {
+        let mut setup = crate::bind::authority_tests::Setup::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let state = setup.state.clone();
+        let store = state.join(crate::soak::STORE_DIR);
+        let mut rig = single_reach(&mut setup, &arena, &state, false);
+        let label = |rig: &mut Sim<'_>| {
+            let records = rig.records().expect("the tenure's store handle");
+            let label = records.enrolled().and_then(|read| read.value().label);
+            label.expect("the open enrolled a label")
+        };
+        let storages = Storages::default();
+        let (first, tenure) = opened(&mut rig, &state, &storages);
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let earlier = label(&mut rig);
+        clean_stop(&mut rig, tenure).unwrap();
+        let enrolled = identity_of(&store);
+        let repeating = repeats.then(|| owner::Repeating::of(&enrolled));
+        assert_eq!(zero(&mut rig, &state, &shape()), Ok(()), "{repeats}");
+        assert!(!store.exists(), "the zeroing removed the rig's store");
+        let storages = Storages::default();
+        let (second, tenure) = opened(&mut rig, &state, &storages);
+        drop(repeating);
+        assert_eq!(
+            (second.open, second.reason_code.as_str()),
+            (Opened::Cold, "Open"),
+            "{repeats}: {second:?}"
+        );
+        let fresh = label(&mut rig);
+        assert_eq!(
+            (earlier.state, fresh.state),
+            (LabelState::Committed, LabelState::Committed)
+        );
+        assert_ne!(fresh.id, earlier.id, "{repeats}");
+        clean_stop(&mut rig, tenure).unwrap();
+    }
 }
 
 #[test]
@@ -643,7 +647,7 @@ fn sighted_open(
     (record, sighted.take())
 }
 
-/// Refusing a pre-zeroing store on single reach preserves the label-root invariant even if the removal's second directory sync fails: warm opens after settlement and after recovery load roots whose format ID equals the replacement store's committed label ID.
+/// Refusing a pre-zeroing store on single reach preserves the label-root invariant even if the removal's second directory sync fails: warm opens after settlement and after recovery load roots whose format ID equals the replacement store's committed label ID. Behind the cut removal the refused store stands at the staging name, so the replacement differs from it in identity; behind a whole removal the replacement commits a label of its own whether it reads its own identity or repeats the removed store's.
 #[test]
 fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_roots_it_formatted() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
@@ -651,7 +655,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
     use std::collections::VecDeque;
     let _gated = crate::storage::gated();
     let sync = RecordStep::DirectorySync;
-    for cut in [true, false] {
+    for (cut, repeats) in [(true, false), (false, false), (false, true)] {
         let mut setup = crate::bind::authority_tests::Setup::new();
         let dir = setup.state.clone();
         let store = dir.join(crate::soak::STORE_DIR);
@@ -714,6 +718,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             VecDeque::from([Ok(crate::soak::draw(&mut lock.borrow_mut(), pair))])
         };
         let behind = || owner::drawn_behind_zero(&dir, draw);
+        let repeating = repeats.then(|| owner::Repeating::of(&refusing));
         let (drawn, _) = scripted(script, Box::new(|_| {}), behind);
         assert_eq!((drawn.is_err(), calls), (cut, if cut { 1 } else { 2 }));
         assert!(!store.exists(), "{cut}");
@@ -721,19 +726,22 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
             .borrow_mut()
             .extend(drawn.into_iter().flatten().flatten());
         let (second, fresh) = sighted_open(&mut rig, &dir, &sighted);
+        drop(repeating);
         assert_eq!(
             (second.open, second.reason_code.as_str()),
             (Opened::Cold, "Open"),
-            "{cut}: {second:?}"
+            "{cut} {repeats}: {second:?}"
         );
         let (fresh_roots, Some(fresh)) = fresh.unwrap() else {
             panic!("the second open committed a label");
         };
         assert_eq!(fresh.state, LabelState::Committed, "{cut}");
         assert_eq!(fresh_roots, Some(fresh.id), "{cut}");
-        assert_ne!(fresh.id, earlier.id, "{cut}");
+        assert_ne!(fresh.id, earlier.id, "{cut} {repeats}");
         let created = identity_of(&store);
-        assert_ne!(created, refusing, "{cut}");
+        if cut {
+            assert_ne!(created, refusing, "the refused store stands staged");
+        }
 
         type Step<'s> = (&'s str, &'s dyn Fn() -> Result<(), Cut>);
         let mut steps: [Step<'_>; 2] = [

@@ -1561,34 +1561,36 @@ fn entries(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     found
 }
 
-/// A refused draw retires the store in the lock's state directory, the one the draw read, and draws again from a fresh store there. A second state directory keeps its store's identity and every byte.
+/// A refused draw retires the store in the lock's state directory, the one the draw read, and draws again from a fresh store there: the refusing store's watermark does not read, so the sessions the second draw gives come from a store made behind the removal. They are given whether the fresh store reads its own identity or repeats the removed store's. A second state directory keeps its store's identity and every byte.
 #[test]
 fn a_refused_draw_retires_the_store_of_the_lock_s_directory_and_no_store_of_another() {
-    let (ours, other) = (BuildScratch::new(), BuildScratch::new());
-    let (_held, _) = stored(&other);
-    let store = other.path().join("soak-store");
-    let standing = || {
-        let root = std::fs::File::open(&store).ok();
-        let born = root.map(|root| identity(&root).unwrap().1);
-        (born, entries(other.path()))
-    };
-    let before = standing();
-    Record::sample().write(&ours.anchored());
-    let mut lock = OwnerLock::acquire(ours.path()).unwrap();
-    unreadable_watermark(ours.path());
-    let live = ours.path().join("soak-store");
-    let refusing = identity_of(&live);
-    let mut sessions = Sessions::new(&mut lock);
-    let drawn = sessions.draw(1);
-    assert_eq!(standing(), before, "the other directory's store");
-    assert_eq!(drawn, Ok(()));
-    let taken = numbers(&sessions.take());
-    assert!(
-        taken.len() == 2 && 0 < taken[0] && taken[0] < taken[1],
-        "{taken:?}"
-    );
-    assert_ne!(identity_of(&live), refusing);
-    assert_eq!(leftovers(ours.path()), ["soak-store"]);
+    for repeats in [false, true] {
+        let (ours, other) = (BuildScratch::new(), BuildScratch::new());
+        let (_held, _) = stored(&other);
+        let store = other.path().join("soak-store");
+        let standing = || {
+            let root = std::fs::File::open(&store).ok();
+            let born = root.map(|root| identity(&root).unwrap().1);
+            (born, entries(other.path()))
+        };
+        let before = standing();
+        Record::sample().write(&ours.anchored());
+        let mut lock = OwnerLock::acquire(ours.path()).unwrap();
+        unreadable_watermark(ours.path());
+        let refusing = identity_of(&ours.path().join("soak-store"));
+        let mut sessions = Sessions::new(&mut lock);
+        let repeating = repeats.then(|| Repeating::of(&refusing));
+        let drawn = sessions.draw(1);
+        let taken = numbers(&sessions.take());
+        drop(repeating);
+        assert_eq!(standing(), before, "the other directory's store: {repeats}");
+        assert_eq!(drawn, Ok(()), "{repeats}");
+        assert!(
+            taken.len() == 2 && 0 < taken[0] && taken[0] < taken[1],
+            "{repeats}: {taken:?}"
+        );
+        assert_eq!(leftovers(ours.path()), ["soak-store"], "{repeats}");
+    }
 }
 
 /// For a mismatched, missing, relative, or final-symlink state path, `five_phases` returns the same `Cut` as `admits` before the first open, stretch, draw, or zeroing. The media prefix and both state directories stay unchanged. When an ancestor symlink leads to the lock's directory, `admits` returns its canonical path.
@@ -1914,15 +1916,16 @@ enum Second {
     Refused,
 }
 
-/// After a refused draw, one removal completes through its last `DirectorySync` before the retry, and the retry finds the list of store entries empty. An eager retry creates the replacement store; a deferred retry leaves creation to the next take. The replacement retains the `soak-store` name through settlement and recovery, and the device reopens warm under its sessions. A second refusal ends the run after two draws; the next take creates a fresh store.
+/// After a refused draw, one removal completes through its last `DirectorySync` before the retry, and the retry finds the list of store entries empty. An eager retry creates the replacement store; a deferred retry leaves creation to the next take. The replacement gives the first sessions of a store, whether it reads its own identity or repeats the removed store's. It retains the `soak-store` name through settlement and recovery, and the device reopens warm under its sessions. A second refusal ends the run after two draws; the next take creates a fresh store.
 #[test]
 fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_later_step_installs_it()
  {
     assert_eq!(retirement_steps(), RETIREMENT);
     let seconds = [Second::Eager, Second::Deferred, Second::Refused];
-    for (second, refused) in seconds
+    for ((second, refused), repeats) in seconds
         .into_iter()
         .flat_map(|second| (0..3).map(move |at| (second, at)))
+        .flat_map(|row| [false, true].map(|repeats| (row, repeats)))
     {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
@@ -1962,8 +1965,9 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
             }
         };
         let observe = Box::new(move |step| noted.borrow_mut().push(step));
+        let repeating = repeats.then(|| Repeating::of(&refusing));
         let (drawn, _) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
-        let case = format!("{second:?}, the first batch's refusal at {refused}");
+        let case = format!("{second:?}, the first batch's refusal at {refused}, {repeats}");
         assert_eq!(calls, 2, "{case}");
         let at_redraw = (Vec::<String>::new(), RETIREMENT.to_vec());
         assert_eq!(found, Some(at_redraw), "{case}");
@@ -1973,6 +1977,7 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
             assert_eq!(recover_store(dir), Ok(()));
             assert_eq!(leftovers(dir), Vec::<String>::new());
             let fresh = numbers(&taken_authorities(&mut lock, 1));
+            drop(repeating);
             assert_eq!(
                 (fresh, leftovers(dir)),
                 (vec![earlier[0]], vec!["soak-store".to_owned()])
@@ -1998,9 +2003,9 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
             assert_eq!(leftovers(dir), Vec::<String>::new());
             taken = taken_authorities(&mut lock, 2);
         }
+        drop(repeating);
         assert_eq!(numbers(&taken), &earlier[..2], "{case}");
         let created = identity_of(&dir.join("soak-store"));
-        assert_ne!(created, refusing, "{case}");
         let cold = opened_under(&mut rig, dir, taken);
         assert_eq!(cold, (Opened::Cold, Some(earlier[0])), "{case}");
         settled_and_recovered_under(&mut rig, (dir, &mut lock), (&created, false), earlier[0]);
@@ -2474,11 +2479,12 @@ fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
+/// A store whose removal ended behind its marker gives no session, and no draw or recovery writes its directory. A draw behind a zeroing finishes the removal and gives the first sessions of a fresh store, whether that store reads its own identity or repeats the removed store's. Where that draw's removal is cut behind the store's rename, the marked store stands at the staging name beside the store the next draw makes, and the two differ in identity.
 #[test]
 fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_behind_a_zeroing_finishes_it()
  {
     let sync = RecordStep::DirectorySync;
-    for fails in [false, true] {
+    for (fails, repeats) in [(false, false), (false, true), (true, false)] {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let live = dir.join("soak-store");
@@ -2532,10 +2538,19 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
                 "the marker stands behind the retry that failed"
             );
         }
-        assert_eq!(sessions.draw(1), Ok(()), "{fails}");
+        let repeating = repeats.then(|| Repeating::of(&marked));
+        assert_eq!(sessions.draw(1), Ok(()), "{fails} {repeats}");
         let taken = numbers(&sessions.take());
-        assert_eq!(taken, &earlier[..2], "a fresh store's sessions: {fails}");
-        assert_ne!(identity_of(&live), marked, "{fails}");
+        drop(repeating);
+        let fresh = "a fresh store's sessions";
+        assert_eq!(taken, &earlier[..2], "{fresh}: {fails} {repeats}");
+        if fails {
+            assert_ne!(
+                identity_of(&live),
+                marked,
+                "the marked store stands at the staging name"
+            );
+        }
         let left: &[&str] = match fails {
             true => &["soak-store", "soak-store.removed", RETIRING],
             false => &["soak-store"],
