@@ -18,10 +18,10 @@ use rustix::process::{
 };
 
 use super::{
-    ACK, ANSWER_MS, Arranged, FLOOR, GROUPED, HANDED, Held, REPORT, Record, SPARE, UNHANDED,
-    UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge, answer, answered, arranged, exempt,
-    followed, handed, look, own_child, pair, polled, received, record, said, sent, signalled,
-    stands, turned,
+    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, Held, Info, Queued, REPORT, Record,
+    SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge, answer,
+    answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued, received,
+    record, said, sent, signalled, stands, turned,
 };
 use crate::chaos_harness::Stopper;
 use crate::fixtures::tests::script;
@@ -688,6 +688,109 @@ fn a_handoff_sends_its_record_again_behind_a_signal_of_another_sender() {
     assert_eq!(named(&again), sender.to_string());
     acknowledge(&again).expect("the acknowledgment is queued");
     assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+}
+
+/// The queued [`ACK`] uses `acknowledge`'s record format with `value` as its payload.
+fn queued_with(pin: &OwnedFd, value: u8) -> io::Result<()> {
+    // SAFETY: all-zero bytes are a valid `siginfo_t`.
+    let mut info = Info {
+        whole: unsafe { std::mem::zeroed() },
+    };
+    info.queued = Queued {
+        signal: ACK,
+        error: 0,
+        code: libc::SI_QUEUE,
+        sender: Sender {
+            process: 0,
+            user: 0,
+            value: libc::sigval {
+                sival_ptr: std::ptr::without_provenance_mut(usize::from(value)),
+            },
+        },
+    };
+    info.whole.si_signo = ACK;
+    info.whole.si_errno = 0;
+    info.whole.si_code = libc::SI_QUEUE;
+    queued(pin, ACK, &raw const info, 0)
+}
+
+#[test]
+fn a_handoff_sends_its_record_again_behind_a_queued_signal_of_another_value() {
+    let [far, near] = pair().expect("the record socket is made");
+    let sender = handing(&near, ANSWER_MS);
+    let pin = handed_record(&far);
+    queued_with(&pin, HANDED + 1).expect("the signal of another value is queued");
+    let again = handed_record(&far);
+    assert_eq!(named(&again), sender.to_string());
+    acknowledge(&again).expect("the acknowledgment is queued");
+    assert_eq!(exit_of(sender), Some(0), "the handoff ends");
+}
+
+/// The role sends `STRIPPED` for an [`ACK`] record of `SI_USER` with sender 0 and user 0.
+const STRIPPED: u8 = b'u';
+/// The role sends `KEPT` for any other [`ACK`] record.
+const KEPT: u8 = b'k';
+
+/// Under a soft `RLIMIT_SIGPENDING` of 0, the role blocks [`ACK`], sends [`GO`], reports the
+/// form of the next [`ACK`] record as [`STRIPPED`] or [`KEPT`], and then calls `handed`. Status
+/// 2 means setup failed or the role failed to send `form`; status 3 means `sigtimedwait` timed
+/// out or failed.
+fn hands_over_at_the_pending_signal_limit(near: &OwnedFd) -> libc::c_int {
+    // SAFETY: all-zero bytes are a valid `rlimit`, `sigset_t`, `siginfo_t` and `timespec`. Each
+    // call reads or writes locals that outlive it. `sigtimedwait` fills `info` before the
+    // accessors read it.
+    let form = unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_SIGPENDING, &raw mut limit) != 0 {
+            return 2;
+        }
+        limit.rlim_cur = 0;
+        let mut wake: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut wake);
+        libc::sigaddset(&raw mut wake, ACK);
+        if libc::setrlimit(libc::RLIMIT_SIGPENDING, &raw const limit) != 0
+            || libc::sigprocmask(libc::SIG_BLOCK, &raw const wake, std::ptr::null_mut()) != 0
+            || !said(near, GO)
+        {
+            return 2;
+        }
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let mut pause: libc::timespec = std::mem::zeroed();
+        pause.tv_sec = 10;
+        if libc::sigtimedwait(&raw const wake, &raw mut info, &raw const pause) != ACK {
+            return 3;
+        }
+        match info.si_code == libc::SI_USER && info.si_pid() == 0 && info.si_uid() == 0 {
+            true => STRIPPED,
+            false => KEPT,
+        }
+    };
+    if !said(near, form) {
+        return 2;
+    }
+    libc::c_int::from(!handed(near.as_raw_fd(), ANSWER_MS))
+}
+
+#[test]
+fn a_handoff_ends_on_the_record_the_kernel_strips_at_the_pending_signal_limit() {
+    let [far, near] = pair().expect("the record socket is made");
+    let role = Owned::forked(forked(|| hands_over_at_the_pending_signal_limit(&near)));
+    assert_eq!(
+        answered(&far, ANSWER_MS),
+        Some(GO),
+        "the role blocks the signal under its limit"
+    );
+    acknowledge(&role.pin).expect("the first acknowledgment is queued");
+    assert_eq!(
+        answered(&far, ANSWER_MS),
+        Some(STRIPPED),
+        "the kernel strips a queued record at a pending-signal limit of 0"
+    );
+    let pin = handed_record(&far);
+    acknowledge(&pin).expect("the acknowledgment is queued");
+    let status = role.within(BOUND, "the role");
+    let exit = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status));
+    assert_eq!(exit, Some(0), "the handoff ends");
 }
 
 #[test]
