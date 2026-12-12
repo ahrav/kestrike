@@ -1168,16 +1168,19 @@ fn a_drain_cut_with_get_data_held_on_the_link_stops_the_driver_once() {
     let mut doubled = Doubled::new();
     let requested = Arc::new(AtomicBool::new(false));
     let asking = Arc::clone(&requested);
-    let mut flying = 0_u32;
+    let held_at_cut = Rc::new(Cell::new(0_usize));
+    let holding = Rc::clone(&held_at_cut);
     let link: Link = Box::new(move |(request, ended), net| {
         if ended.is_none() && request.is_some_and(|request| request.op == Op::Get) {
-            flying += 1;
             let held = Faults {
                 delay: 1_000,
                 ..Faults::default()
             };
             net.set_faults(0, held);
-            asking.store(flying >= 3, Ordering::Release);
+            if holding.get() == 0 && net.nic_held() > 0 {
+                holding.set(net.nic_held());
+                asking.store(true, Ordering::Release);
+            }
         }
     });
     let plant = Plant {
@@ -1192,11 +1195,68 @@ fn a_drain_cut_with_get_data_held_on_the_link_stops_the_driver_once() {
     let class = largest_class();
     let requests = [fill(27, 1, class), get(27, class)];
     let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert!(
+        held_at_cut.get() > 0,
+        "GET data held on the link at the cut"
+    );
     assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
     let Stopped::Unfinished(cut) = &tenured.stopped else {
         panic!("the drain's window cut the get: {tenured:?}");
     };
     assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
+}
+
+#[test]
+fn a_stop_request_read_at_a_turn_s_start_counts_its_drain_from_the_reading_behind_the_operations_poll()
+ {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = Arc::new(AtomicBool::new(false));
+    let (armed, jump) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0_u64)));
+    let (arming, jumping, asked) = (Rc::clone(&armed), Rc::clone(&jump), Arc::clone(&requested));
+    let link: Link = Box::new(move |(request, ended), _| {
+        if ended.is_none() && request.is_some_and(|request| request.op == Op::Fill) {
+            arming.set(true);
+        }
+        if asked.load(Ordering::Acquire) && jumping.get() == 0 {
+            jumping.set(60_000_000);
+        }
+    });
+    let (plant, log) = logged(Plant {
+        link: Some(link),
+        ..Plant::default()
+    });
+    let ticks = || {
+        if armed.get() {
+            requested.store(true, Ordering::Release);
+        }
+        boot_ticks()
+    };
+    let clock = || clock_us().map(|us| us.saturating_add(jump.get()));
+    let run = Run {
+        requested: Some(&requested),
+        ticks_ns: &ticks,
+        clock_us: &clock,
+        ..Run::of(1)
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        plant,
+        &[fill(5, 1, largest_class())],
+    );
+    assert!(
+        jump.get() > 0,
+        "the clock moved during the latching turn's poll"
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let seen = seen(&log);
+    assert!(
+        seen.contains(&Seen::Uploaded(UploadOutcome::Published)),
+        "{seen:?}"
+    );
 }
 
 #[test]
