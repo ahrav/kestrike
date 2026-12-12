@@ -2364,6 +2364,93 @@ fn a_draw_in_a_state_directory_that_is_no_private_directory_leaves_a_marker_that
     assert_eq!(leftovers(dir), ["soak-store"]);
 }
 
+/// A draw reads the retirement marker, and removes one that names no directory, in the directory its lock holds. Another directory that takes the lock's state path keeps its own marker and receives no store, whether it takes the path ahead of the draw or between the draw's read of the names and the marker's unlink. The marker of the held directory is removed, and with the path back at that directory the next draw gives the sessions of a new store.
+#[test]
+fn a_draw_removes_the_marker_of_the_directory_its_lock_holds_and_none_of_a_directory_at_the_lock_s_path()
+ {
+    for inside in [false, true] {
+        let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+        let scratch = BuildScratch::made(aside.path(), "cell-store");
+        let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+        let (mut lock, earlier) = stored(&scratch);
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(&root, MARKER_UNLINK), Err(cut), "{inside}");
+        assert_eq!(leftovers(&root), [RETIRING], "{inside}");
+        state::publish(other.path(), RETIRING, b"7 11\n").unwrap();
+        let substitute = entries(other.path());
+        let names = (root.clone(), moved.clone(), other.path().to_owned());
+        let substituted = move || {
+            state::aside(&names.0, &names.1).unwrap();
+            state::aside(&names.2, &names.0).unwrap();
+        };
+        let mut pending = Some(substituted);
+        if !inside {
+            pending.take().unwrap()();
+        }
+        let at_first_step = move |_| {
+            if let Some(substituted) = pending.take() {
+                substituted();
+            }
+        };
+        let draw = || taken_authorities(&mut lock, 2);
+        let (taken, reached) = scripted(Vec::new(), Box::new(at_first_step), draw);
+        let refused = Some(Refused::new("store"));
+        assert_eq!(refusals(&taken), [refused.clone(), refused], "{inside}");
+        let removal = [
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync,
+            RecordStep::Unlink,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync,
+        ];
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(reached, removal, "the held marker's removal: {inside}");
+        let renamed: Vec<_> = (substitute.iter())
+            .map(|(path, bytes)| (root.join(path.file_name().unwrap()), bytes.clone()))
+            .collect();
+        assert_eq!(entries(&root), renamed, "the substitute: {inside}");
+        assert_eq!(leftovers(&moved), Vec::<String>::new(), "{inside}");
+
+        state::aside(&root, other.path()).unwrap();
+        state::aside(&moved, &root).unwrap();
+        let taken = taken_authorities(&mut lock, 2);
+        assert_eq!(numbers(&taken), &earlier[..2], "{inside}");
+        assert_eq!(leftovers(&root), ["soak-store"], "{inside}");
+    }
+}
+
+/// `Sessions::draw` removes a refused store by the lock's state path, so it first holds that path to the directory the lock holds. With another directory at the path, whose marker names its live store, the draw is cut ahead of its first draw, and that directory keeps its store, its marker and every byte.
+#[test]
+fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_removes_no_store() {
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let (mut lock, _) = stored(&scratch);
+    let (_held, _) = stored(&other);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(other.path(), SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(other.path()), ["soak-store", RETIRING]);
+    let standing = |dir: &Path| {
+        let found = entries(dir).into_iter();
+        let found = found.map(|(path, bytes)| (path.strip_prefix(dir).unwrap().to_owned(), bytes));
+        (
+            identity_of(&dir.join("soak-store")),
+            found.collect::<Vec<_>>(),
+        )
+    };
+    let (ours, theirs) = (standing(&root), standing(other.path()));
+
+    let mut substituted = Substituted::new(&root, &moved, other.path());
+    let mut sessions = Sessions::new(&mut lock);
+    let drawn = sessions.draw(1);
+    let another = "the state directory's path names another directory than the locked one";
+    assert_eq!(drawn, Err(Cut::new(another)));
+    assert!(sessions.take().is_empty(), "a cut draw left a session");
+    assert_eq!(standing(&root), theirs, "the directory at the lock's path");
+    assert_eq!(standing(&moved), ours, "the directory the lock holds");
+    substituted.restored().unwrap();
+}
+
 /// A removal that finds a marker with no store behind it at any name removes the marker as a draw does: behind a sync of the state directory. Where that sync fails the removal is cut with the marker in place, and the next removal ends with no entry of the store.
 #[test]
 fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
