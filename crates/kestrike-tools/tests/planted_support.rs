@@ -1,5 +1,6 @@
 //! Configuration cases use [`WORD`] to mark planted credentials and [`holding`] to find the
 //! files that hold one.
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
