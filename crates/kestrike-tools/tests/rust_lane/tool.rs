@@ -9,7 +9,7 @@
 
 use std::ffi::OsString;
 use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -84,10 +84,16 @@ pub(crate) fn stand_in_peak(root: &Path, host: &str, prober: Option<(&Path, u64)
     executable(
         &scripts.join("tool.sh"),
         &format!(
-            "#!/bin/bash\n[ \"${{1-}}\" = peak-rss ] || exit 97\n{holds}exec {} . \"$@\"\n",
+            "#!/bin/bash\ncase \"${{1-}}\" in peak-rss | lane-read) ;; *) exit 97 ;; esac\n\
+             {holds}exec {} . \"$@\"\n",
             shell_word(&peak_binary(host))
         ),
     );
+    symlink(
+        top().join("scripts/rust-lane.sh"),
+        scripts.join("rust-lane.sh"),
+    )
+    .expect("the lane script is linked beside the launcher");
 }
 
 fn found() -> Found {
