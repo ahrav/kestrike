@@ -84,7 +84,9 @@ pub(super) enum Seen {
     Uploaded(UploadOutcome),
     /// A get's end with the count of bytes taken.
     Fetched(Fetched, usize),
+    /// The wait expired during an invalidation or while a fill or get awaited client admission.
     Late(Op),
+    Cancelled(Op),
     Unmatched(Invalidated),
     Refused(Op),
 }
@@ -217,7 +219,7 @@ impl Filling {
         }
         if at.late() {
             client.cancel(id);
-            return Step::ended(Outcome::Error, Seen::Late(Op::Fill), retire);
+            return Step::ended(Outcome::Error, Seen::Cancelled(Op::Fill), retire);
         }
         if !self.prepared {
             let (metadata, body) = self.lengths;
@@ -351,7 +353,7 @@ impl Getting {
         let Some(fetched_as) = client.outcome(id) else {
             if at.late() {
                 client.cancel(id);
-                return Step::ended(Outcome::Error, Seen::Late(Op::Get), retire);
+                return Step::ended(Outcome::Error, Seen::Cancelled(Op::Get), retire);
             }
             return Step::default();
         };
@@ -564,6 +566,22 @@ impl<'m, 'c> Wire<'m, 'c> {
         });
     }
 
+    /// A flight expires when the turn clock reaches its bound: the backstop for an admitted fill or get, the wait
+    /// for an invalidation and for a fill or get awaiting client admission.
+    fn expired(&self) -> bool {
+        self.flight.as_ref().is_some_and(|flight| {
+            let at = Deadlines {
+                now_us: self.now_us,
+                end_us: flight.end_us,
+            };
+            match &flight.doing {
+                Stage::Fill(Filling { put: Some(_), .. })
+                | Stage::Get(Getting { get: Some(_), .. }) => at.late(),
+                Stage::Fill(_) | Stage::Get(_) | Stage::Invalidate(_) => at.passed(),
+            }
+        })
+    }
+
     fn progress(&mut self) {
         let (client, past) = (&mut self.client, self.plant.high_past);
         let deadline_past = self.plant.deadline_past_us;
@@ -643,6 +661,10 @@ impl Ops for Wire<'_, '_> {
         }
         self.turn = self.turn.saturating_add(1);
         self.net.borrow_mut().advance(self.turn);
+        // An expired flight ends before the client's poll receives this turn's replies.
+        if self.expired() {
+            self.progress();
+        }
         let report = self.client.poll(self.now_us);
         if let Some(error) = report.failed {
             self.failure = Some(format!("the link failed with {error:?}"));

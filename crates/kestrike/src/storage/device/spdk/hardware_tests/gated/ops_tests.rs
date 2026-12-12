@@ -17,6 +17,7 @@ use super::sizing::Pattern;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::{CoveragePage, Layout};
 use crate::net::link::{Faults, Net, TxRelease};
+use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
 use crate::storage::DomainReport;
 use crate::storage::device::disk::CommandToken;
@@ -1326,7 +1327,23 @@ const BACKSTOP_WAIT_US: u64 = 30_000;
 const PAST_THE_BACKSTOP_US: u64 = 2_000_000;
 const INSIDE_THE_BACKSTOP_US: u64 = ops::BACKSTOP_US / 2;
 
-fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>) {
+fn of_kind(bytes: &[u8], kind: Kind) -> bool {
+    bytes.get(KIND_AT) == Some(&(kind as u8))
+}
+
+/// The returned link runs `link` and then sets `noted` once a frame of `kind` is queued toward the owner.
+fn noting(kind: Kind, noted: Rc<Cell<bool>>, mut link: Link) -> Link {
+    Box::new(move |turned, net| {
+        link(turned, net);
+        net.retain(1, |bytes| {
+            noted.set(noted.get() || of_kind(bytes, kind));
+            true
+        });
+    })
+}
+
+/// The last value says whether the client sent a PUT CANCEL toward the owner.
+fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>, bool) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -1334,10 +1351,12 @@ fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>,
     let filling = |request: Option<Request>, ended: Option<Outcome>| {
         ended.is_none() && request.is_some_and(|request| request.op == Op::Fill)
     };
+    let cancelled = Rc::new(Cell::new(false));
+    let link = noting(Kind::PutCancel, Rc::clone(&cancelled), blocking(filling));
     let (plant, log) = logged(Plant {
         wait_us: Some(BACKSTOP_WAIT_US),
         deadline_past_us,
-        link: Some(blocking(filling)),
+        link: Some(link),
         ..Plant::default()
     });
     let (tenured, replies) = served(
@@ -1346,21 +1365,22 @@ fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>,
         plant,
         &[fill(24, 1, 0), get(24, 0)],
     );
-    (tenured, replied(&replies), seen(&log))
+    (tenured, replied(&replies), seen(&log), cancelled.get())
 }
 
 #[test]
 fn a_fill_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
-    let (tenured, told, seen) = a_fill_behind_blocked_sends(PAST_THE_BACKSTOP_US);
+    let (tenured, told, seen, cancelled) = a_fill_behind_blocked_sends(PAST_THE_BACKSTOP_US);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     assert_eq!(told, [Replied::Error, Replied::Miss], "{seen:?}");
     let missed = Seen::Fetched(Fetched::Missing, 0);
-    assert_eq!(seen, [Seen::Late(Op::Fill), missed], "{tenured:?}");
+    assert_eq!(seen, [Seen::Cancelled(Op::Fill), missed], "{tenured:?}");
+    assert!(cancelled, "the client sent the fill's PUT CANCEL");
 }
 
 #[test]
 fn a_fill_the_client_decides_inside_the_backstop_reads_the_client_s_end() {
-    let (tenured, told, seen) = a_fill_behind_blocked_sends(INSIDE_THE_BACKSTOP_US);
+    let (tenured, told, seen, cancelled) = a_fill_behind_blocked_sends(INSIDE_THE_BACKSTOP_US);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     assert_eq!(told, [Replied::Error, Replied::Miss], "{seen:?}");
     let (unknown, missed) = (
@@ -1368,6 +1388,7 @@ fn a_fill_the_client_decides_inside_the_backstop_reads_the_client_s_end() {
         Seen::Fetched(Fetched::Missing, 0),
     );
     assert_eq!(seen, [unknown, missed], "{tenured:?}");
+    assert!(!cancelled, "a fill the client decided sends no PUT CANCEL");
 }
 
 fn a_get_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>) {
@@ -1406,7 +1427,7 @@ fn a_get_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error
     let published = Seen::Uploaded(UploadOutcome::Published);
     assert_eq!(
         seen.get(..2),
-        Some(&[published, Seen::Late(Op::Get)][..]),
+        Some(&[published, Seen::Cancelled(Op::Get)][..]),
         "{seen:?}"
     );
 }
@@ -1433,18 +1454,29 @@ fn a_fill_cancelled_at_its_backstop_stays_in_flight_until_the_client_decides_it(
     let mut doubled = Doubled::new();
     let requested = Arc::new(AtomicBool::new(false));
     let asking = Arc::clone(&requested);
-    let mut filled = false;
-    let blocked = move |request: Option<Request>, ended: Option<Outcome>| {
+    let cancelled = Rc::new(Cell::new(false));
+    let (noted, mut filled) = (Rc::clone(&cancelled), false);
+    let link: Link = Box::new(move |(request, ended), net| {
         filled |= request.is_some_and(|request| request.op == Op::Fill);
         if filled && ended.is_some() {
             asking.store(true, Ordering::Release);
         }
-        filled
-    };
+        net.retain(1, |bytes| {
+            let cancel = of_kind(bytes, Kind::PutCancel);
+            noted.set(noted.get() || cancel);
+            !cancel
+        });
+        let blocked = filled && (ended.is_none() || noted.get());
+        let faults = Faults {
+            would_block: if blocked { 100 } else { 0 },
+            ..Faults::default()
+        };
+        net.set_faults(1, faults);
+    });
     let (plant, log) = logged(Plant {
         wait_us: Some(BACKSTOP_WAIT_US),
         deadline_past_us: PAST_THE_BACKSTOP_US,
-        link: Some(blocking(blocked)),
+        link: Some(link),
         ..Plant::default()
     });
     let run = Run {
@@ -1458,12 +1490,137 @@ fn a_fill_cancelled_at_its_backstop_stays_in_flight_until_the_client_decides_it(
         plant,
         &[fill(26, 1, 0)],
     );
-    assert_eq!(seen(&log), [Seen::Late(Op::Fill)], "{tenured:?}");
+    assert_eq!(seen(&log), [Seen::Cancelled(Op::Fill)], "{tenured:?}");
+    assert!(
+        cancelled.get(),
+        "the link dropped the fill's PUT CANCEL: {tenured:?}"
+    );
     assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
     let Stopped::Unfinished(cut) = &tenured.stopped else {
         panic!("the cancelled upload stayed undecided past the drain's window: {tenured:?}");
     };
     assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
+}
+
+fn jumping(jump: Rc<Cell<u64>>, shown: Rc<Cell<u64>>) -> impl Fn() -> Option<u64> {
+    let paced = paced();
+    let jumped = Cell::new(0_u64);
+    move || {
+        jumped.set(jumped.get() + jump.take());
+        let read = paced()? + jumped.get();
+        shown.set(read);
+        Some(read)
+    }
+}
+
+/// The link intercepts the owner's reply for `op` and schedules a forward clock jump before requeuing the reply.
+/// The jump targets `early_us` before the operation's bound: the backstop for a fill or a get, the wait for an
+/// invalidation. The returned flag is true when the link intercepted the reply before that target.
+fn a_reply_landing_at(op: Op, early_us: u64) -> (Vec<Replied>, Vec<Seen>, bool) {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (jump, shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let ticks = jumping(Rc::clone(&jump), Rc::clone(&shown));
+    let (kind, bound_us) = match op {
+        Op::Fill => (Kind::PutResult, WAIT_US + ops::BACKSTOP_US),
+        Op::Get => (Kind::Complete, WAIT_US + ops::BACKSTOP_US),
+        Op::Invalidate => (Kind::Invalidated, WAIT_US),
+    };
+    let landed = Rc::new(Cell::new(false));
+    let (in_time, mut before_us, mut started_us) = (Rc::clone(&landed), 0, None);
+    let (mut ruled, mut done) = (false, false);
+    let link: Link = Box::new(move |(request, ended), net| {
+        if !ruled {
+            let replies = Selector::All(vec![Selector::Toward(0), Selector::Kind(kind)]);
+            let waiting = vec![Rule::new(replies, Effect::Delay(1_000))];
+            net.set_rules(Chain::new(waiting, &[], &MANIFEST).unwrap());
+            ruled = true;
+        }
+        let now_us = shown.get() / 1_000;
+        let flying = ended.is_none() && request.is_some_and(|request| request.op == op);
+        let start_us = *started_us.get_or_insert(before_us);
+        before_us = now_us;
+        if !flying || done {
+            started_us = started_us.filter(|_| flying);
+            return;
+        }
+        let mut reply = None;
+        net.retain(0, |bytes| match of_kind(bytes, kind) {
+            true => {
+                reply = Some(bytes.to_vec());
+                false
+            }
+            false => true,
+        });
+        if let Some(reply) = reply {
+            let target_us = (start_us + bound_us).saturating_sub(early_us);
+            in_time.set(now_us < target_us);
+            jump.set(target_us.saturating_sub(now_us) * 1_000);
+            net.inject(0, &reply);
+            done = true;
+        }
+    });
+    let (plant, log) = logged(Plant {
+        wait_us: Some(WAIT_US),
+        deadline_past_us: PAST_THE_BACKSTOP_US,
+        link: Some(link),
+        ..Plant::default()
+    });
+    let requests = match op {
+        Op::Fill => vec![fill(33, 1, 0)],
+        Op::Get => vec![fill(33, 1, 0), get(33, 0)],
+        Op::Invalidate => vec![fill(33, 1, 0), invalidate(33, 1)],
+    };
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{op:?}: {tenured:?}");
+    (replied(&replies), seen(&log), landed.get())
+}
+
+#[test]
+fn a_reply_taken_on_the_first_poll_at_an_operation_s_bound_reads_error_and_one_ahead_of_it_counts()
+{
+    const AHEAD_US: u64 = 20_000;
+    let published = Seen::Uploaded(UploadOutcome::Published);
+
+    let (told, seen, in_time) = a_reply_landing_at(Op::Fill, AHEAD_US);
+    assert!(in_time, "{seen:?}");
+    assert_eq!(
+        (&told[..], &seen[..]),
+        (&[Replied::Acked][..], &[published][..])
+    );
+    let (told, seen, in_time) = a_reply_landing_at(Op::Fill, 0);
+    assert!(in_time, "{seen:?}");
+    let cancelled = [Seen::Cancelled(Op::Fill)];
+    assert_eq!(
+        (&told[..], &seen[..]),
+        (&[Replied::Error][..], &cancelled[..])
+    );
+
+    let (told, seen, in_time) = a_reply_landing_at(Op::Get, AHEAD_US);
+    assert!(in_time, "{seen:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(33, 1, 0)[..]), "{seen:?}");
+    let (told, seen, in_time) = a_reply_landing_at(Op::Get, 0);
+    assert!(in_time, "{seen:?}");
+    assert_eq!(told, [Replied::Acked, Replied::Error], "{seen:?}");
+    assert_eq!(seen, [published, Seen::Cancelled(Op::Get)]);
+
+    let late = Seen::Late(Op::Invalidate);
+    let (told, seen, in_time) = a_reply_landing_at(Op::Invalidate, AHEAD_US);
+    assert!(in_time, "{seen:?}");
+    assert_eq!(told, [Replied::Acked, Replied::Acked], "{seen:?}");
+    assert!(!seen.contains(&late), "{seen:?}");
+    let (told, seen, in_time) = a_reply_landing_at(Op::Invalidate, 0);
+    assert!(in_time, "{seen:?}");
+    assert_eq!(told, [Replied::Acked, Replied::Error], "{seen:?}");
+    assert_eq!(seen.get(..2), Some(&[published, late][..]), "{seen:?}");
+    let unmatched = |seen: &&Seen| matches!(seen, Seen::Unmatched(_));
+    assert_eq!(seen.iter().filter(unmatched).count(), 1, "{seen:?}");
 }
 
 fn holding_get_data(withheld: bool, held_at: Rc<Cell<usize>>, asking: Arc<AtomicBool>) -> Link {
