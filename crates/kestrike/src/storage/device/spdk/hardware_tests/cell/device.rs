@@ -332,6 +332,9 @@ pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
 ) -> VecDeque<Result<super::binding::Draw, Refused>> {
+    if count == 0 {
+        return VecDeque::new();
+    }
     let admitted = drawable(lock);
     (0..count)
         .map(|_| {

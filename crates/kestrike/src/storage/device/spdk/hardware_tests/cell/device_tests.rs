@@ -2515,6 +2515,35 @@ fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_re
     substituted.restored().unwrap();
 }
 
+/// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.
+#[test]
+fn a_draw_of_no_session_leaves_a_marker_that_names_no_directory_and_reaches_no_record_step() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut));
+    assert_eq!(leftovers(dir), [RETIRING]);
+    let stands = entries(dir);
+
+    let draws = || {
+        let drawn = authorities(&mut lock, 0).len();
+        let taken = taken_authorities(&mut lock, 0).len();
+        let mut sessions = Sessions::new(&mut lock);
+        sessions.drawn.push_back(Err(Refused::new("store")));
+        let cleared = sessions.draw(0);
+        (drawn, taken, cleared, sessions.drawn.len())
+    };
+    let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draws);
+    assert_eq!(drawn, (0, 0, Ok(()), 0));
+    assert_eq!(reached, [], "a draw of no session reached a record step");
+    assert_eq!(entries(dir), stands);
+
+    let taken = taken_authorities(&mut lock, 2);
+    assert_eq!(numbers(&taken), &earlier[..2]);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
 /// A removal that finds a marker with no store behind it at any name removes the marker as a draw does: behind a sync of the state directory. Where that sync fails the removal is cut with the marker in place, and the next removal ends with no entry of the store.
 #[test]
 fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
