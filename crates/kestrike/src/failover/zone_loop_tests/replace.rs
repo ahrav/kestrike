@@ -3700,6 +3700,68 @@ fn a_retired_replacement_owes_its_host_no_attachment_slot() {
     );
 }
 
+/// REPLACE and the deploy phase: shard 1 holds a created replacement with no attach event, and the gate takes a
+/// handoff of shard 2 on the tick whose plan names that replacement's host. With no other spare the step writes
+/// the replacement's attach record, the deploy phase reads it as a designation and the gate refuses the handoff
+/// `Enrolling`. With another spare named under that host the step keeps its host and raises `Spare`, the deploy
+/// phase reads no designation and the gate admits the handoff.
+#[test]
+fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
+    use crate::failover::report::ExitOperation;
+    use crate::failover::rollout::{Bounds, Command, Decision, Reason as Hold};
+    use crate::failover::zone_loop::deploy::designating;
+    for superseded in [false, true] {
+        let case = format!("superseded {superseded}");
+        let (mut cell, _lost) = lost_zone();
+        let replacement = created(&mut cell);
+        let gate = StandbyGate::qualified();
+        let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+        let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+        let opened = cell.zone.open_served(&gate, bounds, deadline, 100);
+        assert_eq!(opened, Ok(()), "{case}");
+        let rebuilt = cell
+            .zone
+            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+        assert_eq!(rebuilt, Some(Ok(())), "{case}");
+        let planned = cell.survey();
+        let attacher = replace_hosts(&planned)[0]
+            .1
+            .expect("the replacement's host");
+        if superseded {
+            let other = own_spare_on(&cell, attacher);
+            cell.fixture.world.volume(other, in_use());
+        }
+        let unrelated = cell.shard(2);
+        let handoff = Command::Handoff {
+            id: ExitOperation::new([7; 16]).unwrap(),
+            shard: unrelated.shard,
+            generation: unrelated.generation,
+            attempts: unrelated.attempts,
+        };
+        cell.zone.command(handoff).unwrap();
+        let survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(replace_host(&outcomes), Some(attacher), "{case}");
+        assert_eq!(designating(&survey), !superseded, "{case}");
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        if superseded {
+            assert_eq!(
+                replace_verdict(&outcomes),
+                Some(Verdict::Alarm(Reason::Spare)),
+                "{case}"
+            );
+            assert!(
+                matches!(decisions[..], [Decision::Admitted(_)]),
+                "{case}: {decisions:?}"
+            );
+            assert!(record_of(&cell, replacement).events.is_empty(), "{case}");
+        } else {
+            assert_eq!(effects(&outcomes), [Replaced::Recorded], "{case}");
+            assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
+        }
+    }
+}
+
 /// CORRELATED-HOLD with a hold that latches after the survey, for each effect on a created replacement: the attach
 /// record, the attach request, the rejection of a foreign-attached spare and the flip. The actuation of the survey waits on
 /// the hold and leaves the volume record, the attach requests and the spare slot as they stood.

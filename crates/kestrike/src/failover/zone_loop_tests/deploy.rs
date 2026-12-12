@@ -1446,7 +1446,7 @@ fn surveyed_over(cell: &mut Actuated, exit: Option<(u32, Exit)>) -> Survey {
 /// A survey of `cell`'s loop over reports that follow the shard records: each host that is not silent reports a
 /// serving entry at the record's tenure for each shard it owns, a standby entry for each shard that names it
 /// standby, and no other entry. Each owner entry passes through `edit` before its host publishes it.
-fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> Survey {
+pub(super) fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> Survey {
     let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
         .map(|number| cell.shard(number))
         .collect();
