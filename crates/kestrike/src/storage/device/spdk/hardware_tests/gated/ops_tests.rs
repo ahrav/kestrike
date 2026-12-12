@@ -1276,7 +1276,149 @@ fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_end
     let wider = |seen: &Seen| matches!(seen, Seen::Unmatched(Invalidated { key, low: 1, high: 2, .. }) if *key == key_bytes(6));
     let seen = seen(&log);
     assert!(seen.iter().any(wider), "{seen:?}");
+    let answered = seen.iter().filter(|seen| wider(seen)).count() as u64;
+    let most = WAIT_US / ops::RESEND_US + 1;
+    assert!(
+        (2..=most).contains(&answered),
+        "one send each resend interval of the wait: {answered} answered, {seen:?}"
+    );
     assert!(seen.contains(&Seen::Late(Op::Invalidate)), "{seen:?}");
+}
+
+/// The link holds the first INVALIDATE, passes each resend, and delivers the held frame while the next get is in
+/// flight.
+fn delivering_the_first_send_during_the_next_get(acted: Rc<Cell<bool>>) -> Plant {
+    let mut held = None;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let asking = |op| ended.is_none() && request.is_some_and(|request| request.op == op);
+        if asking(Op::Invalidate) && held.is_none() && !acted.get() {
+            held = first_invalidate(net);
+        } else if asking(Op::Get)
+            && let Some(first) = held.take()
+        {
+            net.inject(1, &first);
+            acted.set(true);
+        }
+    });
+    Plant {
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+#[test]
+fn an_invalidated_that_arrives_with_no_invalidation_in_flight_is_taken_from_the_client_s_inbox() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acted = Rc::new(Cell::new(false));
+    let (plant, log) = logged(delivering_the_first_send_during_the_next_get(Rc::clone(
+        &acted,
+    )));
+    let mut requests = vec![fill(32, 1, 0), invalidate(32, 1)];
+    requests.extend([get(32, 0); 4]);
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let seen = seen(&log);
+    let told = replied(&replies);
+    assert_eq!(told[..2], [Replied::Acked, Replied::Acked], "{seen:?}");
+    assert!(
+        told[2..].iter().all(|told| *told == Replied::Miss),
+        "{told:?}"
+    );
+    assert!(acted.get(), "the plant delivered the held INVALIDATE");
+    let late = |seen: &Seen| matches!(seen, Seen::Unmatched(Invalidated { key, low: 1, high: 1, .. }) if *key == key_bytes(32));
+    assert!(seen.iter().any(late), "{seen:?}");
+}
+
+#[test]
+fn a_drain_window_counted_once_from_the_request_cuts_an_invalidation_that_stays_in_flight() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = Arc::new(AtomicBool::new(false));
+    let at = |asked: Request, ended: Option<Outcome>| asked.op == Op::Invalidate && ended.is_none();
+    let plant = Plant {
+        wait_us: Some(3_000_000),
+        high_past: 1,
+        link: Some(raising(vec![Arc::clone(&requested)], at)),
+        ..Plant::default()
+    };
+    let run = Run {
+        requested: Some(&requested),
+        limit_s: 1,
+        ..Run::of(1)
+    };
+    let requests = [fill(31, 1, 0), invalidate(31, 1)];
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert_eq!(replied(&replies[..1]), [Replied::Acked], "{tenured:?}");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the window of a quarter second ended ahead of the three-second wait: {tenured:?}");
+    };
+    assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
+}
+
+#[test]
+fn a_get_keeps_its_in_order_fragments_within_the_largest_class() {
+    let read = |taken: &ops::Taken| {
+        (
+            taken.bytes.clone(),
+            taken.consumed,
+            taken.ordered,
+            taken.over,
+        )
+    };
+    let mut whole = ops::Taken::new(4);
+    whole.add(0, &[1, 2]);
+    whole.add(2, &[3, 4]);
+    assert_eq!(read(&whole), (vec![1, 2, 3, 4], 4, true, false));
+    assert_eq!(ops::fetched(Fetched::Complete, whole.ordered), Outcome::Hit);
+    whole.add(4, &[5]);
+    assert_eq!(read(&whole), (vec![1, 2, 3, 4], 5, true, true));
+    whole.add(5, &[]);
+    assert_eq!(read(&whole), (vec![1, 2, 3, 4], 5, true, true));
+
+    let mut gapped = ops::Taken::new(4);
+    gapped.add(0, &[1]);
+    gapped.add(2, &[3]);
+    assert_eq!(read(&gapped), (vec![1], 1, false, false));
+    gapped.add(1, &[2]);
+    assert_eq!(read(&gapped), (vec![1, 2], 2, false, false));
+    let ended = ops::fetched(Fetched::Complete, gapped.ordered);
+    assert_eq!(ended, Outcome::Error, "a fragment past a gap");
+
+    let mut repeated = ops::Taken::new(4);
+    repeated.add(0, &[1]);
+    repeated.add(0, &[1]);
+    assert_eq!(read(&repeated), (vec![1], 1, false, false));
+}
+
+#[test]
+fn a_wait_passes_at_its_end_and_reads_late_one_backstop_past_it() {
+    let at = |now_us| ops::Deadlines {
+        now_us,
+        end_us: 1_000,
+    };
+    assert!(!at(999).passed() && at(1_000).passed());
+    assert_eq!(
+        (at(400).left(), at(1_000).left(), at(2_000).left()),
+        (600, 0, 0)
+    );
+    let late = 1_000 + ops::BACKSTOP_US;
+    assert!(!at(late - 1).late() && at(late).late());
+    let last = ops::Deadlines {
+        now_us: u64::MAX - 1,
+        end_us: u64::MAX,
+    };
+    assert!(!last.passed() && !last.late());
 }
 
 #[test]
@@ -1419,12 +1561,16 @@ fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
     let mut wire = ops::Wire::new((&memory, &pool), ends, shard, (SEED, &classes)).unwrap();
     let mut ended = Vec::new();
     assert_eq!(wire.start(7, fill(1, 1, classes.len())), None);
+    assert_eq!(wire.in_flight(), 1, "an end that waits for settle");
     assert_eq!(wire.start(8, fill(1, 1, 0)), Some(Outcome::Error));
     wire.settle(&mut ended);
+    assert_eq!(wire.in_flight(), 0);
     wire.settle(&mut ended);
     assert_eq!(ended, [(7, Outcome::Error)]);
 
     assert_eq!(wire.start(9, invalidate(1, 1)), None);
+    let second = wire.start(10, fill(1, 1, 0));
+    assert_eq!(second, Some(Outcome::Error), "one operation in flight");
     for now_us in [0, 10_000_000] {
         wire.at(now_us);
         wire.poll();

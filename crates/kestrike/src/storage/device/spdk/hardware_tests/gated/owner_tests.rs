@@ -760,6 +760,13 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
 
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
     assert!(sizing::storage(&shape(), &sized.layout).is_ok());
+    let needed = sizing::object_slots(&shape()).unwrap();
+    let short = crate::failover::records::Layout {
+        entries: u32::try_from(needed - 1).unwrap(),
+        ..sized.layout
+    };
+    let refused = sizing::storage(&shape(), &short).err().unwrap_or_default();
+    assert!(refused.contains("the layout's entry cap"), "{refused}");
     let packed = Shape {
         keys: 300,
         ..shape()

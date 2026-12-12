@@ -34,9 +34,9 @@ const SOURCES: u32 = 8;
 /// Each operation's wait, in microseconds of the turn clock.
 const WAIT_US: u64 = 5_000_000;
 /// Microseconds of the turn clock between two sends of one invalidation.
-const RESEND_US: u64 = 20_000;
+pub(super) const RESEND_US: u64 = 20_000;
 /// A fill or get still pending `BACKSTOP_US` after its wait expires triggers cancellation.
-const BACKSTOP_US: u64 = 100_000;
+pub(super) const BACKSTOP_US: u64 = 100_000;
 /// The TTL is approximately 49.7 days.
 const TTL_MS: u32 = u32::MAX;
 const ROUTES: u32 = 8;
@@ -131,22 +131,24 @@ enum Stage {
     Get(Getting),
 }
 
+/// `Deadlines` compares the turn clock's reading `now_us` with an operation's wait. The wait passes at `end_us`,
+/// and the operation is late `BACKSTOP_US` after `end_us`.
 #[derive(Clone, Copy)]
-struct Deadlines {
-    now_us: u64,
-    end_us: u64,
+pub(super) struct Deadlines {
+    pub(super) now_us: u64,
+    pub(super) end_us: u64,
 }
 
 impl Deadlines {
-    fn passed(self) -> bool {
+    pub(super) fn passed(self) -> bool {
         self.now_us >= self.end_us
     }
 
-    fn left(self) -> u64 {
+    pub(super) fn left(self) -> u64 {
         self.end_us.saturating_sub(self.now_us)
     }
 
-    fn late(self) -> bool {
+    pub(super) fn late(self) -> bool {
         self.now_us >= self.end_us.saturating_add(BACKSTOP_US)
     }
 }
@@ -286,12 +288,43 @@ impl Invalidating {
 
 struct Getting {
     lengths: (u32, u32),
-    largest: usize,
     get: Option<RequestId>,
-    bytes: Vec<u8>,
-    consumed: u64,
-    ordered: bool,
-    over: bool,
+    taken: Taken,
+}
+
+/// `Taken` accumulates the fragments of one get. `add` discards a fragment whose offset differs from `consumed`
+/// and clears `ordered`. `add` sets `over` when a fragment would carry `bytes` past `largest`, and discards every
+/// fragment while `over` is set.
+pub(super) struct Taken {
+    pub(super) largest: usize,
+    pub(super) bytes: Vec<u8>,
+    pub(super) consumed: u64,
+    pub(super) ordered: bool,
+    pub(super) over: bool,
+}
+
+impl Taken {
+    pub(super) fn new(largest: usize) -> Self {
+        Self {
+            largest,
+            bytes: Vec::new(),
+            consumed: 0,
+            ordered: true,
+            over: false,
+        }
+    }
+
+    pub(super) fn add(&mut self, offset: u64, fragment: &[u8]) {
+        if offset != self.consumed {
+            self.ordered = false;
+            return;
+        }
+        self.consumed = self.consumed.saturating_add(fragment.len() as u64);
+        self.over |= self.bytes.len().saturating_add(fragment.len()) > self.largest;
+        if !self.over {
+            self.bytes.extend_from_slice(fragment);
+        }
+    }
 }
 
 impl Getting {
@@ -311,7 +344,9 @@ impl Getting {
             return Step::default();
         };
         let retire = Some(Retire::Get(id));
-        self.taken(client, id);
+        while let Some(fragment) = client.take(id) {
+            self.taken.add(fragment.offset(), fragment.bytes());
+        }
         let Some(fetched_as) = client.outcome(id) else {
             if at.late() {
                 client.cancel(id);
@@ -319,30 +354,16 @@ impl Getting {
             }
             return Step::default();
         };
-        let outcome = fetched(fetched_as, self.ordered);
+        let taken = &mut self.taken;
+        let outcome = fetched(fetched_as, taken.ordered);
         let seen = Seen::Fetched(
             fetched_as,
-            usize::try_from(self.consumed).unwrap_or(usize::MAX),
+            usize::try_from(taken.consumed).unwrap_or(usize::MAX),
         );
-        let (outcome, verified) = judged(outcome, self.over, std::mem::take(&mut self.bytes));
+        let (outcome, verified) = judged(outcome, taken.over, std::mem::take(&mut taken.bytes));
         Step {
             verified,
             ..Step::ended(outcome, seen, retire)
-        }
-    }
-
-    fn taken(&mut self, client: &mut Wired<'_>, id: RequestId) {
-        while let Some(fragment) = client.take(id) {
-            let len = fragment.bytes().len();
-            if fragment.offset() != self.consumed {
-                self.ordered = false;
-                continue;
-            }
-            self.consumed = self.consumed.saturating_add(len as u64);
-            self.over |= self.bytes.len().saturating_add(len) > self.largest;
-            if !self.over {
-                self.bytes.extend_from_slice(fragment.bytes());
-            }
         }
     }
 }
@@ -592,12 +613,8 @@ impl Ops for Wire<'_, '_> {
             }),
             (Op::Get, _, Some(_)) => Stage::Get(Getting {
                 lengths: self.caps,
-                largest: self.largest,
                 get: None,
-                bytes: Vec::new(),
-                consumed: 0,
-                ordered: true,
-                over: false,
+                taken: Taken::new(self.largest),
             }),
             (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
                 self.last = Some(request);
