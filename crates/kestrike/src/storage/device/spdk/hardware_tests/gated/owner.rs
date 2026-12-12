@@ -13,6 +13,7 @@
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
 //! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
 //!   result.
+//! - FALLBACK: The gated test composition calls [`fall_back`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -48,8 +49,9 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::duties::{Open, Periods, Records};
+use crate::host::fallback::{Fallback, fall_back};
 use crate::host::fencer::{Fencer, Release};
-use crate::host::recover::{Reached, Recovery, Role, Sources};
+use crate::host::recover::{Reached, Recovery, Role, Sources, hand_over};
 use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrought, teardown};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal};
 use crate::net::link::Faults;
@@ -246,6 +248,7 @@ struct Ending {
     reason: Option<String>,
     stopped: Stopped,
     record: Option<String>,
+    fallback: Option<&'static str>,
 }
 
 impl Ending {
@@ -255,6 +258,7 @@ impl Ending {
             reason: None,
             stopped: Stopped::Clean,
             record: None,
+            fallback: None,
         }
     }
 
@@ -422,7 +426,13 @@ impl Scope<'_> {
         format!("cell-open.{}", self.ordinal)
     }
 
-    fn line(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> String {
+    fn line(
+        &self,
+        open: Opened,
+        code: &str,
+        session: Option<(u64, u64)>,
+        fallback: Option<&str>,
+    ) -> String {
         let value = json!({
             "open": open.word(),
             "reason_code": code,
@@ -430,7 +440,7 @@ impl Scope<'_> {
             "generation": session.map(|(generation, _)| generation),
             "session": session.map(|(_, session)| session),
             "owner_file": false,
-            "fallback": Value::Null,
+            "fallback": fallback,
             "authority": "gated",
             "coverage": "store",
             "form": FORM,
@@ -442,8 +452,8 @@ impl Scope<'_> {
     }
 
     fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
-        let line = self.line(open, code, Some(session));
-        let spare = self.line(Opened::Refused, "record", None);
+        let line = self.line(open, code, Some(session), None);
+        let spare = self.line(Opened::Refused, "record", None, None);
         let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
@@ -453,9 +463,9 @@ impl Scope<'_> {
         })
     }
 
-    fn refused(&self, code: &str) -> (Recorded, Option<String>) {
+    fn refused(&self, code: &str, fallback: Option<&str>) -> (Recorded, Option<String>) {
         let name = self.name();
-        let line = self.line(Opened::Refused, code, None);
+        let line = self.line(Opened::Refused, code, None, fallback);
         let Err(error) = self.written(&name, line.as_bytes()) else {
             return (Recorded::Written, None);
         };
@@ -568,7 +578,7 @@ where
     let mut tenured = match opened(rig, inside, gated, &scope) {
         Ok(tenured) => tenured,
         Err(ending) => {
-            let (record, written) = scope.refused(&ending.code);
+            let (record, written) = scope.refused(&ending.code, ending.fallback);
             Tenured {
                 open: Opened::Refused,
                 code: ending.code,
@@ -1142,13 +1152,27 @@ where
     );
     let owner = match brought {
         Ok(owner) => owner,
-        Err(unbrought) => {
-            let Unbrought { exit, custody, .. } = *unbrought;
-            let coded = |outcome| Ending {
+        Err(mut unbrought) => {
+            let fallen = fall_back(&gate, &mut unbrought, &mut client, &mut status);
+            let Unbrought {
+                exit,
+                custody,
+                unpublished,
+                ..
+            } = *unbrought;
+            let unpublished = unpublished.and_then(|last| hand_over(&link.status, *last, 1).err());
+            let fallback = match &fallen {
+                Fallback::Kept => None,
+                Fallback::Dropped(_) => Some("dropped"),
+                Fallback::Held(_) => Some("held"),
+                Fallback::Refused(StoreError::Unknown) => Some("unknown"),
+                Fallback::Refused(_) => Some("refused"),
+            };
+            let coded = |reason: OpenReason| Ending {
                 reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),
                 ..match exit {
                     Exit::Fault(_) => Ending::clean(exit_code(&exit)),
-                    _ => Ending::clean(OpenReason::Metadata(outcome).to_string()),
+                    _ => Ending::clean(reason.to_string()),
                 }
             };
             let (ending, released) = match custody {
@@ -1160,12 +1184,12 @@ where
                     (ending, stop(disk))
                 }
                 Custody::Volume { volume, .. } => {
-                    let ending = coded(volume.metadata_outcome());
+                    let ending = coded(OpenReason::Metadata(volume.metadata_outcome()));
                     let patience = gated.patience_us;
                     (ending, released(&rig, &turns, *volume, &stop, patience))
                 }
                 Custody::Owner(owner) => {
-                    let ending = coded(owner.volume_metadata_outcome());
+                    let ending = coded(owner.open_reason());
                     let ended = teardown(&gate, *owner, || turns.now(), gated.patience_us);
                     let released = match ended {
                         Ok(shutdown) => stop(shutdown.disk),
@@ -1174,8 +1198,11 @@ where
                     (ending, released)
                 }
             };
+            let record = unpublished.map(|_| "final status unpublished".to_owned());
             return Err(clocked(Ending {
                 stopped: self::stopped(released),
+                record,
+                fallback,
                 ..ending
             }));
         }
