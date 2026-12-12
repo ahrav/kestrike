@@ -461,6 +461,12 @@ fn yielded() -> bool {
 /// or `getrlimit` fails, and records the release for [`short`]. The decision reserve and stack
 /// growth share the soft `RLIMIT_AS` budget. A soft limit of `RLIM_INFINITY` preserves the
 /// reserve.
+///
+/// After the reserve is released, [`yielded`] returns `false`, and the allocator passes
+/// each null allocation result to [`refused`]. A judge that reads `true` from [`short`]
+/// replaces its decision's verdict, a decode diagnostic included, with a judge fault. Both
+/// effects fail closed: the stage ends as [`refused`] ends it or with a judge fault, which
+/// reads `INVALID`.
 pub fn yielded_to_stack() {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
