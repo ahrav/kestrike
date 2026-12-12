@@ -1796,6 +1796,11 @@ impl<N: Native> SpdkDisk<'_, N> {
         if gone {
             self.failed(ControllerEvent::Reset, Some(-rc));
         }
+        let reason = if self.state == State::Running {
+            reason
+        } else {
+            RefusalReason::DeviceGone
+        };
         Err(refusal(reason, Some(-rc)))
     }
 
@@ -2042,6 +2047,11 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         if gone {
             self.failed(ControllerEvent::Reset, Some(-rc));
         }
+        let reason = if self.state == State::Running {
+            reason
+        } else {
+            RefusalReason::DeviceGone
+        };
         Err(refusal(reason, Some(-rc)))
     }
 
@@ -2103,6 +2113,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn service(&mut self) {
         self.serve_statistics();
+    }
+
+    fn lost(&self) -> bool {
+        matches!(self.state, State::Gone(_))
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {

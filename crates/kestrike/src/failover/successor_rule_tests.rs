@@ -1053,3 +1053,102 @@ fn a_coverage_page_successor_never_lowers_its_fence_or_clears_saturation() {
         "SUCCESSOR-RULES, coverage page: {found:#?}"
     );
 }
+
+#[test]
+fn a_changed_name_over_a_named_shard_record_is_of_an_activated_session_of_its_generation_up_to_the_current_one()
+ {
+    let older = ShardRecord {
+        checkpoint: Some(named(8, 9)),
+        ..shard()
+    };
+    let of_session = |session: u64| NamedCheckpoint {
+        session,
+        ..named(8, 9)
+    };
+    let table: [Row<ShardRecord>; 8] = [
+        ("unchanged", older, Ok(())),
+        (
+            "a later capture of the named session",
+            ShardRecord {
+                checkpoint: Some(named(8, 10)),
+                ..older
+            },
+            Ok(()),
+        ),
+        (
+            "a capture of the current session",
+            ShardRecord {
+                checkpoint: Some(named(10, 0)),
+                ..older
+            },
+            Ok(()),
+        ),
+        (
+            "a session of an odd epoch",
+            ShardRecord {
+                checkpoint: Some(named(9, 0)),
+                ..older
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+        (
+            "a session above the current one",
+            ShardRecord {
+                checkpoint: Some(named(12, 0)),
+                ..older
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+        (
+            "a session of the next generation",
+            ShardRecord {
+                checkpoint: Some(of_session(session_of(G + 1, 2))),
+                ..older
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+        (
+            "a session of the reserved generation",
+            ShardRecord {
+                checkpoint: Some(of_session(session_of(u32::MAX, 2))),
+                ..older
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+        (
+            "a session of an odd epoch and a dropped suffix the cut keeps",
+            ShardRecord {
+                checkpoint: Some(named(9, 0)),
+                ancestry: chain(&[suffix(10, 140, 150, 160)]),
+                ..older
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+    ];
+    assert_eq!(disagreements(&older, &table), Vec::<String>::new());
+
+    let odd = ShardRecord {
+        checkpoint: Some(named(9, 3)),
+        ..shard()
+    };
+    let table: [Row<ShardRecord>; 3] = [
+        ("an odd-epoch name carried unchanged", odd, Ok(())),
+        (
+            "a later capture of the odd-epoch session",
+            ShardRecord {
+                checkpoint: Some(named(9, 4)),
+                ..odd
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+        (
+            "a capture of the current session over the odd-epoch name",
+            ShardRecord {
+                checkpoint: Some(named(10, 0)),
+                ..odd
+            },
+            Ok(()),
+        ),
+    ];
+    assert_eq!(disagreements(&odd, &table), Vec::<String>::new());
+}

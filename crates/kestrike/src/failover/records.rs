@@ -1297,6 +1297,21 @@ impl Record for ShardRecord {
             self.generation.get() as u32,
             self.attempts.saturating_mul(2),
         );
+        // An activated record that names no checkpoint takes its first one from its current session.
+        let foreign = prior.attempts != 0
+            && prior.checkpoint.is_none()
+            && (self.checkpoint).is_some_and(|named| named.session != current);
+        let unactivated = prior.attempts == 0
+            && prior.checkpoint.is_none()
+            && (self.checkpoint).is_some_and(|named| named.session >> 32 != self.generation.get());
+        // A changed checkpoint over a named record is of an activated session of the record's generation, at or below `current`.
+        let renamed = prior.checkpoint.is_some()
+            && (self.checkpoint).is_some_and(|named| {
+                let admitted = crate::storage::Session::is_activated(named.session)
+                    && named.session >> 32 == self.generation.get()
+                    && named.session <= current;
+                Some(named) != prior.checkpoint && !admitted
+            });
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1304,7 +1319,7 @@ impl Record for ShardRecord {
             (self.namespace != prior.namespace, SuccessorRule::Namespace),
             (tenure, SuccessorRule::Tenure),
             (
-                (changed && !later) || self.cut < prior.cut,
+                (changed && !later) || self.cut < prior.cut || foreign || unactivated || renamed,
                 SuccessorRule::Checkpoint,
             ),
             (
@@ -3033,6 +3048,7 @@ mod tests {
                         capture: 0,
                         ..named
                     }),
+                    attempts: 6,
                     ..shard
                 },
             ),

@@ -3132,3 +3132,139 @@ fn a_report_that_fills_its_buffer_and_a_page_cap_at_the_item_limit_are_admitted(
         "{tenured:?}"
     );
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suffix {
+    Recorded,
+    Certified,
+    Unreadable,
+}
+
+fn certified_to_its_end(setup: &Setup) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+    let [last] = read.value().ancestry.as_slice() else {
+        panic!("the record names one suffix: {:?}", read.value());
+    };
+    assert!(
+        last.certified < last.end,
+        "premise: the tenure left blocks above its certified end: {last:?}"
+    );
+    let certified = Suffix {
+        certified: last.end,
+        ..*last
+    };
+    let next = ShardRecord {
+        ancestry: Ancestry::new(&[certified]).unwrap(),
+        ..*read.value()
+    };
+    *client.replace(&read, next).unwrap().value()
+}
+
+fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(
+        (fresh.open, fresh.code.as_str()),
+        (Opened::Cold, "opened fresh")
+    );
+    let named = match suffix {
+        Suffix::Recorded | Suffix::Unreadable => shard_record(&setup),
+        Suffix::Certified => certified_to_its_end(&setup),
+    };
+    assert!(named.checkpoint.is_some(), "premise: {named:?}");
+    if suffix == Suffix::Unreadable {
+        let failed = crate::storage::DeviceStatus::Nvme(0x02 << 1);
+        rig.fault = Some(crate::storage::device::sim::Fault::Status(failed));
+    }
+    let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    let behind = shard_record(&setup);
+    rig.fault = None;
+    let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
+    let open = record(&setup, "cell-open.2");
+    assert_eq!(
+        open["open"],
+        serde_json::json!(refusing.open.word()),
+        "the open record of the second tenure: {open}"
+    );
+    assert_eq!(
+        open["fallback"],
+        match suffix {
+            Suffix::Certified => serde_json::json!("dropped"),
+            Suffix::Unreadable => serde_json::json!("held"),
+            Suffix::Recorded => serde_json::Value::Null,
+        },
+        "{suffix:?}: the fallback's result in the open record: {open}"
+    );
+    (refusing, [named, behind], successor)
+}
+
+#[test]
+fn a_gated_tenure_over_certified_suffix_blocks_the_medium_does_not_hold_drops_its_checkpoint_and_the_next_opens_cold()
+ {
+    let (refusing, [named, behind], successor) =
+        a_warm_tenure_over_a_certified_suffix(Suffix::Certified);
+    assert_eq!(
+        (refusing.open, refusing.code.as_str(), &refusing.stopped),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean
+        ),
+        "{refusing:?}"
+    );
+    let cleared = ShardRecord {
+        attempts: named.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..named
+    };
+    assert_eq!(
+        behind, cleared,
+        "the refusing tenure cleared the checkpoint, the cut and the ancestry by its one write"
+    );
+    assert_eq!(
+        (successor.open, successor.code.as_str(), &successor.stopped),
+        (Opened::Cold, "opened cold", &Stopped::Clean),
+        "the next tenure opens cold: {successor:?}"
+    );
+}
+
+#[test]
+fn control_a_gated_tenure_over_the_recorded_suffix_or_an_unread_device_keeps_its_checkpoint_named()
+{
+    let (warm, [named, behind], successor) =
+        a_warm_tenure_over_a_certified_suffix(Suffix::Recorded);
+    assert_eq!(
+        (warm.open, warm.code.as_str()),
+        (Opened::Warm, "opened warm"),
+        "the suffix as the tenure recorded it loads: {warm:?}"
+    );
+    assert!(
+        behind.checkpoint.is_some() && behind.attempts == named.attempts + 1,
+        "{behind:?}"
+    );
+    assert_eq!(successor.open, Opened::Warm, "{successor:?}");
+
+    let (held, [named, behind], successor) =
+        a_warm_tenure_over_a_certified_suffix(Suffix::Unreadable);
+    assert_eq!(held.open, Opened::Refused, "{held:?}");
+    let bumped = ShardRecord {
+        attempts: named.attempts + 1,
+        ..named
+    };
+    assert_eq!(
+        behind, bumped,
+        "a bring-up whose reads the device failed keeps the checkpoint named"
+    );
+    assert_eq!(
+        successor.open,
+        Opened::Warm,
+        "the next tenure loads the checkpoint the held one kept: {successor:?}"
+    );
+}

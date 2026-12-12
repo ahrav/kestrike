@@ -426,7 +426,7 @@ impl<'a> Takeover<'a> {
         &self,
         client: &mut Client<S, L>,
         session: &Session,
-    ) -> Result<ShardRecord, Check> {
+    ) -> Result<Read<ShardRecord>, Check> {
         crate::failover::restart::named_tenure(
             client,
             self.restart.shard,

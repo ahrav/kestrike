@@ -1189,6 +1189,13 @@ fn within(run: &[Placed], (start, end): (usize, usize)) -> &[Placed] {
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) {
         self.recovery.warm_caused(cause);
+        if self.cold_root_owed() {
+            return self.await_cold_root(refusal);
+        }
+        if self.recovery.warm_droppable() && !self.storage.readiness.withhold_loading() {
+            self.recovery.warm_rooted(false);
+            return self.stop();
+        }
         self.end(MetadataOutcome::Unloadable(refusal));
     }
 

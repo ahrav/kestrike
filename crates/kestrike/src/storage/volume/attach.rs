@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
-    Admission, AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk,
-    IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, Refusal, Rejected,
-    TableReport, Terminal, ValidDeviceGeometry, slot_of,
+    AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk, IO_UNIT,
+    PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, Refusal, Rejected, TableReport,
+    Terminal, ValidDeviceGeometry, slot_of,
 };
 use super::super::extent::ExtentLocator;
 use super::super::held::Held;
@@ -1063,7 +1063,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// Observing the loss through `is_lost` withdraws the storage's readiness attempt.
     pub fn is_lost(&self) -> bool {
-        let lost = self.lost || self.armed || self.table.report().admission == Admission::Lost;
+        let lost = self.lost || self.armed || self.table.lost();
         if lost {
             let _ = self
                 .storage
@@ -1357,6 +1357,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.read_free -= 1;
                 self.report.reads_submitted += 1;
+                self.observe_loss();
                 Ok(())
             }
             Err(Rejected { refusal, .. }) => {
@@ -1529,6 +1530,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.armed = true;
         let progress = self.table.quiesce(&mut self.scratch);
         self.armed = false;
+        self.observe_loss();
         self.quiesced |= matches!(progress, QuiesceProgress::Quiesced(_));
         progress
     }
@@ -1657,6 +1659,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn service_disk(&mut self) {
         if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
             self.table.service_disk();
+            self.observe_loss();
         }
     }
 
