@@ -76,8 +76,8 @@ pub(crate) type Detached = BTreeMap<(VolumeId, InstanceId), Sent>;
 /// the plan holds, for each whose survey lists the shard and reads no records of it or no whole listing of
 /// the volume, and, for `detach_settle_us + attach_stuck_us` after the request, for each whose shard the
 /// directory omits (CALL-ROTATION in `zone_loop::actuate`). It outlasts the request's settle time, a listing
-/// that fails to read and a directory that leaves the shard out for less than `attach_stuck_us` past that
-/// settle time, so a detach that is due again takes its turn by its last request.
+/// that fails to read and each survey that omits the shard less than `attach_stuck_us` after that settle
+/// time, so a detach that is due again takes its turn by its last request.
 pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64)>;
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {

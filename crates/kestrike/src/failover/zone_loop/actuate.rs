@@ -64,7 +64,18 @@
 //!   stage of a `Replace` step's mark holds the survey's reading of the created volume's attachment as well:
 //!   attached, missing or unread. A survey that reads the other of attached and missing ends the mark, so a
 //!   naming write that failed holds back no attach request once the attachment is gone. A survey that leaves
-//!   the reading unread keeps the mark.
+//!   the reading unread keeps the mark. The mark of a call whose step ran the spare naming holds the attachment
+//!   as attached, the reading of the listing that step read, whatever the survey's row showed: where the row
+//!   omitted the instance and the attachment ends ahead of the next survey, that survey ends the mark. The stage
+//!   holds two further readings. One is whether the survey's records make the correlated hold due
+//!   (`plan::hold_due`): a survey that reads the other value ends the mark, so a latch that failed holds back
+//!   no effect of its step once the hold is due no longer. The other is the health the loop's listing memory
+//!   gives the created volume: available, impaired, lost or unread. A survey that reads another health than the
+//!   mark's ends the mark, so the retirement of a lost volume that failed holds back no attach request once the
+//!   volume lists available again, and a survey that leaves the health unread keeps the mark. The bound counts
+//!   a `Replace` step again for each stage the surveys read of it, and for a naming mark it counts the ticks on
+//!   which the survey's row and the step's listing agree: a naming that fails on each tick whose row omits an
+//!   attachment its step lists loses its mark at each survey and yields on none of those ticks.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
 //!   retry and every detach that was never requested; then every other attach, every detach the loop requested
@@ -77,8 +88,10 @@
 //!   (DETACH-LISTED in `zone_loop::reclaim`) and then takes its turn in the third band by its last request: it
 //!   keeps its request time through its settle time, while the plan holds it, across each survey that lists
 //!   its shard and reads no records of it or no whole listing of its volume, which plans no detach, and, while
-//!   the directory omits its shard, for the longer of `attach_stuck_us` and `detach_settle_us` after that
-//!   request, the time `forget` keeps an omitted shard's request for. From the
+//!   the directory omits its shard, for `detach_settle_us + attach_stuck_us` after that request, which is
+//!   `attach_stuck_us` past the time the detach is due again, so a detach keeps its place across each survey
+//!   that omits its shard less than `attach_stuck_us` after that time, whichever of the two times is the
+//!   longer. From the
 //!   tick such a detach is due again until it sends, each fresh need's retry that went out after the detach's
 //!   last request runs in the third band by its own last request, behind that detach; a retry sent no later than
 //!   every such detach keeps the second band. The steps of the third band so take its calls in turn, and neither
