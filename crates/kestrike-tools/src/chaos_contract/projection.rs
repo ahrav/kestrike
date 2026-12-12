@@ -352,8 +352,19 @@ fn reached(entries: &[Entry<'_>], edges: &[Vec<usize>]) -> Result<Vec<bool>, Ref
     Ok(reached)
 }
 
+/// `stated` gives an entry's source as a dependency string holds it: a `git+` source up to its
+/// last `#`, which the commit follows, and every other source whole.
+fn stated(source: &[u8]) -> &[u8] {
+    match source.iter().rposition(|byte| *byte == b'#') {
+        Some(end) if source.starts_with(b"git+") => &source[..end],
+        _ => source,
+    }
+}
+
 /// `named` resolves a dependency line to the index of the one entry its string names: by name,
-/// by name and version, or by name, version and a source in parentheses.
+/// by name and version, or by name, version and the entry's [`stated`] source in parentheses.
+/// When a string with no source matches several entries of one version, `named` selects the
+/// one entry with no source, the path package.
 fn named(line: &[u8], entries: &[Entry<'_>]) -> Result<usize, &'static str> {
     let string = dependency(line).ok_or(FORM)?;
     let mut words = string.split(|byte| *byte == b' ');
@@ -371,15 +382,27 @@ fn named(line: &[u8], entries: &[Entry<'_>]) -> Result<usize, &'static str> {
     if words.next().is_some() || empty(name) || empty(version) || empty(source) {
         return Err(AMBIGUOUS);
     }
-    let mut matches = entries.iter().enumerate().filter(|(_, entry)| {
+    let of_string = |entry: &Entry<'_>| {
         Some(entry.name) == name
             && version.is_none_or(|version| entry.version == version)
-            && source.is_none_or(|source| entry.source == Some(source))
-    });
-    match (matches.next(), matches.next()) {
+            && source.is_none_or(|source| entry.source.map(stated) == Some(source))
+    };
+    let matches = || {
+        let entries = entries.iter().enumerate();
+        entries.filter(|(_, entry)| of_string(entry))
+    };
+    let mut all = matches();
+    match (all.next(), all.next()) {
         (Some((index, _)), None) => Ok(index),
         (None, _) => Err(UNNAMED),
-        (Some(_), Some(_)) => Err(AMBIGUOUS),
+        (Some((_, first)), Some(_)) => {
+            let one_version = matches().all(|(_, entry)| entry.version == first.version);
+            let mut local = matches().filter(|(_, entry)| entry.source.is_none());
+            match (local.next(), local.next()) {
+                (Some((index, _)), None) if one_version => Ok(index),
+                _ => Err(AMBIGUOUS),
+            }
+        }
     }
 }
 

@@ -707,7 +707,10 @@ or its version; with a line of another form than Cargo writes, a key other than 
 `source`, `checksum` and `dependencies` or a key out of that order among them; with a last line that
 has no line feed; and above 2^22 bytes. It refuses a workflow with no pin line or several, with a pin
 that holds a byte outside the ASCII graphic bytes, 0x21 to 0x7E, and above 2^22 bytes. The launcher
-builds with each pin of those bytes under every locale. The cases of
+builds with each pin of those bytes under every locale. A dependency string names an entry by its
+name, by its name and version, or by its name, version and source: the string holds a Git entry's
+source without the `#` and the commit that end it, and a string with no source names the entry with
+no source among the entries of its name and one version. The cases of
 `cargo test -p kestrike-tools --lib -- chaos_contract::projection::` plant each form.
 
 `judges::inputs` gives the five, and `judges::below_top` gives a hashed path below the repository's

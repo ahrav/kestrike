@@ -159,7 +159,8 @@ fn a_change_outside_the_closure_keeps_the_digest_and_a_change_inside_moves_it() 
 
 #[test]
 fn a_dependency_string_names_its_entry_by_name_by_version_and_by_source() {
-    let git = "git+https://example.invalid/deep?rev=1#0123456789abcdef";
+    let stated = "git+https://example.invalid/deep?rev=1";
+    let git = format!("{stated}#0123456789abcdef");
     let forked = format!(
         "[[package]]\nname = \"deep\"\nversion = \"2.0.0\"\nsource = \"{git}\"\nchecksum = \"{SUM}\"\n"
     );
@@ -172,13 +173,88 @@ fn a_dependency_string_names_its_entry_by_name_by_version_and_by_source() {
         &[&format!("deep 2.0.0 ({REGISTRY})")],
     );
     let registry = closure(&lock(&entries)).expect("the registry's entry is named");
-    assert!(registry.contains(REGISTRY) && !registry.contains(git));
-    entries[3] = entry("direct", "0.3.1", false, &[&format!("deep 2.0.0 ({git})")]);
+    assert!(registry.contains(REGISTRY) && !registry.contains(stated));
+    entries[3] = entry(
+        "direct",
+        "0.3.1",
+        false,
+        &[&format!("deep 2.0.0 ({stated})")],
+    );
     let fork = closure(&lock(&entries)).expect("the fork's entry is named");
-    assert!(fork.contains(git));
+    assert!(fork.contains(&git));
+    entries[3] = entry("direct", "0.3.1", false, &[&format!("deep 2.0.0 ({git})")]);
+    let (line, reason) = closure(&lock(&entries)).expect_err("a source with its commit");
+    assert_eq!((line, reason.contains("names no entry")), (29, true));
     entries[3] = entry("direct", "0.3.1", false, &["far"]);
     let far = closure(&lock(&entries)).expect("a name alone");
     assert!(far.contains("name = \"far\"") && !far.contains("name = \"deep\""));
+}
+
+#[test]
+fn a_string_beside_two_entries_of_one_name_and_version_names_one_of_them() {
+    let git = "git+https://example.invalid/fnv?branch=main";
+    let registry = entry("fnv", "1.0.7", false, &[]);
+    let forked = format!(
+        "[[package]]\nname = \"fnv\"\nversion = \"1.0.7\"\nsource = \"{git}#df0ee2f846ce5aea0e71322ebac2ddd93c20e7e1\"\n"
+    );
+    let local = entry("fnv", "1.0.7", true, &[]);
+    let qualified = format!("fnv 1.0.7 ({REGISTRY})");
+    let fork = format!("fnv 1.0.7 ({git})");
+    let line_of = |text: &str, entry: &str| {
+        let at = text.rfind(entry).expect("the lock file holds the entry");
+        text[..at].lines().count() + 1
+    };
+    let of = |second: &str, tools: &[&str], other: &str| {
+        lock(&[
+            entry("a", "0.1.0", true, &[&qualified]),
+            entry("b", "0.1.0", true, &[other]),
+            registry.clone(),
+            second.to_owned(),
+            entry("kestrike-tools", "0.1.0", true, tools),
+        ])
+    };
+    let alone = format!(
+        "version = 4\n\n{}",
+        entry("kestrike-tools", "0.1.0", true, &[])
+    );
+    for (row, text) in [
+        ("a Git entry", of(&forked, &[], &fork)),
+        ("a path entry", of(&local, &[], "fnv 1.0.7")),
+        ("a path entry by its name", of(&local, &[], "fnv")),
+    ] {
+        assert_eq!(closure(&text).as_deref(), Ok(alone.as_str()), "{row}");
+    }
+    let reached = of(&local, &[&qualified], "fnv 1.0.7");
+    let expected = format!(
+        "version = 4\n\n{registry}\n{}",
+        entry("kestrike-tools", "0.1.0", true, &[&qualified])
+    );
+    assert_eq!(closure(&reached).as_deref(), Ok(expected.as_str()));
+    let unchecked = [
+        (
+            "the path entry",
+            of(&local, &["fnv 1.0.7"], "fnv 1.0.7"),
+            &local,
+        ),
+        ("the Git entry", of(&forked, &[&fork], &fork), &forked),
+    ];
+    for (row, text, entry) in &unchecked {
+        let (line, reason) = closure(text).expect_err(row);
+        assert_eq!(line, line_of(text, entry), "{row}: {reason}");
+        assert!(reason.contains("no checksum"), "{row}: {reason}");
+    }
+    let elsewhere = registry.replace(REGISTRY, "registry+https://example.invalid/index");
+    let older = entry("fnv", "1.0.6", true, &[]);
+    let ambiguous = [
+        ("two sourced entries", of(&elsewhere, &[], "fnv 1.0.7")),
+        ("a Git entry and no source", of(&forked, &[], "fnv 1.0.7")),
+        ("a path entry of another version", of(&older, &[], "fnv")),
+    ];
+    for (row, text) in &ambiguous {
+        let (line, reason) = closure(text).expect_err(row);
+        assert_eq!(line, 16, "{row}: {reason}");
+        assert!(reason.contains("ambiguous"), "{row}: {reason}");
+    }
 }
 
 #[test]
