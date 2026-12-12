@@ -160,6 +160,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "ratatui",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",
