@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Op, Outcome, Request, content, key_bytes};
+use super::super::cell::ops::{Op, Ops, Outcome, Request, content, key_bytes};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -1111,6 +1111,33 @@ fn an_upload_that_ends_unknown_reads_error() {
         seen.contains(&Seen::Uploaded(UploadOutcome::Unknown)),
         "{seen:?}"
     );
+}
+
+#[test]
+fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
+    let memory = ops::Memory::new().unwrap();
+    let pool = memory.pool().unwrap();
+    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let classes = shape().classes;
+    let ends = (near, net);
+    let mut wire = ops::Wire::new((&memory, &pool), ends, shard, (SEED, &classes)).unwrap();
+    let mut ended = Vec::new();
+    assert_eq!(wire.start(7, fill(1, 1, classes.len())), None);
+    assert_eq!(wire.start(8, fill(1, 1, 0)), Some(Outcome::Error));
+    wire.settle(&mut ended);
+    wire.settle(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Error)]);
+
+    assert_eq!(wire.start(9, invalidate(1, 1)), None);
+    for now_us in [0, 10_000_000] {
+        wire.at(now_us);
+        wire.poll();
+    }
+    wire.settle(&mut ended);
+    wire.settle(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Error), (9, Outcome::Error)]);
+    assert_eq!(wire.in_flight(), 0);
 }
 
 #[test]
