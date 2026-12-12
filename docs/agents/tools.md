@@ -1465,12 +1465,14 @@ it and, for a relative path, the working directory.
 ## The no-Python rule
 
 ```sh
-bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT)
+bash scripts/tool.sh no-python (--staged | --pushed | --commit COMMIT [--since BASE])
 ```
 
 No tree that an entry below reads holds Python. One function, `judged` of
-`crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults, and every
-entry below calls it. It reads the tree alone: it takes no base commit and compares no count, and the
+`crates/kestrike-tools/src/tools/no_python/tree.rs`, reads one tree and returns its faults. The
+hooks, the build script and a bare `--commit` call it. With `--since`, the tool reads each commit's
+tree by the same rule and compares the commit's port list and shell files with its first parent's.
+`judged` reads the tree alone: it takes no base commit and compares no count, and the
 one list it reads is the rule's own source file in the tree it judges. A tree fails:
 
 - for each tracked path that ends in `.py`, `.pyi`, `.pyw` or `.ipynb`, in any ASCII case, whatever the
@@ -1553,26 +1555,76 @@ replaces while it waits behind a running one of the workflow's concurrency group
 push reads its own head. `main` moves by one merge for each pull request, whose test merge the step
 read ahead of it.
 
-The package `no-python` holds the build script and a library with no item, whose test target holds
-no case and makes a test build of the workspace build the package. The script compiles the rule's two source
-files `rule.rs` and `tree.rs`, which name only the standard library, and reads the port list from
-the index as every entry does. It runs Git in the
-checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
-`GIT_OBJECT_DIRECTORY`, and tells Cargo to watch the index file, so Cargo runs it again after each
-`git add`, commit or checkout and rebuilds no other crate for it. It stops the build with one line for
-each fault, and with `the index has no verdict` where the directory is not the top of a Git work
-tree: a copy of the tree without its repository, or below another repository's top, does not build
-the workspace. Of a regular file whose lines the rule does not read, an entry reads the first two
-bytes, which say whether the file opens as a script, and reads a script whole. Every entry starts
-Git with `GIT_NO_REPLACE_OBJECTS=1` and `GIT_NO_LAZY_FETCH=1`, so it reads each object as the
-repository stores it, and an object that a partial clone lacks is a failed read with no verdict. A file that is in the work tree and not in the
+The package `no-python` holds the build script `check-index.rs` and a library with no item, whose
+test target holds no case and makes a test build of the workspace build the package. The script
+compiles the rule's two source files `rule.rs` and `tree.rs`, which name only the standard library,
+and reads the port list from the index as every entry does. It runs Git in the checkout's top
+directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+`GIT_OBJECT_DIRECTORY`. Cargo runs the script in every build that holds the package and rebuilds
+the package's empty library behind it and no other crate: the script names Cargo the path
+`/dev/null/every-build`, which is missing on every Unix host, and Cargo runs a script again when a
+path it names is missing. The path is absolute because Cargo leaves a path below
+`$CARGO_HOME/git` or `$CARGO_HOME/registry` unchecked. The verdict is therefore the index's at each
+build. A second checkout that builds into the same target directory gets the verdict of its own
+index, and so does an index file whose modification time is older than the last build. The script
+is not named `build.rs`: a target directory that holds a run of a script of that name, as the
+script was before it ran in every build, compiles and runs this one anew.
+
+Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
+takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
+in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
+2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured.
+
+The script stops the build with one line for each fault, and with `the index has no verdict` where
+the directory is not the top of a Git work tree: a copy of the tree without its repository, or
+below another repository's top, does not build the workspace.
+
+Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
+which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
+`GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
+have another length than the id the entry named: Git then read the name as a ref or an
+abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
+list, for a file the rule selects by its path, and for a script. Of any other file it keeps the
+first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
+at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
+line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
+each with its path and its line, and a tree whose findings take more has no verdict.
+
+Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
+`GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
+`GIT_ALLOW_PROTOCOL`, the four pathspec variables set to 0 and `LC_ALL=C`. Git then reads each
+object as the repository stores it, also where the repository's configuration sets
+`core.useReplaceRefs=true`, and an object that a partial clone lacks is a failed read with
+no verdict. A Git older than 2.45.0 does not read `GIT_NO_LAZY_FETCH` and starts the fetch, which
+the empty protocol list refuses. A Git child that exits with success and writes a line that opens
+with `error:` or `fatal:` to standard error has no verdict: Git lists a sparse index whose folded
+tree it cannot read without that directory and exits 0.
+
+A child that gives no sign for 120 seconds is killed, and the tree has no verdict. A sign is the
+end of a listing, one reply of the batch read and judged, or the child's exit after its last byte,
+so the limit runs from one sign to the next and is no limit on the whole read. Every read that
+ends in an error kills its child where the child's status says it still runs, and waits at most
+five seconds for its exit; a child whose status cannot be read gets no signal, and the refusal
+says what the stop found. The threads that read a child's streams are not joined, so a refusal
+returns while another process holds a stream open, and such a thread stays until that process
+closes the stream or the tool exits. On Linux the tool refuses a start with SIGCHLD ignored, under
+which the kernel reaps a child and may give its process id to another process.
+
+`--pushed` reads a ref line from its right: the remote id, the remote ref name and the local id
+are its last three fields with one space between two, and every byte before them is the push
+source, which may hold spaces. A remote ref name may hold any white space but an ASCII control
+byte. The local id's tree is listed by that id, and the listing's ids must have its length. The
+hook's second reader, `pre-push-checks`, cuts a line at any white space and refuses a line that
+this reader takes for its white space. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start or fails, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, the tree's port list has another form than the rule reads, a file the rule reads whole does not fit in memory, `COMMIT` or `BASE` names no single commit, or a ref line is not two ref names and two full object ids in four fields | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or of the tree's findings, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or, on Linux, SIGCHLD is ignored | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
@@ -1582,7 +1634,10 @@ names an interpreter, a workflow line that starts one and a new starting line in
 `scripts/rust-lane.sh`, and hold the checkout's index and head to the rule through the tool. They
 run the hosted step's command line, read from the workflow, on a range whose earlier commit adds a
 Python file that a later one deletes, on a commit that adds a starting line together with its
-row, and on a commit that adds a shell file with no Python.
+row, and on a commit that adds a shell file with no Python. The cases `no_python::readers` hold
+the build script to the index of each build, the listings to Git's order, the ref lines to Git's
+fields and the repository's id length, the reads to the bound on one file, and each Git child to
+its limit and to no fetch.
 
 ## The readiness word tables
 
