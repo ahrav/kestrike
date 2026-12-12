@@ -639,6 +639,39 @@ fn a_clean_drain_whose_close_ends_past_three_eighths_of_the_limit_reads_unfinish
 }
 
 #[test]
+fn a_clock_that_panics_at_the_close_reads_unfinished_behind_one_stop_of_the_driver() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let stop = AtomicBool::new(false);
+    let failing = || match stop.load(Ordering::Acquire) {
+        true => panic!("the clock fails once the stop is raised"),
+        false => clock_us(),
+    };
+    let run = Run {
+        stop: Some(&stop),
+        clock_us: &failing,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(16, 1, 0)],
+    );
+    assert_eq!(replied(&replies), [Replied::Acked], "{tenured:?}");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the close's reading failed: {tenured:?}");
+    };
+    assert!(
+        cut.starts_with("the clock is unreadable at the checkpoint"),
+        "{cut}"
+    );
+}
+
+#[test]
 fn the_drain_window_is_a_quarter_of_the_limit_and_the_close_ends_inside_three_eighths() {
     let cut = |text: &str| Some(Err(text.to_owned()));
     let drain = Drain::from(Some(1_000), 4);

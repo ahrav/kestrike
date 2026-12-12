@@ -1345,7 +1345,7 @@ where
             gated.patience_us,
         );
         drop(submit);
-        let closed = (gated.clock_us)();
+        let closed = crate::storage::contain(gated.clock_us).unwrap_or(None);
         let (exit, released) = match served {
             Served::Ended { exit, shutdown } => {
                 let crate::net::Shutdown { disk, .. } = *shutdown;
