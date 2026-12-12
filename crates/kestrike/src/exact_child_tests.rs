@@ -868,8 +868,9 @@ fn no_signal_follows_a_failed_wait_for_a_child() {
     assert!(reaped(pid));
 }
 
-/// This crate's manifest takes `kept-threads` with the feature `child`
-/// alone, and that feature enables no other. The feature `test-support`
+/// This crate's manifest takes `kept-threads` with no feature for the
+/// library and with the feature `child` alone for its test targets, and
+/// that feature enables no other. The feature `test-support`
 /// defines `pthread_create` and `pthread_detach` for each executable that
 /// links it. Miri refuses a program that defines either, and the two
 /// definitions stand ahead of a sanitizer runtime's interceptors, so its
@@ -883,7 +884,10 @@ fn the_manifest_takes_the_supervisor_without_the_thread_symbols() {
         .collect();
     assert_eq!(
         dependency,
-        [r#"kept-threads = { path = "../kept-threads", features = ["child"] }"#]
+        [
+            r#"kept-threads = { path = "../kept-threads" }"#,
+            r#"kept-threads = { path = "../kept-threads", features = ["child"] }"#
+        ]
     );
     let enables: Vec<&str> = include_str!("../../kept-threads/Cargo.toml")
         .lines()

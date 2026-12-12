@@ -175,6 +175,8 @@ pub(super) fn marks_its_start(command: &mut Command, marker: &Path) {
 struct Watched(OwnedFd);
 
 impl Watched {
+    /// The value `pidfd_open` returns is owned once `/proc` shows it as a pidfd of the process
+    /// that holds `id`.
     fn of(id: libc::pid_t) -> Self {
         Self(watch(id).unwrap_or_else(|error| panic!("pidfd_open({id}): {error}")))
     }

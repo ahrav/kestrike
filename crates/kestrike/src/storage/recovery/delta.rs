@@ -295,8 +295,8 @@ pub fn shaped(entry: &CaptureEntry) -> bool {
 pub fn shaped_in(entry: &CaptureEntry, sorted: &mut Vec<u64>) -> bool {
     sorted.clear();
     let spans = || entry.extents.iter().map(|&bits| span(bits));
-    let direct = |(start, end): (u64, u64)| start < end && end - start <= u64::from(DIRECT_UNITS);
-    if !entry_in_bounds(entry.extents.len(), entry.tail) || !spans().all(direct) {
+    let direct = |&bits: &u64| super::load_guard::direct(bits);
+    if !entry_in_bounds(entry.extents.len(), entry.tail) || !entry.extents.iter().all(direct) {
         return false;
     }
     // Spans each ending by the next one's start are disjoint as they lie; others sort first, as `start << 7 | length`.

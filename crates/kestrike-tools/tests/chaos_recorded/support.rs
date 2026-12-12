@@ -425,6 +425,11 @@ impl Document {
         Ok(())
     }
 
+    /// `member` gives what the file's top-level object holds under `key`.
+    pub fn member(&self, key: &str) -> Option<&Value> {
+        self.value.get(key)
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = &Object> {
         let listed = self.value.get("rows").and_then(array).unwrap_or_default();
         listed.iter().filter_map(object)
