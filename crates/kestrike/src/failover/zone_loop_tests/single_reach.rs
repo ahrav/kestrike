@@ -51,7 +51,7 @@ fn written(cell: &Cell, before: &BTreeMap<Key, usize>) -> Vec<Key> {
 }
 
 fn assert_no_plan(survey: &Survey, context: &str) {
-    let row = survey.plan.shards.iter().find(|plan| plan.shard == id(1));
+    let row = survey.plan().shards.iter().find(|plan| plan.shard == id(1));
     let state = row.map(|row| row.state);
     assert!(
         state.is_some_and(|state| !matches!(state, ShardState::Unobserved(_))),
@@ -73,11 +73,11 @@ fn assert_no_writes(cell: &Cell, before: &BTreeMap<Key, usize>, context: &str) {
 }
 
 fn planned(survey: &Survey) -> Vec<String> {
-    let mut found: Vec<String> = (survey.plan.steps.iter())
+    let mut found: Vec<String> = (survey.plan().steps.iter())
         .filter(|step| step.shard() == id(1))
         .map(|step| format!("{step:?}"))
         .collect();
-    let row = survey.plan.shards.iter().find(|plan| plan.shard == id(1));
+    let row = survey.plan().shards.iter().find(|plan| plan.shard == id(1));
     let state = row.map(|row| row.state);
     if matches!(
         state,
@@ -93,7 +93,7 @@ fn judgement(survey: &Survey) -> VolumeJudgement {
 }
 
 fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)> {
-    let zone = survey.observation.zone.as_ref().unwrap();
+    let zone = survey.observation().zone.as_ref().unwrap();
     let census = zone.census.as_ref().unwrap();
     let unread = (zone.shards.iter())
         .filter(|view| view.unread(census))
@@ -103,7 +103,7 @@ fn loss_evidence(survey: &Survey, ticks: u32) -> Option<(ShardRecord, Evidence)>
 }
 
 fn records(survey: &Survey, number: u32) -> &ShardRecords {
-    let zone = survey.observation.zone.as_ref().unwrap();
+    let zone = survey.observation().zone.as_ref().unwrap();
     let view = zone.shards.iter().find(|view| view.shard == id(number));
     view.unwrap().records.as_ref().unwrap().as_ref().unwrap()
 }
@@ -117,7 +117,7 @@ fn tick_with_neighbor_unread(cell: &mut Cell) -> Survey {
     cell.store().schedule(Arm::Unavailable);
     let survey = cell.tick().0;
     cell.store().0.borrow_mut().unschedule();
-    let zone = survey.observation.zone.as_ref().unwrap();
+    let zone = survey.observation().zone.as_ref().unwrap();
     let read: Vec<bool> = (zone.shards.iter())
         .map(|view| view.records.is_ok())
         .collect();
@@ -288,8 +288,8 @@ fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
                 }
                 assert_no_writes(&cell, &before, &context);
                 let last = surveys.last().unwrap();
-                assert!(last.observation.complete.store, "every shard read");
-                assert!(!last.plan.holds.warm_up);
+                assert!(last.observation().complete.store, "every shard read");
+                assert!(!last.plan().holds.warm_up);
                 if !unlisted {
                     let run = loss_run(cell.bounds.config().loss_ticks);
                     assert!(
@@ -297,7 +297,7 @@ fn the_loop_plans_nothing_for_a_single_reach_shard_whose_owner_is_lost() {
                         "{context}: {:?}",
                         judgement(last)
                     );
-                    let row = last.plan.shards.iter().find(|plan| plan.shard == id(1));
+                    let row = last.plan().shards.iter().find(|plan| plan.shard == id(1));
                     assert_eq!(
                         (judgement(last).health, row.map(|row| row.state)),
                         (Some(Health::Lost), Some(retained)),
@@ -315,7 +315,7 @@ fn the_same_fixture_with_shared_reach_plans_the_replacement() {
     let mut cell = lost_owner(Reach::Shared, false);
     let (surveys, before) = run(&mut cell);
     let replacing = surveys.iter().any(|survey| {
-        let row = survey.plan.shards.iter().find(|plan| plan.shard == id(1));
+        let row = survey.plan().shards.iter().find(|plan| plan.shard == id(1));
         row.is_some_and(|row| row.state == ShardState::Replacing { phase: Phase::Open })
     });
     assert!(replacing);
@@ -334,6 +334,7 @@ fn a_survey_row_planted_as_replacing_trips_the_loop_check() {
         "the unplanted survey plans nothing"
     );
     let row = planted
+        .edit()
         .plan
         .shards
         .iter_mut()
@@ -367,7 +368,7 @@ fn negative_control_a_planted_census_entry_trips_the_store_check() {
 }
 
 fn states(surveys: &[Survey], number: u32) -> Vec<ShardState> {
-    let state = |survey: &Survey| super::survey::state_of(&survey.plan, number).0;
+    let state = |survey: &Survey| super::survey::state_of(survey.plan(), number).0;
     surveys.iter().map(state).collect()
 }
 
@@ -383,14 +384,14 @@ fn an_unlisted_volume_leaves_a_shared_shard_its_fresh_need_and_a_single_reach_sh
     for reach in [Reach::Instance, Reach::Attached] {
         let mut single = lost_owner(reach, true);
         let (surveys, _) = run(&mut single);
-        let state = |survey: &Survey| super::survey::state_of(&survey.plan, 1);
+        let state = |survey: &Survey| super::survey::state_of(survey.plan(), 1);
         let seen: Vec<_> = surveys.iter().map(state).collect();
         assert!(
             seen.iter().all(|row| *row == (ShardState::Protected, None)),
             "{reach:?}: {seen:?}"
         );
         let row = |survey: &Survey| {
-            let rows = &survey.status.shards;
+            let rows = &survey.status().shards;
             let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
             (row.exposure_us, row.overdue)
         };
@@ -440,7 +441,7 @@ fn store_created(cell: &mut Cell, phase: Phase) {
 
 fn replaces(surveys: &[Survey], number: u32) -> bool {
     let replace = |step: &Step| matches!(step, Step::Replace { shard, .. } if *shard == id(number));
-    (surveys.iter()).any(|survey| survey.plan.steps.iter().any(replace))
+    (surveys.iter()).any(|survey| survey.plan().steps.iter().any(replace))
 }
 
 #[test]
@@ -456,7 +457,7 @@ fn a_stored_receipt_beside_a_single_reach_shard_drives_no_replacement() {
             }
             let last = surveys.last().unwrap();
             assert!(
-                last.observation.complete.store,
+                last.observation().complete.store,
                 "{reach:?} {phase:?}: every shard read"
             );
             judgement(last);
@@ -625,7 +626,7 @@ fn a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_record
         cell.lose(stuck.get());
         let (surveys, before) = run(&mut cell);
         let reclaims = |survey: &Survey| {
-            (survey.plan.steps.iter()).any(|step| {
+            (survey.plan().steps.iter()).any(|step| {
                 matches!(
                     step,
                     Step::End { .. } | Step::Detach { .. } | Step::ReleaseAttach { .. }
@@ -717,7 +718,7 @@ fn stale_slot(cell: &mut Cell) -> Entry {
 }
 
 fn releases_slot(survey: &Survey) -> bool {
-    (survey.plan.steps.iter())
+    (survey.plan().steps.iter())
         .any(|step| matches!(step, Step::Release { shard, .. } if *shard == id(1)))
 }
 
@@ -735,7 +736,7 @@ fn a_stale_census_entry_beside_a_single_reach_shard_is_neither_released_nor_writ
             }
             assert_no_writes(&cell, &before, &case);
             let last = surveys.last().unwrap();
-            assert!(last.observation.complete.store && !last.plan.holds.warm_up);
+            assert!(last.observation().complete.store && !last.plan().holds.warm_up);
             assert_eq!(
                 census_of(cell.store()).unwrap().slot(id(1)),
                 Some(planted),
@@ -756,7 +757,7 @@ fn the_same_stale_census_entry_beside_a_shared_shard_is_released() {
 }
 
 fn unnamed(survey: &Survey) -> Option<u32> {
-    survey.observation.zone.as_ref().unwrap().unnamed
+    survey.observation().zone.as_ref().unwrap().unnamed
 }
 
 #[test]
@@ -919,7 +920,7 @@ fn omitted_after_its_receipt_read(reach: Reach, seen: Phase) -> (Cell, Vec<Surve
     seed_receipt(&cell, seen);
     for _ in 0..3 {
         let survey = cell.survey();
-        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 2);
+        assert_eq!(survey.observation().zone.as_ref().unwrap().shards.len(), 2);
         cell.now_us += 10 * S;
     }
     let mut reduced = cell.fixture.listing.clone().unwrap();
@@ -933,7 +934,7 @@ fn omitted_after_its_receipt_read(reach: Reach, seen: Phase) -> (Cell, Vec<Surve
     cell.fixture.world.log.borrow_mut().clear();
     let (surveys, _) = run(&mut cell);
     for survey in &surveys {
-        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+        assert_eq!(survey.observation().zone.as_ref().unwrap().shards.len(), 1);
     }
     let read = reads(&cell);
     (cell, surveys, read)
@@ -1003,7 +1004,7 @@ fn a_created_receipt_with_no_volume_record_beside_a_single_reach_shard_leaves_ev
             assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
         }
         assert!(replaces(&surveys, 2), "{reach:?}");
-        assert!(surveys.last().unwrap().observation.complete.store);
+        assert!(surveys.last().unwrap().observation().complete.store);
     }
 }
 
@@ -1041,7 +1042,7 @@ fn slot_at_target(reach: Reach) -> Cell {
 }
 
 fn reserves(survey: &Survey, number: u32) -> bool {
-    (survey.plan.steps.iter())
+    (survey.plan().steps.iter())
         .any(|step| matches!(step, Step::Reserve { shard, .. } if *shard == id(number)))
 }
 
@@ -1050,7 +1051,7 @@ fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit(
     for reach in [Reach::Instance, Reach::Attached] {
         let mut cell = slot_at_target(reach);
         let (surveys, _) = run(&mut cell);
-        assert_eq!(surveys[0].plan.inflight, 0, "{reach:?}");
+        assert_eq!(surveys[0].plan().inflight, 0, "{reach:?}");
         assert!(
             surveys.iter().any(|survey| reserves(survey, 2)),
             "{reach:?}"
@@ -1064,7 +1065,7 @@ fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit(
 fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
     let mut cell = slot_at_target(Reach::Shared);
     let (surveys, _) = run(&mut cell);
-    assert_eq!(surveys[0].plan.inflight, 1);
+    assert_eq!(surveys[0].plan().inflight, 1);
     let first = surveys.iter().position(|survey| reserves(survey, 2));
     assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
 }
@@ -1113,7 +1114,7 @@ struct Reading {
 
 fn reading(cell: &Cell, tick: &Tick) -> Reading {
     let [_available, _impaired, lost, unjudged] = tick.part.volumes;
-    let rows = &tick.survey.status.shards;
+    let rows = &tick.survey.status().shards;
     let row = rows.iter().find(|row| row.shard == id(1)).unwrap();
     Reading {
         state: row.state,
@@ -1620,7 +1621,7 @@ fn the_release_of_an_omitted_single_reach_shards_census_entry_alarms_on_each_tur
         let mut asked = Vec::new();
         for _ in 0..TICKS {
             let (survey, outcomes) = cell.tick();
-            asked.push((survey.plan.holds.warm_up, released(&outcomes)));
+            asked.push((survey.plan().holds.warm_up, released(&outcomes)));
         }
         let first = asked.iter().position(|(warming, _)| !warming);
         let first = first.expect("the survey leaves its warm-up");
@@ -1716,7 +1717,7 @@ fn tick_with_shard_2_unread(cell: &mut Cell) -> Tick {
     }
     cell.fixture.store.schedule(Arm::Unavailable);
     let tick = super::slot_host::part_tick(cell);
-    let neighbor = super::survey::state_of(&tick.survey.plan, 2).0;
+    let neighbor = super::survey::state_of(tick.survey.plan(), 2).0;
     assert!(
         matches!(neighbor, ShardState::Unobserved(_)),
         "the store refused shard 2's record: {neighbor:?}"
@@ -1775,7 +1776,7 @@ fn a_single_reach_shards_own_unconfirmed_loss_counts_in_its_slot_and_runs_no_clo
             }
             cell.now_us += 10 * S;
             let readable = super::slot_host::part_tick(&mut cell);
-            let neighbor = super::survey::state_of(&readable.survey.plan, 2).0;
+            let neighbor = super::survey::state_of(readable.survey.plan(), 2).0;
             let read = !matches!(neighbor, ShardState::Unobserved(_));
             assert!(read, "{case}: the tick read shard 2: {neighbor:?}");
             seen.push((cell.now_us, reading(&cell, &readable)));

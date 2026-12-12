@@ -1246,6 +1246,16 @@ impl Family for Logged<'_> {
 /// `judge_within` passes no stage and calls `scope` after `decide` returns.
 #[test]
 fn an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none() {
+    const ROLE: &str = "KESTRIKE_JUDGE_STAGE_ORDER";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none",
+            ROLE,
+        );
+        return;
+    }
     let tree = Tree::sound();
     let start = Start {
         top: &tree.top,
@@ -1598,7 +1608,8 @@ impl Family for Status {
         let (read, seen) = match self.planted {
             Some(size) => crate::heap::with_retries_refusing(size, read),
             None => crate::heap::with_real_retries(read),
-        };
+        }
+        .expect("the thread stands in no scope");
         self.seen = seen;
         read.map(|()| (HELD, Text::from("read")))
     }
@@ -1616,6 +1627,7 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
         );
         return;
     }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
     let arming = |stage: super::Stage<'_>| {
         if let super::Stage::Fault {
             descriptor,
@@ -1698,6 +1710,162 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
             (2, [400, 400])
         ),
         "the 400 bytes of a name's code points refused twice"
+    );
+}
+
+struct Planted {
+    plants: [Option<crate::heap::Plant>; 2],
+    seen: (usize, [usize; 2]),
+}
+
+impl Family for Planted {
+    fn section(&self) -> Section {
+        Section::Invariants
+    }
+
+    fn decide(
+        &mut self,
+        _: &Object,
+        _: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        let reason = Text::new();
+        let read = || {
+            evidence
+                .json("sweep-status.json", INVALID, &reason)
+                .map(drop)
+        };
+        let (read, seen) = crate::heap::with_retries_planting(self.plants, read)
+            .expect("the thread stands in no scope");
+        self.seen = seen;
+        read.map(|()| (HELD, Text::from("read")))
+    }
+}
+
+type StatusJudged = (u8, String, String, [Option<Value>; 2], (usize, [usize; 2]));
+
+fn status_judged(status: &str, plant: Option<crate::heap::Plant>) -> StatusJudged {
+    let arming = |stage: super::Stage<'_>| {
+        if let super::Stage::Fault {
+            descriptor,
+            line,
+            exit,
+            ..
+        } = stage
+        {
+            crate::tools::chaos_validate_contract::arm_on(
+                descriptor,
+                Box::leak(line.into_boxed_str()),
+                exit,
+            );
+        }
+    };
+    let tree = Tree::sound();
+    tree.run.write("sweep-status.json", status.as_bytes());
+    let receipt = tree.receipt("verdict.json");
+    let args = [
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+        "--receipt".into(),
+        receipt.clone().into(),
+    ];
+    let hashed = || {
+        Ok(crate::judges::digest("chaos_judges")
+            .expect("the build digest")
+            .to_owned())
+    };
+    let mut family = Planted {
+        plants: [plant, None],
+        seen: (0, [0; 2]),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = super::judged(
+        &tree.start(),
+        &args,
+        &mut family,
+        &mut out,
+        &mut err,
+        &hashed,
+        78,
+        Some(&arming),
+    );
+    crate::tools::chaos_validate_contract::disarm();
+    let record = object(&fs::read_to_string(receipt).expect("the receipt"));
+    let Some(Value::Object(key)) = record.get("key") else {
+        panic!("receipt key")
+    };
+    let filed = [key.get("outcome").cloned(), key.get("detail").cloned()];
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the judge writes UTF-8");
+    (exit, text(out), text(err), filed, family.seen)
+}
+
+fn status_filed(detail: &str, seen: (usize, [usize; 2])) -> StatusJudged {
+    let filed = ["invalid", detail].map(|member| Some(Value::String(Text::from(member))));
+    let line = format!("i-one: invalid: {detail}\n");
+    (2, line, String::new(), filed, seen)
+}
+
+const STATUS_FAULT: &str = "judge fault: MemoryError: ";
+
+#[test]
+fn a_name_refused_once_and_granted_behind_the_release_files_the_judge_fault() {
+    const ROLE: &str = "KESTRIKE_JUDGE_GRANTED_RETRY";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_name_refused_once_and_granted_behind_the_release_files_the_judge_fault",
+            ROLE,
+        );
+        return;
+    }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    let once = Some(crate::heap::Plant { size: 400, left: 1 });
+    let named = format!(r#"{{"{}":?}}"#, "a".repeat(100));
+    assert_eq!(
+        status_judged(&named, once),
+        status_filed(STATUS_FAULT, (1, [400, 0])),
+        "the 400 bytes of a name's code points refused once and granted behind the reserve's \
+         release, ahead of the syntax error the scan then reads"
+    );
+}
+
+#[test]
+fn a_refused_place_under_an_address_space_limit_files_the_judge_fault_for_a_deep_text() {
+    const ROLE: &str = "KESTRIKE_JUDGE_LIMIT_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_under_an_address_space_limit_files_the_judge_fault_for_a_deep_text",
+            ROLE,
+        );
+        return;
+    }
+    let every = Some(crate::heap::Plant {
+        size: 288,
+        left: usize::MAX,
+    });
+    let deep = format!("{}?{}", "[".repeat(900), "]".repeat(900));
+    let words = "sweep-status.json is unreadable: JSONDecodeError: Expecting value: line 1 \
+                 column 901 (char 900)";
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    assert_eq!(
+        status_judged(&deep, every),
+        status_filed(words, (1, [288, 0])),
+        "with no limit the judge files the second reading's verdict"
+    );
+    crate::heap::limit_address_space(1 << 40);
+    assert_eq!(
+        status_judged(&deep, every),
+        status_filed(STATUS_FAULT, (1, [288, 0])),
+        "under a limit of 2^40 bytes the place is refused once and the judge files the fault"
+    );
+    assert_eq!(
+        status_judged(&deep, None),
+        status_filed(words, (0, [0; 2])),
+        "under the limit with no refusal the judge files the reading's verdict"
     );
 }
 
@@ -1860,4 +2028,138 @@ fn the_judge_reads_at_the_depths_its_family_names() {
         let (gave, out, err) = tree.judge(&mut family, "i-one", None);
         assert_eq!((gave, out.as_str(), err.as_str()), (exit, line, ""));
     }
+}
+
+/// A family that writes `bytes` to `path` in its decision, between the judge's two digests.
+struct Rewriting {
+    inner: Fixed,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl Family for Rewriting {
+    fn section(&self) -> Section {
+        self.inner.section()
+    }
+
+    fn decide(
+        &mut self,
+        row: &Object,
+        scenario: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        fs::write(&self.path, &self.bytes).expect("the file is rewritten");
+        self.inner.decide(row, scenario, evidence)
+    }
+
+    fn key(&self) -> Object {
+        self.inner.key()
+    }
+
+    fn scope(&self) -> Option<&'static str> {
+        self.inner.scope()
+    }
+}
+
+/// The judge hashes the `kestrike-tools` dependency closure from `Cargo.lock` and the `STABLE`
+/// pin line from `agent-checks.yml` at startup and after `Family::decide`.
+#[test]
+fn the_judge_s_two_checks_hold_the_tree_to_the_closure_and_the_pin_line() {
+    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let tree = Tree::sound();
+    for path in crate::judges::files("chaos_judges").expect("the build lists the judges") {
+        let to = tree.top.join(crate::judges::below_top(path));
+        fs::create_dir_all(to.parent().expect("a hashed file stands in a directory"))
+            .expect("the file's directory");
+        fs::copy(package.join(path), &to).expect("a hashed file of the judges");
+    }
+    let lock = tree.top.join("Cargo.lock");
+    let workflow = tree.top.join(".github/workflows/agent-checks.yml");
+    let built = fs::read_to_string(&lock).expect("the lock file");
+    let pinned = fs::read_to_string(&workflow).expect("the workflow");
+    let member = "name = \"campaign-monitor\"\nversion = \"0.1.0\"\ndependencies = [\n";
+    assert!(built.contains(member), "the lock file holds another member");
+    let outside = built.replacen(member, &format!("{member} \"sha2 0.11.3\",\n"), 1);
+    let tools = "name = \"kestrike-tools\"\nversion = \"0.1.0\"\ndependencies = [\n";
+    assert!(
+        built.contains(tools),
+        "the lock file holds the tools package"
+    );
+    let inside = built.replacen(tools, &format!("{tools} \"sha2 0.10.9\",\n"), 1);
+    let tabled = format!("{built}\n[metadata]\n");
+    let jobs = format!("{pinned}\n# a job follows\n");
+    let repinned = pinned.replacen("STABLE: \"", "STABLE: \"0", 1);
+    let judged = |receipt: &str, rewrite: Option<(&PathBuf, &str)>| {
+        let mut family = Rewriting {
+            inner: Fixed::new(Section::Invariants, HELD, "d"),
+            path: tree.top.join("chaos/rewritten"),
+            bytes: Vec::new(),
+        };
+        if let Some((path, text)) = rewrite {
+            family.path.clone_from(path);
+            family.bytes = text.as_bytes().to_vec();
+        }
+        let args: Vec<OsString> = vec![
+            "i-one".into(),
+            "--evidence".into(),
+            tree.run.directory().into(),
+            "--receipt".into(),
+            tree.receipt(receipt).into(),
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = super::judge(&tree.start(), &args, &mut family, &mut out, &mut err);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("UTF-8");
+        (exit, text(out), text(err), family.inner.decided)
+    };
+    let held = (0, "i-one: held: d\n".to_owned(), String::new(), 1);
+    let unbuilt = "i-one: cannot read the judge: ValueError: the judge was not built from the \
+                   sources its tree holds\n";
+    let changed = "i-one: invalid: a judge file changed while the judge ran\n";
+
+    assert_eq!(judged("built.json", None), held, "the build's own tree");
+    fs::write(&lock, &outside).expect("the lock file changes outside the closure");
+    assert_eq!(judged("outside.json", None), held);
+    fs::write(&workflow, &jobs).expect("the workflow changes off its pin line");
+    assert_eq!(judged("jobs.json", None), held);
+    assert_eq!(judged("during.json", Some((&lock, &built))), held);
+    assert_eq!(judged("job-during.json", Some((&workflow, &pinned))), held);
+
+    let (exit, out, err, decided) = judged("inside-during.json", Some((&lock, &inside)));
+    assert_eq!(
+        (exit, out.as_str(), err.as_str(), decided),
+        (2, changed, "", 1)
+    );
+    let (exit, out, err, decided) = judged("inside.json", None);
+    assert_eq!(
+        (exit, out.as_str(), err.as_str(), decided),
+        (2, "", unbuilt, 0)
+    );
+    fs::write(&lock, &tabled).expect("the lock file gains a metadata table");
+    let (exit, out, err, decided) = judged("tabled.json", None);
+    let refused = format!(
+        "i-one: cannot read the judge: ValueError: {}: the lock file holds a `[metadata]` table\n",
+        lock.display()
+    );
+    assert_eq!(
+        (exit, out.as_str(), err.as_str(), decided),
+        (2, "", refused.as_str(), 0)
+    );
+    fs::write(&lock, &built).expect("the lock file stands again");
+    let (exit, out, err, decided) = judged("tabled-during.json", Some((&lock, &tabled)));
+    let unreported = "i-one: cannot report the verdict: ValueError\n";
+    assert_eq!(
+        (exit, out.as_str(), err.as_str(), decided),
+        (2, "", unreported, 1)
+    );
+    fs::write(&lock, &built).expect("the lock file stands again");
+    let (exit, out, err, decided) = judged("repinned-during.json", Some((&workflow, &repinned)));
+    assert_eq!(
+        (exit, out.as_str(), err.as_str(), decided),
+        (2, changed, "", 1)
+    );
+    let (exit, out, err, decided) = judged("repinned.json", None);
+    assert_eq!(
+        (exit, out.as_str(), err.as_str(), decided),
+        (2, "", unbuilt, 0)
+    );
 }

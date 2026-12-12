@@ -116,10 +116,14 @@ fn refused(line: &str) -> u8 {
     written(io::stderr().as_fd(), [framed(&line)], 2)
 }
 
-/// A registry name or a path in `line` can hold a carriage return or a line feed. `framed` writes
-/// them as `\r` and `\n`, so the stream holds one line for each refusal and each ending.
+/// A registry name or a path in `line` can hold a carriage return, a line feed or another code
+/// point that [`crate::text::escaped`] counts as nonprintable, such as an escape character.
+/// `framed` writes each as that function does, a carriage return as `\r`, a line feed as `\n`
+/// and an escape character as `\x1b`, so the stream holds one line for each refusal and each
+/// ending and no control character of a name. A backslash stays as it stands: the line is no
+/// reversible spelling of a name.
 fn framed(line: &impl std::fmt::Display) -> String {
-    let line = line.to_string().replace('\r', "\\r").replace('\n', "\\n");
+    let line = crate::text::escaped(&line.to_string());
     format!("{PREFIX}{line}\n")
 }
 
