@@ -300,6 +300,56 @@ fn a_swap_adopts_no_directory_that_takes_the_merged_corpus_s_name_during_its_syn
     assert_eq!(snapshot(&root.join("corpus.new")), corpus("theirs"));
 }
 
+#[test]
+fn a_swap_puts_back_a_directory_that_took_the_merged_corpus_s_name_ahead_of_its_rename() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    std::fs::create_dir_all(root.join("corpus")).unwrap();
+    std::fs::write(root.join("corpus/old"), "old").unwrap();
+    let merged = crate::store::create_dir(&root.join("corpus.new")).unwrap();
+    std::fs::write(root.join("corpus.new/merged"), "merged").unwrap();
+    let (new, aside) = (root.join("corpus.new"), root.join("aside"));
+    let mut replaced = false;
+    let refused = crate::store::fixture::observed(
+        move |step| {
+            if step == Step::Rename && !replaced {
+                replaced = true;
+                std::fs::rename(&new, &aside).unwrap();
+                std::fs::create_dir(&new).unwrap();
+                std::fs::write(new.join("theirs"), "theirs").unwrap();
+            }
+        },
+        || swapped(&root, &merged),
+    );
+    let refused = refused.expect_err("a directory that took the name ahead of the rename stays");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(names(&root), ["aside", "corpus", "corpus.new"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("theirs"));
+}
+
+#[test]
+fn a_merge_s_cleanup_removes_its_own_directory_and_leaves_one_that_took_its_name() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    std::fs::create_dir_all(&root).unwrap();
+    let new = root.join("corpus.new");
+    let merged = crate::store::create_dir(&new).unwrap();
+    std::fs::write(new.join("merged"), "merged").unwrap();
+    std::fs::rename(&new, root.join("aside")).unwrap();
+    discarded(&root, &merged).expect("a missing name counts as removed");
+    std::fs::create_dir(&new).unwrap();
+    std::fs::write(new.join("theirs"), "theirs").unwrap();
+    let refused =
+        discarded(&root, &merged).expect_err("a directory the run did not make is removed");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(snapshot(&new), corpus("theirs"));
+    std::fs::remove_dir_all(&new).unwrap();
+    std::fs::rename(root.join("aside"), &new).unwrap();
+    discarded(&root, &merged).expect("the run's own directory is removed");
+    assert!(names(&root).is_empty());
+}
+
 /// The directory at `corpus.new` under `root`, held as the run holds the
 /// one it makes for its merge.
 fn merge_directory(root: &Path) -> crate::store::NewDir {
@@ -347,12 +397,15 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
         Step::Check,
         Step::Rename,
         Step::Rename,
+        Step::Check,
         Step::Open,
         Step::Sync,
         Step::Unlink,
     ];
     assert_eq!(reached, steps);
-    let kept = ["old", "old", "old", "old", "merged", "merged", "merged"];
+    let kept = [
+        "old", "old", "old", "old", "merged", "merged", "merged", "merged",
+    ];
     for (at, kept) in kept.into_iter().enumerate() {
         for kill in 0.. {
             assert!(cut(Some(at)).0.is_none(), "the swap is cut at step {at}");

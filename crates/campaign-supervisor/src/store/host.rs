@@ -896,7 +896,7 @@ fn removed(path: &Path) -> io::Result<()> {
         .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let parent = fs::File::open(above)?;
-    remove_entry(&parent, &name, TREE_DEPTH)
+    remove_entry(&parent, &name, TREE_DEPTH + 1)
 }
 
 fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {

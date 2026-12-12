@@ -419,8 +419,30 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     }
     rename_host(&corpus, &old)?;
     rename_host(&new, &corpus)?;
+    if !merged.named_by(&corpus)? {
+        rename_host(&corpus, &new)?;
+        rename_host(&old, &corpus)?;
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "corpus names another directory than the one the run made for its merge",
+        ));
+    }
     crate::store::sync_parent(&corpus)?;
     remove_tree(&old)
+}
+
+fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
+    let new = root.join("corpus.new");
+    if merged.named_by(&new)? {
+        return remove_tree(&new);
+    }
+    if !present_host(&new)? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        "corpus.new names another directory than the one the run made for its merge",
+    ))
 }
 
 /// Keeps the [`RUNS_KEPT`] run directories under `runs` with the highest
@@ -1187,7 +1209,7 @@ impl Session<'_> {
             Ok(Some(ended))
         })?;
         let Some(ended) = ended.into_iter().flatten().next() else {
-            remove_tree(&new).map_err(held)?;
+            discarded(root, &merged).map_err(held)?;
             return Ok(None);
         };
         let cause = match (ended.killed, ended.status) {
@@ -1207,7 +1229,7 @@ impl Session<'_> {
         };
         match cause {
             None => swapped(root, &merged),
-            Some(_) => remove_tree(&new),
+            Some(_) => discarded(root, &merged),
         }
         .map_err(held)?;
         let files = regular_files(&root.join("corpus")).map_err(held)?;
