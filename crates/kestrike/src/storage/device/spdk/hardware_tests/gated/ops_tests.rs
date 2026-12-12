@@ -101,7 +101,10 @@ fn served(
     });
     let taken = PLANT.with(|planted| {
         let planted = planted.borrow();
-        planted.link.is_none() && planted.seen.is_none() && planted.wait_us.is_none()
+        planted.link.is_none()
+            && planted.seen.is_none()
+            && planted.wait_us.is_none()
+            && planted.deadline_past_us == 0
     });
     assert!(taken, "the tenure's operations took the plant");
     (tenured, replies)
@@ -1193,6 +1196,132 @@ fn a_failed_link_ends_the_tenure_through_the_operations() {
         matches!(tenured.stopped, Stopped::Unfinished(_)),
         "{tenured:?}"
     );
+}
+
+/// When `blocked(request, ended)` returns `true`, every client send on that turn would block.
+fn blocking(mut blocked: impl FnMut(Option<Request>, Option<Outcome>) -> bool + 'static) -> Link {
+    Box::new(move |(request, ended), net| {
+        let would_block = if blocked(request, ended) { 100 } else { 0 };
+        let faults = Faults {
+            would_block,
+            ..Faults::default()
+        };
+        net.set_faults(1, faults);
+    })
+}
+
+const BACKSTOP_WAIT_US: u64 = 30_000;
+const PAST_THE_BACKSTOP_US: u64 = 2_000_000;
+
+#[test]
+fn a_fill_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let filling = |request: Option<Request>, ended: Option<Outcome>| {
+        ended.is_none() && request.is_some_and(|request| request.op == Op::Fill)
+    };
+    let (plant, log) = logged(Plant {
+        wait_us: Some(BACKSTOP_WAIT_US),
+        deadline_past_us: PAST_THE_BACKSTOP_US,
+        link: Some(blocking(filling)),
+        ..Plant::default()
+    });
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(24, 1, 0), get(24, 0)],
+    );
+    let seen = seen(&log);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(
+        replied(&replies),
+        [Replied::Error, Replied::Miss],
+        "{seen:?}"
+    );
+    let missed = Seen::Fetched(Fetched::Missing, 0);
+    assert_eq!(seen, [Seen::Late(Op::Fill), missed], "{tenured:?}");
+}
+
+#[test]
+fn a_get_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (mut gets, mut flying) = (0_u32, false);
+    let first_get = move |request: Option<Request>, ended: Option<Outcome>| {
+        let getting = ended.is_none() && request.is_some_and(|request| request.op == Op::Get);
+        gets += u32::from(getting && !flying);
+        flying = getting;
+        getting && gets == 1
+    };
+    let (plant, log) = logged(Plant {
+        wait_us: Some(BACKSTOP_WAIT_US),
+        deadline_past_us: PAST_THE_BACKSTOP_US,
+        link: Some(blocking(first_get)),
+        ..Plant::default()
+    });
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(25, 1, 0), get(25, 0), get(25, 0)],
+    );
+    let seen = seen(&log);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(told[..2], [Replied::Acked, Replied::Error], "{seen:?}");
+    assert_eq!(hit(&told[2]), Some(&bytes(25, 1, 0)[..]), "{told:?}");
+    let published = Seen::Uploaded(UploadOutcome::Published);
+    assert_eq!(
+        seen.get(..2),
+        Some(&[published, Seen::Late(Op::Get)][..]),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_fill_cancelled_at_its_backstop_stays_in_flight_until_the_client_decides_it() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = Arc::new(AtomicBool::new(false));
+    let asking = Arc::clone(&requested);
+    let mut filled = false;
+    let blocked = move |request: Option<Request>, ended: Option<Outcome>| {
+        filled |= request.is_some_and(|request| request.op == Op::Fill);
+        if filled && ended.is_some() {
+            asking.store(true, Ordering::Release);
+        }
+        filled
+    };
+    let (plant, log) = logged(Plant {
+        wait_us: Some(BACKSTOP_WAIT_US),
+        deadline_past_us: PAST_THE_BACKSTOP_US,
+        link: Some(blocking(blocked)),
+        ..Plant::default()
+    });
+    let run = Run {
+        requested: Some(&requested),
+        limit_s: 1,
+        ..Run::of(1)
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        plant,
+        &[fill(26, 1, 0)],
+    );
+    assert_eq!(seen(&log), [Seen::Late(Op::Fill)], "{tenured:?}");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the cancelled upload stayed undecided past the drain's window: {tenured:?}");
+    };
+    assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
 }
 
 fn holding_get_data(withheld: bool, held_at: Rc<Cell<usize>>, asking: Arc<AtomicBool>) -> Link {

@@ -70,6 +70,7 @@ pub(super) struct Plant {
     /// `high_past` increases each outgoing INVALIDATE's upper bound; the operation still waits for confirmation of
     /// its original interval.
     pub(super) high_past: u64,
+    pub(super) deadline_past_us: u64,
     /// The link callback receives the in-flight request or the completed request and its outcome each turn, as
     /// available.
     pub(super) link: Option<Link>,
@@ -195,13 +196,13 @@ struct Filling {
 }
 
 impl Filling {
-    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines) -> Step {
+    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
         let Some(id) = self.put else {
             if at.passed() {
                 return Step::ended(Outcome::Error, Seen::Late(Op::Fill), None);
             }
             let (key, version) = (key_bytes(request.key), CacheVersion(request.version));
-            match client.put(key, version, at.now_us, at.left()) {
+            match client.put(key, version, at.now_us, at.left().saturating_add(past)) {
                 Ok(id) => self.put = Some(id),
                 Err(PutRefused::RequestPressure) => {}
                 Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
@@ -327,13 +328,14 @@ impl Taken {
 }
 
 impl Getting {
-    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines) -> Step {
+    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
         let Some(id) = self.get else {
             if at.passed() {
                 return Step::ended(Outcome::Error, Seen::Late(Op::Get), None);
             }
             let ((metadata, body), key) = (self.lengths, key_bytes(request.key));
-            match client.get(key, metadata, body, at.now_us, at.left()) {
+            let wait = at.left().saturating_add(past);
+            match client.get(key, metadata, body, at.now_us, wait) {
                 Ok(id) => self.get = Some(id),
                 Err(GetRefused::ReceivePressure | GetRefused::RequestPressure) => {}
                 Err(GetRefused::NoSession | GetRefused::Unrouted) => {
@@ -564,6 +566,7 @@ impl<'m, 'c> Wire<'m, 'c> {
 
     fn progress(&mut self) {
         let (client, past) = (&mut self.client, self.plant.high_past);
+        let deadline_past = self.plant.deadline_past_us;
         let Some(flight) = self.flight.as_mut() else {
             return;
         };
@@ -572,9 +575,9 @@ impl<'m, 'c> Wire<'m, 'c> {
             end_us: flight.end_us,
         };
         let step = match &mut flight.stage {
-            Stage::Fill(filling) => filling.step(client, flight.request, at),
+            Stage::Fill(filling) => filling.step(client, flight.request, at, deadline_past),
             Stage::Invalidate(asked) => asked.step(client, past, at),
-            Stage::Get(getting) => getting.step(client, flight.request, at),
+            Stage::Get(getting) => getting.step(client, flight.request, at, deadline_past),
         };
         self.retiring.extend(step.retire);
         if let Some(seen) = step.seen {
