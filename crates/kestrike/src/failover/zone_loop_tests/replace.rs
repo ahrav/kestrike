@@ -1978,10 +1978,6 @@ fn an_issued_token_behind_two_ambiguous_ones_takes_its_turn_at_two_calls_a_tick(
     }
 }
 
-/// Runs twelve ticks at `calls_per_tick = 1` and `create_settle_us = 2 * tick_us` with shard 2's created
-/// replacement between the released issued receipts of shards 1 and 3, whose settling reads end `Ambiguous`.
-/// With `unanswered`, `attach_settle_us` is one tick and each attach request of the replacement returns
-/// `Unknown`. Returns the settling reads by shard and the count of attach requests.
 fn between_two_issued_tokens(unanswered: bool) -> ([usize; 3], usize) {
     let mut config = super::config::config_of(8);
     config.create_settle_us = 2 * config.tick_us;
@@ -2058,8 +2054,6 @@ fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_
     assert!(reads[0].abs_diff(reads[2]) <= 1, "{reads:?}");
 }
 
-/// CALL-ROTATION: With `attach_settle_us = tick_us` and `Unknown` attach replies, shard 2's created replacement
-/// sends at least three attach requests in 12 ticks while shards 1 and 3 each take at least three settling reads.
 #[test]
 fn a_created_replacement_whose_attach_is_due_on_each_tick_takes_one_call_in_three() {
     let (reads, requested) = between_two_issued_tokens(true);
