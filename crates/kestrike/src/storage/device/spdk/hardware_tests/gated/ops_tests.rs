@@ -695,13 +695,9 @@ fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
     let (tenured, replies) = served((&mut rig, &mut doubled, &setup), first, plant, &requests);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let told = replied(&replies);
-    let fills = |told: &&Replied| **told != Replied::Error;
-    assert!(
-        told.iter()
-            .filter(fills)
-            .all(|told| *told == Replied::Acked),
-        "{told:?}"
-    );
+    let acked =
+        |(asked, told): (&Request, &Replied)| asked.op != Op::Fill || *told == Replied::Acked;
+    assert!(requests.iter().zip(&told).all(acked), "{told:?}");
     let short = |seen: &Seen| matches!(seen, Seen::Fetched(fetched, taken) if *fetched != Fetched::Complete && *taken > 0);
     assert!(seen(&log).iter().any(short), "{:?}", log.borrow());
 
