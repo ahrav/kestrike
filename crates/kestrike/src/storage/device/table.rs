@@ -27,6 +27,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 
+use super::super::contain;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::arena::BufferArena;
@@ -1137,7 +1138,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         match result {
             Ok(()) => {
                 reservation.accept();
-                self.admission = custody::relayed(self.admission, self.disk.lost());
+                self.admission = custody::relayed(self.admission, self.reported_loss());
                 Ok(token)
             }
             Err(refusal) => {
@@ -1224,6 +1225,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
+    #[inline]
+    fn reported_loss(&self) -> bool {
+        contain(|| self.disk.lost()).unwrap_or(true)
+    }
+
     /// `lost()` returns `true` when `self.gone` is set, admission is `Lost`, or admission is `Open` and the driver reports device loss.
     pub fn lost(&self) -> bool {
         let latched = custody::admits_submit(self.admission) && self.disk.lost();
@@ -1260,7 +1266,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-        self.gone |= self.disk.lost();
+        self.gone |= self.reported_loss();
         self.admission = custody::relayed(self.admission, self.gone);
         if self.scratch.is_empty() {
             return PollReport {
@@ -1460,7 +1466,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             if self.pending() + self.abandoned == 0 {
                 return QuiesceProgress::Quiesced(Quiesced::AllReturned);
             }
-            self.gone |= self.disk.lost();
+            self.gone |= self.reported_loss();
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {
                     return QuiesceProgress::Draining {

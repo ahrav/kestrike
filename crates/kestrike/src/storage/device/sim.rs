@@ -606,6 +606,7 @@ struct Core {
     footprint: Footprint,
     /// The next driver call of this kind unwinds.
     unwind: Option<Unwind>,
+    unwind_loss_query: bool,
     halted: bool,
     gone: bool,
     latch: bool,
@@ -895,6 +896,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         injected: 0,
         footprint,
         unwind: None,
+        unwind_loss_query: false,
         halted: false,
         gone: false,
         latch: false,
@@ -1945,7 +1947,12 @@ unsafe impl Disk for SimDisk {
     }
 
     fn lost(&self) -> bool {
-        self.0.borrow().gone
+        let mut core = self.0.borrow_mut();
+        if std::mem::take(&mut core.unwind_loss_query) {
+            drop(core);
+            std::panic::resume_unwind(Box::new("the driver's loss query unwound"));
+        }
+        core.gone
     }
 
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
@@ -2538,6 +2545,10 @@ impl SimControl {
             .unwrap_or_else(|refusal| self.panic(refusal));
     }
 
+    pub(crate) fn unwind_next_loss_query(&self) {
+        self.0.borrow_mut().unwind_loss_query = true;
+    }
+
     /// Makes the next driver call of kind `at` unwind; `None` disarms a scripted unwind.
     pub(crate) fn unwind_next(&self, at: Option<Unwind>) {
         self.0.borrow_mut().unwind = at;
@@ -2579,6 +2590,10 @@ impl SimControl {
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
     pub(crate) fn set_gone(&self) {
         self.0.borrow_mut().gone = true;
+    }
+
+    pub(crate) fn gone(&self) -> bool {
+        self.0.borrow().gone
     }
 
     /// The next submit the device accepts also marks it gone; its command stays outstanding.

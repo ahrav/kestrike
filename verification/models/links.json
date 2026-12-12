@@ -274,7 +274,7 @@
     {
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "DStop",
       "anchors": [
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress", "digest": "6c79e98524648028474ac5470350567d12d59ec89e33feb23539f032412b7ead"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress", "digest": "11f0652f3a83ec45b5a862f296052b3fee117053bdfbe0ada785a23051cd2a49"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn close(&mut self) -> QuiesceProgress", "digest": "32a2cdbb8a39d1547c4666f3f0a383cd0b2fd5035ed3333601f817c12cc15d13"}
       ],
       "note": "`Volume::close` drives `CommandTable::quiesce`, which the caller repeats until it reports `Quiesced`. Once the driver's quiesce reports `Stopped`, `quiesce` delivers one terminal for each outstanding command: `Abandoned` for a cancelled data command, whose quarantined buffer the table frees, `Reservation` with no status for a reservation command and `Quiesced` with its buffer for every other command. It delivers them in batches bounded by the output's spare room, reporting `Delivering` until none remain, and later `poll_storage` ticks apply them, failing each write set and ending each read; the model's proven stop folds the proof, the delivery and the application into one step. A driver quiesce that reports `Failed` returns `Unproven` and keeps every buffer owned, and a later `close` may still prove the stop; the model's unproven stop stands for a stop that stays unproven."
@@ -576,7 +576,7 @@
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::MediaEffect => \"permitted-media-effect\","},
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Completion => \"completion-posting-and-delivery\","},
         {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "pub fn submit_write(", "digest": "ffd45daa5bc1f36eba428a915d877fdcce40a9737f3e734426fd733880cdf88e"},
-        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "d556638e58989ce1226d2ab7dddb1fd585879df6691495c325a9153c90c7a49c"},
+        {"path": "crates/kestrike/src/storage/device/table.rs", "quote": "fn submit_command(", "digest": "0505bfcf61cdf1b6ff944d57977c5d7b9ec32e7bfadad2ba3f75c5c0fc99f68e"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn apply(&mut self, terminal: Terminal<'a>, now: u64)", "digest": "5332cde2d297b7636e0c7a4c1341625f1a68c0e79bae972c1e251b3bf7d3158e"},
         {"path": "crates/kestrike/src/storage/volume/write.rs", "quote": "pub(super) fn apply_write(", "digest": "0708b5787275f6af5ea520a7be8ac5aa8443a3aa4a396feb0d40b8e7d8ee8b4e"}
       ],
