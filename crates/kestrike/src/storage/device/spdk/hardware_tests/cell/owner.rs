@@ -1810,7 +1810,7 @@ pub(crate) fn remove_kept_store(dir: &Path) -> Result<(), Cut> {
     let owner = state_owner(dir)?;
     let (found, _) = kept_admitted(dir, &mount_root, owner)?;
     retired(dir, KEPT, found, &mount_root)?;
-    unmarked(dir)
+    unmarked(dir, KEEPING)
 }
 
 pub(crate) fn admit_store(dir: &Path) -> Result<(), Cut> {
@@ -1954,7 +1954,7 @@ fn retired(
     }
 }
 
-/// `resumed` finishes a retirement staged by an earlier call by unlinking the staged store's records. A marker with no staged store behind it is a leftover unless it names the store at the live name or the store at the kept name: removing the first would end the store's [`condemned`] state while the store still stands there, and removing the second would drop the record of a kept store's retirement that ended ahead of its rename, which a recovery then finishes.
+/// `resumed` finishes a retirement staged by an earlier call by unlinking the staged store's records. A marker with no staged store behind it is a leftover unless it names the store at the live name or the store at the kept name: removing the first would end the store's [`condemned`] state while the store still stands there, and removing the second would drop the record of a kept store's retirement that ended ahead of its rename, which a recovery then finishes. `resumed` reads both names through [`names`] and removes a leftover through [`unmarked`].
 fn resumed(dir: &Path, staged: Admitted, marker: bool, mounted: Mounted<'_>) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     match staged {
@@ -1966,7 +1966,7 @@ fn resumed(dir: &Path, staged: Admitted, marker: bool, mounted: Mounted<'_>) -> 
             && !retirement_names(dir, crate::soak::STORE_DIR, mounted)?
             && !retirement_names(dir, KEPT, mounted)? =>
         {
-            state::remove(dir, RETIRING).map_err(failed)
+            unmarked(dir, RETIRING)
         }
         None => Ok(()),
     }
@@ -1987,10 +1987,8 @@ fn emptied(dir: &Path, root: &File, names: Vec<std::ffi::CString>) -> Result<(),
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
     clear(root, names)?;
-    std::fs::remove_dir(&removed)
-        .and_then(|()| state::sync_directory(dir))
-        .and_then(|()| state::remove(dir, RETIRING))
-        .map_err(failed)
+    std::fs::remove_dir(&removed).map_err(failed)?;
+    unmarked(dir, RETIRING)
 }
 
 /// `kept_admitted` applies [`store_admitted`] at `KEPT`. A kept store's identity must match a line of the keep marker. The returned flag is `false` for a first-line match (the store a keep moved aside) and for an absent kept store, and `true` for a second-line match (the earlier kept store, which that keep retires). A refusal names the kept store and the unchanged state.
@@ -2026,10 +2024,10 @@ fn keeping(dir: &Path) -> Result<Option<String>, Cut> {
     Ok(line)
 }
 
-/// `unmarked` syncs the state directory, then removes the keep marker. Its callers reach it with no entry at the kept name, so the sync makes the rename or the removal that took the kept store from that name durable ahead of the marker's removal.
-fn unmarked(dir: &Path) -> Result<(), Cut> {
+/// `unmarked` syncs the state directory, then removes the marker `name`. Its callers reach it with no entry at the name of the store the marker recorded, so the sync makes the rename or the removal that took that store from its name durable ahead of the marker's removal, and a crash between the two leaves no store without its marker. A failed sync leaves the marker in place. The order covers a crash alone: behind a directory sync that an earlier call reported as failed, a later sync that passes leaves that removal's durability unproven.
+fn unmarked(dir: &Path, name: &str) -> Result<(), Cut> {
     state::sync_directory(dir)
-        .and_then(|()| state::remove(dir, KEEPING))
+        .and_then(|()| state::remove(dir, name))
         .map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))
 }
 
@@ -2099,11 +2097,11 @@ pub(crate) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
 
-/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
+/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync ahead of the unlink makes the staging directory's removal durable first. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
 ///
 /// # Errors
 ///
-/// A marker that does not read, the refusal of [`names`] for the entry at the kept or the staging name, and a failed removal of the marker. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
+/// A marker that does not read, the refusal of [`names`] for the entry at the kept or the staging name, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
 pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
     condemned_at_draw_with(dir, &mount_root)
 }
@@ -2120,7 +2118,7 @@ pub(super) fn condemned_at_draw_with(dir: &Path, mounted: Mounted<'_>) -> Result
     let kept = names(dir, (KEPT, "the kept soak-store"), &marker, mounted)?;
     let staged = names(dir, (&staged, "the removed soak-store"), &marker, mounted)?;
     if !kept && !staged {
-        state::remove(dir, RETIRING).map_err(failed)?;
+        unmarked(dir, RETIRING)?;
     }
     Ok(false)
 }
@@ -2223,7 +2221,7 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
             return Ok(());
         }
         retired(dir, KEPT, found, mounted)?;
-        return unmarked(dir);
+        return unmarked(dir, KEEPING);
     }
     let (_, replacement, _) = found;
     let install = || {
@@ -2244,5 +2242,5 @@ pub(super) fn recover_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(),
             resumed(dir, staged, marker, mounted)?;
         }
     }
-    unmarked(dir)
+    unmarked(dir, KEEPING)
 }

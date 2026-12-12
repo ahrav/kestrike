@@ -2259,35 +2259,92 @@ fn a_draw_beside_a_kept_store_the_marker_names_is_refused_where_the_staging_name
     assert_eq!(entries(dir), stands, "a refused draw wrote the directory");
 }
 
-/// A draw that cannot remove a marker that names no directory is refused and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.
+/// A draw removes a marker that names no directory by a sync of the state directory, the marker's unlink and a second sync. The first sync makes the staging directory's removal durable ahead of the unlink, so a step that fails ahead of the unlink leaves the marker, and one that fails behind it leaves none. A draw that any of the five steps fails is refused as `store` and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.
 #[test]
 fn a_draw_whose_removal_of_a_marker_that_names_no_directory_fails_is_refused_and_makes_no_store() {
+    use RecordStep::{DirectoryOpen, DirectorySync, Unlink};
     let eio = Scripted::Errno(libc::EIO);
-    let unlink = vec![(RecordStep::Unlink, Some(eio))];
-    let sync = vec![
-        (RecordStep::Unlink, None),
-        (RecordStep::DirectoryOpen, None),
-        (RecordStep::DirectorySync, Some(eio)),
+    let pass = Scripted::Pass;
+    type Row<'r> = (
+        &'r [(RecordStep, Scripted)],
+        &'r [RecordStep],
+        &'r [&'r str],
+    );
+    let rows: [Row<'_>; 5] = [
+        (&[(DirectoryOpen, eio)], &[DirectoryOpen], &[RETIRING]),
+        (
+            &[(DirectorySync, eio)],
+            &[DirectoryOpen, DirectorySync],
+            &[RETIRING],
+        ),
+        (
+            &[(Unlink, eio)],
+            &[DirectoryOpen, DirectorySync, Unlink],
+            &[RETIRING],
+        ),
+        (
+            &[(DirectoryOpen, pass), (DirectoryOpen, eio)],
+            &[DirectoryOpen, DirectorySync, Unlink, DirectoryOpen],
+            &[],
+        ),
+        (
+            &[(DirectorySync, pass), (DirectorySync, eio)],
+            &[
+                DirectoryOpen,
+                DirectorySync,
+                Unlink,
+                DirectoryOpen,
+                DirectorySync,
+            ],
+            &[],
+        ),
     ];
-    for (steps, left) in [(unlink, &[RETIRING][..]), (sync, &[])] {
+    for ((script, steps, left), place) in rows
+        .into_iter()
+        .flat_map(|row| [SYNC_BEHIND_REMOVAL, MARKER_UNLINK].map(|place| (row, place)))
+    {
+        let case = format!("{script:?} behind a removal cut at {place}");
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let (mut lock, earlier) = stored(&scratch);
         let cut = Cut::new("soak-store InputOutputError");
-        assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut));
-        assert_eq!(leftovers(dir), [RETIRING]);
+        assert_eq!(cut_removal(dir, place), Err(cut), "{case}");
+        assert_eq!(leftovers(dir), [RETIRING], "{case}");
 
-        let (failed, _) = *steps.last().unwrap();
         let draw = || taken_authorities(&mut lock, 2);
-        let (taken, reached) = scripted(vec![(failed, eio)], Box::new(|_| {}), draw);
-        assert_eq!(reached, steps, "{failed:?}");
-        assert_eq!(numbers(&taken), [0, 0], "{failed:?}");
-        assert_eq!(leftovers(dir), left, "{failed:?}");
+        let (taken, reached) = scripted(script.to_vec(), Box::new(|_| {}), draw);
+        let (reached, outcomes): (Vec<_>, Vec<_>) = reached.into_iter().unzip();
+        assert_eq!(reached, steps, "{case}");
+        let landed: Vec<Scripted> = outcomes.into_iter().flatten().collect();
+        let scripted: Vec<Scripted> = script.iter().map(|(_, outcome)| *outcome).collect();
+        assert_eq!(landed, scripted, "{case}");
+        let refused = Some(Refused::new("store"));
+        assert_eq!(refusals(&taken), [refused.clone(), refused], "{case}");
+        assert_eq!(leftovers(dir), left, "{case}");
 
         let taken = taken_authorities(&mut lock, 2);
-        assert_eq!(numbers(&taken), &earlier[..2], "{failed:?}");
-        assert_eq!(leftovers(dir), ["soak-store"], "{failed:?}");
+        assert_eq!(numbers(&taken), &earlier[..2], "{case}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{case}");
     }
+}
+
+/// A removal that finds a marker with no store behind it at any name removes the marker as a draw does: behind a sync of the state directory. Where that sync fails the removal is cut with the marker in place, and the next removal ends with no entry of the store.
+#[test]
+fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (_lock, _) = stored(&scratch);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, SYNC_BEHIND_REMOVAL), Err(cut.clone()));
+    assert_eq!(leftovers(dir), [RETIRING]);
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (removed, reached) = scripted(vec![sync], Box::new(|_| {}), || remove_store(dir));
+    assert_eq!(removed, Err(cut));
+    let ahead = [(RecordStep::DirectoryOpen, None), (sync.0, Some(sync.1))];
+    assert_eq!(reached, ahead);
+    assert_eq!(leftovers(dir), [RETIRING]);
+    assert_eq!(remove_store(dir), Ok(()));
+    assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
 #[test]
