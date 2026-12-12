@@ -49,12 +49,12 @@ fn reserves(step: &Step) -> bool {
     matches!(step, Step::Reserve { .. })
 }
 
-fn slot_host(cell: &Cell, number: u32) -> Option<Host> {
+pub(super) fn slot_host(cell: &Cell, number: u32) -> Option<Host> {
     let census = census_of(cell.store())?;
     census.slot(shard(number)).map(|slot| slot.host)
 }
 
-fn empty_census(cell: &Cell) {
+pub(super) fn empty_census(cell: &Cell) {
     let mut census = reconciler_client(cell.store());
     let read = census.read::<Census>(Key::Standbys(ZONE)).unwrap();
     census.replace(&read, Census::empty(ZONE)).unwrap();

@@ -67,6 +67,12 @@ pub(crate) struct Sent {
 /// `detach_settle_us` after its return, which is later than the last call the repeat spacing withholds.
 pub(crate) type Detached = BTreeMap<(VolumeId, InstanceId), Sent>;
 
+/// The shard and the `now_us` of the loop's last detach request for each volume and instance whose `Detach` step
+/// the plan holds, and for each whose survey lists the shard and reads no records of it or no whole listing of
+/// the volume (CALL-ROTATION in `zone_loop::actuate`). It outlasts the request's settle time and a listing that
+/// fails to read, so a detach that is due again takes its turn by its last request.
+pub(crate) type DetachTurns = BTreeMap<(VolumeId, InstanceId), (Shard, u64)>;
+
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Drops each kept listing whose instance a listing row of its volume in `observation` shows, even a row that also
     /// holds unreadable identifiers.
@@ -239,7 +245,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Ok(_) => return (Verdict::Advance, None),
         }
-        if !budget.spend_call() {
+        if !budget.spend_shared_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let reply = effects.detach(witness);
@@ -248,6 +254,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             returned_us: None,
         };
         self.detached.insert((volume, instance), sent);
+        (self.detach_turns).insert((volume, instance), (shard, tick.now_us));
         if !gone {
             self.request(volume, seq, shard, tick.now_us);
         }
