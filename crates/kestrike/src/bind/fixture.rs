@@ -23,6 +23,7 @@ use super::lock::{DEVICE_LOCKS, DeviceLock};
 use super::metadata::Metadata;
 use super::replay_control;
 use super::wc::{WcManifest, WcModule, sha256};
+use crate::exact_child::{self, ExactChild, Outcome};
 
 pub(super) const VOLUME: &str = "vol-0123456789abcdef0";
 pub(super) const BDF: &str = "0000:00:1f.0";
@@ -57,6 +58,28 @@ pub(super) fn rename_listed(listing: &Path, from: &str, to: &str) {
     let renamed = text.replace(&net_dev_line(from), &net_dev_line(to));
     assert_ne!(renamed, text, "premise: the listing names {from}");
     fs::write(listing, renamed).unwrap();
+}
+
+/// `mountinfo` reads the first four space-separated fields of each `table`
+/// line as `source directory type options` and ignores trailing fields.
+/// Each line yields one `self/mountinfo` record with root `root` and mount
+/// ID 20 plus the zero-based line index. The record uses `options` on both
+/// sides of `-`, defaulting to `rw` when the options field is empty or
+/// missing.
+pub(crate) fn mountinfo(table: &str, root: &str) -> String {
+    numbered(table, root, 20)
+}
+
+fn numbered(table: &str, root: &str, first: usize) -> String {
+    let record = |(number, line): (usize, &str)| {
+        let mut fields = line.split(' ');
+        let mut field = || fields.next().unwrap_or_default();
+        let (source, at, kind, options) = (field(), field(), field(), field());
+        let options = if options.is_empty() { "rw" } else { options };
+        let id = number + first;
+        format!("{id} {id} 0:{id} {root} {at} {options} - {kind} {source} {options}\n")
+    };
+    table.lines().enumerate().map(record).collect()
 }
 
 pub(super) const RELEASE: &str = "6.1.0-wc";
@@ -347,22 +370,27 @@ impl Fixture {
             &format!("{INSTANCE}\n"),
         );
         fixture.file("proc/sys/kernel/random/boot_id", &format!("{BOOT}\n"));
-        fixture.file("proc/self/mounts", "/dev/nvme0n1p1 / xfs rw 0 0\n");
+        // procfs links `thread-self` to the calling thread's directory. The
+        // fixture uses the process's status and mount table for the calling
+        // thread.
+        symlink("self", fixture.host.proc.join("thread-self")).unwrap();
+        // procfs links `net` to the leader's `self/net`.
+        symlink("self/net", fixture.host.proc.join("net")).unwrap();
+        fixture.mounts("/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        fixture.root_mount(Some(20));
         fixture.file("proc/filesystems", "nodev\tsysfs\nnodev\tproc\n\txfs\n");
         fs::create_dir_all(fixture.host.proc.join("self/ns")).unwrap();
         symlink(INITIAL_USERNS, fixture.host.proc.join("self/ns/user")).unwrap();
+        fixture.file("proc/self/ns/net", "");
         fixture.file("proc/swaps", "Filename Type Size Used Priority\n");
         fixture.file("proc/uptime", "100.00 400.00\n");
         fixture.file("proc/stat", "processes 1\n");
         fixture.file("proc/self/status", &format!("Name:\ttest\n{TRACER}"));
         fixture.file("sys/kernel/uevent_seqnum", "7065\n");
-        // procfs links `thread-self` to the calling thread's directory; a
-        // fixture process has one thread, whose status is the process's.
-        symlink("self", fixture.host.proc.join("thread-self")).unwrap();
         fixture.file("proc/kallsyms", "ffffffff81000000 T _stext\n");
-        fixture.file("proc/net/rt6_stats", RT6_STATS);
+        fixture.file("proc/thread-self/net/rt6_stats", RT6_STATS);
         fixture.file("proc/sys/net/ipv6/conf/default/disable_ipv6", "0\n");
-        fixture.file("proc/net/dev", NET_DEV_HEADER);
+        fixture.file("proc/thread-self/net/dev", NET_DEV_HEADER);
         fixture.controller("nvme0", "0000:00:04.0", "vol0aaaaaaaaaaaaaaaaa", sector);
         fixture.partition("nvme0n1", "nvme0n1p1");
         fixture.controller("nvme1", BDF, "vol0123456789abcdef0", sector);
@@ -385,7 +413,7 @@ impl Fixture {
             ),
         );
         fixture.file(
-            "proc/net/route",
+            "proc/thread-self/net/route",
             "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nens5\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0\nens6\t0001000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n",
         );
         fixture
@@ -436,7 +464,7 @@ impl Fixture {
 
     /// Adds `name` to `proc/net/dev`, the kernel's listing of devices by their current names.
     pub(super) fn live_netdev(&self, name: &str) {
-        let path = self.host.proc.join("net/dev");
+        let path = self.host.proc.join("thread-self/net/dev");
         let listing = fs::read_to_string(&path).unwrap_or_else(|_| NET_DEV_HEADER.to_owned());
         fs::write(path, format!("{listing}{}", net_dev_line(name))).unwrap();
     }
@@ -472,6 +500,72 @@ impl Fixture {
         let path = self.root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// `mounts` accepts the same table format as [`mountinfo`] and writes
+    /// the records to the fixture's `proc/thread-self/mountinfo` with `/` as each
+    /// mount root.
+    pub(super) fn mounts(&self, table: &str) {
+        self.rooted_mounts(&[(table, "/")]);
+    }
+
+    /// `rooted_mounts` writes the fixture's `proc/thread-self/mountinfo` from
+    /// `parts` in their order, each table's lines as records whose root is
+    /// the part's root.
+    pub(super) fn rooted_mounts(&self, parts: &[(&str, &str)]) {
+        let mut records = String::new();
+        for &(table, root) in parts {
+            records.push_str(&numbered(table, root, 20 + records.lines().count()));
+        }
+        self.table(&records);
+    }
+
+    pub(super) fn root_mount(&self, id: Option<u64>) {
+        let path = self.host.proc.join(super::identity::PLANTED_ROOT);
+        match id {
+            Some(id) => fs::write(path, format!("pos:\t0\nflags:\t012100000\nmnt_id:\t{id}\n")),
+            None => fs::remove_file(path),
+        }
+        .unwrap();
+    }
+
+    /// Each `.mount-id` models the configfs mount visible to path lookup: a
+    /// configfs record shadows its configfs ancestors at the same mount
+    /// point; among the rest, the last record is the visible one.
+    pub(super) fn table(&self, records: &str) {
+        use super::identity::{beneath_root, unescaped};
+        self.file("proc/thread-self/mountinfo", records);
+        let mounts: Vec<_> = super::identity::records(records).flatten().collect();
+        let parent = |id: u64| {
+            let found = mounts.iter().find(|mount| mount.id == id)?;
+            (found.parent != id).then_some(found.parent)
+        };
+        let above = |upper: u64, lower: u64| {
+            let mut at = parent(upper);
+            for _step in 0..mounts.len() {
+                match at {
+                    Some(id) if id == lower => return true,
+                    Some(id) => at = parent(id),
+                    None => break,
+                }
+            }
+            false
+        };
+        let planted = |kind: &str| matches!(kind, "configfs" | "sysfs");
+        for mount in mounts.iter().filter(|mount| planted(mount.kind)) {
+            let at = unescaped(mount.at).filter(|at| beneath_root(at).is_some());
+            let under = mounts.iter().any(|other| {
+                other.kind == mount.kind
+                    && unescaped(other.at) == unescaped(mount.at)
+                    && above(other.id, mount.id)
+            });
+            if let Some(at) = at.filter(|_| !under) {
+                let dir = self.host.under_root(&at);
+                if fs::create_dir_all(&dir).is_ok() {
+                    fs::write(dir.join(".mount-id"), format!("{}\n", mount.id)).unwrap();
+                }
+            }
+        }
     }
 
     /// Loop device `name` configured over the file at absolute host path
@@ -1483,4 +1577,134 @@ impl Metadata for FakeMetadata {
 pub(super) fn group_of(bdf: &str) -> u32 {
     let slot = bdf.rsplit(':').next().unwrap().split('.').next().unwrap();
     u32::from_str_radix(slot, 16).unwrap()
+}
+
+/// [`not_run`] panics when the environment contains `KESTRIKE_REQUIRE_BODY` with any value.
+pub(super) const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
+
+/// Whether a case of this process called [`not_run`].
+static NOT_RUN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn not_run(reason: &str) {
+    NOT_RUN.store(true, Ordering::Relaxed);
+    assert!(
+        std::env::var_os(REQUIRE_BODY).is_none(),
+        "not run where {REQUIRE_BODY} requires the case's body: {reason}"
+    );
+    eprintln!("not run: {reason}");
+}
+
+/// The line [`run_body`] prints for case `id` whose body returned in its child with no call of [`not_run`].
+pub(super) fn body_ran(id: &str) -> String {
+    format!("body ran {id}")
+}
+
+pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+    let caller = std::thread::current();
+    assert_eq!(
+        caller.name(),
+        Some(id),
+        "the test on this thread declares another ID"
+    );
+    if exact_child::is_child(id) {
+        exact_child::report(&exact_child::entered(id));
+        body();
+        if !NOT_RUN.load(Ordering::Relaxed) {
+            exact_child::report(&body_ran(id));
+        }
+        return;
+    }
+    let outcome = ExactChild::spawn(id, &[])
+        .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+        .finish(Instant::now() + deadline);
+    assert!(
+        exact_child::credited(id, &outcome),
+        "{id} in a fresh child: {outcome:?}"
+    );
+    if matches!(&outcome, Outcome::Completed { reports } if reports.contains(&body_ran(id))) {
+        println!("{}", body_ran(id));
+    } else {
+        not_run("the case's child took a `not run` path");
+    }
+}
+
+pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnMut(&Path)) -> T {
+    use std::os::unix::fs::FileExt;
+    let statement = |code: u32, k: u32| libc::sock_filter {
+        code: code as u16,
+        jt: 0,
+        jf: 0,
+        k,
+    };
+    let jump = |test: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: (libc::BPF_JMP | test | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    };
+    // The system call's number is the first word of `seccomp_data`, its
+    // first argument starts at byte 16 and its third at byte 32. On
+    // little-endian targets, the filter reads each argument's low word
+    // there. It reports an `openat` whose flags hold `O_NONBLOCK` and a
+    // `statx` whose directory is `AT_FDCWD`.
+    let filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+        jump(libc::BPF_JEQ, libc::SYS_openat as u32, 0, 2),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 32),
+        jump(libc::BPF_JSET, libc::O_NONBLOCK as u32, 4, 3),
+        jump(libc::BPF_JEQ, libc::SYS_statx as u32, 0, 2),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 16),
+        jump(libc::BPF_JEQ, libc::AT_FDCWD as u32, 1, 0),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, libc::SECCOMP_RET_USER_NOTIF),
+    ];
+    let memory = File::open("/proc/self/mem").unwrap();
+    std::thread::scope(|scope| {
+        let (watch, watching) = std::sync::mpsc::channel();
+        let filter = &filter;
+        let run = scope.spawn(move || {
+            let flags = libc::SECCOMP_FILTER_FLAG_NEW_LISTENER;
+            watch.send(crate::seccomp::install(filter, flags)).unwrap();
+            body()
+        });
+        while let Ok(Some(listener)) = watching.recv() {
+            let listener = listener.as_raw_fd();
+            loop {
+                let mut ready = libc::pollfd {
+                    fd: listener,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `ready` is one valid `pollfd`.
+                unsafe { libc::poll(&mut ready, 1, -1) };
+                // The kernel hangs up once no filtered thread is left.
+                if ready.revents & libc::POLLIN == 0 {
+                    break;
+                }
+                // SAFETY: an all-zero report is valid, and the kernel fills it.
+                let mut report: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+                let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+                // SAFETY: `report` is writable for one report.
+                if unsafe { libc::ioctl(listener, receive, &raw mut report) } != 0 {
+                    continue;
+                }
+                let mut text = [0; 4096];
+                let read = memory.read_at(&mut text, report.data.args[1]).unwrap_or(0);
+                let path = text[..read].split(|&byte| byte == 0).next();
+                at(Path::new(std::ffi::OsStr::from_bytes(
+                    path.unwrap_or_default(),
+                )));
+                let reply = libc::seccomp_notif_resp {
+                    id: report.id,
+                    val: 0,
+                    error: 0,
+                    flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+                };
+                // SAFETY: `reply` is one valid reply.
+                unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &raw const reply) };
+            }
+        }
+        run.join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }

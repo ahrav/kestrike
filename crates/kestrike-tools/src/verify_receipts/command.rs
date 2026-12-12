@@ -40,7 +40,8 @@ static PEAK_MIB: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^LIBRARY_PEAK
 static PROCESSES: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?m)^UNIT_TEST_PROCESSES=\(([^()]+)\)$"));
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
-static MOUNT_CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^MOUNT_CASE=(\S+)$"));
+static MOUNT_CASE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^MOUNT_CASE=(?:([^\s()]+)|\(\n((?:  [^\s()]+\n)+)\))$"));
 
 /// The workspace lane's protocol contract case, its bound on a library test process's peak and
 /// the patterns of those processes, as `scripts/rust-lane.sh` declares them.
@@ -89,22 +90,53 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     })
 }
 
-/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file
-/// contains exactly one line matching the selection judge's `STARTED`: `test <case> ... ok`,
-/// where `<case>` is `MOUNT_CASE` from `script`. A gap identifies why the evidence fails to
-/// establish that pass outside the hold.
-fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Text>, Fault> {
+/// `mount_cases` returns the cases `script` lists in its `MOUNT_CASE` declaration, in the
+/// declaration's order, as `bash` reads the two forms the lane script writes: one word, which
+/// lists that case, or the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case.
+///
+/// # Errors
+///
+/// Returns the gap a credit reports where `script` holds no such declaration or the declaration
+/// lists a case twice.
+fn mount_cases(script: &str) -> Result<Vec<&str>, Text> {
+    let absent = "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of";
     let Some(declared) = MOUNT_CASE.captures(script) else {
-        return Ok(Some(Text::from(
-            "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of",
-        )));
+        return Err(Text::from(absent));
     };
-    let case = &declared[1];
+    let cases: Vec<&str> = match (declared.get(1), declared.get(2)) {
+        (Some(word), _) => vec![word.as_str()],
+        (None, Some(lines)) => lines.as_str().lines().map(str::trim_start).collect(),
+        (None, None) => return Err(Text::from(absent)),
+    };
+    for (at, case) in cases.iter().enumerate() {
+        if cases[..at].contains(case) {
+            return Err(text!(
+                "scripts/rust-lane.sh lists ",
+                *case,
+                " twice in MOUNT_CASE, the cases unheld.txt holds the run of"
+            ));
+        }
+    }
+    Ok(cases)
+}
+
+/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file's
+/// lines that match the selection judge's `STARTED` are, in any order, one `test <case> ... ok`
+/// for each case of `MOUNT_CASE` in `script` and no other line. A gap identifies why the
+/// evidence fails to establish those passes outside the hold: a case's line that is absent, that
+/// stands twice or that states another outcome, and a line of a case the declaration does not
+/// list.
+fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Text>, Fault> {
+    let cases = match mount_cases(script) {
+        Ok(cases) => cases,
+        Err(gap) => return Ok(Some(gap)),
+    };
+    let named = cases.join(" and of ");
     let Some(data) = bound_bytes(evidence, inputs, UNHELD)? else {
         return Ok(Some(text!(
             UNHELD,
             " cannot be read for the run of ",
-            case,
+            named.as_str(),
             " outside the hold: the evidence holds no bytes of a digest the receipt names for it"
         )));
     };
@@ -115,26 +147,34 @@ fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Te
             return Ok(Some(text!(
                 UNHELD,
                 " cannot be read for the run of ",
-                case,
+                named.as_str(),
                 " outside the hold: ",
                 reason
             )));
         }
     };
-    let lines: Vec<Value> = text
+    let found: Vec<&str> = text
         .split('\n')
         .filter(|line| crate::selector::STARTED.is_match(line))
-        .map(|line| Value::String(Text::from(&line["test ".len()..])))
+        .map(|line| &line["test ".len()..])
         .collect();
-    if lines.len() == 1 && lines[0] == Value::String(text!(case, " ... ok")) {
+    let mut passed: Vec<String> = cases.iter().map(|case| format!("{case} ... ok")).collect();
+    passed.sort_unstable();
+    let mut sorted = found.clone();
+    sorted.sort_unstable();
+    if sorted == passed {
         return Ok(None);
     }
+    let lines = found
+        .into_iter()
+        .map(|line| Value::String(Text::from(line)))
+        .collect();
     Ok(Some(text!(
         UNHELD,
         " holds the case lines ",
         python::repr_3_9(&Value::Array(lines)),
         ", not the one passing run of ",
-        case,
+        named.as_str(),
         " outside the hold"
     )))
 }
