@@ -26,8 +26,8 @@ use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
-    Clock, MEASURES, Pinned, Reading, TAPE, Tools, Unpinned, children_awaited, judged,
-    limits_as_errors, sha256_of, sha256_through, taped, threaded, until,
+    Clock, MEASURES, Pinned, Printed, Reading, TAPE, Tools, Unpinned, built, children_awaited,
+    judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -153,7 +153,8 @@ fn load() -> Option<String> {
 }
 
 pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
-    write!(out, "\n{tag} {text}\n").and_then(|()| out.flush())
+    let line = format!("\n{tag} {text}\n");
+    out.write_all(line.as_bytes()).and_then(|()| out.flush())
 }
 
 fn usage(why: &str) -> i32 {
@@ -1721,9 +1722,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         targets: targets.as_ref().map(Pinned::path),
         ..inputs
     };
-    let executable_sha256 = File::open("/proc/self/exe")
-        .and_then(|file| sha256_through(&file))
-        .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let executable_sha256 =
+        built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
@@ -2117,8 +2117,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
             mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
         }
     };
-    let out = &mut std::io::stdout().lock();
-    let exit = finished_held(&sealed_in, ended, locked, out, hold);
+    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     drop(tools);
     exit

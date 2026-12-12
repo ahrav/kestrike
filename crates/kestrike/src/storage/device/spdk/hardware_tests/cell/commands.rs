@@ -31,7 +31,7 @@ use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
-use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
+use super::tools::{Clock, Printed, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
     digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
@@ -669,7 +669,7 @@ pub(crate) fn released(
     timed: (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> bool {
     let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    released_by(settled, &mut std::io::stdout().lock())
+    released_by(settled, &mut Printed)
 }
 
 pub(crate) fn released_by(
@@ -2125,7 +2125,7 @@ pub(crate) fn submit_bound(
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
 ) -> Result<(), Vec<String>> {
-    let write_open = |opened| opened_by(opened, &mut std::io::stdout().lock());
+    let write_open = |opened| opened_by(opened, &mut Printed);
     let release = |limit| {
         released(
             binder,
@@ -2726,14 +2726,13 @@ pub(crate) struct Seen {
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let mut out = std::io::stdout().lock();
     let caller = (own_euid(), &Host::system());
     check_as(
         var,
         (0, caller),
         (answering, remote),
         &mut clock_us,
-        &mut out,
+        &mut Printed,
     )
 }
 
