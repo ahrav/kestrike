@@ -955,6 +955,42 @@ pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
     step::call(Step::Rename, || fs::rename(from, to))
 }
 
+/// [`HeldDir::moved`] and [`HeldDir::exchanged`] resolve entry names
+/// relative to the open directory.
+#[derive(Debug)]
+pub struct HeldDir(fs::File);
+
+impl HeldDir {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let open = || OpenOptions::new().read(true).custom_flags(flags).open(path);
+        step::call(Step::Open, open).map(Self)
+    }
+
+    /// Moves entry `from` to the vacant name `to`.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `to` names an entry; both entries stay.
+    pub fn moved(&self, from: &super::Name, to: &super::Name) -> io::Result<()> {
+        let (from, to) = (from.as_c_str(), to.as_c_str());
+        step::call(Step::Rename, || {
+            sys::rename(&self.0, from, &self.0, to, true)
+        })
+    }
+
+    pub fn exchanged(&self, first: &super::Name, second: &super::Name) -> io::Result<()> {
+        let (first, second) = (first.as_c_str(), second.as_c_str());
+        step::call(Step::Rename, || sys::exchange(&self.0, first, second))
+    }
+}
+
+/// Returns whether `path` names the directory with the given
+/// `(device, inode)` identity.
+pub fn named_host(path: &Path, identity: (u64, u64)) -> io::Result<bool> {
+    super::dir::names(path, identity)
+}
+
 /// Whether host path `path` names an entry, a dangling symlink included.
 /// Only `NotFound` counts as absence; another failed query is an error.
 pub fn present_host(path: &Path) -> io::Result<bool> {

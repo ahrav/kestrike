@@ -394,6 +394,20 @@ pub(crate) fn rename(
     })
 }
 
+/// `first` and `second` swap places atomically within `dir`.
+pub(crate) fn exchange(dir: &File, first: &CStr, second: &CStr) -> io::Result<()> {
+    // SAFETY: both names outlive the call.
+    result(unsafe {
+        libc::renameat2(
+            dir.as_raw_fd(),
+            first.as_ptr(),
+            dir.as_raw_fd(),
+            second.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    })
+}
+
 /// Closes `file`, reporting the error that `close` returns.
 pub(crate) fn close(file: File) -> io::Result<()> {
     // SAFETY: `into_raw_fd` gives up ownership, so this is the one close.

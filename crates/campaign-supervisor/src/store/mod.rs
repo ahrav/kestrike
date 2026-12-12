@@ -127,7 +127,7 @@ pub(crate) use self::file::Pinned;
 pub use self::file::{Identity, Opened};
 pub use self::holders::Holder;
 pub(crate) use self::host::HardwareCustody;
-pub use self::host::{NewDir, PrivateDir, Vacant};
+pub use self::host::{HeldDir, NewDir, PrivateDir, Vacant};
 pub(crate) use self::host::{
     absolute_host, cgroup_present, create_dir_beneath, hardware_markers, launch_paths,
     open_evidence, vacant_evidence,
@@ -137,7 +137,7 @@ pub use self::host::{
     present_host, private_dir, read_host, regular_files, remove_host, remove_tree, rename_host,
     replace_host, subdirectories, sync_parent, trim_host, vacant_entry,
 };
-pub use self::host::{names_host, typed_host};
+pub use self::host::{named_host, names_host, typed_host};
 pub use self::name::Name;
 #[cfg(test)]
 pub(crate) use self::publish::COPY_CHUNK;

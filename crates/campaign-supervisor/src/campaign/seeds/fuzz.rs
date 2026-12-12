@@ -57,7 +57,7 @@ use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_arch
 use crate::archive::Program;
 use crate::record::{Provenance, Text};
 use crate::store::cgroup::Root;
-use crate::store::{open_host, present_host, regular_files, remove_tree, rename_host};
+use crate::store::{open_host, present_host, regular_files, remove_tree};
 
 mod intake;
 
@@ -383,52 +383,155 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Leaves `root` holding `corpus/` alone of the corpus directories. A
-/// kill between the swap's two renames leaves `corpus.old` in place of
-/// `corpus/`, and it is renamed back; a kill after both leaves
-/// `corpus.old` beside `corpus/`, and it is removed, as is the
-/// `corpus.new` a merge or a cut swap left. A new root gets an empty
-/// `corpus/`. The removals run only after `create_dirs` succeeds for it.
+/// The file under a fuzz root that records a pending swap: the device and
+/// inode of the directory the swap installs at `corpus/`.
+const PENDING: &str = "corpus.swap";
+
+fn entry(text: &str) -> crate::store::Name {
+    crate::store::Name::new(text).expect("a corpus entry's name is a store name")
+}
+
+fn foreign(name: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{name} names another directory than the one the run made for its merge"),
+    )
+}
+
+/// The identity [`PENDING`] records under `root`, or `None` when `root`
+/// holds no record.
+///
+/// # Errors
+///
+/// The record is `<device> <inode>` and one newline. Each field must
+/// match its parsed `u64`'s `to_string()` output. `pending` propagates
+/// `Unreadable::Io` errors and maps other read failures to `InvalidData`.
+fn pending(root: &Path) -> io::Result<Option<(u64, u64)>> {
+    let bytes = match crate::store::read_host(&root.join(PENDING), 64) {
+        Ok(None) => return Ok(None),
+        Ok(Some(bytes)) => bytes,
+        Err(crate::store::Unreadable::Io(error)) => return Err(error),
+        Err(unreadable) => {
+            let reason = format!("{PENDING}: {unreadable}");
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+    };
+    let number = |field: &str| {
+        let number = field.parse::<u64>().ok()?;
+        (number.to_string() == field).then_some(number)
+    };
+    std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| text.strip_suffix('\n')?.split_once(' '))
+        .and_then(|(device, inode)| Some((number(device)?, number(inode)?)))
+        .map(Some)
+        .ok_or_else(|| {
+            let reason = format!("{PENDING} holds no directory identity");
+            io::Error::new(io::ErrorKind::InvalidData, reason)
+        })
+}
+
+/// Syncing `root` makes removal of [`PENDING`] durable.
+fn settled(root: &Path) -> io::Result<()> {
+    let record = root.join(PENDING);
+    crate::step::call(crate::step::Step::Unlink, || {
+        crate::store::remove_host(&record)
+    })?;
+    crate::store::sync_parent(&record)
+}
+
+/// On success, `root` contains `corpus/`. Recovery compares `corpus/`
+/// with the identity in [`PENDING`] to determine whether the merged
+/// directory reached `corpus/`. When the identities match, recovery syncs
+/// the parent of `corpus/` before calling `settled(root)`.
+///
+/// # Errors
+///
+/// `InvalidData` when a swap is pending and `corpus/` is another
+/// directory than the recorded one beside `corpus.old`, or the root holds
+/// neither; the recovery then keeps every directory and the record.
+/// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
 fn recovered(root: &Path) -> io::Result<()> {
     let (corpus, old) = (root.join("corpus"), root.join("corpus.old"));
-    if !present_host(&corpus)? && present_host(&old)? {
-        rename_host(&old, &corpus)?;
+    let unresolved = |state: &str| {
+        let reason = format!("a swap is pending and {state}: every corpus directory is kept");
+        io::Error::new(io::ErrorKind::InvalidData, reason)
+    };
+    let back = || crate::store::HeldDir::open(root)?.moved(&entry("corpus.old"), &entry("corpus"));
+    match pending(root)? {
+        Some(candidate) if crate::store::named_host(&corpus, candidate)? => {
+            crate::store::sync_parent(&corpus)?;
+            settled(root)?;
+        }
+        Some(_) => {
+            match (present_host(&corpus)?, present_host(&old)?) {
+                (true, true) => {
+                    return Err(unresolved(
+                        "corpus is another directory than the recorded one",
+                    ));
+                }
+                (false, false) => return Err(unresolved("the root holds no corpus")),
+                (false, true) => {
+                    back()?;
+                    crate::store::sync_parent(&corpus)?;
+                }
+                (true, false) => {}
+            }
+            settled(root)?;
+        }
+        None => {
+            if !present_host(&corpus)? && present_host(&old)? {
+                back()?;
+            }
+        }
     }
     crate::store::create_dirs(&corpus)?;
+    crate::store::remove_host(&root.join(format!("{PENDING}.tmp")))?;
     remove_tree(&root.join("corpus.new"))?;
     remove_tree(&old)
 }
 
-/// Replaces `corpus/` under `root` with `corpus.new`. The swap syncs the
-/// filesystem that holds `corpus.new` before either rename, so the merged
-/// files are durable before a rename publishes them, and retains
-/// `corpus.old` until the sync of the root directory after both renames
-/// succeeds.
 fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
-    let (corpus, old, new) = (
-        root.join("corpus"),
-        root.join("corpus.old"),
-        root.join("corpus.new"),
-    );
+    let (corpus, new) = (root.join("corpus"), root.join("corpus.new"));
+    let (current, old, candidate) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
     merged.sync_filesystem()?;
     if !merged.named_by(&new)? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "corpus.new names another directory than the one the run made for its merge",
-        ));
+        return Err(foreign("corpus.new"));
     }
-    rename_host(&corpus, &old)?;
-    rename_host(&new, &corpus)?;
-    if !merged.named_by(&corpus)? {
-        rename_host(&corpus, &new)?;
-        rename_host(&old, &corpus)?;
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "corpus names another directory than the one the run made for its merge",
-        ));
+    let held = crate::store::HeldDir::open(root)?;
+    let (device, inode) = merged.identity();
+    let record = format!("{device} {inode}\n");
+    crate::store::replace_host(&root.join(PENDING), record.as_bytes())?;
+    if let Err(error) = held.moved(&current, &old) {
+        settled(root)?;
+        return Err(error);
+    }
+    let installed = held.moved(&candidate, &current).and_then(|()| {
+        if merged.named_by(&corpus)? {
+            return Ok(());
+        }
+        Err(foreign("corpus"))
+    });
+    if let Err(refused) = installed {
+        match held.moved(&old, &current) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                held.exchanged(&current, &old)?;
+                match held.moved(&old, &candidate) {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+            }
+            restored => restored?,
+        }
+        crate::store::sync_parent(&corpus)?;
+        settled(root)?;
+        return Err(refused);
     }
     crate::store::sync_parent(&corpus)?;
-    remove_tree(&old)
+    settled(root)?;
+    remove_tree(&root.join("corpus.old"))
 }
 
 fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
