@@ -52,7 +52,9 @@
 //!   standby need's, and a detach that was never requested, or was requested earlier, runs ahead of a fresh need's
 //!   retry and of every standby need's attach. A detach goes out once per volume and instance per
 //!   `detach_settle_us`, so the detaches take a bounded share of the calls and a retrying attach cannot hold the
-//!   call budget against them. The loop reorders `Replace` steps for pending, unheld receipts within their
+//!   call budget against them. A detach keeps its request time while the plan holds it, through its settle time,
+//!   so detaches whose instances stay listed take the band's calls in turn and leave a later detach its
+//!   first request. The loop reorders `Replace` steps for pending, unheld receipts within their
 //!   original slots by `replace_call` rank: the step of the shard whose `Replace` step least recently spent a
 //!   call runs first, one that spent none before any other. The call is a create, a settling read or the
 //!   replacement's attach request. The loop keeps its time by shard while the shard's receipt is pending,
@@ -328,6 +330,12 @@ fn tried_key(step: Step) -> Step {
         },
         step => step,
     }
+}
+
+/// The volume and instance a `Detach` step of `shard` for `host` requests the detach of, as `view` read them.
+fn detaching(view: &ZoneView, shard: Shard, host: Host) -> Option<(VolumeId, InstanceId)> {
+    let active = &records(view, shard)?.active;
+    Some((active.volume, active.latest(host)?.1.instance?))
 }
 
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
@@ -633,6 +641,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let planned = steps.iter().any(|held| tried_key(*held) == *tried);
             planned && staged.is_none_or(|staged| staged == stage(view, tried.shard()))
         });
+        let planned = |step: &Step| match *step {
+            Step::Detach { shard, host } => detaching(view, shard, host),
+            _ => None,
+        };
+        let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
+        (self.detach_turns).retain(|entry, _| planned.contains(entry));
         let order = self.order(survey, view);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
@@ -882,7 +896,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
     /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
-    /// `actuate` drops `detach_settle_us` after its return, so a detach that is due again reads as never requested.
+    /// `actuate` keeps while the plan holds the detach, so a detach that is due again runs behind the steps of its
+    /// band that were requested before it.
     fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let fresh = |shard: Shard| fresh(survey, shard);
@@ -892,9 +907,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Some(requested.last_us)
         };
         let detached = |shard: Shard, host: Host| {
-            let active = &records(view, shard)?.active;
-            let instance = active.latest(host)?.1.instance?;
-            Some(self.detached.get(&(active.volume, instance))?.at_us)
+            let entry = detaching(view, shard, host)?;
+            self.detach_turns.get(&entry).copied()
         };
         let mut calls: Vec<usize> = (0..steps.len())
             .filter(|&at| matches!(steps[at], Step::Attach { .. } | Step::Detach { .. }))

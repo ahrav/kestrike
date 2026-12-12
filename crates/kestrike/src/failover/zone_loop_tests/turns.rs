@@ -15,7 +15,7 @@ use super::observe::{S, ZONE, error};
 use super::reclaim::{record_entry, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, receipt, record_of};
 use super::units::{empty_census, slot_host};
-use super::world::AttachFault;
+use super::world::{AttachFault, DetachFault, Event};
 
 fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
     let wanted = |outcome: &&Outcome| {
@@ -608,4 +608,52 @@ fn a_replace_step_whose_marked_write_committed_takes_its_call_in_the_rotation() 
     }
     assert_eq!(sent, Some(1));
     assert_eq!(requests(&cell, 1) + requests(&cell, 2) - others, 6);
+}
+
+/// CALL-ROTATION among detaches whose instances stay listed, at one call a tick and a detach settle time of one
+/// tick, so each of three shards' detaches is due again on every tick. Each detach keeps its request time through
+/// its settle time, and the three take the call in turn for nine ticks.
+#[test]
+fn three_detaches_that_stay_listed_take_the_tick_s_one_call_in_turn() {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(12, 3, true, bounds.with_calls(1));
+    spread_partitions(&mut cell);
+    cell.run_until(400, Cell::designated);
+    let standbys = [1, 2, 3].map(|number| cell.shard(number).standby.unwrap());
+    assert!(standbys[0] != standbys[1] && standbys[1] != standbys[2] && standbys[0] != standbys[2]);
+    cell.drops = false;
+    for standby in standbys {
+        cell.lose(standby.get());
+    }
+    cell.run_until(100, |cell| {
+        (1..=3).all(|number| cell.volume(number).ended(standbys[number as usize - 1]))
+    });
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
+    cell.drops = true;
+    let mut turns: Vec<Vec<u32>> = Vec::new();
+    for _ in 0..60 {
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        let events = cell.fixture.world.events();
+        let requested = |number: &u32| {
+            let of = super::observe::volume(*number);
+            let detach = |event: &Event| matches!(event, Event::Detach(volume, _) if *volume == of);
+            events[from..].iter().any(detach)
+        };
+        let sent: Vec<u32> = (1..=3).filter(requested).collect();
+        if !turns.is_empty() || !sent.is_empty() {
+            turns.push(sent);
+        }
+        if turns.len() == 9 {
+            break;
+        }
+    }
+    let expected: Vec<Vec<u32>> = [1, 2, 3]
+        .repeat(3)
+        .into_iter()
+        .map(|number| vec![number])
+        .collect();
+    assert_eq!(turns, expected);
 }

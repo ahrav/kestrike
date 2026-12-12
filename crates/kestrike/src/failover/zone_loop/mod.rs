@@ -111,6 +111,7 @@ pub struct ZoneLoop<S, L> {
     /// listing during the current run. A readable listing that omits the instance ends the run.
     attached: actuate::Sightings,
     detached: reclaim::Detached,
+    detach_turns: reclaim::DetachTurns,
     tried: actuate::Tried,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
@@ -165,6 +166,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             displacing: actuate::Sightings::new(),
             attached: actuate::Sightings::new(),
             detached: reclaim::Detached::new(),
+            detach_turns: reclaim::DetachTurns::new(),
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,
