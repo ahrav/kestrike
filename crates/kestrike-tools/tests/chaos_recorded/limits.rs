@@ -451,11 +451,11 @@ fn moved(recorded: u64, image: &Image, base: Sizes, less: u64) -> Result<u64, Un
     if surplus > i128::from(SURPLUS_KIB) {
         return Err(Unmoved::Surplus(surplus.unsigned_abs()));
     }
-    let paged = |kib: u64| kib.checked_next_multiple_of(image.page_kib);
-    let full = u64::try_from(i128::from(recorded) + kept.max(span));
-    let full = full.ok().and_then(paged);
-    let limit = full.zip(paged(less));
-    let limit = limit.and_then(|(full, less)| full.checked_sub(less));
+    let page = i128::from(image.page_kib);
+    let paged = |kib: i128| Some((kib + page - 1).checked_div_euclid(page)? * page);
+    let full = paged(i128::from(recorded) + kept.max(span));
+    let limit = full.zip(paged(i128::from(less)));
+    let limit = limit.and_then(|(full, less)| u64::try_from(full - less).ok());
     limit
         .filter(|limit| limit.checked_mul(1024).is_some())
         .ok_or(Unmoved::Range)
@@ -1258,6 +1258,26 @@ fn a_reduced_limit_is_below_the_full_limit_by_the_reduction_in_whole_pages() {
     assert_eq!(moved(25_052, &paged(64), BASE, 64), Ok(25_024));
     assert_eq!(moved(25_052, &paged(64), BASE, 65), Ok(24_960));
     assert_eq!(moved(25_053, &paged(64), BASE, 32), Ok(25_088));
+}
+
+/// `moved` checks the range of the page-rounded limit, so an intermediate sum above `u64::MAX`
+/// or below zero yields `Ok` where that limit is in range.
+#[test]
+fn a_moved_limit_is_held_to_its_range_by_its_result() {
+    let sizes = |kept_kib, span_kib| paged(kept_kib, span_kib, 4);
+    let same = Sizes {
+        kept_kib: 8,
+        span_kib: 8,
+    };
+    let limits = [
+        moved(u64::MAX, &sizes(12, 12), same, u64::MAX - 1_023),
+        moved(u64::MAX, &sizes(8, 8), same, u64::MAX - 3),
+        moved(u64::MAX, &sizes(12, 12), same, u64::MAX),
+        moved(24_000, &sizes(100, 293), BASE, 0),
+        moved(24_000, &sizes(100, 293), BASE, 1),
+    ];
+    let range = Err(Unmoved::Range);
+    assert_eq!(limits, [Ok(1_028), Ok(4), Ok(4), Ok(0), range]);
 }
 
 #[test]
