@@ -198,10 +198,9 @@ fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
     let checked = |tail: &str| {
         let fixture = Fixture::new(4096);
         fixture.file("proc/sys/kernel/osrelease", "6.15.0-1-aws\n");
-        fixture.file(
-            "proc/self/mounts",
-            &format!("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"),
-        );
+        fixture.mounts(&format!(
+            "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
+        ));
         hold_ring(&fixture, "4242", 5, &empty);
         fixture.host.check_unused("nvme1n1").map(drop)
     };
