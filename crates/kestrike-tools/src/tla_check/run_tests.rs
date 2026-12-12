@@ -1784,7 +1784,10 @@ fn a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java() {
     let ended = ended_by_id(&mut child);
     assert!(ended.is_ok(), "{ended:?}");
     assert!(pin.reaped());
-    assert!(answers.try_iter().count() > INTERRUPTS);
+    let answered = (0..=INTERRUPTS)
+        .filter(|_| answers.recv_timeout(Duration::from_secs(10)).is_ok())
+        .count();
+    assert_eq!(answered, INTERRUPTS + 1);
     pin.released();
 }
 
