@@ -21,12 +21,14 @@ pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
     }
 }
 
+type Slot = (usize, usize);
+
 struct Names<'a, F> {
     bind: &'a mut F,
-    projection: Option<Vec<usize>>,
+    projection: Option<Vec<Slot>>,
 }
 
-impl<'ast, F: FnMut(&syn::PatIdent, Option<&[usize]>)> Visit<'ast> for Names<'_, F> {
+impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, F> {
     fn visit_pat(&mut self, pat: &'ast Pat) {
         match pat {
             Pat::Ident(pat) => {
@@ -36,9 +38,10 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[usize]>)> Visit<'ast> for Names<'_,
                 }
             }
             Pat::Tuple(pat) if !pat.elems.iter().any(|part| matches!(part, Pat::Rest(_))) => {
+                let width = pat.elems.len();
                 for (index, pat) in pat.elems.iter().enumerate() {
                     if let Some(parts) = &mut self.projection {
-                        parts.push(index);
+                        parts.push((index, width));
                     }
                     self.visit_pat(pat);
                     if let Some(parts) = &mut self.projection {
@@ -67,10 +70,10 @@ impl Index {
     pub(super) fn bind_pattern(
         &mut self,
         pat: &Pat,
-        mut value: impl FnMut(&Ident, Option<&[usize]>) -> Value,
+        mut value: impl FnMut(&Ident, Option<&[Slot]>) -> Value,
     ) {
         Names {
-            bind: &mut |pat: &syn::PatIdent, projection: Option<&[usize]>| {
+            bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
                 let value = value(&pat.ident, projection);
                 self.bind(&pat.ident, Binding::rule(value, pat.mutability.is_some()))
             },
@@ -86,7 +89,9 @@ impl Index {
 
     pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr) {
         let mut found = Vec::new();
-        let mut collect = |pat: &syn::PatIdent, path: Option<&[usize]>| {
+        let mut borrowed = false;
+        let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
+            borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
             let value = path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
                 self.value(expr, path)
             });
@@ -97,6 +102,9 @@ impl Index {
             projection: Some(Vec::new()),
         }
         .visit_pat(pat);
+        if borrowed {
+            self.mark_written(expr);
+        }
         for (ident, mutable, value) in found {
             self.bind(&ident, Binding::rule(value, mutable));
         }
@@ -117,7 +125,7 @@ impl Index {
         }
     }
 
-    pub(super) fn value(&mut self, expr: &Expr, indices: &[usize]) -> Value {
+    pub(super) fn value(&mut self, expr: &Expr, indices: &[Slot]) -> Value {
         if !self.active(expr_attrs(expr)) {
             return Value::Unknown("rule expression is cfg-disabled");
         }
@@ -161,12 +169,13 @@ impl Index {
             {
                 Value::Diverges
             }
-            Expr::Tuple(tuple) if !indices.is_empty() => tuple
-                .elems
-                .get(indices[0])
-                .map_or(Value::Unknown("tuple arm binds no rule"), |arg| {
-                    self.value(arg, &indices[1..])
-                }),
+            Expr::Tuple(tuple) if !indices.is_empty() => {
+                let (index, width) = indices[0];
+                if tuple.elems.len() != width {
+                    return Value::Unknown("rule tuple has the wrong arity");
+                }
+                self.value(&tuple.elems[index], &indices[1..])
+            }
             _ if !indices.is_empty() => Value::Unknown("tuple pattern binds no rule"),
             Expr::Path(expr)
                 if expr.qself.is_none()
@@ -183,15 +192,11 @@ impl Index {
                     && let Some(binding) = self.lookup(name)
                 {
                     return match binding {
-                        Binding::Rule(bound) => Value::Binding(Arc::clone(bound)),
+                        Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
                     };
                 }
-                if name.len() > 1
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-                {
+                if rule_name(name) {
                     Value::Constant(parts)
                 } else {
                     Value::Unbound(name.clone(), self.function)

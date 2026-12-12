@@ -16,8 +16,7 @@ enum Forward {
     /// The site re-raises a rule another scanned producer raised, or one a
     /// history or reduction catalog declares from them.
     Raised,
-    /// The rule is one the named function of the same file returns: every
-    /// text and constant written in its body.
+    /// The named function's one-argument `Some` and `then_some` calls supply the rules.
     Returns(&'static str),
 }
 
@@ -404,6 +403,117 @@ fn assert_ast_rules(report: syntax::Report, expected: &[&str]) {
 }
 
 #[test]
+fn named_statics_and_import_aliases_block_remote_constant_credit() {
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    for declaration in [
+        "static RULE_TEXT: &str = \"static\";",
+        "static mut RULE_TEXT: &str = \"mutable static\";",
+        "use other::{DEFAULT as r#RULE_TEXT};",
+    ] {
+        let local = format!("{declaration}\nfn run() {{ Failure::Violation(0, RULE_TEXT); }}");
+        let report = ast_fixture(&[("fixture.rs", &local), ("remote.rs", remote)], false).scan();
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1);
+        assert!(
+            report.failures[0].ends_with("unsupported initializer for RULE_TEXT"),
+            "{report:?}"
+        );
+    }
+    let local = r#"
+        fn run() {
+            {
+                #![allow(unused)]
+                fn call() { Failure::Violation(0, RULE_TEXT); }
+                const RULE_TEXT: &str = "block\x20constant"suffix;
+                call();
+            }
+            Failure::Violation(0, RULE_TEXT);
+        }
+    "#;
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", local), ("remote.rs", remote)], false).scan(),
+        &["block constant", "remote"],
+    );
+    let catalog = ast_fixture(
+        &[("catalog.rs", "const RULE_TEXT: &'static str = lookup();")],
+        false,
+    );
+    assert!(
+        catalog
+            .catalog_constants("catalog.rs")
+            .unwrap_err()
+            .ends_with("unsupported initializer for RULE_TEXT")
+    );
+}
+
+#[test]
+fn call_and_tuple_slots_require_the_declared_arity() {
+    assert_ast_rules(
+        ast_scan(
+            r#"
+        fn send<T>(_: T, rule: &str) { Failure::Violation(0, rule); }
+        fn café(rule: &str) { Violation { rule }; }
+        fn cafétéria(_: &str) {}
+        fn run() {
+            send(x as Pair<A, B>, "cast");
+            send(a + <Type as Trait<A, B>>::VALUE, "binary operand");
+            send(*<Type as Trait<A, B>>::VALUE, "deref operand");
+            send(!<Type as Trait<A, B>>::VALUE, "negated operand");
+            send(move |a: A, b: B| choose(a, b), "closure head");
+            r#café("exact Unicode name");
+            cafétéria("longer name");
+        }
+    "#,
+        ),
+        &[
+            "cast",
+            "binary operand",
+            "deref operand",
+            "negated operand",
+            "closure head",
+            "exact Unicode name",
+        ],
+    );
+    for (source, diagnostic) in [
+        (
+            r#"fn send(_: usize, rule: &str) { Violation { rule }; } fn run() { send(0, "decoy", "extra"); }"#,
+            "send expects 2 arguments",
+        ),
+        (
+            r#"fn run() { let (_, rule) = match x { _ => (0, "decoy", "extra") }; Violation { rule }; }"#,
+            "rule tuple has the wrong arity",
+        ),
+        (
+            r#"fn send(rule: &str) { Violation { rule }; } fn run() { let _ = 0..send::<T>("generic"); }"#,
+            "send uses explicit generic arguments",
+        ),
+    ] {
+        let report = ast_scan(source);
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1);
+        assert!(report.failures[0].ends_with(diagnostic), "{report:?}");
+    }
+}
+
+#[test]
+fn closure_input_types_and_captured_rules_read_the_outer_scope() {
+    let source = r##"
+        fn run(rule: &str) {
+            let _ = r#"let rule = decoy(); let bound = |rule| send(\"decoy\");"#;
+            let bound @ _ = move |rule: [u8; { Violation { rule }; 1 }]| use_data(rule);
+            bound([0]);
+            let ref other @ _ = move |rule: &str| {
+                let inner = || Violation { rule };
+                inner();
+            };
+            other("captured");
+        }
+        fn call() { run("outer scope"); }
+    "##;
+    assert_ast_rules(ast_scan(source), &["outer scope", "captured"]);
+}
+
+#[test]
 fn fields_bindings_and_call_slots_follow_their_ast() {
     let text = r#"
         fn send(_: [u8; { 2 }], r#rule: &str) { Violation { r#rule }; }
@@ -411,7 +521,7 @@ fn fields_bindings_and_call_slots_follow_their_ast() {
             let mut inside = move |ref r#rule: &str| Violation { r#rule };
             inside("closure");
             let (mut i, rule): (usize, &str) = match check() {
-                0 if pair::<A, B>() => (0, "guarded tuple"),
+                0 if pair::<A, B>() => (0, "guarded tuple }"),
                 _ => return,
             };
             send(&mut <Type as Trait<A, B>>::VALUE, rule);
@@ -427,7 +537,7 @@ fn fields_bindings_and_call_slots_follow_their_ast() {
         ast_scan(text),
         &[
             "closure",
-            "guarded tuple",
+            "guarded tuple }",
             "range",
             "negated operand",
             "yes",
@@ -447,6 +557,7 @@ fn initializer_scrutinee_and_condition_read_the_outer_scope() {
                 _ => "other arm",
             };
             let rule = if !{ if check() { true } else { false } } { rule } else { "outer branch" };
+            let unused;
             Failure::Violation(0, rule);
         }
         fn dispatch() { caller("outer"); }
@@ -546,6 +657,133 @@ fn type_syntax_and_const_parameters_do_not_displace_a_declaration() {
             "{report:?}"
         );
     }
+}
+
+#[test]
+fn configuration_and_test_attributes_attach_to_their_own_items() {
+    let source = r##"
+        wrap!(
+            #[test]
+        );
+        #[opaque(Failure::Violation(0, "attribute of test"))]
+        #[doc = "{ attribute brace }"]
+        #[test] fn unit() {
+            let _ = r#"first \" } \" then #[test]"#;
+            Violation { rule: "test" };
+        }
+        #[cfg(false)] const RULE_TEXT: &str = "disabled";
+        #[cfg_attr(true, cfg(not(true)))] const RULE_TEXT: &str = "nested cfg";
+        mod inactive { #![cfg(false)] const RULE_TEXT: &str = "inactive module"; }
+        const RULE_TEXT: &str = "enabled";
+        fn run() {
+            Failure::Violation(0, RULE_TEXT);
+            if macro_rules != { const DIFFERENT: &str = "ordinary block"; Failure::Violation(0, DIFFERENT); 0 } {}
+            if !{ const DIFFERENT: &str = "negated block"; Failure::Violation(0, DIFFERENT); false } {}
+            let _ = 'scope: { const DIFFERENT: &str = "labelled block"; Failure::Violation(0, DIFFERENT); };
+        }
+    "##;
+    assert_ast_rules(
+        ast_scan(source),
+        &[
+            "enabled",
+            "ordinary block",
+            "negated block",
+            "labelled block",
+        ],
+    );
+}
+
+#[test]
+fn attached_paths_require_one_normalized_owner() {
+    let first = r#"#[path = "./x/../child.rs"] mod actual;"#;
+    for (decl, diagnostic) in [
+        (r#"mod child;"#, "conflicting module owners"),
+        (
+            r#"#[path = "child.rs"] #[path = "other.rs"] mod repeated;"#,
+            "duplicate module path",
+        ),
+        (
+            r#"#[cfg_attr(test, cfg_attr(true, r#path = "child.rs"))] mod inline {}"#,
+            "conditional module path",
+        ),
+        (
+            r#"#[path = lookup!()] mod bad;"#,
+            "expected a module path literal",
+        ),
+        (
+            r#"#[path = "child.rs"tag] mod bad;"#,
+            "expected a module path literal",
+        ),
+    ] {
+        let text = format!("{first}\n{decl}");
+        let report = ast_fixture(
+            &[("lib.rs", &text), ("child.rs", ""), ("other.rs", "")],
+            false,
+        )
+        .scan();
+        assert_eq!(report.failures.len(), 1, "{decl}: {report:?}");
+        assert!(
+            report.failures[0].contains(diagnostic),
+            "{decl}: {report:?}"
+        );
+    }
+    let text = format!(
+        "{first}\n#[path = \"child.rs\"] fn unrelated() {{}}\n#[cfg_attr(false, path = \"child.rs\")] mod decoy;"
+    );
+    let corpus = ast_fixture(&[("lib.rs", &text), ("child.rs", "")], false);
+    assert_eq!(corpus.modules["child.rs"], "actual/");
+    assert_ast_rules(corpus.scan(), &[]);
+    let default_inline = r#"mod outer { #[path = "\x63hild.rs"] mod r#type; }"#;
+    let corpus = ast_fixture(
+        &[("parent.rs", default_inline), ("parent/outer/child.rs", "")],
+        false,
+    );
+    assert_eq!(
+        corpus.modules["parent/outer/child.rs"],
+        "parent/outer/type/"
+    );
+    assert_ast_rules(corpus.scan(), &[]);
+}
+
+#[test]
+fn private_item_pruning_uses_item_kind_and_exact_name() {
+    let text = r#"
+        const fn cold_const() { Violation { rule: "unused const fn" }; }
+        async fn cold_async() { Violation { rule: "unused async fn" }; }
+        unsafe extern "C" fn cold_ffi() { Violation { rule: "unused qualified fn" }; }
+        static mut PRIVATE: Failure = Failure::Violation(0, "unused static");
+        fn r() { Violation { rule: "raw call" }; }
+        fn suffix() { Violation { rule: "literal suffix name" }; }
+        #[doc = stringify!(mod noise)]
+        impl Holder { fn finish(&mut self) { Violation { rule: "impl member" }; } }
+        mod quiet { fn hidden() { Violation { rule: "unused inline member" }; } }
+        pub fn run() { r#r(); preserve("marker"suffix); }
+    "#;
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", text)], true).scan(),
+        &["raw call", "literal suffix name", "impl member"],
+    );
+    let corpus = ast_fixture(
+        &[
+            (
+                "owner.rs",
+                "pub(crate)\nfn send(rule: &str) { Violation { rule }; }",
+            ),
+            (
+                "caller.rs",
+                "pub fn run() { super::owner::send(\"other module\"); }",
+            ),
+        ],
+        true,
+    );
+    let report = corpus.scan();
+    assert!(report.helpers.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1);
+    assert!(report.failures[0].starts_with("owner.rs:2:"), "{report:?}");
+    assert!(
+        report.failures[0].ends_with("send is a visible helper"),
+        "{report:?}"
+    );
 }
 
 #[test]
@@ -681,6 +919,14 @@ fn opaque_token_trees_cannot_credit_or_hide_marked_sinks() {
             "opaque wrap can hide a rule sink or module declaration",
         ),
         (
+            r#"wrap!(Failure, Violation, "hidden");"#,
+            "opaque wrap can hide a rule sink or module declaration",
+        ),
+        (
+            r#"wrap!(tag, type Alias = Failure;);"#,
+            "opaque wrap can hide a rule sink or module declaration",
+        ),
+        (
             r#"fn send(rule: &str) { Violation { rule }; } fn raise() { wrap!(send("hidden")); }"#,
             "opaque wrap can call helper send",
         ),
@@ -694,6 +940,7 @@ fn opaque_token_trees_cannot_credit_or_hide_marked_sinks() {
     for source in [
         r#"macro_rules! phantom { () => { const RULE_TEXT: &str = "candidate"; }; }"#,
         r#"#[doc = stringify!(const RULE_TEXT: &str = "candidate";)] fn mark() {}"#,
+        r#"#[opaque(const RULE_TEXT: &str = "candidate";)] fn mark() {}"#,
     ] {
         let corpus = ast_fixture(
             &[
@@ -723,13 +970,17 @@ fn aliases_and_constructor_values_fail_while_patterns_and_literals_stay_inert() 
             let _ = r##"Failure::Violation(0, "inside a raw string"); use Failure::*;"##;
             let _: (char, char) = ('\'', '"');
             let _ = match check() { Failure::Violation(_, _) => true, _ => false };
+            let Failure::Violation(_, "pattern")=check() else { return; };
+            let Failure::Violation(_, "another pattern")
+                =check() else { return; };
             assert!(matches!(check(), Verdict::Violation(_)));
+            r#Failure::r#Violation(0, "raw tuple");
             if check() == Failure::Violation(0, "a real comparison") { return; }
             Violation { rule: "suffixed\x20value"suffix };
         }
     "###,
         ),
-        &["a real comparison", "suffixed value"],
+        &["a real comparison", "raw tuple", "suffixed value"],
     );
     for text in [
         "use crate::r#Failure as F;",
@@ -761,7 +1012,7 @@ fn pruning_uses_identifiers_and_literal_values_without_prefixes() {
         fn used_only_by_test() { Failure::Violation(0, "test dependency"); }
         fn uses_literal_name() { Failure::Violation(0, "retained by name"); }
         #[test] fn test() { used_only_by_test(); }
-        pub fn run<'longer>() { take(r#arg, r"", b"", c"", "uses_literal_name"); }
+        pub fn run<'r#longer>() { take(r#arg, r"", b"", c"", "uses_literal_name"); }
     "#;
     assert_ast_rules(
         ast_fixture(&[("fixture.rs", text)], true).scan(),
@@ -798,6 +1049,14 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
             "{source}"
         );
     }
+    let punctuation = r#"fn run() { emit("other", ", "); }"#;
+    assert!(ast_fixture(&[("history.rs", punctuation)], false).writes(|_| true, ", ", &[]));
+    let elsewhere = ast_fixture(&[("elsewhere.rs", r#"fn run() { emit(r#SAVED); }"#)], false);
+    assert!(!elsewhere.writes(
+        |path| path.starts_with("net/world_tests/histories"),
+        "actual rule",
+        &constants
+    ));
 }
 
 #[test]
@@ -818,6 +1077,129 @@ fn declared_forwarding_uses_wrapper_arguments_in_the_named_function() {
     let report = ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan();
     assert_eq!(report.forwarded.len(), 1);
     assert_ast_rules(report, &["rule from a constant", "rule from then_some"]);
+}
+
+#[test]
+fn unsupported_binders_mask_same_named_outer_rule() {
+    for (body, expected) in [
+        (
+            "let (_, .., rule) = match x { _ => (0, 1, \"inner\") }; Violation { rule };",
+            "unsupported binding pattern",
+        ),
+        (
+            "if let (rule, _) = pick() { Violation { rule }; }",
+            "unresolved rule rule in run",
+        ),
+        (
+            "while let (rule, _) = pick() { Violation { rule }; }",
+            "unresolved rule rule in run",
+        ),
+        (
+            "if good && let (rule, _) = pick() { Violation { rule }; }",
+            "unresolved rule rule in run",
+        ),
+        (
+            "for rule in values { Violation { rule }; }",
+            "unresolved rule rule in run",
+        ),
+        (
+            "match x { (rule, _) => Violation { rule } }",
+            "unresolved rule rule in run",
+        ),
+        (
+            "let nested = |(rule, _)| Violation { rule }; nested((\"inner\", 0));",
+            "unsupported closure parameter",
+        ),
+        (
+            "let rule = match x { _ => { let rule = \"inner\"; rule } }; Violation { rule };",
+            "unsupported rule block",
+        ),
+        (
+            "let rule = match x { _ => { \"receiver\" }.pick() }; Violation { rule };",
+            "unsupported rule expression",
+        ),
+        (
+            "let rule = match x { _ => { \"receiver\" }? }; Violation { rule };",
+            "unsupported rule expression",
+        ),
+        (
+            "let rule = match x {}; Violation { rule };",
+            "match binds no rule",
+        ),
+    ] {
+        let source = format!("fn run(rule: &str) {{ {body} }} fn caller() {{ run(\"outer\"); }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{body}: {report:?}");
+        assert_eq!(report.failures.len(), 1, "{body}: {report:?}");
+        assert!(report.failures[0].ends_with(expected), "{body}: {report:?}");
+    }
+}
+
+#[test]
+fn mutable_borrows_and_compound_assignments_invalidate_rule_bindings() {
+    for write in [
+        "rule += replace();",
+        "let ref mut slot = rule; *slot = replace();",
+    ] {
+        let source =
+            format!("fn run() {{ let mut rule = \"old\"; {write} Violation {{ rule }}; }}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1);
+        assert!(
+            report.failures[0].ends_with("rule binding can be changed"),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn trait_helpers_and_function_values_receive_diagnostics() {
+    for source in [
+        "trait T { fn send(&self, rule: &str) { Violation { rule }; } }",
+        "impl Trait for Type { fn send(&self, rule: &str) { Violation { rule }; } }",
+    ] {
+        let report = ast_scan(source);
+        assert!(report.helpers.is_empty(), "{report:?}");
+        assert_eq!(report.failures.len(), 1);
+        assert!(
+            report.failures[0].ends_with("send is a visible helper"),
+            "{report:?}"
+        );
+    }
+    for value in [
+        "[send]",
+        "{ send }",
+        "S { apply: send }",
+        "match x { _ =>send }",
+        "return send",
+        "if a { send } else { send }",
+        "loop { break send; }",
+    ] {
+        let source = format!(
+            "fn send(rule: &str) {{ Violation {{ rule }}; }} fn caller() {{ let _ = {value}; }}"
+        );
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{report:?}");
+        assert_eq!(
+            report.failures.len(),
+            1 + usize::from(value.starts_with("if a")),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .failures
+                .iter()
+                .all(|failure| failure.ends_with("send used other than as a call")),
+            "{report:?}"
+        );
+    }
+    assert_ast_rules(
+        ast_scan(
+            r#"unsafe extern "C" fn send(rule: &str) { Violation { rule }; } fn run() { send("private"); }"#,
+        ),
+        &["private"],
+    );
 }
 
 #[test]
