@@ -1444,11 +1444,20 @@ fn pin_line_of(workflow: &str) -> String {
     format!("{line}\n")
 }
 
+/// `projected` names the two build inputs a digest holds as a projection, by the case's own list.
+fn projected(path: &str) -> Option<Input> {
+    match path {
+        "../../.github/workflows/agent-checks.yml" => Some(Input::Pin),
+        "../../Cargo.lock" => Some(Input::Lock),
+        _ => None,
+    }
+}
+
 /// `hashed` gives the SHA-256 that a digest line holds for `path`: of `bytes`, or of what
-/// `closure_of` or `pin_line_of` derives from them for a path `Input::of` names. It holds
+/// `closure_of` or `pin_line_of` derives from them for a path `projected` names. It holds
 /// `Input::sha256` to that derivation.
 fn hashed(path: &str, bytes: &[u8]) -> String {
-    let Some(input) = Input::of(path) else {
+    let Some(input) = projected(path) else {
         return hexdigest(bytes);
     };
     let text = std::str::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"));
@@ -2783,18 +2792,16 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         reached.contains(reader),
         "{reader}: the chaos judges hash the reader the build script compiles"
     );
-    let projected: Vec<&str> = INPUTS
-        .into_iter()
-        .filter(|path| Input::of(path).is_some())
-        .collect();
-    assert_eq!(
-        projected,
-        [
-            "../../.github/workflows/agent-checks.yml",
-            "../../Cargo.lock"
-        ],
-        "a digest holds two build inputs as projections and the others whole"
-    );
+    for judge in judges::SHARING {
+        for path in judges::files(judge).expect("a chaos judge has files") {
+            assert_eq!(
+                Input::of(path),
+                projected(path),
+                "{path}: a digest holds the workflow and the lock file as projections and each \
+                 other file whole"
+            );
+        }
+    }
     let workflow = read("../../.github/workflows/agent-checks.yml");
     let line = pin_line_of(&workflow);
     hashed(
@@ -3084,7 +3091,7 @@ fn planted(judge: &str) -> (Scratch, Vec<(&'static str, Vec<u8>)>) {
         .expect("a judge has files")
         .iter()
         .map(|path| {
-            let bytes = match Input::of(path) {
+            let bytes = match projected(path) {
                 None => path.as_bytes(),
                 Some(Input::Lock) => PLANTED_LOCK.as_bytes(),
                 Some(Input::Pin) => PLANTED_WORKFLOW.as_bytes(),
@@ -3165,7 +3172,7 @@ fn a_tree_digest_changes_with_each_hashed_file_and_with_no_other() {
             let path = files[at].0;
             let file = scratch.0.join(judges::below_top(path));
             let text = String::from_utf8(files[at].1.clone()).expect("a planted file is UTF-8");
-            let (outside, inside) = match Input::of(path) {
+            let (outside, inside) = match projected(path) {
                 None => (None, format!("{text}\n")),
                 Some(Input::Lock) => (
                     Some(text.replace(
@@ -3481,13 +3488,13 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         .iter()
         .map(|(path, digest)| (judges::below_top(path), digest.clone()))
         .collect();
-    let projected: Vec<String> = judged
+    let projections: Vec<String> = judged
         .iter()
         .filter(|(path, _)| Input::of(path).is_some())
         .map(|(path, _)| judges::below_top(path))
         .collect();
     assert_eq!(
-        projected,
+        projections,
         [".github/workflows/agent-checks.yml", "Cargo.lock"],
         "the digests hold the workflow as its pin line and the lock file as its closure"
     );
@@ -3555,7 +3562,7 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         "scripts/tool.sh names one workflow, the hashed one; hash the file its pin stands in"
     );
     for (path, digest) in &rows {
-        if !projected.contains(path) {
+        if !projections.contains(path) {
             println!("{digest}  {path}");
         }
     }
