@@ -30,6 +30,14 @@ serde_json = { version = "1.0.140", features = ["raw_value"] }
 kept-threads = { path = "../kept-threads", features = ["test-support"] }
 portable-pty = "=0.9.0"
 vt100 = "=0.18.1"
+# The feature set the kernel library's test target resolves under
+# `cargo test --workspace`. That target reaches `rustix` through
+# `quint-connect`, and the tools crate's tests enable `process` of `rustix`.
+# `build-library` of `scripts/rust-lane.sh` passes `--exclude kestrike-tools`
+# and keeps this crate in its selection, so the feature named here gives that
+# step the unit the suite runs. The lane's `same_features` compares the two
+# selections ahead of the build steps.
+rustix = { version = "=1.1.6", default-features = false, features = ["process"] }
 
 # The binary and the library would both get a unit-test target named
 # `campaign_monitor`, and scripts/test-inventory.json lists the library's.
