@@ -13,7 +13,7 @@ use super::super::recorded_tests;
 use super::*;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
+use crate::text::newlines;
 use crate::{classes, python};
 
 const RECORDING: &str = include_str!("loss_recorded.json");
@@ -29,7 +29,7 @@ struct Recorded {
 }
 
 fn recorded(document: &str) -> Result<Recorded, String> {
-    let family = blob_id::<sha1::Sha1>(include_bytes!("../../../../quint/loss_check.py"));
+    let family = crate::quint_check::sweep_tests::frozen_blob("quint/loss_check.py");
     let cases = recorded_tests::rows(document, "cases")?;
     let refusals = recorded_tests::rows(document, "refusals")?;
     let doc = json::parse_unique(document).map_err(|e| e.to_string())?;
@@ -150,14 +150,8 @@ fn compare(rows: &[Value], cases: &[Case], with_model: bool) -> Result<(), Strin
             ));
         }
         let Some(recorded) = r.get("inputs") else {
-            let refusal = DISPATCH.inputs(case, &source).map(|_| ()).unwrap_err();
-            if case.fields().command != Command::Replay
-                || refusal.to_string()
-                    != format!("{name}: the loss replay requires committed traces")
-            {
-                return Err(format!(
-                    "{name}: no input row, and the dispatch gives {refusal}"
-                ));
+            if name != "loss-replay" || case.fields().command != Command::Replay {
+                return Err(format!("{name}: no input row"));
             }
             continue;
         };
@@ -562,6 +556,76 @@ fn the_dispatch_refuses_a_setting_that_names_no_constant_and_any_setting_on_a_ty
             .entries(),
         [("BOUND".to_owned(), "13".to_owned())]
     );
+}
+
+#[test]
+fn the_loss_model_read_requires_a_bounded_regular_file() {
+    let scratch = Scratch::new("loss-model-file");
+    let model = scratch.0.join("loss.qnt");
+    let target = scratch.0.join("target");
+    let case = forms::typecheck("loss").unwrap();
+    std::fs::write(&target, "module loss {}\n").unwrap();
+    std::os::unix::fs::symlink(&target, &model).unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert!(
+        refusal
+            .to_string()
+            .starts_with(&format!("{}: ", model.display()))
+    );
+    std::fs::remove_file(&model).unwrap();
+    std::fs::create_dir(&model).unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!("{} is no regular file", model.display())
+    );
+    std::fs::remove_dir(&model).unwrap();
+    std::fs::File::create_new(&model)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let refusal = inputs(&case, &scratch.0).unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!("{} holds more than 67108864 bytes", model.display())
+    );
+    std::fs::write(&model, "module loss {}\r\n").unwrap();
+    assert_eq!(inputs(&case, &scratch.0).unwrap()[0].1, "module loss {}\n");
+}
+
+/// The size is read from the opened file and the read takes exactly that many bytes, so a model
+/// that another writer shortens or lengthens between the two is refused by its path.
+#[test]
+fn a_loss_model_resized_behind_the_read_of_its_size_is_refused() {
+    let scratch = Scratch::new("loss-model-resized");
+    let model = scratch.0.join("loss.qnt");
+    let text = "module loss {}\r\n";
+    let resized = |to: fn(u64) -> u64| {
+        std::fs::write(&model, text).unwrap();
+        model_text(&model, |file, path| {
+            let size = super::super::traces::bounded(file, path)?;
+            let writer = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            writer.set_len(to(size)).unwrap();
+            Ok(size)
+        })
+    };
+    assert_eq!(resized(|size| size).unwrap(), "module loss {}\n");
+    for to in [|size| size - 1, |_| 0] {
+        assert_eq!(
+            resized(to).unwrap_err().to_string(),
+            format!("{}: the file ended short of its size", model.display())
+        );
+    }
+    assert_eq!(
+        resized(|size| size + 1).unwrap_err().to_string(),
+        format!(
+            "{}: the file holds more bytes than its bound",
+            model.display()
+        )
+    );
+    std::fs::write(&model, text).unwrap();
+    let case = forms::typecheck("loss").unwrap();
+    assert_eq!(inputs(&case, &scratch.0).unwrap()[0].1, "module loss {}\n");
 }
 
 #[test]
@@ -1094,4 +1158,61 @@ fn each_recipe_mutant_pins_its_recipe_and_must_violate_its_statement_at_the_last
             (Expected::Violation, &None, &None, &recipe)
         );
     }
+}
+
+#[test]
+fn loss_replay_binds_each_committed_trace_in_the_recorded_order() {
+    let document = json::parse_unique(include_str!("loss_writer_recorded.json")).unwrap();
+    let jobs = array(object(&document).get("jobs").unwrap());
+    let case = named().remove("loss-replay").unwrap();
+    let declaration = DISPATCH.replay_traces(&case).unwrap().unwrap();
+    assert_eq!(declaration.key(), "loss");
+    assert_eq!(jobs.len(), 118);
+    assert_eq!(declaration.traces().len(), jobs.len());
+    for (trace, job) in declaration.traces().iter().zip(jobs.iter().map(object)) {
+        assert_eq!(trace.name(), text(job.get("name").unwrap()));
+        assert_eq!(trace.model(), "loss.qnt");
+        let metadata = object(job.get("fields").unwrap());
+        assert_eq!(trace.metadata(), metadata, "{}", trace.name());
+    }
+    assert_eq!(
+        DISPATCH.inputs(&case, &source()).unwrap(),
+        inputs(&case, &source()).unwrap()
+    );
+}
+
+#[test]
+fn a_changed_loss_recipe_refuses_dispatch_binding() {
+    use std::fs;
+    let case = named().remove("loss-replay").unwrap();
+    let declaration = DISPATCH.replay_traces(&case).unwrap().unwrap();
+    let root = Scratch::new("loss-replay-drift");
+    let quint = root.0.join("quint");
+    fs::create_dir(&quint).unwrap();
+    fs::copy(source().join("loss.qnt"), quint.join("loss.qnt")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(declaration.directory());
+    let copied = root.0.join(declaration.directory());
+    fs::create_dir_all(&copied).unwrap();
+    for trace in declaration.traces() {
+        let file = format!("{}.itf.json", trace.name());
+        fs::copy(fixtures.join(&file), copied.join(file)).unwrap();
+    }
+    DISPATCH.inputs(&case, &quint).unwrap();
+    let target = copied.join("run_host_loss.itf.json");
+    let before = fs::read_to_string(&target).unwrap();
+    let changed = before.replacen(
+        "\"recipe\":[\"hostLoss(1)\"",
+        "\"recipe\":[\"hostLoss(2)\"",
+        1,
+    );
+    assert_ne!(before, changed);
+    let stage = copied.join("drifted");
+    fs::write(&stage, changed).unwrap();
+    fs::rename(stage, target).unwrap();
+    assert_eq!(
+        DISPATCH.inputs(&case, &quint).unwrap_err().to_string(),
+        "run_host_loss: fixture model, recipe or bounds drifted"
+    );
 }

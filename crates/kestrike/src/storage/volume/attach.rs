@@ -27,7 +27,7 @@ use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
 use super::config::{AttachError, TickConfig};
-use super::metadata::{Metadata, cells};
+use super::metadata::{Metadata, cells, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, JoinedRefusal, KeyRead, KeyReadError,
     MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan, ReadStatus,
@@ -430,6 +430,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             area,
             storage.metadata_retries,
             cells(storage.metadata_commands),
+            authority.label,
         );
         metadata.warm_source =
             (authority.warm.take().zip(warm)).map(|(source, plan)| Box::new((*source, plan)));
@@ -671,6 +672,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells(storage.metadata_commands)
                 .saturating_mul(size_of::<Option<super::metadata::Command<'a>>>()),
             super::super::recovery::checkpoint::UNIT_LEN,
+            size_of::<super::metadata::Copies>(),
+            root_area_len(&area, authority.label),
             storage
                 .recovery
                 .input_bytes
@@ -1540,7 +1543,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// # Errors
     ///
-    /// The volume and its quiesce progress when the device is not proven quiet.
+    /// While `close` reports progress short of `Quiesced`, `release` returns the volume and that progress. Before each retry the caller calls `poll_storage` on the returned volume with at least two spare output slots: that poll applies the terminals `close` collected and so frees the scratch slots the next `close` collects into.
     pub fn release(self) -> Result<Quiesced, Box<(Self, QuiesceProgress)>> {
         self.release_driver().map(|(proof, _driver)| proof)
     }
@@ -1582,7 +1585,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// }
     /// ```
     ///
-    /// The disk retains ownership of the device lock throughout the loan:
+    /// `SpdkDisk` keeps its device lock in a private field, and `take_device_lock` exists in test builds alone, so Rust rejects this extraction through the loan:
     ///
     /// ```compile_fail,E0599
     /// use kestrike::storage::{Platform, SpdkDisk, Volume};
@@ -1592,7 +1595,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// }
     /// ```
     ///
-    /// On refusal, the caller keeps the returned volume, quiesces it further, and retries `release_driver`. The caller detaches the released driver only after proving the driver has stopped and undoing the registration through which the driver reached the arena.
+    /// After a proven stop, `close` collects as many outstanding terminals as fit in the scratch vector and reports `Delivering` while records remain. Whenever `release_driver` returns the volume with its close progress, the caller polls the volume with at least two spare output slots, so the poll applies the collected terminals and empties the scratch vector, then retries `release_driver`. Detaching the released driver requires a `Stopped` result from its `quiesce` and an `Unregistered` value matching its registration.
     ///
     /// ```
     /// use kestrike::native::Unregistered;

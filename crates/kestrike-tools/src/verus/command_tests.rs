@@ -1,20 +1,17 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path};
 use std::sync::LazyLock;
-
-use sha1::Sha1;
 
 use super::{ARGUMENTS, EXPECTED, WORDS, command};
 use crate::args::Kind;
 use crate::environ::Environ;
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
-use crate::red_green::tree::blob_id;
 use crate::text::Text;
 use crate::verus::commits_support::{OBJECTS, blob_at};
 use crate::verus::source_names;
@@ -28,8 +25,7 @@ const RECORDED_AT: &str = "ae046691fcc2cc6f92bfa35e0c4aa0830c8c1bc8";
 /// The files the recorder takes from [`RECORDED_AT`], in the order the document's head names them.
 const SCRIPTS: [&str; 2] = [CUT, "scripts/judge-rc11.py"];
 
-/// The cases use `CUT`'s presence to require `scripts/judge-rc11.py` and compare the blob of every
-/// other script with the document's head.
+/// The script the rows were recorded from, read at [`RECORDED_AT`].
 pub(in crate::verus) const CUT: &str = "scripts/judge-verus.py";
 
 /// The edits from the script's usage and help to the entry's, applied in order: the indent of the
@@ -1372,47 +1368,6 @@ fn the_document_names_its_recording_and_each_stated_difference() {
     );
 }
 
-/// `script_blob` returns the blob id of the regular file `script` under `top`, read through the one
-/// descriptor it checks, or `None` where no entry stands at that name. A link, a dangling one included,
-/// and every entry other than a regular file are errors.
-pub(in crate::verus) fn script_blob(top: &Path, script: &str) -> Result<Option<String>, String> {
-    let path = top.join(script);
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path);
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    let status = file.metadata().map_err(|error| error.to_string())?;
-    if !status.is_file() {
-        return Err(format!("{} is no regular file", path.display()));
-    }
-    let mut content = Vec::new();
-    file.read_to_end(&mut content)
-        .map_err(|error| error.to_string())?;
-    Ok(Some(blob_id::<Sha1>(&content)))
-}
-
-#[test]
-fn a_script_is_read_as_a_regular_file_or_found_absent() {
-    let scratch = Scratch::new("verus-command");
-    let top = &scratch.0;
-    place(&top.join("scripts/kept.py"), &text("print()\n"));
-    symlink("kept.py", top.join("scripts/linked.py")).expect("the link is made");
-    symlink("gone.py", top.join("scripts/dangling.py")).expect("the link is made");
-    assert_eq!(
-        script_blob(top, "scripts/kept.py"),
-        Ok(Some(blob_id::<Sha1>(b"print()\n")))
-    );
-    assert_eq!(script_blob(top, "scripts/absent.py"), Ok(None));
-    for refused in ["scripts/linked.py", "scripts/dangling.py", "scripts"] {
-        assert!(script_blob(top, refused).is_err(), "{refused}");
-    }
-}
-
 pub(in crate::verus) fn committed_blob(commit: &str, script: &str) -> String {
     blob_at(OBJECTS, commit, script).unwrap_or_else(|fault| panic!("{commit}:{script}: {fault}"))
 }
@@ -1464,11 +1419,9 @@ fn the_objects_fix_each_script_s_blob_and_a_changed_object_fails_the_lookup() {
     }
 }
 
-/// Each recorded blob is the blob of its path at the commit the head names. While
-/// `scripts/judge-verus.py` stands, the file it loads, `scripts/judge-rc11.py`, stands too, with the
-/// blob the document's head names.
+/// Each recorded blob is the blob of its path at the commit the head names.
 #[test]
-fn each_recorded_script_is_the_checkout_s_script() {
+fn each_recorded_script_is_the_recorded_commit_s_script() {
     let scripts = members(at(head(), "scripts"));
     let names: Vec<&str> = scripts
         .iter()
@@ -1479,15 +1432,4 @@ fn each_recorded_script_is_the_checkout_s_script() {
         let committed = committed_blob(utf8(at(head(), "commit")), script);
         assert_eq!(committed, utf8(at(scripts, script)), "{script}");
     }
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    assert!(top.join("scripts").is_dir());
-    let mut present = Vec::new();
-    for script in SCRIPTS {
-        let blob = script_blob(&top, script).unwrap_or_else(|error| panic!("{script}: {error}"));
-        if let Some(blob) = blob.as_ref().filter(|_| script != CUT) {
-            assert_eq!(blob, utf8(at(scripts, script)), "{script}");
-        }
-        present.push(blob.is_some());
-    }
-    assert!(!present[0] || present[1], "{SCRIPTS:?}: {present:?}");
 }

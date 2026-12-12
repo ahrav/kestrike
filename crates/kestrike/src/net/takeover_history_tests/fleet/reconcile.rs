@@ -25,7 +25,7 @@ use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
 use crate::failover::takeover::tests::bound_record;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Verdict};
-use crate::failover::zone_loop::config::{OwnerBounds, ZoneBounds, ZoneConfig};
+use crate::failover::zone_loop::config::{Controller, OwnerBounds, ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
     Color, DerivedKey, Directory, DirectoryState, HostEntry, Listing, Placement as Placed,
     ReconcilerProjection, ShardEntry,
@@ -975,6 +975,10 @@ impl Provider for Effects<'_> {
             Some(_) => Provider::create(self.zone, token, layout),
         }
     }
+
+    fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
+        Provider::admits(&*self.zone, layout)
+    }
 }
 
 impl Attacher for Effects<'_> {
@@ -1144,6 +1148,8 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
         crate::storage::warm_sim::layout(),
         PathBuf::from(format!("/etc/kestrike/zone-{}.directory", zone.0)),
         REPORT_ROUNDS * ROUND_US,
+        // `Fleet::open_loop` names the controller of a wave's and a planned handoff's loop.
+        Controller::Absent,
     );
     let rounds = |n: u64| n * ROUND_US;
     config.tick_us = rounds(TICK_ROUNDS);
@@ -1445,6 +1451,11 @@ impl Fleet<'_> {
         let mut config = zone_config(actor.zone, shards, actor.cap);
         if self.config.scenario == Scenario::EnrollOutage {
             config.enroll_stuck_us = super::degraded::STUCK_ENROLL_ROUNDS * ROUND_US;
+        }
+        // A wave's and a planned handoff's controller serves the loop (`Fleet::control_open`).
+        let scenario = self.config.scenario;
+        if scenario.hands_off().is_some() || scenario.wave().is_some() {
+            config.controller = Controller::Serves;
         }
         let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
         let bounds: ZoneBounds = bounds.expect("the fleet's zone configuration");
@@ -1820,6 +1831,7 @@ impl Fleet<'_> {
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
+            self.control_open(r);
             self.sealers.open(r, TICK_ROUNDS * ROUND_US);
         }
         let now = loop_now(self.round);

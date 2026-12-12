@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use kestrike_tools::hook::Check;
 
-use super::push::{BINARY, Fixture, Run, STUB, Tool, finished, spawn_with_input};
+use super::push::{BINARY, Fixture, Run, Tool, finished, spawn_with_input};
 use super::sent::PROJECT;
 
 const LIMIT: u64 = 1024;
@@ -66,6 +66,24 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
 
 fn full() -> Vec<u8> {
     vec![b'x'; usize::try_from(LIMIT).expect("the limit fits usize")]
+}
+
+/// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
+/// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
+/// before it writes.
+pub(crate) fn soft_file_size_at_least(bytes: u64) {
+    let mut bounds = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
+    assert!(
+        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= bytes,
+        "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
+        bounds.rlim_cur
+    );
 }
 
 fn at_limit(path: &Path) {
@@ -336,6 +354,14 @@ fn a_scan_whose_two_streams_stand_at_the_file_size_limit_exits_120() {
 /// In the `Some(ROOM)` cases, `git worktree add` and each check run with a 1 MiB soft file size limit.
 pub(crate) const ROOM: u64 = 1 << 20;
 
+/// `unplaced` drops each line of `text` that reports a Cargo configuration file above the tip's
+/// worktree, a line that stands only where the case's scratch directory lies below a checkout.
+pub(crate) fn unplaced(text: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !line.contains("stands above the tip's worktree"))
+        .collect()
+}
+
 /// `behind` returns the bytes of `path` that follow `kept` leading bytes `x`.
 ///
 /// # Panics
@@ -359,7 +385,8 @@ pub(crate) fn behind(path: &Path, kept: usize) -> String {
 }
 
 /// With `Some(ROOM)`, the scan announcement consumes the remaining space in `errors`, so the weakened-test
-/// scan's report write fails first. The recorded tip also changes a chaos record, which selects two checks.
+/// scan's report write fails first. The recorded tip also changes a chaos record, which selects the
+/// rows of `rows`.
 /// When `emptied` is true, the `git` wrapper truncates `errors` before running `git diff-tree`, which
 /// the guard invokes after the scans return, and the stand-in's log holds each check's start. The row
 /// `(Some(ROOM), recorded, true)` pushes to `fork` with `origin/main` at the tip from a clone whose
@@ -368,16 +395,16 @@ pub(crate) fn behind(path: &Path, kept: usize) -> String {
 #[test]
 fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
     let mut fx = Fixture::new();
+    fx.commit(&[("scripts/tool.sh", super::chaos_checks::TOOL)]);
     let (base, plain) = unasserted(&fx);
     let recorded = fx.commit(&[
-        ("chaos/receipts/run/row.json", "{}"),
-        ("chaos/tools/validate_contract.py", STUB),
-        ("chaos/tests/test_judges.py", STUB),
+        ("chaos/tests/runs/run/run.json", "{}"),
+        ("scripts/tool.sh", super::chaos_checks::TOOL),
     ]);
     let errors = fx.temp.join("errors");
     fx.set("STUB_ERRORS", &errors);
     let limit = usize::try_from(ROOM).expect("the limit fits usize");
-    let rows = [Check::Contract, Check::Judges].map(|check| check.row().argv);
+    let rows = [Check::Contract].map(|check| check.row().argv);
     let started_checks: Vec<String> = rows
         .iter()
         .map(|argv| {
@@ -387,6 +414,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
                 .expect("the script has a name");
             [&[script], &argv[3..]].concat().join(" ")
         })
+        .flat_map(|line| [line.clone(), line])
         .collect();
     for (soft, head, emptied) in [
         (Some(ROOM), &plain, false),
@@ -405,7 +433,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
         let kept = if emptied { 0 } else { limit - announced.len() };
         let announcements: String = rows
             .iter()
-            .map(|argv| format!("pre-push: {}: {}\n", &head[..12], argv.join(" ")))
+            .map(|argv| super::chaos_checks::paired_lines(head, &base, argv))
             .collect();
         let failed = format!(
             "pre-push: failed: scripts/tool.sh scan-weakened-tests --base {base} --head {head}\n"
@@ -438,7 +466,7 @@ fn a_scan_that_cannot_write_its_report_is_a_failed_check_of_the_push() {
             (None, true) => (0, announcements, started_checks.clone()),
         };
         let shown = format!("{soft:?} {} {emptied}", &head[..12]);
-        assert_eq!(behind(&errors, kept), written, "{shown}");
+        assert_eq!(unplaced(&behind(&errors, kept)), written, "{shown}");
         assert_eq!(run.code, Some(code), "{shown}");
         assert!(run.stdout.is_empty(), "{shown}: {}", run.stdout);
         assert_eq!(fx.ran(), ran, "{shown}");
@@ -516,10 +544,20 @@ fn alone(
 #[cfg(target_os = "linux")]
 #[test]
 fn a_check_starts_with_the_file_size_signal_at_its_default_action() {
-    let fx = Fixture::new();
+    let fx = Fixture::checking();
     super::push::executable(&fx.bin.join("python3"), SIGNALS);
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
-    let checks = [("scripts/verify-receipts.py".to_owned(), false, false, false)];
+    super::push::executable(
+        &fx.bin.join("cargo"),
+        &format!("{SIGNALS}{}\n", super::push::CASE_PASSED),
+    );
+    let head = fx.commit(&super::push::SELECTED);
+    let checks = [
+        super::push::VALIDATOR,
+        super::push::VALIDATOR,
+        "test",
+        "test",
+    ]
+    .map(|first| (first.to_owned(), false, false, false));
     for disposition in [libc::SIG_DFL, libc::SIG_IGN] {
         let mut command = fx.tool();
         started(&mut command, disposition, None);

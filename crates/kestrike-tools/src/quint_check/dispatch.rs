@@ -110,6 +110,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("grace", &super::grace::FAMILY),
     ("identity", &super::identity::FAMILY),
     ("join", &super::join::FAMILY),
+    ("keyops", &super::keyops::FAMILY),
     ("lookup", &super::lookup::FAMILY),
     ("loss", &super::loss::LOSS),
     ("marklog", &super::marklog::FAMILY),
@@ -148,6 +149,11 @@ pub struct LoadedCases<'d> {
 impl LoadedCases<'_> {
     pub fn cases(&self) -> &[Case] {
         &self.cases
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn dispatch(&self) -> &Dispatch {
+        self.dispatch
     }
 
     /// `model` returns the normalized witness text this load read for the group that holds `family`, or
@@ -198,14 +204,8 @@ impl Dispatch {
     }
 
     pub fn constants(&self, case: &Case) -> Result<Settings, Refusal> {
-        let mut result = Settings::default();
-        for &(k, v) in self.family_checks(case)?.constants {
-            result.insert(k.into(), v.into());
-        }
-        for (k, v) in case.fields().settings.entries() {
-            result.insert(k.clone(), v.clone());
-        }
-        Ok(result)
+        let constants = self.family_checks(case)?.constants;
+        Ok(Settings::overlaid(constants, &case.fields().settings))
     }
 
     /// Unknown settings take precedence over inapplicable settings, then trace binding, then file reads.
@@ -303,11 +303,7 @@ impl Dispatch {
                     .map(|file| {
                         let path = source.join(file);
                         let failed = |e| Refusal(format!("{}: {e}", path.display()));
-                        let mut file = File::open(&path).map_err(failed)?;
-                        let mut text = String::new();
-                        let read = file.read_to_string(&mut text);
-                        close(file).map_err(failed)?;
-                        read.map(|_| newlines(text)).map_err(failed)
+                        read_model_closing(&path, &mut close).map_err(failed)
                     })
                     .transpose()?;
                 loaded.push((group, name, family, model));
@@ -336,6 +332,85 @@ impl Dispatch {
             models,
         })
     }
+}
+
+/// Returns the file at `path` as strict UTF-8 text with each CRLF and each lone CR read as LF. A
+/// failed open, read, close or decoding is the refusal `<path>: <error>`.
+pub(crate) fn read_model(path: &Path) -> Result<String, Refusal> {
+    read_model_closing(path, crate::fixtures::close)
+        .map_err(|error| Refusal(format!("{}: {error}", path.display())))
+}
+
+pub(super) fn read_model_closing(
+    path: &Path,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    read_opened(File::open(path)?, close)
+}
+
+/// Reads `file` to its end, then closes it through `close`, which takes the file whatever the read
+/// returned; a failed close is returned ahead of a failed read. The bytes decode as strict UTF-8,
+/// with `InvalidData` for any other bytes, and each CRLF and each lone CR becomes LF.
+///
+/// A packet-mode pipe discards the unread tail of a packet.
+/// On a pipe containing only packet-mode writes, a 64 KiB read request can hold any single packet.
+pub(super) fn read_opened(
+    file: File,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    read_between(file, 0, u64::MAX, close)
+}
+
+/// [`read_opened`] on a file of `size` bytes: a read that takes the bytes read past `size` ends the
+/// read with `FileTooLarge`, and an end of the file short of `size` ends it with `UnexpectedEof`.
+pub(super) fn read_sized(
+    file: File,
+    size: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    read_between(file, size, size, close)
+}
+
+fn read_between(
+    mut file: File,
+    least: u64,
+    most: u64,
+    close: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 1 << 16];
+    let past = |held: usize, n: usize| {
+        let read = held
+            .checked_add(n)
+            .and_then(|read| u64::try_from(read).ok());
+        read.is_none_or(|read| read > most)
+    };
+    let read = loop {
+        match file.read(&mut chunk) {
+            Ok(0) if u64::try_from(bytes.len()).is_ok_and(|read| read < least) => {
+                let shrunk = "the file ended short of its size";
+                break Err(io::Error::new(io::ErrorKind::UnexpectedEof, shrunk));
+            }
+            Ok(0) => break Ok(()),
+            Ok(n) if past(bytes.len(), n) => {
+                let grown = "the file holds more bytes than its bound";
+                break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
+            }
+            Ok(n) if bytes.try_reserve(n).is_err() => break Err(io::ErrorKind::OutOfMemory.into()),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(e),
+        }
+    };
+    close(file)?;
+    read?;
+    let undecodable = |_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        )
+    };
+    String::from_utf8(bytes).map(newlines).map_err(undecodable)
 }
 
 fn module_cases(name: &str, family: &Family, model: Option<&str>) -> Result<Vec<Case>, Refusal> {

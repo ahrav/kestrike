@@ -1,5 +1,9 @@
 //! Deadlines, quarantine, loss and the per-tick census: every admitted read ends with exactly one `Done`, and nothing a command may still touch is freed before its terminal or a proven stop.
 
+macro_rules! unit_test {
+    ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
+}
+
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

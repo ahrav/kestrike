@@ -74,7 +74,7 @@ use serde_json::Value;
 
 use super::replay_driver::{Message, Op, Reply, states};
 use super::{commits, empty, fence_page, vol};
-use crate::failover::detect_route_replay_tests::ReplayScratch;
+use crate::bind::fixture::ReplayScratch;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
     CoveragePage, CreationSource, ERA, EventKind, Layout, Lineage, Record, ShardRecord, VolumeId,
@@ -89,8 +89,6 @@ use crate::storage::store_tests::{OWNER, SPARE, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/creation.qnt");
 const STATE: &str = "creationCase::creation::st";
-/// The traces `quint/creation_fixtures.py` writes: ten directed recipes, then sixteen seeded runs of twenty-four
-/// steps of the model's `step`, each named `step_` and its seed in hexadecimal.
 const FIXTURES: [(&str, &str); 26] = [
     (
         "create_then_replay",
@@ -677,12 +675,10 @@ fn committed_creation_traces_replay_and_reach_every_step_choice() {
     );
 }
 
-/// Quint regenerates each trace `quint/creation_fixtures.py` declares; the committed fixture must equal the model's
-/// states, so the workspace replay of the committed fixtures replays the model's traces.
 #[test]
 #[ignore = "generated creation traces; the quint lane runs it with Quint on PATH"]
 fn generated_creation_traces_replay() {
-    let traces = ReplayScratch::run("creation", "creation_fixtures.py", &[]);
+    let traces = ReplayScratch::tool("creation", "creation_fixtures", &[]);
     let states = |text: &str| serde_json::from_str::<Value>(text).unwrap()["states"].take();
     let mut actions = 0;
     for (name, committed) in FIXTURES {

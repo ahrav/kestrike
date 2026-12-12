@@ -125,7 +125,13 @@ fn planted_over(read: &ShardRecord, next: ShardRecord) -> ShardRecord {
 
 /// `next_generation` returns `Some` when `read.generation.get() + 1 <= 2^32 - 2` and `None` otherwise.
 pub(crate) fn next_generation(read: &ShardRecord) -> Option<ShardGeneration> {
-    ShardGeneration::new(read.generation.get() + 1).filter(|next| next.get() < u64::from(u32::MAX))
+    ShardGeneration::new(read.generation.get() + 1).filter(|next| follows(*next))
+}
+
+/// Whether `generation` is one that [`next_generation`] returns for some record: `2` through `2^32 - 2`, one past
+/// a recorded generation and short of the last, which no flip and no successor write reaches.
+pub(crate) fn follows(generation: ShardGeneration) -> bool {
+    (2..u64::from(u32::MAX)).contains(&generation.get())
 }
 
 /// On refusal, [`bumped`], [`taken_over`], [`transferred`] and [`designated`] return `TenureRefusal` before the store

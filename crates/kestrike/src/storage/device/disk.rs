@@ -270,7 +270,7 @@ pub unsafe trait Disk {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal>;
 
-    /// Reservation capacity, constant for the driver's life and read from driver-owned data, including after stop or detach.
+    /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
     /// Outside test builds, the attach gate returns `Unfenced(Unsupported)` before issuing any medium command when `reservation_limits` and [`single_reach`](Self::single_reach) both return `None`.
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -340,7 +340,7 @@ pub unsafe trait Disk {
     }
 
     /// The device and Identify data the driver established at attach, if it captured any; constant for the driver's life.
-    /// An implementation reads only data it owns and stays callable after a stop or detach: the table exposes the method in every admission state, including after a proven stop.
+    /// An implementation reads only data it owns and stays callable after a stop: `CommandTable::attach_facts` calls it in every admission state, a proven stop included.
     fn attach_facts(&self) -> Option<&AttachFacts> {
         None
     }

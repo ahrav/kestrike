@@ -11,8 +11,7 @@ use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::ops::{Deref, DerefMut};
-use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -25,7 +24,9 @@ use kestrike_tools::host_stop::{Delivered, Record};
 
 use crate::fis_support::process::LIMIT;
 use crate::fis_support::starts::{Gives, added, bases, unlaunchable};
-use crate::fis_support::window::{ignores, nocldwait, passed, role, window, window_with_input};
+use crate::fis_support::window::{
+    ignores, nocldwait, passed, role, window, window_with_input, window_with_paths,
+};
 use crate::fis_support::{Scratch, absent};
 
 const VARIABLES: [&str; 5] = [
@@ -75,8 +76,8 @@ fn timed(script: &str) -> String {
 }
 
 fn stand_in(scratch: &Scratch) -> PathBuf {
-    let path = scratch.file("lane", timed(STAND_IN).as_bytes());
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("the stand-in runs");
+    let path = scratch.path().join("lane");
+    crate::stand_in::executable_private(&path, &timed(STAND_IN));
     path
 }
 
@@ -146,7 +147,8 @@ fn started(
     reservation: Option<&Reservation>,
     scratch: Scratch,
 ) -> Started {
-    let (case, state, log) = begin(label, mode, reservation, &scratch);
+    let program = stand_in(&scratch);
+    let (case, state, log) = begin(label, mode, reservation, &scratch, &program);
     let mut started = Started {
         case: Held(case.expect("the case starts")),
         state,
@@ -170,8 +172,8 @@ fn begin(
     mode: &str,
     reservation: Option<&Reservation>,
     scratch: &Scratch,
+    program: &Path,
 ) -> (std::io::Result<LaneCase>, PathBuf, PathBuf) {
-    let program = stand_in(scratch);
     let state = scratch.path().join("state");
     fs::create_dir(&state).expect("the state directory is made");
     let log = scratch.path().join("case.log");
@@ -522,17 +524,23 @@ fn childless() -> bool {
 /// their SIGCHLD.
 #[test]
 fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
+    const PROGRAM: &str = "KESTRIKE_FIS_CHLD_LANE";
     let name = "fis_controller::lane_case::a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case";
     let Some(role) = role() else {
+        let scratch = Scratch::new("lane-chld-program");
+        let program = stand_in(&scratch);
         for (role, option) in [
             ("ignored", "--ignore-signal=CHLD"),
             ("nocldwait", "--default-signal=CHLD"),
             ("default", "--default-signal=CHLD"),
         ] {
-            passed(role, &window(name, role, &[option], &[]));
+            let output =
+                window_with_paths(name, role, &[option], &[(PROGRAM, program.as_os_str())]);
+            passed(role, &output);
         }
         return;
     };
+    let program = PathBuf::from(std::env::var_os(PROGRAM).expect("the parent installed the lane"));
     if role == "nocldwait" {
         nocldwait();
     }
@@ -548,18 +556,24 @@ fn a_start_under_an_auto_reaping_sigchld_is_refused_and_starts_no_case() {
         let reservation = reserve_host(&custody)
             .expect("the reservation opens")
             .expect("the host is free");
+        let (case, state, _) = begin(
+            "e1",
+            "4",
+            reserved.then_some(&reservation),
+            &scratch,
+            &program,
+        );
         if role == "default" {
-            let mut run = started("e1", "4", reserved.then_some(&reservation), scratch);
+            let mut case = Held(case.expect("the case starts"));
+            assert!(stands(&state.join("standing"), &mut case));
             assert!(!childless(), "reserved {reserved}: the stand-in runs");
             assert_eq!(
-                run.case.ended().expect("the look reads"),
+                case.ended().expect("the look reads"),
                 None,
                 "reserved {reserved}: the case is held unreaped"
             );
-            drop(run);
             continue;
         }
-        let (case, state, _) = begin("e1", "4", reserved.then_some(&reservation), &scratch);
         let error = case.expect_err("the start is refused");
         assert!(error.to_string().contains("SIGCHLD"), "{error}");
         assert!(childless(), "reserved {reserved}: no child was started");
@@ -626,14 +640,14 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
         assert_eq!(ended, None, "the case ended before it wrote its id");
         thread::sleep(Duration::from_millis(10));
     };
-    // SAFETY: `pidfd_open` takes the PID and flags by value.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    // The value `pidfd_open` returns is owned once `/proc` shows it as a pidfd of the process that
+    // holds `id`.
+    let opened = crate::process_support::opened(id);
     assert!(
-        opened >= 0,
-        "a descriptor names the case's process: {}",
-        std::io::Error::last_os_error()
+        opened.is_ok(),
+        "a descriptor names the case's process: {opened:?}"
     );
-    let process = libc::c_int::try_from(opened).expect("a descriptor is a C int");
+    let process = opened.expect("the open's descriptor");
     assert_eq!(case.ended().expect("the look reads"), None, "the case runs");
     nocldwait();
     fs::write(scratch.path().join("go"), "").expect("the gate opens");
@@ -652,14 +666,12 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
     let again = case.ended().expect_err("the look finds no child");
     assert_eq!(again.raw_os_error(), Some(libc::ECHILD));
     // SAFETY: `pidfd_send_signal` takes the descriptor, the signal 0 and the flags by value, and a
-    // null `siginfo_t` pointer that selects kernel-generated signal information.
+    // null `siginfo_t` pointer that selects kernel-generated signal information. `process` stays
+    // open across each call.
     let probe = || unsafe {
-        libc::syscall(
+        crate::process_support::raw(
             libc::SYS_pidfd_send_signal,
-            process,
-            0,
-            std::ptr::null::<libc::siginfo_t>(),
-            0,
+            [libc::c_long::from(process.as_raw_fd()), 0, 0, 0, 0, 0],
         )
     };
     let begun = Instant::now();
@@ -675,8 +687,7 @@ fn a_case_the_kernel_reaped_is_lost_and_gets_no_signal() {
         Some(libc::ESRCH),
         "the case's process is gone, so a signal to it would fail"
     );
-    // SAFETY: `process` is a descriptor this case opened and closes once.
-    unsafe { libc::close(process) };
+    drop(process);
     case.terminate()
         .expect("no signal is sent to a lost case, so none fails");
     let delivered = Delivered::new();

@@ -11,13 +11,14 @@ mod own;
 #[path = "../../tests/restart/ran.rs"]
 mod ran;
 #[cfg(target_os = "linux")]
-#[path = "../../tests/restart/sigchld.rs"]
-mod sigchld;
+use crate::stand_in::waitable;
 #[path = "../../../kestrike/src/restart/token.rs"]
 mod token;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/traced.rs"]
 mod traced;
+#[cfg(all(target_os = "linux", not(miri)))]
+mod watcher;
 
 use std::path::Path;
 use std::process::Command;
@@ -31,8 +32,14 @@ use token::expect_child;
 pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
+#[cfg(all(target_os = "linux", not(miri)))]
+pub(crate) use watcher::exempt;
 
 use crate::paths::tests::Scratch;
+#[cfg(target_os = "linux")]
+use crate::red_green::expected::{QUOTE, QUOTED};
+#[cfg(target_os = "linux")]
+use crate::text::Text;
 
 /// `Start` owns the scratch directory containing a single-use child token.
 /// Dropping a `Start` removes the directory, so the caller holds it until the child has ended.
@@ -161,27 +168,280 @@ const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 ///
 /// # Panics
 ///
-/// `rerun` panics unless the run succeeds, passes one test and takes the start's token.
+/// `rerun` panics unless the run succeeds, passes one test and takes the start's token. The
+/// message for a failed run holds the blocks of [`reported`].
 #[cfg(target_os = "linux")]
 pub(crate) fn rerun(mut launcher: Command, module: &str, name: &str, start: &str) {
-    let (_, path) = module
-        .split_once("::")
-        .expect("a test module lies under the crate");
+    let test = guard::case_id(module, name);
     launcher
         .args(["--exact", "--test-threads=1"])
-        .arg(format!("{path}::{name}"))
+        .arg(&test)
         .stdin(std::process::Stdio::null());
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "the child's case passes: {stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
+        "the child's case passes:\n{}",
+        reported(&test, &stdout, &String::from_utf8_lossy(&output.stderr))
     );
     assert!(
         stdout.contains("test result: ok. 1 passed"),
-        "the child ran its one case: {stdout}"
+        "the child ran its one case:\n{}",
+        quoted(QUOTED[0], &test, &stdout)
     );
     start.expect_taken();
+}
+
+/// The report of the test `test`: its standard output and its standard error, each a block of
+/// [`quoted`].
+#[cfg(target_os = "linux")]
+fn reported(test: &str, stdout: &str, stderr: &str) -> String {
+    [stdout, stderr]
+        .iter()
+        .zip(QUOTED)
+        .map(|(stream, open)| quoted(open, test, stream))
+        .collect()
+}
+
+/// `quoted` writes the block that `red_green::expected` reads as the lines `test` printed in
+/// `stream`: the header of `open` and `test`, then `stream` with a [`QUOTE`] at its start and behind
+/// each of its line breaks, the breaks of [`Text::line_ranges`]. The block holds no `QUOTE` behind a
+/// final LF of `stream`, and one LF more where `stream` holds text and ends in none. Every line of
+/// the block that a reader of [`Text::line_ranges`] finds is the header or opens with `QUOTE`, so
+/// the libtest summary of `test` reads as no summary of the test that prints the block.
+///
+/// # Panics
+///
+/// `quoted` panics where `test` holds a line break, which would end the header inside the ID.
+#[cfg(target_os = "linux")]
+fn quoted(open: &str, test: &str, stream: &str) -> String {
+    let broken = |code: char| crate::text::is_line_break(code.into());
+    assert!(!test.contains(broken), "a test ID is one line: {test:?}");
+    let mut block = format!("{open}{test}\n");
+    let mut end = 0;
+    for line in Text::from(stream).line_ranges() {
+        block.push_str(&stream[end..line.start]);
+        block.push_str(QUOTE);
+        block.push_str(&stream[line.clone()]);
+        end = line.end;
+    }
+    let last = &stream[end..];
+    block.push_str(last);
+    if !(stream.is_empty() || last.ends_with('\n')) {
+        if !last.is_empty() {
+            block.push_str(QUOTE);
+        }
+        block.push('\n');
+    }
+    block
+}
+
+#[cfg(target_os = "linux")]
+const CHILD: &str = "restart::a_child_case";
+
+/// Each line break of [`Text::line_ranges`]: the ten code points and CR LF.
+#[cfg(target_os = "linux")]
+fn breaks() -> Vec<String> {
+    let mut breaks: Vec<String> = (0..=0x10_ffff)
+        .filter(|&code| crate::text::is_line_break(code))
+        .map(|code| {
+            char::from_u32(code)
+                .expect("a line break is a character")
+                .into()
+        })
+        .collect();
+    assert_eq!(breaks.len(), 10, "{breaks:?}");
+    breaks.push("\r\n".to_owned());
+    breaks
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quoted_block_gives_the_reproducer_no_summary_line_behind_any_line_break() {
+    use crate::test_run::summaries;
+
+    const SUMMARY: &str = "test result: FAILED. 0 passed; 1 failed";
+    for ended in breaks() {
+        let stream = format!("a child line{ended}{SUMMARY}{ended}a last line");
+        assert_eq!(
+            summaries(&Text::from(stream.as_str())),
+            [Text::from(SUMMARY)],
+            "{ended:?}: the reproducer reads the child's own summary"
+        );
+        let block = quoted(QUOTED[0], CHILD, &stream);
+        assert_eq!(
+            block,
+            format!(
+                "quoted stdout of {CHILD}\n| a child line{ended}| {SUMMARY}{ended}| a last line\n"
+            ),
+            "{ended:?}"
+        );
+        assert_eq!(
+            summaries(&Text::from(block.as_str())),
+            Vec::<Text>::new(),
+            "{ended:?}: a quoted line reads as a summary"
+        );
+    }
+    let rows = [
+        ("", ""),
+        ("a", "| a\n"),
+        ("a\n", "| a\n"),
+        ("a\r\n", "| a\r\n"),
+        ("\n", "| \n"),
+        ("a\u{b}", "| a\u{b}| \n"),
+        ("\r", "| \r| \n"),
+        ("\n\u{b}a\r\n\r", "| \n| \u{b}| a\r\n| \r| \n"),
+    ];
+    for (stream, lines) in rows {
+        assert_eq!(
+            quoted(QUOTED[1], CHILD, stream),
+            format!("quoted stderr of {CHILD}\n{lines}"),
+            "{stream:?}"
+        );
+    }
+    let broken = std::panic::catch_unwind(|| quoted(QUOTED[0], "a::b\u{b}test result: ok", ""));
+    assert!(broken.is_err(), "a test ID that holds a line break");
+}
+
+/// The text red-green keeps of a block is the text it keeps of the stream under the block's own
+/// test ID, between the NUL of the header and the NUL behind the block, whatever break ends the
+/// stream's lines and whether or not the stream ends in one.
+#[cfg(target_os = "linux")]
+#[test]
+fn red_green_reads_a_quoted_block_as_the_stream_its_test_printed() {
+    use crate::red_green::expected::unframed;
+
+    let own = Text::from("a::parent_case");
+    let edge = Text::from("\0\n");
+    for ended in breaks() {
+        for last in ["", ended.as_str(), "\n"] {
+            let stream = format!(
+                "running 1 test{ended}first payload line{ended}second payload line{ended}{ended}\
+                 stack backtrace:{ended}   0: f{ended}test {CHILD} ... FAILED{ended}| a line{ended}\
+                 test a::parent_case ... ok{ended}test result: FAILED. 0 passed; 1 failed{last}"
+            );
+            let printed = if stream.ends_with('\n') {
+                stream.clone()
+            } else {
+                format!("{stream}\n")
+            };
+            let kept = unframed(printed.as_bytes(), &Text::from(CHILD));
+            let block = quoted(QUOTED[0], CHILD, &stream);
+            assert_eq!(
+                unframed(block.as_bytes(), &own),
+                Text::join("", [&edge, &kept, &edge]),
+                "{ended:?} {last:?}"
+            );
+        }
+    }
+    let lines = Text::from(
+        "\0\n\0\nfirst payload line\nsecond payload line\n\n\0\n\0\n\0\n| a line\n\
+         test a::parent_case ... ok\n\0\n\0\n",
+    );
+    let stream = "running 1 test\nfirst payload line\nsecond payload line\n\n\
+                  stack backtrace:\n   0: f\ntest restart::a_child_case ... FAILED\n| a line\n\
+                  test a::parent_case ... ok\ntest result: FAILED. 0 passed; 1 failed\n";
+    let block = quoted(QUOTED[0], CHILD, stream);
+    assert_eq!(unframed(block.as_bytes(), &own), lines);
+}
+
+/// The report holds one block for each stream, so the header of the second stands between the
+/// last line of standard output and the first line of standard error.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_report_of_a_rerun_keeps_its_two_streams_in_blocks_of_their_own() {
+    use crate::red_green::expected::unframed;
+
+    let report = reported(
+        CHILD,
+        "running 1 test\nfirst payload line",
+        "second payload line\nthird line\n",
+    );
+    assert_eq!(
+        report,
+        format!(
+            "quoted stdout of {CHILD}\n| running 1 test\n| first payload line\n\
+             quoted stderr of {CHILD}\n| second payload line\n| third line\n"
+        )
+    );
+    let message = format!("the child's case passes:\n{report}");
+    assert_eq!(
+        unframed(message.as_bytes(), &Text::from("a::parent_case")),
+        Text::from(
+            "the child's case passes:\n\0\n\0\nfirst payload line\n\0\n\0\n\
+             second payload line\nthird line\n\0\n"
+        )
+    );
+    assert_eq!(
+        reported(CHILD, "", ""),
+        format!("{}{CHILD}\n{}{CHILD}\n", QUOTED[0], QUOTED[1])
+    );
+}
+
+/// The case fails where `rerun` started it and passes where libtest did: `rerun`'s message for the
+/// failed run holds the child's libtest report, which names the child's test ID, and red-green
+/// keeps of it the lines the child's test printed, under the ID of another test.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child() {
+    use std::io::Write;
+
+    use crate::red_green::expected::unframed;
+    use crate::test_run::summaries;
+
+    const START: &str = "KESTRIKE_RESTART_FAILED_RERUN";
+    const NAME: &str =
+        "a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child";
+    const PRINTED: &str = "a line of the child\u{b}and its end behind a vertical tab";
+    const PAYLOAD: &str = "first payload line\nsecond payload line";
+    const ERROR: &str = "the child's own standard error";
+    if started_again(START).is_some() {
+        println!("{PRINTED}");
+        std::io::stderr()
+            .write_all(ERROR.as_bytes())
+            .expect("the child writes its standard error");
+        panic!("{PAYLOAD}");
+    }
+    let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rerun(launcher, module_path!(), NAME, START)
+    }))
+    .expect_err("the child's case fails");
+    let message = failed
+        .downcast_ref::<String>()
+        .expect("the message is formatted");
+    let child = format!("restart::{NAME}");
+    for line in [
+        format!("\n{}{child}\n", QUOTED[0]),
+        format!("\n| test {child} ... FAILED\n"),
+        format!("\n| ---- {child} stdout ----\n"),
+        format!("\n|     {child}\n"),
+        "\n| test result: FAILED. 0 passed; 1 failed;".to_owned(),
+    ] {
+        assert!(message.contains(&line), "{line:?} in {message}");
+    }
+    assert!(
+        message.ends_with(&format!("\n{}{child}\n| {ERROR}\n", QUOTED[1])),
+        "{message}"
+    );
+    assert_eq!(
+        summaries(&Text::from(message.as_str())),
+        Vec::<Text>::new(),
+        "{message}"
+    );
+    let kept = unframed(message.as_bytes(), &Text::from("a::parent_case"));
+    for held in [PRINTED, PAYLOAD] {
+        assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
+    }
+    for framing in [NAME, "test result:", "running 1 test", "failures:"] {
+        assert!(
+            !kept.contains(&Text::from(framing)),
+            "{framing:?} in {kept:?}"
+        );
+    }
+    assert!(
+        kept.ends_with(&Text::from(format!("\0\n{ERROR}\n\0\n"))),
+        "{kept:?}"
+    );
 }

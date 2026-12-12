@@ -2,7 +2,7 @@
 //!
 //! - TICK-ORDER: `actuate` acts only on the survey whose tick number is the loop's latest, once, at an elapsed time
 //!   no earlier than that survey's and less than `tick_us` after it. Any other call returns a [`Discard`] before its
-//!   first effect. `actuate` identifies the survey by its tick number alone and reads `now_us` once, at entry; the
+//!   first effect. `actuate` reads `now_us` once, at entry; the
 //!   caller passes the survey this loop returned and keeps the call's steps within the tick.
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
@@ -93,7 +93,9 @@ use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, drained, hold_due, pending};
+use crate::failover::zone_loop::plan::{
+    Step, Survey, displaced, drained, hold_due, pending, unissuable,
+};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
@@ -103,7 +105,6 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
-    /// The loop holds no survey, or the survey's tick number differs from the loop's latest.
     Superseded,
     /// The loop already actuated this survey.
     Repeated,
@@ -175,7 +176,7 @@ pub enum Reason {
     /// The shard record names a spare other than the volume the replacement receipt records as created.
     Spare,
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
-    /// it does not own the shard.
+    /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
     Attacher,
 }
 
@@ -555,7 +556,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let spent = match step {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
-                    exhausted && !records(view, shard).is_some_and(hold_due)
+                    let free =
+                        records(view, shard).is_some_and(hold_due) || self.alarms(view, shard);
+                    exhausted && !free
                 }
                 _ if writes(&step) => budget.writes == 0,
                 _ => budget.calls == 0,
@@ -586,7 +589,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, reply, reclaim, None)
             };
             self.count(step, verdict, reply, reclaim);
-            if ran && writes(&step) && !outside(view, &step) {
+            if ran && self.charged(view, &step) {
                 self.tried.retain(|(tried, _)| *tried != step);
                 if budget.writes < left && verdict != Verdict::Advance {
                     self.tried.push((step, survey.status.tick));
@@ -629,6 +632,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn conflicted(&mut self) -> Verdict {
         self.telemetry.events.failed(ReconcileError::Conflict);
         Verdict::Alarm(Reason::Step(ReconcileError::Conflict))
+    }
+
+    fn alarms(&self, view: &ZoneView, shard: Shard) -> bool {
+        let Some(held) = records(view, shard) else {
+            return false;
+        };
+        let Some(receipt) = pending(held).filter(|receipt| !receipt.held) else {
+            return false;
+        };
+        let limit = self.bounds.config().create_attempts_max;
+        let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
+        let uncreated = receipt.phase.volume().is_none();
+        uncreated && !hold_due(held) && (receipt.attempt > limit || refused)
+    }
+
+    fn charged(&self, view: &ZoneView, step: &Step) -> bool {
+        let alarms = matches!(step, Step::Replace { shard, .. } if self.alarms(view, *shard));
+        writes(step) && !outside(view, step) && !alarms
     }
 
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.
@@ -683,7 +704,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let budget = self.bounds.config().writes_per_tick as usize;
-        let counted = |step: &&Step| writes(step) && !outside(view, step);
+        let counted = |step: &&Step| self.charged(view, step);
         if self.tried.is_empty() || steps.iter().filter(counted).count() <= budget {
             return order;
         }
@@ -702,7 +723,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let yielded = |at: usize| {
             let first = yields.get(&steps[at].shard());
-            writes(&steps[at]) && first.is_some_and(|&(_, first)| at >= first)
+            self.charged(view, &steps[at]) && first.is_some_and(|&(_, first)| at >= first)
         };
         let mut last: Vec<usize> = (0..steps.len()).filter(|&at| yielded(at)).collect();
         last.sort_by_key(|&at| {
@@ -950,7 +971,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        if survey.status.tick != tick {
+        let issued = (self.survey.issued.as_ref())
+            .is_some_and(|issued| std::sync::Arc::ptr_eq(issued, &survey.issued));
+        if !issued || survey.status.tick != tick || survey.moves != self.moving() {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {
@@ -1003,6 +1026,15 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             |(volume, seq), listing| match by_shard.get(&listing.shard) {
                 Some(held) => held.volume == *volume && kept(held, *seq),
                 None => listed.contains(&listing.shard),
+            },
+        );
+        self.unissued.retain(
+            |shard, &mut (request, attempt, _)| match records(view, *shard) {
+                Some(held) => pending(held).is_some_and(|receipt| {
+                    receipt.phase.volume().is_none()
+                        && (receipt.request, receipt.attempt) == (request, attempt)
+                }),
+                None => listed.contains(shard),
             },
         );
     }
@@ -1144,6 +1176,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for sent in self.detached.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
+        }
+        for create in self.creates.values_mut() {
+            create.stamp(now_us);
         }
     }
 

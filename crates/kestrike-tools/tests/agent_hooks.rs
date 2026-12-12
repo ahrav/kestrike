@@ -15,9 +15,11 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::pre_push_checks::chaos_checks::CONTRACT_CHECK;
 use crate::pre_push_checks::push::{
-    BINARY, Fixture, RUN_LIMIT, Run, STUB, State, cases, changed, entries, executable, finished,
-    hunks, index_and_worktree, probed_root, records, spawn_with_input, split_hunks, top,
+    BINARY, Fixture, LAUNCHER_STUB, RUN_LIMIT, Run, STUB, State, VALIDATOR, cases, changed,
+    entries, executable, finished, hunks, index_and_worktree, probed_root, records,
+    spawn_with_input, split_hunks, top,
 };
 
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
@@ -493,6 +495,9 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     fs::create_dir(&scripts).expect("the directory is made");
     let script = top().join("scripts/forbid-comment-markers.sh");
     symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    // The repository's files are the push fixtures', a Python stub among them, so the launcher's
+    // stand-in passes the index; the cases of `no_python` hold the hook to the rule.
+    executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");
     for (name, text) in [
         ("obligations.json", records()),
         ("test_cases.py", cases()),
@@ -848,10 +853,11 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         ("obligations.json", &records()),
         ("test_cases.py", &cases()),
         ("flagged.txt", "flagged\n"),
-        ("scripts/verify-receipts.py", &format!("{STUB}# env\n")),
+        ("scripts/tool.sh", LAUNCHER_STUB),
+        (VALIDATOR, &format!("{STUB}# env\n")),
     ]);
     fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
-    let head = fx.commit(&[("scripts/test-registry.json", r#"{"rows": []}"#)]);
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     for text in ["flagged\nfirst stash\n", "flagged\nsecond stash\n"] {
         fs::write(fx.repo.join("flagged.txt"), text).expect("the file is written");
         fx.git(&["stash", "-q"]);
@@ -866,7 +872,20 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         fs::create_dir(dir).expect("the directory is made");
     }
     executable(&hooks.join("pre-push"), &hook_text());
-    fs::write(scripts.join("tool.sh"), LAUNCHER).expect("the launcher's stand-in is written");
+    fs::write(scripts.join("tool.sh"), CHECKS_LAUNCHER)
+        .expect("the launcher's stand-in is written");
+    // The contract check builds the tools, so its first push makes these entries in the checkout; each
+    // arm compares the checkout's entries before and after its push.
+    for (dir, mode) in [
+        ("target", 0o755),
+        ("target/tools", 0o755),
+        ("target/pre-push.d", 0o700),
+    ] {
+        DirBuilder::new()
+            .mode(mode)
+            .create(fx.top.join(dir))
+            .expect("the directory is made");
+    }
     fx.set("TOOLS_BINARY", BINARY);
     fx.set("TOOLS_TOP", fx.top.clone());
     fx.git(&[
@@ -946,8 +965,8 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         (
             "a check fails",
             None,
-            &[("STUB_VERIFY_RECEIPTS", "3")],
-            "pre-push: failed: python3 scripts/verify-receipts.py admit",
+            &[("STUB_CHAOS_VALIDATE_CONTRACT", "3")],
+            "pre-push: failed: bash scripts/tool.sh chaos-validate-contract",
         ),
     ];
     let refuse = |arm: &str, user_wide: Option<&Path>, env: &[(&str, &str)], text: &str| {
@@ -965,12 +984,17 @@ fn a_refused_push_leaves_the_index_and_the_worktree_as_they_were() {
         assert_eq!(fx.git(&["--git-dir", &origin, "for-each-ref"]), "", "{arm}");
         assert_eq!(fx.worktrees(), 1, "{arm}");
         assert_eq!(fx.left(), Vec::<PathBuf>::new(), "{arm}");
-        assert_eq!(fx.ran(), ["verify-receipts.py admit"], "{arm}: {done}");
-        let place = fs::read_to_string(fx.logged(".where")).expect("the admission's place reads");
+        let runs = if env.is_empty() { 2 } else { 1 };
+        assert_eq!(fx.ran(), vec![CONTRACT_CHECK; runs], "{arm}: {done}");
+        assert!(!fx.top.join("target/tools/pre-push.lock").exists(), "{arm}");
+        let place = fs::read_to_string(fx.logged(".where")).expect("the check's place reads");
         let place = Path::new(place.lines().next().unwrap_or_default());
-        let physical = fs::canonicalize(&fx.tmp).expect("the tool's TMPDIR resolves");
+        let rows = fx.top.join("target/pre-push.d");
+        let physical = fs::canonicalize(&fx.top)
+            .expect("the checkout's top resolves")
+            .join("target/pre-push.d");
         assert!(
-            [&fx.tmp, &physical]
+            [&rows, &physical]
                 .iter()
                 .any(|tmp| place.starts_with(tmp) && place != *tmp),
             "{arm}: {place:?}"
@@ -1057,11 +1081,17 @@ const DEAF_TOOL: &str =
 /// arguments, on its own standard input.
 const LAUNCHER: &str = "#!/bin/sh\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
 
-/// The launcher's stand-in that writes its standard input to `tool.input` in the repository and then
-/// makes the file `FAULT_AFTER` names, where the variable is set.
+/// [`LAUNCHER`] for a repository whose tips hold the push fixtures' Python stubs: it reads the input
+/// of `no-python` to its end and passes, and starts every other tool. The cases of `no_python` hold
+/// the hook to the rule.
+const CHECKS_LAUNCHER: &str = "#!/bin/sh\nif [ \"$1\" = no-python ]; then cat > /dev/null; exit 0; fi\nexec \"$TOOLS_BINARY\" \"$TOOLS_TOP\" \"$@\"\n";
+
+/// The launcher's stand-in that writes its standard input to `tool.input.<tool>` in the repository, by
+/// the tool's name, and then, started as the tool `FAULT_BEHIND` names, makes the file `FAULT_AFTER`
+/// names.
 const DRAINER: &str = r#"#!/bin/sh
-cat > "$(dirname -- "$0")/../tool.input" || exit 99
-if [ -n "${FAULT_AFTER-}" ]; then : > "$FAULT_AFTER"; fi
+cat > "$(dirname -- "$0")/../tool.input.$1" || exit 99
+if [ "$1" = "${FAULT_BEHIND-}" ]; then : > "$FAULT_AFTER"; fi
 "#;
 
 /// The shell text by which a stand-in writes a record of its start to the file `$record`: the values of
@@ -1724,7 +1754,7 @@ fn pre_push_ends_with_the_built_tool_s_refusal_before_the_global_hook() {
         (
             "ref-update\n",
             2,
-            "pre-push: malformed ref line: 'ref-update'\n",
+            "no-python: malformed ref line: 'ref-update'\n",
             false,
         ),
         ("", 0, "", true),
@@ -1869,10 +1899,11 @@ fn pre_push_reads_past_a_time_limit_of_its_environment_and_passes_on_no_partial_
 
 /// A writer of the ref lines that fails otherwise than on a broken pipe fails the push, though its
 /// reader reads to the end of its input and exits 0. The startup file's trap ends the writer with
-/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence; it acts on the
-/// launcher's writer or, once the launcher has read its input whole, on the global hook's. The reader of
-/// a failed writer gets no byte, and after a failed first writer the global hook does not start. With no
-/// fault named the same arrangement exits 0 with every byte at both readers.
+/// SIGKILL, for exit 137, or turns its `printf` off, for exit 1 with the hook's sentence. It acts on
+/// the writer of the first tool, `no-python`, or, once the tool the row names has read its input
+/// whole, on the writer of the next reader: `pre-push-checks` behind `no-python`, and the global hook
+/// behind `pre-push-checks`. The reader of a failed writer gets no byte, and no later reader starts.
+/// With no fault named the same arrangement exits 0 with every byte at the three readers.
 #[test]
 fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0() {
     let repo = Repo::new("pre-push-writer");
@@ -1882,28 +1913,57 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
     let startup = repo.path.join("faults.env");
     fs::write(&startup, FAULTS).expect("the startup file is written");
     let marker = repo.path.join("launcher.read");
-    for (fault, second, code) in [
-        (Some("kill"), false, 137),
-        (Some("kill"), true, 137),
-        (Some("disable"), false, 1),
-        (Some("disable"), true, 1),
-        (None, false, 0),
+    let readers = [
+        repo.path.join("tool.input.no-python"),
+        repo.path.join("tool.input.pre-push-checks"),
+        hooks.join("guard.input"),
+    ];
+    let whole = Some(input.clone().into_bytes());
+    let (none, unstarted) = (Some(Vec::new()), None);
+    for (fault, behind, code, read) in [
+        (Some("kill"), None, 137, [&none, &unstarted, &unstarted]),
+        (
+            Some("kill"),
+            Some("no-python"),
+            137,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("kill"),
+            Some("pre-push-checks"),
+            137,
+            [&whole, &whole, &none],
+        ),
+        (Some("disable"), None, 1, [&none, &unstarted, &unstarted]),
+        (
+            Some("disable"),
+            Some("no-python"),
+            1,
+            [&whole, &none, &unstarted],
+        ),
+        (
+            Some("disable"),
+            Some("pre-push-checks"),
+            1,
+            [&whole, &whole, &none],
+        ),
+        (None, None, 0, [&whole, &whole, &whole]),
     ] {
-        Repo::forget(&[
-            repo.path.join("tool.input"),
-            hooks.join("guard.input"),
-            marker.clone(),
-        ]);
+        let mut forgotten = readers.to_vec();
+        forgotten.push(marker.clone());
+        Repo::forget(&forgotten);
         let mut command = repo.hook_with(&checked, DRAINER);
         command.env("BASH_ENV", &startup).env("GUARD_EXIT", "0");
         if let Some(fault) = fault {
             command.env("FAULT", fault);
         }
-        if second {
-            command.env("FAULT_AFTER", &marker);
+        if let Some(behind) = behind {
+            command
+                .env("FAULT_AFTER", &marker)
+                .env("FAULT_BEHIND", behind);
         }
         let done = fed(&mut command, &input);
-        let row = format!("fault {fault:?}, at the global hook's writer {second}: {done}");
+        let row = format!("fault {fault:?}, behind the reader {behind:?}: {done}");
         assert_eq!(done.code, Some(code), "{row}");
         if fault == Some("disable") {
             assert!(
@@ -1912,17 +1972,8 @@ fn pre_push_fails_when_the_writer_of_the_ref_lines_fails_and_its_reader_exits_0(
                 "{row}"
             );
         }
-        let whole = input.as_bytes();
-        let (tool, guard): (&[u8], Option<&[u8]>) = match (fault, second) {
-            (None, _) => (whole, Some(whole)),
-            (Some(_), false) => (b"", None),
-            (Some(_), true) => (whole, Some(b"")),
-        };
-        assert_eq!(bytes(repo.path.join("tool.input")), tool, "{row}");
-        let guarded = hooks.join("guard.input");
-        assert_eq!(guarded.exists(), guard.is_some(), "{row}");
-        if let Some(guard) = guard {
-            assert_eq!(bytes(guarded), guard, "{row}");
+        for (reader, read) in readers.iter().zip(read) {
+            assert_eq!(&fs::read(reader).ok(), read, "{row}: {reader:?}");
         }
     }
 }

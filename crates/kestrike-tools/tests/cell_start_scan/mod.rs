@@ -1,0 +1,574 @@
+//! The scan checks process starts in Rust sources under the cache crate's `cell/` directory. The
+//! directory test passes when each recognized start has its credit, from a live spawn guard in the
+//! same body or from the cache crate's spawner, and the credited starts equal `CREDITED`. The scan
+//! assigns credit from syntax alone. The spawner takes the spawn guard in its own body, so the scan
+//! reports a call of the spawner under a live guard of its caller.
+
+mod planted;
+mod rows;
+mod scan;
+
+use std::ffi::{CString, OsStr};
+use std::fs::{self, DirBuilder};
+use std::io::{ErrorKind, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::path::Path;
+
+use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
+use scan::Start;
+use syn::visit::{self, Visit};
+
+const LIMIT: usize = 4 << 20;
+
+fn sources(directory: &Path, top: &Path, found: &mut Vec<(String, Start)>) -> Result<(), String> {
+    let failed = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    let refused = |path: &Path, why: &str| format!("{}: {why}", path.display());
+    let listed = std::fs::read_dir(directory).map_err(|error| failed(directory, error))?;
+    let mut entries = Vec::new();
+    for entry in listed {
+        let entry = entry.map_err(|error| failed(directory, error))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| failed(&entry.path(), error))?;
+        entries.push((entry.path(), kind));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (path, kind) in entries {
+        let Some(named) = path.strip_prefix(top).unwrap_or(&path).to_str() else {
+            return Err(refused(&path, "the name is not UTF-8"));
+        };
+        if kind.is_dir() {
+            sources(&path, top, found)?;
+        } else if !kind.is_file() {
+            return Err(refused(&path, "the entry is no regular file"));
+        } else if path.as_os_str().as_bytes().ends_with(b".rs") {
+            let file = fs::File::open(&path).map_err(|error| failed(&path, error))?;
+            let mut bytes = Vec::new();
+            let read = file.take(LIMIT as u64 + 1).read_to_end(&mut bytes);
+            read.map_err(|error| failed(&path, error))?;
+            if bytes.len() > LIMIT {
+                return Err(refused(&path, "the file is longer than 4 MiB"));
+            }
+            let text = String::from_utf8(bytes);
+            let text = text.map_err(|_| refused(&path, "stream did not contain valid UTF-8"))?;
+            let read = scan::starts(&text).map_err(|error| format!("{named}:{error}"))?;
+            found.extend(read.into_iter().map(|start| (named.to_owned(), start)));
+        }
+    }
+    Ok(())
+}
+
+fn scanned(directory: &Path) -> Result<Vec<(String, Start)>, String> {
+    let mut found = Vec::new();
+    sources(directory, directory, &mut found)?;
+    Ok(found)
+}
+
+fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
+    let (mut reported, mut credited) = (Vec::new(), Vec::new());
+    for (path, start) in found {
+        let (function, token) = (&start.function, &start.token);
+        match &start.credit {
+            Some(credit) => credited.push(format!("{path} {function} {token} {credit}")),
+            None => reported.push(format!("{path}:{}: {token}", start.line)),
+        }
+    }
+    if !reported.is_empty() {
+        return Err(format!("starts no guard credits: {reported:?}"));
+    }
+    if credited != expected {
+        return Err(format!(
+            "credited starts differ from CREDITED: {credited:?}"
+        ));
+    }
+    Ok(())
+}
+
+const CREDITED: [&str; 23] = [
+    "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
+    "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
+    "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
+    "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
+    "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
+    "commands_tests.rs stalled_with .spawn() quiet",
+    "commands_tests.rs with_private_descriptor_table unshare _quiet",
+    "device_tests.rs a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child run crate::exact_child",
+    "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
+    "device_tests.rs a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory run crate::exact_child",
+    "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
+    "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
+    "extend_tests.rs launched .spawn() quiet",
+    "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
+    "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
+    "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
+    "tools.rs captured .spawn() quiet",
+    "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
+    "tools_tests.rs the_case_launcher_scrubs_an_inherited_stalled_marker spawn crate::exact_child",
+    "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
+    "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
+    "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
+    "units.rs ran .spawn() quiet",
+];
+
+#[test]
+fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_its_function() {
+    let cell = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kestrike/src/storage/device/spdk/hardware_tests/cell");
+    let found = scanned(&cell).unwrap_or_else(|error| panic!("{error}"));
+    verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[derive(Default)]
+struct Through {
+    function: String,
+    quiet: bool,
+    blocks: usize,
+    module: bool,
+    rebound: bool,
+    paths: Vec<String>,
+}
+
+#[derive(Default)]
+struct Rebound {
+    named: Vec<LineColumn>,
+    forwarded: Vec<LineColumn>,
+    globbed: bool,
+}
+
+fn forwarded(call: &syn::ExprCall) -> Option<&Ident> {
+    let syn::Expr::Path(first) = call.args.first()? else {
+        return None;
+    };
+    let steps = first
+        .path
+        .segments
+        .iter()
+        .map(|step| step.ident.to_string());
+    let steps: Vec<String> = steps.collect();
+    let plain = first.qself.is_none() && first.path.leading_colon.is_none();
+    let named = matches!(steps.join("::").as_str(), "quiet" | "self::quiet");
+    let last = first.path.segments.last().map(|step| &step.ident);
+    last.filter(|_| plain && named)
+}
+
+impl<'ast> Visit<'ast> for Rebound {
+    fn visit_ident(&mut self, ident: &'ast Ident) {
+        if ident == "quiet" {
+            self.named.push(ident.span().start());
+        }
+    }
+
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        let mut found = Vec::new();
+        scan::idents(tokens.clone(), &mut found);
+        found.iter().for_each(|ident| self.visit_ident(ident));
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        self.forwarded
+            .extend(forwarded(call).map(|first| first.span().start()));
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
+        self.globbed = true;
+    }
+}
+
+fn tree(used: &syn::UseTree) -> String {
+    match used {
+        syn::UseTree::Path(path) => format!("{}::{}", path.ident, tree(&path.tree)),
+        syn::UseTree::Name(leaf) => leaf.ident.to_string(),
+        syn::UseTree::Rename(leaf) => format!("{} as {}", leaf.ident, leaf.rename),
+        syn::UseTree::Glob(_) => "*".to_owned(),
+        syn::UseTree::Group(group) => {
+            let items: Vec<String> = group.items.iter().map(tree).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+    }
+}
+
+fn through(word: &str) -> bool {
+    matches!(word, "child" | "kept_threads" | "spawn_quiet")
+}
+
+impl Through {
+    fn within(&mut self, sig: &syn::Signature, block: &syn::Block, visit: impl FnOnce(&mut Self)) {
+        let mut rebound = Rebound::default();
+        rebound.visit_signature(sig);
+        rebound.visit_block(block);
+        rebound.named.sort();
+        rebound.forwarded.sort();
+        let function = std::mem::replace(&mut self.function, sig.ident.to_string());
+        let outer = self.rebound;
+        self.rebound |= rebound.globbed || rebound.named != rebound.forwarded;
+        visit(self);
+        (self.function, self.rebound) = (function, outer);
+    }
+
+    fn place(&self) -> String {
+        if self.blocks > 0 {
+            format!("{} ", self.function)
+        } else {
+            String::new()
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Through {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.within(&item.sig, &item.block, |it| visit::visit_item_fn(it, item));
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.within(&item.sig, &item.block, |it| {
+            visit::visit_impl_item_fn(it, item)
+        });
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.blocks += 1;
+        visit::visit_block(self, block);
+        self.blocks -= 1;
+    }
+
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let used = |tree: TokenTree| matches!(tree, TokenTree::Ident(word) if word == "use");
+        if let syn::Item::Verbatim(tokens) = item
+            && tokens.clone().into_iter().any(used)
+        {
+            let item: String = tokens.to_string().split_whitespace().collect();
+            self.paths.push(format!("{}unparsed {item}", self.place()));
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let used = tree(&item.tree);
+        let word = |sign: char| !(sign.is_alphanumeric() || sign == '_');
+        if used.split(word).any(through) {
+            let place = self.place();
+            let public = matches!(item.vis, syn::Visibility::Inherited);
+            let public = if public { "" } else { "pub " };
+            let rooted = item.leading_colon.as_ref().map_or("", |_| "::");
+            let used = format!("{place}{public}use {rooted}{used}");
+            self.paths.push(used);
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        let mut found = Vec::new();
+        scan::idents(mac.tokens.clone(), &mut found);
+        let named = found.iter().map(|ident| ident.to_string());
+        let named = named.filter(|named| through(named));
+        let function = &self.function;
+        self.paths
+            .extend(named.map(|named| format!("{function} macro {named}")));
+        visit::visit_macro(self, mac);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        let own = self.module && !self.rebound;
+        let called = matches!(&*call.func, syn::Expr::Path(_));
+        self.quiet = called && own && forwarded(call).is_some();
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
+        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
+        let steps: Vec<String> = steps.collect();
+        if steps.iter().any(|step| step == "child") {
+            let path = format!("{} type {}", self.function, steps.join("::"));
+            self.paths.push(path);
+        }
+        visit::visit_type_path(self, path);
+    }
+
+    fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
+        let quiet = std::mem::take(&mut self.quiet);
+        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
+        let steps: Vec<String> = steps.collect();
+        if steps.split_last().is_some_and(|(last, module)| {
+            last == "spawn_quiet" || module.iter().any(|step| step == "child")
+        }) {
+            let quiet = if quiet { " quiet" } else { "" };
+            let path = format!("{} {}{quiet}", self.function, steps.join("::"));
+            self.paths.push(path);
+        }
+        visit::visit_expr_path(self, path);
+    }
+}
+
+fn read(text: &str) -> Vec<String> {
+    let starts = scan::starts(text).unwrap_or_else(|error| panic!("{error}"));
+    let starts = starts
+        .iter()
+        .map(|start| format!("{} {} {:?}", start.function, start.token, start.credit));
+    let file = syn::parse_file(text).unwrap_or_else(|error| panic!("{error}"));
+    let quiet = |item: &syn::Item| matches!(item, syn::Item::Fn(item) if item.sig.ident == "quiet");
+    let mut through = Through {
+        module: file.items.iter().any(quiet),
+        ..Through::default()
+    };
+    through.visit_file(&file);
+    let tokens: proc_macro2::TokenStream = text.parse().unwrap_or_else(|error| panic!("{error}"));
+    let mut trees = tokens
+        .into_iter()
+        .skip_while(|tree| tree.to_string() != "quiet");
+    let body = trees.find_map(|tree| match tree {
+        proc_macro2::TokenTree::Group(body) if body.delimiter() == Delimiter::Brace => {
+            let body: String = body.stream().to_string().split_whitespace().collect();
+            Some(format!("quiet {{{body}}}"))
+        }
+        _ => None,
+    });
+    starts.chain(body).chain(through.paths).collect()
+}
+
+/// The directory scan credits the spawner by path, so this test checks `exact_child.rs` directly.
+#[test]
+fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_guard() {
+    let spawner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/exact_child.rs");
+    let text = fs::read_to_string(&spawner).unwrap_or_else(|error| panic!("{error}"));
+    let expected = [
+        " kept_threads None",
+        " kept_threads None",
+        " kept_threads None",
+        "quiet .spawn() Some(Guard(\"quiet\"))",
+        "quiet {letquiet=spawn_quiet();letchild=launch.spawn();drop(quiet);child}",
+        "use kept_threads::child",
+        "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
+        "use kept_threads::child::{Launch, Launched}",
+        "use crate::bind::fixture::spawn_quiet",
+        "quiet spawn_quiet",
+        "run child::run_through quiet",
+        " type child::ExactChild",
+        "spawn child::ExactChild::spawn_through quiet",
+        "spawn_under child::ExactChild::spawn_under_through quiet",
+    ];
+    assert_eq!(read(&text), expected);
+    assert_eq!(read(rows::SPAWNER), expected);
+    let mut failed = Vec::new();
+    for (held, planted, gained, dropped) in rows::SPAWNER_PLANTS {
+        let planted = rows::SPAWNER.replacen(held, planted, 1);
+        let mut added = read(&planted);
+        let mut lost = Vec::new();
+        for line in expected {
+            match added.iter().position(|read| read == line) {
+                Some(at) => drop(added.remove(at)),
+                None => lost.push(line),
+            }
+        }
+        if planted == rows::SPAWNER || added != [gained] || lost != dropped {
+            failed.push(format!(
+                "the plant of {gained}: gained {added:?}, lost {lost:?}"
+            ));
+        }
+    }
+    assert_eq!(failed, Vec::<String>::new());
+}
+
+type Plant = fn(&Path) -> std::io::Result<String>;
+type Probe = fn(&Path) -> std::io::Result<()>;
+
+fn bytes(case: &Path) -> std::io::Result<String> {
+    fs::write(case.join("bytes.rs"), b"fn a() {}\xff\n")?;
+    let path = case.join("bytes.rs").display().to_string();
+    Ok(format!("{path}: stream did not contain valid UTF-8"))
+}
+
+fn link(case: &Path) -> std::io::Result<String> {
+    symlink("a.rs", case.join("link.rs"))?;
+    let path = case.join("link.rs").display().to_string();
+    Ok(format!("{path}: the entry is no regular file"))
+}
+
+fn pipe(case: &Path) -> std::io::Result<String> {
+    let path = case.join("pipe");
+    let named = CString::new(path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    // SAFETY: `named` is a NUL-terminated path that outlives the call.
+    if unsafe { libc::mkfifo(named.as_ptr(), 0o600) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(format!("{}: the entry is no regular file", path.display()))
+}
+
+fn deep(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o700).create(case.join("empty"))?;
+    DirBuilder::new().mode(0o700).create(case.join("inner"))?;
+    symlink("../empty", case.join("inner/link"))?;
+    let path = case.join("inner/link").display().to_string();
+    Ok(format!("{path}: the entry is no regular file"))
+}
+
+fn unnamed(case: &Path) -> std::io::Result<String> {
+    let path = case.join(OsStr::from_bytes(b"\xff.rs"));
+    fs::write(&path, "fn a() {}\n")?;
+    Ok(format!("{}: the name is not UTF-8", path.display()))
+}
+
+fn unnamed_directory(case: &Path) -> std::io::Result<String> {
+    let path = case.join(OsStr::from_bytes(b"b\xff"));
+    DirBuilder::new().mode(0o700).create(&path)?;
+    fs::write(case.join("c.rs"), "fn c() {}\n")?;
+    Ok(format!("{}: the name is not UTF-8", path.display()))
+}
+
+fn long(case: &Path, split: usize) -> std::io::Result<String> {
+    fs::write(case.join("at.rs"), " ".repeat(4 << 20))?;
+    let over = " ".repeat((4 << 20) - 1 + split) + "é";
+    fs::write(case.join("over.rs"), over)?;
+    let path = case.join("over.rs").display().to_string();
+    Ok(format!("{path}: the file is longer than 4 MiB"))
+}
+
+fn shut(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o300).create(case.join("shut"))?;
+    let path = case.join("shut").display().to_string();
+    Ok(format!("{path}: Permission denied"))
+}
+
+fn sealed(case: &Path) -> std::io::Result<String> {
+    let path = case.join("sealed.rs");
+    fs::write(&path, "fn b() {}\n")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+    Ok(format!("{}: Permission denied", path.display()))
+}
+
+fn nested(case: &Path) -> std::io::Result<String> {
+    DirBuilder::new().mode(0o700).create(case.join("inner"))?;
+    fs::write(case.join("inner/broken.rs"), "fn a() {\n    let = 1;\n}\n")?;
+    Ok("inner/broken.rs:2:9: expected one of: identifier, `::`".to_owned())
+}
+
+pub fn planted_trees() -> Vec<String> {
+    let root = crate::scratch_support::scratch_root();
+    let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
+    let plants: [(&str, Plant, Option<Probe>); 11] = [
+        ("bytes", bytes, None),
+        ("link", link, None),
+        ("pipe", pipe, None),
+        ("nested", nested, None),
+        ("deep", deep, None),
+        (
+            "shut",
+            shut,
+            Some(|case| fs::read_dir(case.join("shut")).map(drop)),
+        ),
+        (
+            "sealed",
+            sealed,
+            Some(|case| fs::File::open(case.join("sealed.rs")).map(drop)),
+        ),
+        ("unnamed", unnamed, None),
+        ("unnamed_directory", unnamed_directory, None),
+        ("long", |case| long(case, 0), None),
+        ("split", |case| long(case, 1), None),
+    ];
+    let mut failed = Vec::new();
+    for (named, plant, probe) in plants {
+        let case = top.join(named);
+        let made = DirBuilder::new().mode(0o700).create(&case);
+        let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
+        let expected = written.and_then(|()| plant(&case));
+        // Each permission row runs where this process's own read of its fixture is denied.
+        let probe = probe.map(|probe| probe(&case));
+        let read = scanned(&case).err();
+        fs::set_permissions(case.join("shut"), fs::Permissions::from_mode(0o700)).ok();
+        failed.extend(judged(named, &expected, probe, read.as_ref()));
+    }
+    let unmade = Err(std::io::Error::other("planted"));
+    if judged("sealed", &unmade, Some(Ok(())), None).is_none() {
+        failed.push("a row whose plant failed has no failure".to_owned());
+    }
+    failed.extend(verdict_tree(&top.join("verdict")));
+    failed.extend(limit_tree(&top.join("limit")));
+    if let Err(error) = fs::remove_dir_all(&top) {
+        failed.push(format!("{}: {error}", top.display()));
+    }
+    failed
+}
+
+fn judged(
+    named: &str,
+    expected: &std::io::Result<String>,
+    probe: Option<std::io::Result<()>>,
+    read: Option<&String>,
+) -> Option<String> {
+    let expected = match expected {
+        Ok(expected) => expected,
+        Err(error) => return Some(format!("refused entry {named}: the plant failed: {error}")),
+    };
+    match probe {
+        Some(Ok(())) => {
+            eprintln!("the {named} row did not run: this process reads its fixture");
+            return None;
+        }
+        Some(Err(error)) if error.kind() != ErrorKind::PermissionDenied => {
+            return Some(format!("refused entry {named}: the probe read {error}"));
+        }
+        _ => {}
+    }
+    let refused = read.is_some_and(|error| error.starts_with(expected));
+    (!refused).then(|| format!("refused entry {named}: read {read:?}, expected {expected:?}"))
+}
+
+/// The scan's size limit is inclusive: a source of exactly [`LIMIT`] bytes yields its guarded start.
+fn limit_tree(case: &Path) -> Vec<String> {
+    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+    let text = format!("{}{guarded}", " ".repeat(LIMIT - guarded.len()));
+    let made = DirBuilder::new().mode(0o700).create(case);
+    let written = made.and_then(|()| fs::write(case.join("at.rs"), text));
+    let read = written
+        .map_err(|error| error.to_string())
+        .and_then(|()| verdict(&scanned(case)?, &["at.rs f .status() g"]));
+    let failed = read.err();
+    let failed = failed.map(|error| format!("a source of exactly the limit: {error}"));
+    failed.into_iter().collect()
+}
+
+fn verdict_tree(case: &Path) -> Vec<String> {
+    let write = |name: &str, text: &str| fs::write(case.join(name), text);
+    let credited = ["inner/a\u{FFFD}.rs f .status() g"];
+    let check = |written: std::io::Result<()>| -> Result<(), String> {
+        written.map_err(|error| error.to_string())?;
+        verdict(&scanned(case)?, &credited)
+    };
+    let made = DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(case.join("inner"));
+    let guarded = "fn f() {\n    let g = spawn_quiet();\n    c.status();\n}\n";
+    let before = check(made.and_then(|()| write("inner/a\u{FFFD}.rs", guarded)));
+    let mut failed = Vec::new();
+    let other: [&[&str]; 7] = [
+        &[],
+        &[credited[0], credited[0]],
+        &[credited[0], "inner/b.rs f .status() g"],
+        &["inner/a\u{FFFD}.rs f .status() h"],
+        &["inner/b\u{FFFD}.rs f .status() g"],
+        &["inner/a\u{FFFD}.rs h .status() g"],
+        &["inner/a\u{FFFD}.rs f .output() g"],
+    ];
+    for list in other {
+        let read = scanned(case).and_then(|found| verdict(&found, list));
+        let differs = |error: &String| error.starts_with("credited starts differ");
+        if !read.as_ref().is_err_and(differs) {
+            failed.push(format!(
+                "verdict of a guarded tree against {list:?}: {read:?}"
+            ));
+        }
+    }
+    let after = check(write("inner/.rs", "fn h() {\n    c.output();\n}\n"));
+    let unguarded = |error: &String| error.contains("[\"inner/.rs:2: .output()\"]");
+    if before.is_err() {
+        failed.push(format!("verdict of a guarded tree: {before:?}"));
+    }
+    if !after.as_ref().is_err_and(unguarded) {
+        failed.push(format!(
+            "verdict of a tree with an unguarded start: {after:?}"
+        ));
+    }
+    failed
+}

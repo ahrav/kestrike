@@ -91,6 +91,7 @@ pub struct ZoneLoop<S, L> {
     clean: reclaim::Clean,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
+    unissued: replace::Unissued,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
@@ -115,6 +116,10 @@ pub struct ZoneLoop<S, L> {
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
     opened: Tally,
     deploy: Option<deploy::Deploy>,
+    /// Whether [`ZoneLoop::open_deploy`] has refused an open `Unserved` (SERVED in [`deploy`]). A deploy controller
+    /// then reached a loop whose configuration names none, and `ZoneLoop::moving` reads every host as under a move
+    /// for the rest of the loop's life.
+    unserved: bool,
 }
 
 /// One tick's result: the survey and the tick's part of the reconciler status.
@@ -151,6 +156,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
             creates: replace::Creates::new(),
+            unissued: replace::Unissued::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
             sighted: actuate::Sighted::new(),
@@ -161,6 +167,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             telemetry: StatusMemory::default(),
             opened,
             deploy: None,
+            unserved: false,
         }
     }
 

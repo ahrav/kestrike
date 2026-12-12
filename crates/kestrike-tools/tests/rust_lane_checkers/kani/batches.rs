@@ -27,20 +27,21 @@ use crate::rust_lane_text::{function, measured_comment, measured_run};
 const RECORD: &str = "kani-run.json";
 
 fn intercept_judge(fixture: &BatchLane) {
-    let real = super::super::quoted(&which("python3"));
+    let real = which("bash");
     executable(
-        &fixture.lane.bin().join("python3"),
+        &fixture.lane.bin().join("bash"),
         &format!(
             concat!(
-                "#!/usr/bin/env bash\n",
-                "if [ \"${{1:-}}\" = scripts/judge-kani.py ]; then\n",
-                "  if [ -n \"${{STUB_REFUSE:-}}\" ] && [[ \" ${{*:2}} \" == *\" $STUB_REFUSE \"* ]]; then\n",
+                "#!{}\n",
+                "if [ \"${{1:-}} ${{2:-}}\" = \"scripts/tool.sh judge-kani\" ]; then\n",
+                "  if [ -n \"${{STUB_REFUSE:-}}\" ] && [[ \" ${{*:3}} \" == *\" $STUB_REFUSE \"* ]]; then\n",
                 "    echo \"judge-kani: planted refusal of $STUB_REFUSE\" >&2; exit 2\n  fi\n",
-                "  if [ -n \"${{STUB_ANSWER:-}}\" ] && [[ \" ${{*:2}} \" == *\" $STUB_ANSWER \"* ]]; then\n",
+                "  if [ -n \"${{STUB_ANSWER:-}}\" ] && [[ \" ${{*:3}} \" == *\" $STUB_ANSWER \"* ]]; then\n",
                 "    [ -z \"${{STUB_LINE:-}}\" ] || echo \"$STUB_LINE\"; exit 0\n  fi\nfi\n",
                 "exec {} \"$@\"\n",
             ),
-            real
+            real.display(),
+            super::super::quoted(&real)
         ),
     );
 }
@@ -57,7 +58,7 @@ fn a_judge_command_that_refuses_fails_the_kani_lane_with_its_own_reason() {
         "{failure}"
     );
     assert!(
-        failure.contains("scripts/judge-kani.py batches --profile schedule refused: "),
+        failure.contains("bash scripts/tool.sh judge-kani batches --profile schedule refused: "),
         "{failure}"
     );
     assert!(
@@ -80,7 +81,9 @@ fn a_judge_command_that_refuses_fails_the_kani_lane_with_its_own_reason() {
             "{failure}"
         );
         assert!(
-            failure.contains(&format!("scripts/judge-kani.py {words} refused: ")),
+            failure.contains(&format!(
+                "bash scripts/tool.sh judge-kani {words} refused: "
+            )),
             "{failure}"
         );
         assert!(

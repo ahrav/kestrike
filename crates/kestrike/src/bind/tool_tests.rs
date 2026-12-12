@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -219,6 +220,48 @@ fn a_confirmed_tool_released_before_its_signal_gets_one_descriptor_signal_and_no
     );
 }
 
+/// A seccomp filter's error answer can return 0 for `pidfd_open`, and
+/// descriptor 0 is the process's standard input. The runner refuses that
+/// value before it owns a descriptor: the open fails with `InvalidData`,
+/// descriptor 0 stays the open file it was, and the tool is stopped by
+/// PID behind a wait.
+#[test]
+fn a_pidfd_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open() {
+    exact_child::run(
+        "bind::tool_tests::a_pidfd_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open",
+        CHILD_DEADLINE,
+        || {
+            let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+            let before = zero().expect("premise: descriptor 0 is open");
+            let child = Reaped(spawn_sh("read line"));
+            refuse(libc::SYS_pidfd_open, 0);
+            let error = tool::pidfd(&child.0).expect_err("a `pidfd_open` that returns 0");
+            assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+            assert_eq!(error.raw_os_error(), None, "{error}");
+            assert_eq!(tool::acts(), [UNOPENED], "the open's record");
+            assert_eq!(
+                zero().ok(),
+                Some(before),
+                "the refused open closed or replaced descriptor 0"
+            );
+            drop(child);
+
+            let tool = spawn_sh("exec sleep 60");
+            let pid = tool.id();
+            let running = Running::new(tool);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            drop(running);
+            assert_eq!(tool::acts(), KILLED_AND_REAPED, "the drop");
+            assert!(!is_child(pid), "the drop left {pid} unreaped");
+            assert_eq!(
+                zero().ok(),
+                Some(before),
+                "the runner closed or replaced descriptor 0"
+            );
+        },
+    );
+}
+
 const EXITED: Act = polled(By::Pid, Found::Exited);
 const KILLED_AND_REAPED: [Act; 4] = [UNOPENED, RUNNING, BY_PID, blocked(By::Pid, Found::Exited)];
 
@@ -308,19 +351,36 @@ fn stop_record(error: &std::io::Error) -> Option<Stopped> {
         .copied()
 }
 
+/// The largest error number a filter's errno action carries: Linux lowers a
+/// larger value in the action's 16 data bits to it.
+const ERRNO_MAX: u32 = 4095;
+
+/// The filter action that answers a call with `errno`, where 0 makes the
+/// call return 0.
+///
+/// # Panics
+///
+/// If `errno` is negative or above [`ERRNO_MAX`]: such a value would answer
+/// with another error number or change the action's kind.
+pub(crate) fn errno_action(errno: libc::c_int) -> u32 {
+    let data = u32::try_from(errno)
+        .ok()
+        .filter(|data| *data <= ERRNO_MAX)
+        .unwrap_or_else(|| panic!("a filter's errno action carries 0 to {ERRNO_MAX}, not {errno}"));
+    libc::SECCOMP_RET_ERRNO | data
+}
+
 /// `refuse` makes each later invocation of the system call `call` on this
 /// thread fail with `errno`.
 pub(super) fn refuse(call: libc::c_long, errno: libc::c_int) {
-    let errno = u32::try_from(errno).expect("an errno");
-    filter(call, None, libc::SECCOMP_RET_ERRNO | errno);
+    filter(call, None, errno_action(errno));
 }
 
 /// `refuse_first` makes each later invocation of `call` on this thread
 /// fail with `errno` when the low 32 bits of its first argument equal
 /// `first`.
 fn refuse_first(call: libc::c_long, first: u32, errno: libc::c_int) {
-    let errno = u32::try_from(errno).expect("an errno");
-    filter(call, Some(first), libc::SECCOMP_RET_ERRNO | errno);
+    filter(call, Some(first), errno_action(errno));
 }
 
 /// `forbid` makes the next invocation of `call` on this thread end the
@@ -357,6 +417,23 @@ fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
     crate::seccomp::install(&statements, 0);
 }
 
+/// A filter's errno action carries 0, which answers a call with success, and
+/// each error number up to 4095 in the action's data bits. A negative
+/// number, 4096 and a number with a bit of the action's kind set are each
+/// refused, so no filter answers with another number or another action.
+#[test]
+fn an_errno_action_carries_zero_to_4095_and_refuses_every_other_number() {
+    for errno in [0, MATCHED, UNMATCHED, 4095] {
+        let data = u32::try_from(errno).expect("a number of the range");
+        assert_eq!(errno_action(errno), libc::SECCOMP_RET_ERRNO | data);
+        assert_eq!(errno_action(errno) & libc::SECCOMP_RET_DATA, data);
+    }
+    for errno in [-1, 4096, 0x7fff_0000, libc::c_int::MAX] {
+        let refused = std::panic::catch_unwind(|| errno_action(errno));
+        assert!(refused.is_err(), "{errno:#x} was given {refused:?}");
+    }
+}
+
 /// Each production call meets an [`answer_words`] filter that tests the
 /// system call number and all six argument words for equality, and its
 /// match answer (errno [`MATCHED`], or 0 for `kcmp`) shows that every
@@ -390,10 +467,10 @@ fn thread_filters() -> u64 {
     crate::seccomp::filter_count(&status).expect("the filter count")
 }
 
-/// The `pidfd_open`, `pidfd_send_signal` and `getdents64` rows use
-/// `MATCHED` as the errno for an exact [`answer_words`] match. The `kcmp`
-/// row uses 0.
-const MATCHED: libc::c_int = libc::EDOM;
+/// The error number a caller of [`answer_words`] passes as its match
+/// answer to tell an exact match from [`UNMATCHED`]. The binder's `kcmp`
+/// row passes 0 in its place.
+pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
 /// The error number an [`answer_words`] filter gives a call of its number
 /// with any word that differs.
@@ -405,8 +482,15 @@ const UNMATCHED: libc::c_int = libc::ERANGE;
 /// reports errno `matched`, where 0 makes the call return 0; on any other
 /// words it reports errno [`UNMATCHED`]. The filter returns
 /// `SECCOMP_RET_ALLOW` for other system call numbers. The install raises
-/// this thread's count of filters by one, or the row fails.
-fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
+/// this thread's count of filters by one, or the row fails. The count's
+/// second read of `/proc/thread-self/status` runs under the new filter, so
+/// `call` must be no system call that read makes, `openat` and `read` among
+/// them: the filter would answer it, and the count check would panic.
+///
+/// # Panics
+///
+/// As [`errno_action`] for `matched`, before any filter is installed.
+pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -418,8 +502,8 @@ fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int
         jf: u8::try_from(jf).expect("a jump fits 8 bits"),
         ..statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, k)
     };
-    let errno =
-        |errno: libc::c_int| libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    let answers = [errno_action(matched), errno_action(UNMATCHED)]
+        .map(|action| statement(libc::BPF_RET, action));
     // The arguments are the six 64-bit fields of `seccomp_data` from byte
     // 16, and a BPF load reads the 32 bits at its offset in native order.
     let halves: Vec<(u32, u32)> = (16_u32..)
@@ -444,11 +528,8 @@ fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int
         let at = statements.len();
         statements.push(unless(half, unmatched_at - at - 1));
     }
-    statements.extend([
-        statement(libc::BPF_RET, errno(matched)),
-        statement(libc::BPF_RET, errno(UNMATCHED)),
-        statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW),
-    ]);
+    statements.extend(answers);
+    statements.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
     // A filter already in force can answer `seccomp` with 0 and leave the
     // thread's filters as they were, so the row reads its count around the
     // install.
@@ -991,6 +1072,85 @@ fn a_tool_settled_before_its_stop_or_its_drop_gets_no_signal_and_no_further_wait
                 [],
                 "the run or the drop acted on a released tool"
             );
+        },
+    );
+}
+
+/// While `SIGCHLD` is ignored the kernel releases an exited tool at once,
+/// so its PID can name another process, and the runner sends no signal by
+/// PID. Behind an open refused at its read of `/proc`, a stop and a drop
+/// confirm the refusal behind a wait and then return, with the tool left
+/// running and no `kill` made: the filter ends the process at one.
+#[test]
+fn a_tool_whose_open_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_open_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_openat2, libc::ENOSYS);
+            forbid(libc::SYS_kill);
+
+            let past =
+                spawn_released_at_exit("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+            assert_eq!(stop_record(&error), None, "{error}");
+            assert!(
+                error.to_string().contains("no signal is sent by PID"),
+                "{error}"
+            );
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "the stop");
+            await_state(pid, Some("sleep"), 'S');
+            drop(stopping);
+            assert_eq!(tool::acts(), [], "the drop acted on a stopped tool");
+
+            let held = spawn_sh("exec sleep 20");
+            let pid = held.id();
+            let held = Running::new(held);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "new");
+            drop(held);
+            assert_eq!(tool::acts(), [UNOPENED, RUNNING], "the drop");
+            await_state(pid, Some("sleep"), 'S');
+        },
+    );
+}
+
+/// The same rule holds behind a signal through the descriptor that the
+/// kernel refuses: the wait behind it finds the tool running, and the
+/// runner sends no signal by PID while `SIGCHLD` is ignored.
+#[test]
+fn a_tool_whose_descriptor_signal_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored() {
+    exact_child::run(
+        "bind::tool_tests::a_tool_whose_descriptor_signal_is_refused_gets_no_signal_by_pid_while_sigchld_is_ignored",
+        CHILD_DEADLINE,
+        || {
+            refuse(libc::SYS_pidfd_send_signal, libc::EPERM);
+            forbid(libc::SYS_kill);
+            let refused = [BY_DESCRIPTOR, polled(By::Descriptor, Found::Running)];
+
+            let past =
+                spawn_released_at_exit("read line; head -c 1048577 /dev/zero; exec sleep 20");
+            let pid = past.id();
+            let mut stopping = Running::new(past);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            stopping.feed("go\n");
+            let error = stopping.run().expect_err("the run past its bound");
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+            assert_eq!(stop_record(&error), None, "{error}");
+            assert_eq!(tool::acts(), refused, "the stop");
+            await_state(pid, Some("sleep"), 'S');
+
+            let held = spawn_sh("exec sleep 20");
+            let pid = held.id();
+            let held = Running::new(held);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            drop(held);
+            assert_eq!(tool::acts(), refused, "the drop");
+            await_state(pid, Some("sleep"), 'S');
         },
     );
 }

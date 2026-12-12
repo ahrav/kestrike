@@ -191,6 +191,24 @@ impl Tools {
     }
 }
 
+/// `Pinned` holds a copy of an input file's bytes in an anonymous memory file whose seals refuse every write, growth and shrinking through any descriptor. A reader of [`Pinned::path`] therefore reads the copied bytes while the `Pinned` lives, whatever is written at the input's own path.
+pub(crate) struct Pinned(File);
+
+impl Pinned {
+    pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
+        let mut image = memory_file(anonymous)?;
+        image.write_all(bytes)?;
+        sealed(&image)?;
+        Ok(Self(image))
+    }
+
+    /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
+    pub(crate) fn path(&self) -> PathBuf {
+        let (process, descriptor) = (std::process::id(), self.0.as_raw_fd());
+        PathBuf::from(format!("/proc/{process}/fd/{descriptor}"))
+    }
+}
+
 pub(crate) fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(digest.len() * 2);
@@ -505,7 +523,33 @@ pub(crate) fn tool(
     Ok((code, text))
 }
 
+/// `cloexec_above_stderr` marks each descriptor above stderr that is open at the call close-on-exec. The threads of this process share its descriptor table and see the mark.
+///
+/// The sealed image's descriptor is close-on-exec. `execve` opens the file that the image's `/proc/self/fd` path names before it closes the close-on-exec descriptors, and [`Tools::pinned`] admits an image that starts with the ELF magic.
+fn cloexec_above_stderr() -> io::Result<()> {
+    // SAFETY: the syscall takes only register-width integers and changes
+    // the flags of this process's descriptors above stderr.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3_i64,
+            0xffff_ffff_i64,
+            libc::CLOSE_RANGE_CLOEXEC as ::core::primitive::i64,
+            0_i64,
+            0_i64,
+            0_i64,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// `captured` attempts to spawn the child after reader startup succeeds. On either spawn outcome, `captured` drops the `Command` to close its copy of the stdout pipe writer.
+///
+/// Under the spawn guard, `captured` propagates a marking error before spawning. On successful exec, the kernel closes inherited descriptors above stderr that still carry the close-on-exec mark.
 fn captured(
     (inputs, tools): (&Inputs, &Tools),
     words: &[&OsStr],
@@ -542,7 +586,10 @@ fn captured(
                 .stdin(Stdio::null())
                 .stdout(out);
             let quiet = super::binding::spawn_quiet();
-            let spawned = command.spawn();
+            let spawned = match cloexec_above_stderr() {
+                Ok(()) => command.spawn(),
+                Err(error) => Err(error),
+            };
             drop(quiet);
             drop(command);
             spawned.map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))

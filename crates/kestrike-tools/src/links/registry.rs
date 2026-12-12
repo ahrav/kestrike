@@ -1,9 +1,57 @@
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::{
+    ffi::{CStr, CString, OsStr},
+    fs::{File, Metadata, OpenOptions},
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+    },
+    path::Path,
+};
 
 use crate::json::{Object, UniqueError, Value};
 use crate::text::{Text, is_space, newlines, text};
+
+#[cfg(target_os = "linux")]
+pub(super) mod lease {
+    pub(in crate::links) enum End<E> {
+        Line(E),
+        Stopped,
+    }
+
+    pub(in crate::links) fn live<E>(stop: &mut dyn FnMut() -> bool) -> Result<(), End<E>> {
+        if stop() { Err(End::Stopped) } else { Ok(()) }
+    }
+
+    pub(in crate::links) fn settled<T, E>(
+        stop: &mut dyn FnMut() -> bool,
+        poll: std::time::Duration,
+        mut open: impl FnMut() -> std::io::Result<T>,
+    ) -> Result<std::io::Result<T>, End<E>> {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match open() {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    live(stop)?;
+                    let left = limit.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return Ok(Err(error));
+                    }
+                    std::thread::sleep(left.min(poll));
+                }
+                result => return Ok(result),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) type End = lease::End<Text>;
 
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
 const KINDS: [&str; 1] = [ACTION];
@@ -35,10 +83,19 @@ pub(super) struct Registry {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn read(root: &Path) -> Result<Registry, Text> {
-    let bytes = std::fs::read(root.join(REGISTRY))
-        .map_err(|error| text!("unreadable ", REGISTRY, ": ", error.to_string()))?;
-    from_bytes(&bytes)
+pub(super) fn read(root: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Registry, End> {
+    let unreadable =
+        |error: io::Error| End::Line(text!("unreadable ", REGISTRY, ": ", error.to_string()));
+    let path = root.join(REGISTRY);
+    let open = || {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(READ_FLAGS)
+            .open(&path)
+    };
+    let file = lease::settled(stop, crate::process::POLL, open)?.map_err(unreadable)?;
+    let bytes = model_bytes(file).map_err(unreadable)?;
+    from_bytes(&bytes).map_err(End::Line)
 }
 
 pub(super) fn from_bytes(bytes: &[u8]) -> Result<Registry, Text> {
@@ -269,14 +326,249 @@ fn text_field<'a>(object: &'a Object, key: &str, label: &Text) -> Result<&'a Tex
     }
 }
 
-/// `utf8` reads `path` as strict UTF-8 with `\r\n` and `\r` as `\n`. Its error is the read's
-/// `io::Error` text or the decode's `Utf8Error` text.
 #[cfg(target_os = "linux")]
-pub(super) fn utf8(path: &Path) -> Result<String, String> {
-    decoded(std::fs::read(path).map_err(|error| error.to_string())?)
+const READ_FLAGS: libc::c_int = libc::O_NONBLOCK | libc::O_NOCTTY;
+
+/// `open_model` resolves relative names beneath the held root and returns `Ok(None)` for absolute names.
+#[cfg(target_os = "linux")]
+pub(super) fn open_model(root: &Path, name: &Path) -> io::Result<Option<File>> {
+    if name.is_absolute() {
+        return Ok(None);
+    }
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    match confined(&dir, &name, READ_FLAGS, 0) {
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => walk(&dir, root, &name, true),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            match walk(&dir, root, &name, false) {
+                Ok(None) => Ok(None),
+                _ => Err(error),
+            }
+        }
+        result => result.map(Some),
+    }
 }
 
-/// `decoded` reads `bytes` as [`utf8`] reads a file's bytes.
+#[cfg(target_os = "linux")]
+const NO_LINKS: u64 = libc::RESOLVE_NO_SYMLINKS;
+
+/// `walk` strips the held root's spelling from an absolute target before resolving the suffix from the root.
+#[cfg(target_os = "linux")]
+fn walk(root: &File, spelling: &Path, name: &CStr, data: bool) -> io::Result<Option<File>> {
+    let mut route = Vec::new();
+    let mut dir = None;
+    let mut pending = Vec::new();
+    let mut links = 40_u8;
+    let mut expanding = Vec::new();
+    let mut require_dir = false;
+    queue(&mut pending, name.to_bytes(), &mut require_dir);
+    loop {
+        let current = dir.as_ref().unwrap_or(root);
+        let part = pending.pop().unwrap_or_else(|| b".".to_vec());
+        while expanding
+            .last()
+            .is_some_and(|(suffix, _)| *suffix > pending.len())
+        {
+            expanding.pop();
+        }
+        if part == b".." {
+            confined(current, c".", libc::O_PATH, NO_LINKS)?;
+            if route.pop().is_none() {
+                return Ok(None);
+            }
+            dir = reopen(root, &route)?;
+            continue;
+        }
+        let part = CString::new(part)?;
+        let probe = confined(current, &part, libc::O_PATH | libc::O_NOFOLLOW, NO_LINKS)?;
+        let status = probe.metadata()?;
+        if status.is_symlink() {
+            let identity = (
+                route
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect::<Vec<_>>(),
+                part,
+            );
+            if expanding.iter().any(|(_, link)| *link == identity) {
+                return Ok(None);
+            }
+            expanding.push((pending.len(), identity));
+            links = links
+                .checked_sub(1)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
+            let target = link_text(&probe)?;
+            if target.starts_with(b"/") {
+                let Ok(relative) = Path::new(OsStr::from_bytes(&target)).strip_prefix(spelling)
+                else {
+                    return Ok(None);
+                };
+                route.clear();
+                dir = None;
+                require_dir |= pending.is_empty() && target.ends_with(b"/");
+                if target
+                    .rsplit(|byte| *byte == b'/')
+                    .find(|part| !part.is_empty())
+                    == Some(b".")
+                {
+                    pending.push(b".".to_vec());
+                }
+                queue(
+                    &mut pending,
+                    relative.as_os_str().as_bytes(),
+                    &mut require_dir,
+                );
+            } else {
+                queue(&mut pending, &target, &mut require_dir);
+            }
+        } else if pending.is_empty() {
+            if !data {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            let dir = reopen(root, &route)?;
+            let flags = READ_FLAGS | if require_dir { libc::O_DIRECTORY } else { 0 };
+            let file = confined(dir.as_ref().unwrap_or(root), &part, flags, NO_LINKS)?;
+            matches_entry(&status, &file)?;
+            return Ok(Some(file));
+        } else if !status.is_dir() {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        } else if part != c"." {
+            route.push((part, status));
+            dir = Some(probe);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn queue(pending: &mut Vec<Vec<u8>>, name: &[u8], require_dir: &mut bool) {
+    *require_dir |= pending.is_empty() && name.ends_with(b"/");
+    pending.extend(
+        name.rsplit(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+            .map(<[u8]>::to_vec),
+    );
+}
+
+/// Reopening one directory name at a time checks each recorded device and inode from `root`.
+#[cfg(target_os = "linux")]
+fn reopen(root: &File, route: &[(CString, Metadata)]) -> io::Result<Option<File>> {
+    let mut dir = None;
+    for (part, status) in route {
+        let next = confined(
+            dir.as_ref().unwrap_or(root),
+            part,
+            libc::O_PATH | libc::O_DIRECTORY,
+            NO_LINKS,
+        )?;
+        matches_entry(status, &next)?;
+        dir = Some(next);
+    }
+    Ok(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn matches_entry(expected: &Metadata, file: &File) -> io::Result<()> {
+    let found = file.metadata()?;
+    ((expected.dev(), expected.ino()) == (found.dev(), found.ino()))
+        .then_some(())
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::ESTALE))
+}
+
+#[cfg(target_os = "linux")]
+fn link_text(link: &File) -> io::Result<Vec<u8>> {
+    let mut text = vec![0_u8; libc::PATH_MAX as usize];
+    // SAFETY: `link` stays open for the call, the name is NUL-terminated, and `text` is writable for its length.
+    let read = unsafe {
+        libc::readlinkat(
+            link.as_raw_fd(),
+            c"".as_ptr(),
+            text.as_mut_ptr().cast(),
+            text.len(),
+        )
+    };
+    let read = usize::try_from(read).map_err(|_| io::Error::last_os_error())?;
+    if read >= text.len() {
+        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    }
+    text.truncate(read);
+    Ok(text)
+}
+
+#[cfg(target_os = "linux")]
+fn confined(dir: &File, name: &CStr, flags: libc::c_int, resolve: u64) -> io::Result<File> {
+    confined_with(
+        dir,
+        name,
+        flags,
+        resolve,
+        |number, fd, name, how, size, fifth, sixth| {
+            // SAFETY: The borrowed directory, pathname and open parameters outlive the callback.
+            let opened = unsafe { libc::syscall(number, fd, name, how, size, fifth, sixth) };
+            if opened == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            let fd = libc::c_int::try_from(opened).map_err(io::Error::other)?;
+            // SAFETY: Successful `openat2` transfers ownership of the new descriptor.
+            Ok(unsafe { File::from_raw_fd(fd) })
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+type Word = libc::c_long;
+
+#[cfg(target_os = "linux")]
+pub(super) fn confined_with(
+    dir: &File,
+    name: &CStr,
+    flags: libc::c_int,
+    resolve: u64,
+    call: impl FnOnce(Word, Word, Word, Word, Word, Word, Word) -> io::Result<File>,
+) -> io::Result<File> {
+    const { assert!(size_of::<usize>() <= size_of::<Word>()) };
+    // SAFETY: All fields of `open_how` are integers, for which zero is valid.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | resolve;
+    call(
+        libc::SYS_openat2,
+        Word::from(dir.as_raw_fd()),
+        name.as_ptr() as usize as Word,
+        (&raw const how) as usize as Word,
+        size_of::<libc::open_how>() as Word,
+        0,
+        0,
+    )
+    .map_err(|error| {
+        let reason = match error.raw_os_error() {
+            Some(libc::ENOSYS) => "confined lookup requires openat2 (Linux 5.6 or later)",
+            Some(libc::EPERM) => "confined lookup with openat2 was denied",
+            _ => return error,
+        };
+        io::Error::new(error.kind(), format!("{reason}: {error}"))
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn model_bytes(mut file: File) -> io::Result<Vec<u8>> {
+    let kind = file.metadata()?.file_type();
+    if kind.is_dir() {
+        return Err(io::Error::from_raw_os_error(libc::EISDIR));
+    }
+    if !kind.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn decoded(bytes: Vec<u8>) -> Result<String, String> {
     let read = String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string())?;

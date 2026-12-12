@@ -12,6 +12,19 @@
 //!   boot devices stay on their drivers.
 //!   Every check runs again immediately before the controller leaves its
 //!   kernel driver.
+//! - The controller's `unbind` is written only behind a claim of the
+//!   namespace that read the soft block size a first open sets. But for an
+//!   open afresh between the binder's two claims, or a set of that size by
+//!   another process there, that claim's open found no open file of the
+//!   block device, nor of a partition, outside the binder. The kernel
+//!   judges that at the open
+//!   (`count`): an open file counts wherever its references stand, in a
+//!   descriptor table, a table copied for a task the host has yet to
+//!   enter, a ring's registered files, a socket's queue or a mapping. A
+//!   process that opens the namespace afresh behind the binder's close of
+//!   its first claim is not counted, and the namespace's two character
+//!   devices are no open files of the block device, so the checks' walk
+//!   alone guards them.
 //! - The controller moves only through its own `driver_override` and the
 //!   explicit unbind and bind files; no global `new_id` is written. The VFIO
 //!   posture must be the observed one: `vfio-pci` loaded, IOMMU mode with a
@@ -126,6 +139,20 @@
 //!   by: a table that is itself another file system's text takes
 //!   `CAP_SYS_ADMIN` in the tool's mount namespace to place, which is the
 //!   privilege to unbind the device directly, and is outside this guard.
+//! - A tool the binder starts is polled and signaled through a process
+//!   descriptor only once `/proc` shows the value `pidfd_open` returned as
+//!   a process descriptor of the tool's PID and a wait by PID behind the
+//!   open finds the tool running (`tool`). The read of that record goes
+//!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
+//!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
+//!   binder's PID namespace; where either is missing every open is
+//!   refused: a run whose tool has exited at the wait behind the open
+//!   still returns its result, a run whose tool still runs then returns
+//!   the open's error, and a stop or a drop signals that tool by PID
+//!   behind a wait that found it running, as for every refused open
+//!   (`tool`). The check refuses 0, which a seccomp filter's error answer
+//!   returns, and each value that `/proc` does not show as a process
+//!   descriptor of the tool's PID.
 
 mod authority;
 #[cfg(test)]
@@ -139,6 +166,9 @@ mod capture_closing_tests;
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
+mod count;
+#[cfg(test)]
+mod count_cut_tests;
 #[cfg(test)]
 mod cut_tests;
 #[cfg(test)]
@@ -155,6 +185,8 @@ mod entering_task_tests;
 #[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
+mod fake_disk;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -165,6 +197,9 @@ mod group;
 mod group_hardware_tests;
 #[cfg(test)]
 mod guest_tests;
+mod held_directory;
+#[cfg(test)]
+mod held_directory_tests;
 mod host;
 mod identity;
 #[cfg(test)]
@@ -271,6 +306,7 @@ pub use binder::{
 };
 pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub(crate) use held_directory::HeldDirectory;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
@@ -280,9 +316,11 @@ pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
-pub(crate) use lock::DEVICE_LOCKS;
+pub(crate) use lock::{DEVICE_LOCKS, open_directory};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+#[cfg(test)]
+pub(crate) use mappings::Unconfirmed;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};

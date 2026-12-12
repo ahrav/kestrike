@@ -335,14 +335,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     cancel::check()?;
     failures.extend(guarded.map_err(|failure| refused(&failure))?);
     for (tip, checks) in plan.checks() {
-        failures.extend(worktree::run_checks(
-            environ,
-            top,
-            tip,
-            &checks,
-            plan.admission_base(tip),
-            plan.admission_builds(tip),
-        )?);
+        failures.extend(worktree::run_checks(&plan, top, tip, &checks)?);
     }
     for failure in &failures {
         let said = say(&format!("pre-push: failed: {failure}"));

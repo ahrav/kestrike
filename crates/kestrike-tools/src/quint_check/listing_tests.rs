@@ -1,196 +1,6 @@
 use super::*;
 use crate::quint_check::{CaseFields, Command};
 
-/// `listed` builds a listed case of `name` and `family` with each other member at its default.
-fn listed(name: &str, family: &str) -> Value {
-    let mut case = Object::new();
-    for (field, _) in FIELDS {
-        let value = match field {
-            "name" => Value::String(name.into()),
-            "family" => Value::String(family.into()),
-            "command" => Value::String("tlc".into()),
-            "expected" => Value::String("ok".into()),
-            "extra" => Value::String("".into()),
-            "lasso" => Value::Bool(false),
-            "settings" | "inputs" => Value::Object(Object::new()),
-            "recipe" | "mutations" => Value::Array(Vec::new()),
-            _ => Value::Null,
-        };
-        case.insert(field, value);
-    }
-    Value::Object(case)
-}
-
-fn names(cases: &[Value]) -> Vec<&str> {
-    cases
-        .iter()
-        .map(|case| match case {
-            Value::Object(members) => text_of(members, "name"),
-            _ => panic!("a listed case is an object"),
-        })
-        .collect()
-}
-
-fn with(case: Value, field: &str, value: Value) -> Value {
-    let Value::Object(mut members) = case else {
-        panic!("a listed case is an object");
-    };
-    *members.get_mut(field).expect("the member stands") = value;
-    Value::Object(members)
-}
-
-#[test]
-fn an_empty_run_table_lists_every_script_case_in_its_order() {
-    let script = vec![
-        listed("a", "session"),
-        listed("b", "route"),
-        listed("c", "detect"),
-        listed("d", "tenure"),
-    ];
-    let merged = merged(script.clone(), Vec::new(), &[]).expect("the script's order holds");
-    assert_eq!(merged, script);
-}
-
-#[test]
-fn a_registered_familys_library_cases_replace_its_script_cases_at_its_group() {
-    let script = vec![
-        listed("a", "session"),
-        listed("b", "detect"),
-        listed("c", "route"),
-        listed("d", "tenure"),
-    ];
-    let library = vec![listed("x", "detect"), listed("y", "route")];
-    let merged = merged(script, library, &["detect", "route"]).expect("both orders hold");
-    assert_eq!(names(&merged), ["a", "x", "y", "d"]);
-}
-
-#[test]
-fn library_cases_take_their_group_where_the_script_lists_none_of_their_family() {
-    let script = vec![listed("a", "session"), listed("d", "tenure")];
-    let library = vec![listed("x", "detect"), listed("z", "overlap")];
-    let merged = merged(script, library, &["detect", "overlap"]).expect("both orders hold");
-    assert_eq!(names(&merged), ["a", "x", "d", "z"]);
-}
-
-#[test]
-fn library_cases_precede_the_script_cases_of_their_group() {
-    let script = vec![listed("b", "route")];
-    let library = vec![listed("x", "detect")];
-    let merged = merged(script, library, &["detect"]).expect("both orders hold");
-    assert_eq!(names(&merged), ["x", "b"]);
-}
-
-#[test]
-fn a_case_behind_a_later_group_is_refused() {
-    let script = vec![listed("d", "tenure"), listed("a", "session")];
-    let refusal = merged(script, Vec::new(), &[]).expect_err("session precedes tenure");
-    assert_eq!(
-        refusal,
-        "the case \"a\" of the family session comes behind a later group of the runner's order"
-    );
-}
-
-#[test]
-fn a_family_of_no_group_is_refused() {
-    let refusal = merged(vec![listed("a", "nowhere")], Vec::new(), &[]).expect_err("no group");
-    assert_eq!(
-        refusal,
-        "the case \"a\" names the family \"nowhere\", which no group of the runner's order holds"
-    );
-}
-
-#[test]
-fn a_library_case_of_an_unregistered_family_is_refused() {
-    let refusal = merged(Vec::new(), vec![listed("x", "detect")], &["route"])
-        .expect_err("detect is not registered");
-    assert_eq!(
-        refusal,
-        "the library lists a case of the family detect, which the run table leaves out"
-    );
-}
-
-#[test]
-fn a_case_of_every_member_in_its_kind_passes_the_check() {
-    let case = with(listed("a", "tenure"), "settings", {
-        let mut settings = Object::new();
-        settings.insert("BOUND", Value::String("4".into()));
-        Value::Object(settings)
-    });
-    let case = with(
-        case,
-        "recipe",
-        Value::Array(vec![Value::String("seal".into())]),
-    );
-    let pair = Value::Array(vec![
-        Value::String("old".into()),
-        Value::String("new".into()),
-    ]);
-    let case = with(case, "mutations", Value::Array(vec![pair]));
-    let case = with(case, "trace", Value::Integer(Integer::from(5u64)));
-    let case = with(case, "step", Value::String("step".into()));
-    assert_eq!(checked(case.clone()), Ok(case));
-}
-
-#[test]
-fn a_case_of_other_members_or_another_order_is_refused() {
-    let fields = FIELDS.map(|(field, _)| field).join(", ");
-    let other = format!("the case \"a\" holds other members than {fields}, in that order");
-    let Value::Object(members) = listed("a", "session") else {
-        panic!("a listed case is an object");
-    };
-    let mut short = members.clone();
-    short.remove("deadline");
-    assert_eq!(checked(Value::Object(short)), Err(other.clone()));
-    let mut long = members.clone();
-    long.insert("sources", Value::Null);
-    assert_eq!(checked(Value::Object(long)), Err(other.clone()));
-    let mut turned = Object::new();
-    let mut items: Vec<_> = members.into_members().collect();
-    items.swap(3, 4);
-    for (key, value) in items {
-        turned.insert(key, value);
-    }
-    assert_eq!(checked(Value::Object(turned)), Err(other));
-    assert_eq!(
-        checked(Value::Array(Vec::new())),
-        Err("a listed case is no object".to_owned())
-    );
-}
-
-#[test]
-fn a_member_of_another_kind_is_refused() {
-    let text = |text: &str| Value::String(text.into());
-    let three = Value::Array(vec![text("a"), text("b"), text("c")]);
-    let mut table = Object::new();
-    table.insert("BOUND", Value::Integer(Integer::from(4u64)));
-    for (field, value) in [
-        ("name", Value::Null),
-        ("command", Value::Null),
-        ("settings", Value::Object(table)),
-        ("invariant", Value::Bool(true)),
-        ("extra", Value::Null),
-        ("lasso", Value::Null),
-        ("recipe", Value::Array(vec![Value::Null])),
-        ("mutations", Value::Array(vec![three])),
-        (
-            "mutations",
-            Value::Array(vec![Value::Array(vec![text("a")])]),
-        ),
-        ("trace", text("5")),
-        ("depth", Value::Float(3.0)),
-        ("inputs", Value::Array(Vec::new())),
-        ("module", Value::Bool(false)),
-    ] {
-        let case = with(listed("a", "session"), field, value);
-        let name = if field == "name" { "" } else { "a" };
-        assert_eq!(
-            checked(case),
-            Err(format!("the case {name:?} holds {field} as another kind")),
-            "{field}"
-        );
-    }
-}
-
 #[test]
 fn a_library_case_lists_each_field_under_its_member() {
     let mut fields = CaseFields::new("mutant-x");
@@ -223,7 +33,6 @@ fn a_library_case_lists_each_field_under_its_member() {
             r#""inputs":{"tenure.qnt":"module tenure {}\n","case.qnt":"module case {}\n"},"module":null}"#
         )
     );
-    assert_eq!(checked(listed.clone()), Ok(listed));
 }
 
 #[test]
@@ -259,13 +68,194 @@ fn a_library_case_lists_its_command_its_depth_and_its_step() {
 }
 
 #[test]
-fn a_library_join_case_is_refused() {
+fn a_join_case_with_an_unknown_projection_is_refused() {
     let mut fields = CaseFields::new("join-x-safety");
     fields.family = "join".into();
     fields.invariant = Some("safety".into());
     let case = Case::try_from(fields).expect("the declaration is valid");
     assert_eq!(
         case_value(&case, &Vec::new()),
-        Err("the case \"join-x-safety\" is a join case, which the library lists without its projection module".to_owned())
+        Err("join-x-safety: names no projection".into())
+    );
+}
+
+fn top() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+/// The frozen listing records each case by its name and the SHA-256 of its JSON text, and each
+/// projected join case by its position, its name and its module.
+#[test]
+fn the_listing_holds_the_frozen_listing_row_by_row() {
+    use crate::python::hexdigest;
+    use crate::quint_check::case_tests::{array, count, object, text};
+    use crate::quint_check::{recorded_tests, sweep_tests};
+
+    const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    for (path, id) in recorded_tests::blobs(RECORD).unwrap() {
+        assert_eq!(sweep_tests::frozen_blob(&path), id, "{path}");
+    }
+    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
+    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
+    assert_eq!(projections.len(), 23);
+    assert_eq!(digests.len(), 2607);
+
+    let listing = listed(top(), RUN_TABLE).unwrap();
+    let names: Vec<_> = listing
+        .iter()
+        .map(|case| text_of(object(case), "name"))
+        .collect();
+    let recorded: Vec<_> = digests
+        .iter()
+        .map(|row| {
+            let [name, _] = array(row) else {
+                panic!("a digest row has a name and digest");
+            };
+            text(name)
+        })
+        .collect();
+    assert_eq!(names, recorded);
+    for (case, row) in listing.iter().zip(&digests) {
+        let [name, digest] = array(row) else {
+            panic!("a digest row has a name and digest");
+        };
+        let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+        assert_eq!(actual, text(digest), "{}", text(name));
+    }
+    let modules = listing
+        .iter()
+        .enumerate()
+        .filter(|(_, case)| object(case).get("module") != Some(&Value::Null));
+    assert_eq!(modules.clone().count(), projections.len());
+    for ((at, case), row) in modules.zip(&projections) {
+        let [ordinal, name, module] = array(row) else {
+            panic!("a projection row has a position, name and module");
+        };
+        assert_eq!(count(ordinal).unwrap().to_string(), at.to_string());
+        assert_eq!(text_of(object(case), "name"), text(name));
+        assert_eq!(text_of(object(case), "module"), text(module));
+    }
+}
+
+#[test]
+fn a_case_of_a_family_the_run_table_leaves_out_ends_the_listing_by_name() {
+    let every: Vec<_> = super::super::dispatch::family_names().collect();
+    let listing = listed(top(), &every).unwrap();
+    let first = text_of(
+        crate::quint_check::case_tests::object(&listing[0]),
+        "family",
+    );
+    let others: Vec<_> = every.iter().copied().filter(|f| *f != first).collect();
+    let name = text_of(crate::quint_check::case_tests::object(&listing[0]), "name");
+    assert_eq!(
+        listed(top(), &others),
+        Err(Unlisted::Failed(format!(
+            "{name}: family {first} is in no row of the run table"
+        )))
+    );
+}
+
+fn words(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+/// No operand selects the whole listing, the one word `--fields` the fields, and `--case NAME`
+/// pairs the named cases in the pairs' order. Every other form, and a name given twice, is refused.
+#[test]
+fn the_operands_select_the_whole_listing_the_fields_or_named_cases() {
+    assert_eq!(chosen(&[]), Ok(Listing::Whole));
+    assert_eq!(chosen(&words(&["--fields"])), Ok(Listing::Fields));
+    let pairs = words(&["--case", "b", "--case", "--fields", "--case", "a"]);
+    let names = ["b", "--fields", "a"].map(OsStr::new).to_vec();
+    assert_eq!(chosen(&pairs), Ok(Listing::Named(names)));
+    for refused in [
+        &["--fields", "--fields"][..],
+        &["--fields", "--case", "a"],
+        &["--case", "a", "--fields"],
+        &["--case"],
+        &["--case", "a", "--case"],
+        &["--case=a"],
+        &["a"],
+        &[""],
+    ] {
+        assert_eq!(
+            chosen(&words(refused)),
+            Err(Unlisted::Failed(OPERANDS.into())),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(
+        chosen(&words(&["--case", "a", "--case", "b", "--case", "a"])),
+        Err(Unlisted::Failed("cases names 'a' twice".into()))
+    );
+}
+
+/// A listing of named cases holds those cases alone, in the runner's order whatever the order of
+/// the names, each as the frozen listing records it. The list of fields holds the same case with
+/// empty inputs and a null module. A name that no case holds ends the listing with the unknown
+/// names, sorted and each once.
+#[test]
+fn a_listing_of_named_cases_holds_the_frozen_rows_of_those_cases() {
+    use crate::python::hexdigest;
+    use crate::quint_check::case_tests::{array, object, text};
+    use crate::quint_check::recorded_tests;
+
+    const RECORD: &str = include_str!("sweep_listing_recorded.json");
+    let digests = recorded_tests::rows(RECORD, "rows").unwrap();
+    let projections = recorded_tests::rows(RECORD, "joins").unwrap();
+    let [_, joined, _] = array(&projections[0]) else {
+        panic!("a projection row has a position, name and module");
+    };
+    let wanted = [text(joined), "read-safety", "typecheck"].map(OsStr::new);
+    let recorded: Vec<_> = digests
+        .iter()
+        .map(|row| {
+            let [name, digest] = array(row) else {
+                panic!("a digest row has a name and digest");
+            };
+            (text(name), text(digest))
+        })
+        .filter(|(name, _)| wanted.contains(&OsStr::new(name)))
+        .collect();
+    assert_eq!(recorded.len(), wanted.len());
+    assert_ne!(
+        recorded[0].0, wanted[0],
+        "the names are out of the runner's order"
+    );
+
+    let named = gathered(top(), RUN_TABLE, &Listing::Named(wanted.to_vec())).unwrap();
+    let listed: Vec<_> = named
+        .iter()
+        .map(|case| {
+            let digest = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
+            (text_of(object(case), "name").to_owned(), digest)
+        })
+        .collect();
+    let recorded: Vec<_> = recorded
+        .iter()
+        .map(|(name, digest)| ((*name).to_owned(), (*digest).to_owned()))
+        .collect();
+    assert_eq!(listed, recorded);
+
+    let fields = listed_fields(top()).unwrap();
+    assert_eq!(fields.len(), digests.len());
+    for case in &named {
+        let Value::Object(mut emptied) = case.clone() else {
+            panic!("a listed case is an object");
+        };
+        assert_ne!(emptied.get("inputs"), Some(&Value::Object(Object::new())));
+        emptied.insert("inputs", Value::Object(Object::new()));
+        emptied.insert("module", Value::Null);
+        let name = text_of(object(case), "name");
+        let field = fields
+            .iter()
+            .find(|field| text_of(object(field), "name") == name);
+        assert_eq!(field, Some(&Value::Object(emptied)), "{name}");
+    }
+
+    let unknown = ["nope", "read-safety", "absent", "nope"].map(OsStr::new);
+    assert_eq!(
+        gathered(top(), RUN_TABLE, &Listing::Named(unknown.to_vec())),
+        Err(Unlisted::Failed("unknown cases: ['absent', 'nope']".into()))
     );
 }

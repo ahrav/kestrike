@@ -32,16 +32,28 @@ use std::time::Duration;
 use crate::host_stop_controller::script::{Token, tokens};
 
 /// Each function that names `Command::new`, by its file and its name.
-const MAKERS: [(&str, &str); 34] = [
+const MAKERS: &[(&str, &str)] = &[
+    // `started_by` passes `program` to `settled` on the `exec_last` path and passes each candidate path to `settled` inside `tried`.
     ("src/process.rs", "started_by"),
+    // `prepared` builds the command that a target other than Linux starts.
     ("src/git.rs", "prepared"),
-    ("src/fixtures/quint.rs", "run"),
+    // `start` constructs the Quint command on non-Linux targets and in the sealed Linux branch.
+    // In the sealed branch, `start` calls `exec_last` with `Environment::Cleared`.
+    ("src/fixtures/quint.rs", "start"),
+    // These go through the standard library's own start with the inherited environment, so the
+    // standard library searches `PATH` for a bare program name.
     ("src/fis_controller/aws.rs", "child"),
     ("src/guest_binder/check.rs", "version"),
+    ("src/plants_due.rs", "git"),
+    ("src/plants_due.rs", "named"),
     ("src/tools/suite_with_selection/mod.rs", "architecture"),
     ("src/tools/suite_with_selection/mod.rs", "judged"),
+    ("src/verify_receipts/command.rs", "git_revision"),
     // These register `exec_last` last, behind a hook of their own where they have one.
     ("src/bounded_start.rs", "spawned"),
+    ("src/chaos_harness/judging.rs", "started"),
+    ("src/chaos_harness/reach.rs", "run"),
+    ("src/chaos_harness/stopper.rs", "run"),
     ("src/chaos_replay/receipt.rs", "started"),
     ("src/fis_controller/lane_case.rs", "start"),
     ("src/guest_binder/supervise.rs", "start"),
@@ -49,10 +61,8 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/hardware_run/sweep.rs", "start"),
     ("src/peak_rss/run.rs", "start"),
     ("src/plants/child.rs", "logged"),
-    ("src/quint_check/bridge.rs", "made"),
-    ("src/quint_check/bridge.rs", "run"),
     ("src/red_green/legs.rs", "run_leg"),
-    ("src/test_run/supervise.rs", "start_leader"),
+    ("src/test_run/supervise.rs", "start_session"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -76,9 +86,17 @@ const MAKERS: [(&str, &str); 34] = [
     ("src/restart/guard.rs", "ran"),
     (
         "src/restart/mod.rs",
+        "a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
+    ),
+    (
+        "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
     ("src/tools/measure_judge.rs", "collected"),
+    ("src/tools/measure_trace/linux/evidence.rs", "head"),
+    ("src/tools/measure_trace/linux/evidence.rs", "tree"),
+    ("src/tools/measure_trace/linux/trace.rs", "run"),
+    ("src/verify_receipts/starts.rs", "run"),
 ];
 
 fn ident(token: Option<&Token>, name: &str) -> bool {
@@ -228,7 +246,7 @@ fn refusals(sources: &[(String, String)]) -> Vec<String> {
 /// `stale` names each row of [`MAKERS`] whose function names no `Command::new` in `sources`.
 fn stale(sources: &[(String, String)]) -> Vec<String> {
     let mut found = Vec::new();
-    for (file, name) in MAKERS {
+    for &(file, name) in MAKERS {
         let held = sources.iter().any(|(path, text)| {
             if path != file {
                 return false;

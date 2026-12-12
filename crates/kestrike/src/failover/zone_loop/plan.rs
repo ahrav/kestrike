@@ -150,6 +150,10 @@
 //!   out of the queue before `admit`, so it takes no in-flight unit, start credit, host tally or census place from
 //!   the tick's other starts, and its entry counts as no place a release frees. Its other steps and its state stay
 //!   as `Zone::assess` gives them.
+//! - MOVE-EXCLUDED: only hosts outside a move qualify for new standby, fresh-host or replacement roles. `Zone::choose`
+//!   applies this to a host that a census entry fixes as well, and every host counts as moving while
+//!   `ZoneLoop::moving` reads `Moves::Unknown` (SERVED in `zone_loop::deploy`). The capacity end follows the
+//!   same rule: `Zone::crowded` ends no attach on a full volume for a current entry host under a move.
 //! - REPLACE: one `Replace` per shard that reads `Replacing` or `ReplacementHeld` with no held receipt, in shard
 //!   order after the releases. Each unheld receipt of a later generation at an issued or created attempt holds one
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
@@ -182,14 +186,15 @@
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
-use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
+use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord, VolumeId,
-    VolumeRecord,
+    EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
+    VolumeId, VolumeRecord,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -207,6 +212,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_r
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
 };
+use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
@@ -357,6 +363,26 @@ pub struct Context<'a> {
     pub units: &'a [(Shard, Host, Target)],
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
+    pub unissued: &'a Unissued,
+    /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
+    pub moving: &'a Moves,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Moves {
+    Known(BTreeSet<Host>),
+    Unknown,
+}
+
+impl Moves {
+    pub const NONE: Self = Self::Known(BTreeSet::new());
+
+    pub fn holds(&self, host: Host) -> bool {
+        match self {
+            Self::Known(hosts) => hosts.contains(&host),
+            Self::Unknown => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -671,6 +697,8 @@ struct Zone<'a> {
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
     withheld: &'a BTreeSet<Shard>,
+    unissued: &'a Unissued,
+    moving: &'a Moves,
     /// END-BINDS: an `End` of each stuck entry `Zone::ends` has left out so far because its end has no instance
     /// to bind, in the order it met them: by rising shard number and by attach in entry order, since `plan`
     /// calls `Zone::ends` once for each shard it read, ascending by shard. `Zone::ends_stuck` is the one place
@@ -733,6 +761,8 @@ impl<'a> Zone<'a> {
             overdue: context.overdue,
             units: context.units,
             withheld: context.withheld,
+            unissued: context.unissued,
+            moving: context.moving,
             refused: Vec::new(),
         }
     }
@@ -1266,7 +1296,8 @@ impl<'a> Zone<'a> {
                     self.choose(records, need, Some(host), &Tally::default())
                         .err()
                 })
-                .map(|(_, blocker, _)| blocker);
+                .map(|(_, blocker, _)| blocker)
+                .or((self.moving.holds(host)).then_some(Blocker::NoEligibleHost));
             let unopened = blocker == Some(Blocker::NoEligibleHost);
             let blocker = blocker
                 .filter(|_| !unopened)
@@ -1320,6 +1351,7 @@ impl<'a> Zone<'a> {
             })
             .filter(|view| view.verdict == HostEvidence::Live && view.entry.host != record.owner)
             .filter(|view| fixed.is_none_or(|host| view.entry.host == host))
+            .filter(|view| !self.moving.holds(view.entry.host))
             .filter(|view| !self.stuck(records, view.entry.host));
         let mut hosts: Vec<&HostView> = presized(bound, eligible);
         if hosts.is_empty() {
@@ -1467,7 +1499,9 @@ impl<'a> Zone<'a> {
     /// copy of the records with that attach ended and, for a standby need under a live owner, its pair dropped.
     ///
     /// The end serves a new attach alone: it is planned only when the current entry host, or with no current entry
-    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A host whose live attach holds no
+    /// the host `choose` picks, takes a new attach (`Attach::Open`) on the copy. A current entry host under a move
+    /// (MOVE-EXCLUDED) takes no step of its enrollment, so the plan ends no attach for it and picks no other host
+    /// in its place; the end follows on a tick that reads the host outside a move. A host whose live attach holds no
     /// enrolled pair and reads `Closed::PairCap` never reads `Open` there, so it gets no end of another host's attach
     /// and its shard stays `Closed` with that bound: ending an enrolled attach frees no pair place until the owner
     /// drops that attach's pair. The exits are the owner's drop of an ended entry's pair and a higher pair cap, each
@@ -1522,7 +1556,9 @@ impl<'a> Zone<'a> {
             ),
             Some(slot) => {
                 let view = self.hosts.get(&slot.host);
-                Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
+                !self.moving.holds(slot.host)
+                    && !self.holds_device(slot.host, records)
+                    && Attach::of(&freed.active, slot.host, self.bounds.bounds()) == Attach::Open
                     && view.is_some_and(|view| self.opens(view, listing))
             }
             None => matches!(
@@ -1619,6 +1655,11 @@ impl<'a> Zone<'a> {
                 {
                     true
                 }
+                (ShardState::Replacing { .. }, Some(receipt))
+                    if unissuable(receipt, self.unissued.get(&shard.shard)).is_some() =>
+                {
+                    true
+                }
                 (ShardState::Replacing { .. }, _) if inflight < max => {
                     inflight += 1;
                     true
@@ -1641,12 +1682,12 @@ impl<'a> Zone<'a> {
     }
 
     /// The host that attaches `records`' replacement volume: the one its record's attach event names, else the shard
-    /// record's owner while it reads live, is active in the directory, reports an era of `MIN_ERA` or later, holds no
-    /// device-failure hold of the shard and shows attachment and recovery headroom, else the host of fewest roles that
-    /// meets the same conditions and that `fits_owner` admits, lowest first among equals. A host the census or a shard
-    /// record names standby holds that role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose
-    /// for earlier replacements and the hosts of its reservations; a chosen host that has no attach event yet joins
-    /// it.
+    /// record's owner while it reads live, is active in the directory, stands under no move outside the deploy gate
+    /// (MOVE-EXCLUDED), reports an era of `MIN_ERA` or later, holds no device-failure hold of the shard and shows
+    /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
+    /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
+    /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
+    /// hosts of its reservations; a chosen host that has no attach event yet joins it.
     fn replacement_host(
         &self,
         records: &ShardRecords,
@@ -1661,6 +1702,7 @@ impl<'a> Zone<'a> {
             let era = view.report.as_ref().map(|report| report.host.build.era);
             view.entry.state == DirectoryState::Active
                 && view.verdict == HostEvidence::Live
+                && !self.moving.holds(view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
                 && self.attachable(view, record.shard, extra(view.entry.host))
@@ -1975,6 +2017,20 @@ enum Bar {
     Window,
 }
 
+/// If `Layout::check_created` refuses an open `receipt`'s layout, the zone loop raises an alarm even when the tick's
+/// budgets are exhausted.
+pub(super) fn unissuable(
+    receipt: &Receipt,
+    kept: Option<&(Request, u32, LayoutRefusal)>,
+) -> Option<LayoutRefusal> {
+    if receipt.phase != Phase::Open {
+        return None;
+    }
+    let kept = kept.filter(|kept| (kept.0, kept.1) == (receipt.request, receipt.attempt));
+    let refused = receipt.layout.check_created().err();
+    refused.or(kept.map(|kept| kept.2))
+}
+
 fn reserves(step: &Step) -> bool {
     matches!(step, Step::Reserve { .. })
 }
@@ -2112,6 +2168,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     let mut exchanges = BTreeSet::new();
     // The places in `shards` of the asking slots whose host's attach the tick ends.
     let mut ending = Vec::new();
+    let mut capacity: Vec<(usize, usize)> = Vec::new();
     for shard in &ordered {
         match &shard.records {
             Err(source) => {
@@ -2160,8 +2217,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
                 let withheld = holds.operator || holds.zone_host;
                 let crowded = zone.crowded(records, &plan, &ends, withheld);
                 let shard = records.record.shard;
-                let ended = ends.iter().chain(&crowded);
-                reclaims.extend(ended.map(|&host| Step::End { shard, host }));
+                reclaims.extend(ends.iter().map(|&host| Step::End { shard, host }));
+                if let Some(host) = crowded {
+                    capacity.push((reclaims.len(), shards.len()));
+                    reclaims.push(Step::End { shard, host });
+                }
                 reclaims.extend(zone.unwinds(records));
                 if !plan.protected && records.record.attempts > 0 {
                     *unprotected.entry(records.record.owner).or_default() += 1;
@@ -2179,6 +2239,11 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
         let granted = ending.iter().map(|&at| &shards[at]);
         let granted = granted.filter(|plan| plan.unit == Unit::Held);
         exchanges.extend(granted.map(|plan| plan.shard));
+    }
+    for &(at, of) in capacity.iter().rev() {
+        if shards[of].unit == Unit::Waiting {
+            reclaims.remove(at);
+        }
     }
     if holds.warm_up {
         return idle(holds, shards, inflight);
@@ -2309,6 +2374,7 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
+    pub(super) issued: Option<Arc<()>>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2325,6 +2391,8 @@ pub struct Survey {
     pub observation: Observation,
     pub plan: Plan,
     pub status: ZoneStatus,
+    pub(super) moves: Moves,
+    pub(super) issued: Arc<()>,
 }
 
 impl Memory {
@@ -2362,10 +2430,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation);
+        let moving = self.moving();
         let config = self.bounds.config();
         let memory = &mut self.survey;
         let started_us = *memory.started_us.get_or_insert(now_us);
         memory.tick += 1;
+        let issued = Arc::new(());
+        memory.issued = Some(Arc::clone(&issued));
         memory.last_us = Some(now_us);
         let Completeness {
             reports,
@@ -2405,6 +2476,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             overdue: &overdue,
             units: &memory.units,
             withheld: &withheld,
+            unissued: &self.unissued,
+            moving: &moving,
         };
         let mut plan = plan(&observation, &context);
         super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);
@@ -2475,6 +2548,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             observation,
             plan,
             status,
+            moves: moving,
+            issued,
         }
     }
 

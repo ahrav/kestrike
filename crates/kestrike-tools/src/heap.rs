@@ -12,12 +12,124 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::null_mut;
 
+use crate::tools::chaos_validate_contract::Refusing;
+
 thread_local! {
     // A constant initializer of a type with no destructor: a read or an update of the count asks
     // nothing of this allocator.
     static ASKED: Cell<usize> = const { Cell::new(0) };
     // Reading `LIMIT` must not allocate: `Counting` checks it during allocation.
     static LIMIT: Cell<usize> = const { Cell::new(usize::MAX) };
+    // `REFUSED` counts requests that `Counting` refuses under this thread's `LIMIT`.
+    static REFUSED: Cell<usize> = const { Cell::new(0) };
+}
+
+thread_local! {
+    static REAL: Cell<Option<Refusals>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, Default)]
+struct Refusals {
+    count: usize,
+    first: [usize; 2],
+    /// `Observed` returns null for each request of this size.
+    planted: Option<usize>,
+}
+
+struct Observed;
+
+fn planted(size: usize) -> bool {
+    let seen = REAL.try_with(Cell::get).ok().flatten();
+    seen.is_some_and(|seen| seen.planted == Some(size))
+}
+
+fn observed(ptr: *mut u8, size: usize) -> *mut u8 {
+    if ptr.is_null() {
+        let _ = REAL.try_with(|slot| {
+            if let Some(mut seen) = slot.get() {
+                if let Some(saved) = seen.first.get_mut(seen.count) {
+                    *saved = size;
+                }
+                seen.count = seen.count.saturating_add(1);
+                slot.set(Some(seen));
+            }
+        });
+    }
+    ptr
+}
+
+// SAFETY: Observed returns null for a request of the thread's planted size and forwards each
+// other request to System with its original arguments. Null is the contract's result of a
+// failed allocation, and a reallocation that returns null leaves the old block live. Its allocation
+// and reallocation methods return System's pointer unchanged. Recording a null result uses
+// the calling thread's fixed-size Refusals state: a count and the first two request sizes.
+unsafe impl GlobalAlloc for Observed {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if planted(layout.size()) {
+            return observed(null_mut(), layout.size());
+        }
+        observed(unsafe { System.alloc(layout) }, layout.size())
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if planted(layout.size()) {
+            return observed(null_mut(), layout.size());
+        }
+        observed(unsafe { System.alloc_zeroed(layout) }, layout.size())
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if planted(size) {
+            return observed(null_mut(), size);
+        }
+        observed(unsafe { System.realloc(ptr, layout, size) }, size)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) };
+    }
+}
+
+fn allocator() -> &'static dyn GlobalAlloc {
+    if REAL.try_with(Cell::get).ok().flatten().is_some() {
+        &Refusing(Observed)
+    } else {
+        &System
+    }
+}
+
+/// In an isolated judge case, this thread uses the binary's retrying allocator over System
+/// for the duration of work. The result includes the number of null returns from System and
+/// the first two refused request sizes. Other library tests use their usual System path.
+pub(crate) fn with_real_retries<T>(work: impl FnOnce() -> T) -> (T, (usize, [usize; 2])) {
+    with_retries(None, work)
+}
+
+/// `with_retries_refusing` runs `work` as [`with_real_retries`] does, with `Observed`
+/// returning null for each request of `size` bytes.
+pub(crate) fn with_retries_refusing<T>(
+    size: usize,
+    work: impl FnOnce() -> T,
+) -> (T, (usize, [usize; 2])) {
+    with_retries(Some(size), work)
+}
+
+fn with_retries<T>(planted: Option<usize>, work: impl FnOnce() -> T) -> (T, (usize, [usize; 2])) {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REAL.set(None);
+        }
+    }
+    assert_eq!(LIMIT.get(), usize::MAX);
+    assert!(REAL.get().is_none(), "a retry scope stands on this thread");
+    let start = Refusals {
+        planted,
+        ..Refusals::default()
+    };
+    REAL.set(Some(start));
+    let restore = Restore;
+    let result = work();
+    let seen = REAL.get().unwrap();
+    drop(restore);
+    (result, (seen.count, seen.first))
 }
 
 /// The system allocator with a count, for each thread, of the bytes the thread has requested.
@@ -36,7 +148,11 @@ fn ask(bytes: usize) {
 /// `refused` returns `true` when `bytes` exceeds the thread's limit. The check cannot panic. If
 /// `LIMIT` is inaccessible, `refused` returns `false` and `System` handles the request.
 fn refused(bytes: usize) -> bool {
-    LIMIT.try_with(|limit| bytes > limit.get()).unwrap_or(false)
+    let refused = LIMIT.try_with(|limit| bytes > limit.get()).unwrap_or(false);
+    if refused {
+        let _ = REFUSED.try_with(|count| count.set(count.get().wrapping_add(1)));
+    }
+    refused
 }
 
 // SAFETY: `alloc`, `alloc_zeroed`, and `realloc` return null for requests above the thread's limit.
@@ -53,7 +169,7 @@ unsafe impl GlobalAlloc for Counting {
         if refused(layout.size()) {
             return null_mut();
         }
-        unsafe { System.alloc(layout) }
+        unsafe { allocator().alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -61,7 +177,7 @@ unsafe impl GlobalAlloc for Counting {
         if refused(layout.size()) {
             return null_mut();
         }
-        unsafe { System.alloc_zeroed(layout) }
+        unsafe { allocator().alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
@@ -69,7 +185,7 @@ unsafe impl GlobalAlloc for Counting {
         if refused(size) {
             return null_mut();
         }
-        unsafe { System.realloc(block, layout, size) }
+        unsafe { allocator().realloc(block, layout, size) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
@@ -104,10 +220,31 @@ pub(crate) fn limited<R>(limit: usize, work: impl FnOnce() -> R) -> R {
     work()
 }
 
+/// `refusals` returns the result of `work` and the number of this thread's requests that
+/// [`Counting`] refused under the thread's limit while `work` ran.
+pub(crate) fn refusals<R>(work: impl FnOnce() -> R) -> (R, usize) {
+    let before = REFUSED.get();
+    let result = work();
+    (result, REFUSED.get().wrapping_sub(before))
+}
+
 mod tests {
     use super::{ASKED, COUNTING, LIMIT, asked, limited};
     use std::alloc::{GlobalAlloc, Layout};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+    #[test]
+    fn a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood() {
+        let refused = || Vec::<u8>::new().try_reserve_exact(8192).is_err();
+        let (seen, (count, first)) = super::with_retries_refusing(8192, || {
+            let before = refused();
+            let nested = catch_unwind(|| super::with_real_retries(|| ())).is_err();
+            (before, nested, refused())
+        });
+        assert_eq!(seen, (true, true, true));
+        assert_eq!((count, first), (2, [8192, 8192]));
+        assert!(!refused(), "behind the scope the request is granted");
+    }
 
     /// Under the 96-byte limit, `alloc` and `alloc_zeroed` grant 96-byte requests. All three entry
     /// points return null for a request of 97 bytes. After `realloc` returns null, the closure

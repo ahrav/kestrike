@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use super::{EventError, Observer, ObserverError};
 use crate::hardware_host::marker::tests::{rows as named_rows, text};
-use crate::hardware_host::registry::tests::recording;
+use crate::hardware_host::registry::recording;
 use crate::hardware_host::{Clocks, System};
 use crate::host_stop::{Delivered, Interrupted, Record};
 use crate::json::{self, Object, Value};
