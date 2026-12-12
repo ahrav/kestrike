@@ -59,11 +59,14 @@ fn harness() -> bool {
 }
 
 /// `kept` returns `false` and writes nothing where the cell's lines go to this process's descriptors. In a harness
-/// it prints `text` with `eprint!`, which libtest's capture of the calling case takes, and returns `true`.
+/// it prints `text` with `eprint!`, which libtest's capture of the calling case takes, and returns `true`. A thread
+/// that holds no capture prints to standard error there, and a write that standard error refuses panics inside the
+/// macro: `kept` ends that panic, so its caller continues.
 pub(crate) fn kept(text: std::fmt::Arguments<'_>) -> bool {
     let kept = harness();
     if kept {
-        eprint!("{text}");
+        let printed = std::panic::AssertUnwindSafe(|| eprint!("{text}"));
+        let _ = std::panic::catch_unwind(printed);
     }
     kept
 }

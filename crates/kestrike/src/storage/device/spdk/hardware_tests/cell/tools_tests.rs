@@ -327,6 +327,52 @@ fn a_command_entry_started_by_a_filter_alone_writes_its_usage_to_its_own_error_s
     }
 }
 
+const UNHELD: &str = "KESTRIKE_CELL_CASE_UNHELD_LINE";
+
+/// The start routine of a thread that the C library makes, which holds no capture of libtest.
+extern "C" fn tells(_: *mut libc::c_void) -> *mut libc::c_void {
+    super::said::written(&"a line of a thread outside libtest's capture");
+    std::ptr::null_mut()
+}
+
+/// The child is a harness whose standard error is the full device. A panic that left `tells` would abort the child, so its passing run shows that the refused write stopped no caller.
+#[test]
+fn a_line_of_a_thread_outside_libtest_s_capture_continues_where_the_error_stream_is_a_full_device()
+{
+    let case = "storage::device::spdk::hardware_tests::cell::tools_tests::a_line_of_a_thread_outside_libtest_s_capture_continues_where_the_error_stream_is_a_full_device";
+    if std::env::var_os(UNHELD).is_some() {
+        let mut thread = std::mem::MaybeUninit::uninit();
+        // SAFETY: `thread` is writable storage for one thread handle, the attributes are the defaults, and `tells` reads no argument.
+        let made = unsafe {
+            libc::pthread_create(
+                thread.as_mut_ptr(),
+                std::ptr::null(),
+                tells,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(made, 0, "premise: the thread starts");
+        // SAFETY: `pthread_create` returned 0, so it wrote the handle of a joinable thread that no other call joins.
+        let joined = unsafe { libc::pthread_join(thread.assume_init(), std::ptr::null_mut()) };
+        assert_eq!(joined, 0);
+        return;
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let mut harness = Command::new(std::env::current_exe().unwrap());
+    harness.args([case, "--test-threads=1"]).env(UNHELD, "1");
+    harness.env_remove("RUST_TEST_NOCAPTURE");
+    harness
+        .env_remove("EXACT_CHILD")
+        .env_remove("KESTRIKE_EXACT_CHILD");
+    harness.stderr(super::commands_tests::full_device());
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let ran = super::units::ran(case, harness, true, (&mut clock, limit));
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}");
+}
+
 /// The run under `--nocapture` is the control: there the same cases put the cell's lines on both streams of their process, so the first run's streams are quiet because libtest's capture holds those lines.
 #[test]
 fn a_harness_of_a_selection_writes_libtest_s_lines_alone_to_its_two_streams() {
