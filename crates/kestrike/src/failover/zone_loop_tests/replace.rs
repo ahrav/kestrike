@@ -407,7 +407,7 @@ fn creates_repeat_their_token_and_back_off_within_the_attempt_bound() {
     assert_eq!(
         verdicts,
         [Verdict::Wait(Reason::Unknown), Verdict::Advance],
-        "an unknown create stops the shard's later steps of its tick"
+        "the create reads unknown once and then advances under the same token"
     );
     let events = &cell.zone.telemetry.events;
     assert_eq!(events.creates[at(CREATES, Create::Unknown)], 1);

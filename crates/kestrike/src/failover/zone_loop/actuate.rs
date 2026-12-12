@@ -184,7 +184,8 @@ pub enum Reason {
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
     Era,
-    /// The tick's write or call budget is spent.
+    /// The tick's write or call budget is spent, or an `Attach` or `Detach` step would send its request with only
+    /// the call left that CALL-ROTATION keeps for the `Replace` steps.
     Budget,
     /// A store error withdrew the reconciler's client.
     Withdrawn,
@@ -703,8 +704,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             if ran && self.charged(view, &step) {
                 let key = tried_key(step);
-                // WRITE-YIELD: a charged step keeps its tried mark when it runs with zero write budget and returns
-                // a verdict other than `Verdict::Advance`.
                 if left > 0 || verdict == Verdict::Advance {
                     self.tried.retain(|(tried, ..)| *tried != key);
                 }
@@ -717,7 +716,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 verdict,
                 Verdict::Wait(Reason::Unknown | Reason::Moved) | Verdict::Alarm(_)
             );
-            // The plan orders no step of a shard behind its `Replace` step, so that step's verdict stops none.
+            // A shard's yielding steps can run after its `Replace` step. Each makes its own reads of the records
+            // it writes, so the `Replace` step's verdict stops none of them.
             if stops && !matches!(step, Step::Replace { .. }) {
                 stopped.insert(shard);
             }
