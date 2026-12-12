@@ -2115,9 +2115,14 @@ fn cut_script(place: usize) -> Vec<(RecordStep, Scripted)> {
     script
 }
 
-/// `cut_removal` removes the store in `dir` under [`cut_script`] of `place`.
+/// `cut_removal` removes the live store in `dir` under [`cut_script`] of `place` and holds the removal's trace to the steps of `RETIREMENT` through `place`, the last of them failed by the script.
 fn cut_removal(dir: &Path, place: usize) -> Result<(), Cut> {
-    scripted(cut_script(place), Box::new(|_| {}), || remove_store(dir)).0
+    let (removed, reached) = scripted(cut_script(place), Box::new(|_| {}), || remove_store(dir));
+    let (steps, outcomes): (Vec<_>, Vec<_>) = reached.into_iter().unzip();
+    assert_eq!(steps, RETIREMENT[..=place], "the removal's steps");
+    let failed = Some(Scripted::Errno(libc::EIO));
+    assert_eq!(outcomes.last(), Some(&failed), "the removal's cut");
+    removed
 }
 
 /// A `Repeating` puts back the line that stood when it was made: the outer guard's line behind a guard that a panic unwinds, and each directory's own identity behind the outer guard.
