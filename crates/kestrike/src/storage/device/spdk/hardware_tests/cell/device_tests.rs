@@ -2494,7 +2494,14 @@ fn a_draw_removes_the_marker_of_the_directory_its_lock_holds_and_none_of_a_direc
     }
 }
 
-/// `Sessions::draw` removes a refused store by the lock's state path, so it first holds that path to the directory the lock holds. With another directory at the path, whose marker names its live store, the draw is cut ahead of its first draw, and that directory keeps its store, its marker and every byte.
+/// The identity of the live store in `dir` and every entry of `dir` by its path under it, with each file's bytes.
+fn standing(dir: &Path) -> (String, Vec<(PathBuf, Option<Vec<u8>>)>) {
+    let found = entries(dir).into_iter();
+    let found = found.map(|(path, bytes)| (path.strip_prefix(dir).unwrap().to_owned(), bytes));
+    (identity_of(&dir.join("soak-store")), found.collect())
+}
+
+/// `Sessions::draw` holds the lock's state path to the directory the lock holds ahead of its first draw. With another directory at the path, whose marker names its live store, the draw is cut ahead of its first draw, and that directory keeps its store, its marker and every byte.
 #[test]
 fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_removes_no_store() {
     let (aside, other) = (BuildScratch::new(), BuildScratch::new());
@@ -2505,14 +2512,6 @@ fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_re
     let cut = Cut::new("soak-store InputOutputError");
     assert_eq!(cut_removal(other.path(), SYNC_BEHIND_MARKER), Err(cut));
     assert_eq!(leftovers(other.path()), ["soak-store", RETIRING]);
-    let standing = |dir: &Path| {
-        let found = entries(dir).into_iter();
-        let found = found.map(|(path, bytes)| (path.strip_prefix(dir).unwrap().to_owned(), bytes));
-        (
-            identity_of(&dir.join("soak-store")),
-            found.collect::<Vec<_>>(),
-        )
-    };
     let (ours, theirs) = (standing(&root), standing(other.path()));
 
     let mut substituted = Substituted::new(&root, &moved, other.path());
@@ -2524,6 +2523,50 @@ fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_re
     assert_eq!(standing(&root), theirs, "the directory at the lock's path");
     assert_eq!(standing(&moved), ours, "the directory the lock holds");
     substituted.restored().unwrap();
+}
+
+/// The removal behind a refused draw stays in the directory the lock holds. Another directory, whose marker names its live store, takes the lock's path at the removal's first record step, the start of its marker's publish, behind the draw's read of that path and the removal's admission of the store. The refused store leaves the held directory, and the directory at the path keeps its store, its marker and every byte. The second draw opens no store under a path that names another directory, so the draw is cut.
+#[test]
+fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the_lock_s_path_behind_its_read()
+ {
+    let (aside, other) = (BuildScratch::new(), BuildScratch::new());
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    Record::sample().write(&scratch.anchored());
+    let mut lock = OwnerLock::acquire(&root).unwrap();
+    unreadable_watermark(&root);
+    let (_held, _) = stored(&other);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(other.path(), SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(other.path()), ["soak-store", RETIRING]);
+    let theirs = standing(other.path());
+    let names = (root.clone(), moved.clone(), other.path().to_owned());
+    let mut pending = Some(move || {
+        state::aside(&names.0, &names.1).unwrap();
+        state::aside(&names.2, &names.0).unwrap();
+    });
+    let at_the_marker = move |step| {
+        if step == RETIREMENT[0]
+            && let Some(substituted) = pending.take()
+        {
+            substituted();
+        }
+    };
+
+    let mut sessions = Sessions::new(&mut lock);
+    let draw = || sessions.draw(1);
+    let (drawn, reached) = scripted(Vec::new(), Box::new(at_the_marker), draw);
+    let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+    assert!(
+        reached.ends_with(&RETIREMENT),
+        "the refused store's removal ran whole: {reached:?}"
+    );
+    assert_eq!(drawn, Err(Cut::new("the soak store refuses a session")));
+    assert_eq!(standing(&root), theirs, "the directory at the lock's path");
+    assert_eq!(leftovers(&moved), Vec::<String>::new());
+
+    state::aside(&root, other.path()).unwrap();
+    state::aside(&moved, &root).unwrap();
 }
 
 /// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.

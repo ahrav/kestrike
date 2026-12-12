@@ -388,14 +388,14 @@ impl<'b> Sessions<'b> {
 
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
     ///
-    /// That removal goes by the lock's state path. `draw` first reads through [`state_held`](super::binding::state_held) that the path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. A path that changes behind that read is outside the check, and the binding file's start form makes no such read.
+    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state): in the binding file's head form it resolves in the directory the lock holds, whatever the path names by then. The start form makes no such read and resolves the removal by the lock's state path.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
         let lock = &mut *self.lock;
-        let dir = lock.0.state_dir().to_owned();
-        super::binding::state_held(Some(lock), &dir).map_err(Cut::new)?;
-        self.drawn = drawn_behind_zero(&dir, || authorities(lock, count))?;
+        super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
+        let held = super::binding::held_state(lock);
+        self.drawn = drawn_behind_zero(&held, || authorities(lock, count))?;
         Ok(())
     }
 

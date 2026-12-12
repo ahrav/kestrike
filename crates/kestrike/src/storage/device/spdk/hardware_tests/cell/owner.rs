@@ -1847,12 +1847,12 @@ pub(super) fn state_owned(dir: &Path, user: u32) -> Result<(), Cut> {
     )
 }
 
-/// `state_private` checks the directory that `dir` resolves to, where [`state_owned`] checks the entry at `dir` itself. The path of a held directory's descriptor is a link, and the directory behind it is the one its caller acts in.
-fn state_private(dir: &Path) -> Result<(), Cut> {
+/// `state_private` checks the directory that `dir` resolves to, where [`state_owned`] checks the entry at `dir` itself, and returns this user's id. The path of a held directory's descriptor is a link, and the directory behind it is the one its caller acts in.
+fn state_private(dir: &Path) -> Result<u32, Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let user = std::fs::metadata("/proc/self").map_err(failed)?.uid();
-    private_to(&std::fs::metadata(dir).map_err(failed)?, user)
+    private_to(&std::fs::metadata(dir).map_err(failed)?, user).map(|()| user)
 }
 
 fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
@@ -2176,12 +2176,11 @@ fn names(
 }
 
 /// `retire_marked` resumes removal only when the `RETIRING` marker identifies the admitted live store.
-pub(super) fn retire_marked(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
+fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
         return Ok(());
     };
-    let owner = state_owner(dir)?;
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
     let Some(((line, names), root)) = live else {
         return Ok(());
@@ -2196,13 +2195,16 @@ pub(super) fn retire_marked(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut>
     emptied(dir, &root, names)
 }
 
-/// After zeroing, `drawn_behind_zero` returns the first draw if every session succeeds. `dir` is the state directory whose store supplies the sessions of `draw`. A `Refused` session triggers [`retire_marked`] followed by [`remove_store`] on `dir`. If both succeed, `drawn_behind_zero` retries `draw` once. Either cleanup failure or a second refusal yields `Err(Cut)`.
+/// After zeroing, `drawn_behind_zero` returns the first draw if every session succeeds. `dir` resolves to the state directory whose store supplies the sessions of `draw`: the directory's own path, or the path of a descriptor its caller holds on it, under which the removal stays in that directory whatever its name holds by then. A `Refused` session triggers [`state_private`] on `dir`, then [`retire_marked`] followed by [`remove_store_owned`]. If all succeed, `drawn_behind_zero` retries `draw` once. A cleanup failure or a second refusal yields `Err(Cut)`.
 pub(crate) fn drawn_behind_zero<T>(
     dir: &Path,
     draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
 ) -> Result<VecDeque<Result<T, Refused>>, Cut> {
     let retire = || {
-        let retired = retire_marked(dir, &mount_root).and_then(|()| remove_store(dir));
+        let retired = state_private(dir).and_then(|owner| {
+            retire_marked(dir, &mount_root, owner)?;
+            remove_store_owned(dir, &mount_root, owner)
+        });
         retired.map_err(|cut| cut.what)
     };
     redrawn(draw, retire).map_err(Cut::new)
