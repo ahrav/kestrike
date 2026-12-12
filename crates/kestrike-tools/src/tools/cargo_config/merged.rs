@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use crate::environ::Environ;
 use crate::git::spawned;
 use crate::json::{self, Object, Value};
-use crate::process::{Interrupt, Interrupted, captured_within, refuse_ignored_sigchld};
+use crate::process::{
+    FIRST_PAUSE, Interrupt, Interrupted, POLL, captured_within, refuse_ignored_sigchld,
+};
 use crate::python::returncode;
 use crate::text::Text;
 
@@ -71,6 +73,9 @@ pub(super) fn merged(
 /// pipe. [`captured_within`] waits for Cargo's exit under `limit` and `interrupt`, and the reader
 /// has until `limit` after the entry of `printed` to reach the output's end or that byte.
 ///
+/// While it waits for the reader's result, `printed` checks `interrupt` after each pause of at
+/// most [`POLL`] and again when the result arrives.
+///
 /// # Errors
 ///
 /// The outer error is a signal recorded in `interrupt`. The inner error is the rest of a sentence
@@ -112,9 +117,17 @@ pub(crate) fn printed(
         Ok(None) => return Ok(Err(late())),
         Err(error) => return Ok(Err(uncaptured(&error))),
     };
-    let read = match cutoff {
-        Some(cutoff) => receive.recv_timeout(cutoff.saturating_duration_since(Instant::now())),
-        None => receive.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    let mut pause = FIRST_PAUSE;
+    let read = loop {
+        let left = cutoff.map(|cutoff| cutoff.saturating_duration_since(Instant::now()));
+        let read = receive.recv_timeout(left.map_or(pause, |left| pause.min(left)));
+        interrupt.check()?;
+        match read {
+            Err(RecvTimeoutError::Timeout) if left != Some(Duration::ZERO) => {
+                pause = pause.saturating_mul(2).min(POLL);
+            }
+            read => break read,
+        }
     };
     let bytes = match read {
         Ok(Ok(bytes)) => bytes,
