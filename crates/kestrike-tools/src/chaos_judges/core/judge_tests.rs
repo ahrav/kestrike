@@ -1246,6 +1246,16 @@ impl Family for Logged<'_> {
 /// `judge_within` passes no stage and calls `scope` after `decide` returns.
 #[test]
 fn an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none() {
+    const ROLE: &str = "KESTRIKE_JUDGE_STAGE_ORDER";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "an_armed_judgement_passes_each_stage_in_order_and_an_unarmed_one_passes_none",
+            ROLE,
+        );
+        return;
+    }
     let tree = Tree::sound();
     let start = Start {
         top: &tree.top,
@@ -1598,7 +1608,8 @@ impl Family for Status {
         let (read, seen) = match self.planted {
             Some(size) => crate::heap::with_retries_refusing(size, read),
             None => crate::heap::with_real_retries(read),
-        };
+        }
+        .expect("the thread stands in no scope");
         self.seen = seen;
         read.map(|()| (HELD, Text::from("read")))
     }
@@ -1616,6 +1627,7 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
         );
         return;
     }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
     let arming = |stage: super::Stage<'_>| {
         if let super::Stage::Fault {
             descriptor,
@@ -1698,6 +1710,162 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
             (2, [400, 400])
         ),
         "the 400 bytes of a name's code points refused twice"
+    );
+}
+
+struct Planted {
+    plants: [Option<crate::heap::Plant>; 2],
+    seen: (usize, [usize; 2]),
+}
+
+impl Family for Planted {
+    fn section(&self) -> Section {
+        Section::Invariants
+    }
+
+    fn decide(
+        &mut self,
+        _: &Object,
+        _: &Object,
+        evidence: &mut Evidence,
+    ) -> Result<(Code, Text), Verdict> {
+        let reason = Text::new();
+        let read = || {
+            evidence
+                .json("sweep-status.json", INVALID, &reason)
+                .map(drop)
+        };
+        let (read, seen) = crate::heap::with_retries_planting(self.plants, read)
+            .expect("the thread stands in no scope");
+        self.seen = seen;
+        read.map(|()| (HELD, Text::from("read")))
+    }
+}
+
+type StatusJudged = (u8, String, String, [Option<Value>; 2], (usize, [usize; 2]));
+
+fn status_judged(status: &str, plant: Option<crate::heap::Plant>) -> StatusJudged {
+    let arming = |stage: super::Stage<'_>| {
+        if let super::Stage::Fault {
+            descriptor,
+            line,
+            exit,
+            ..
+        } = stage
+        {
+            crate::tools::chaos_validate_contract::arm_on(
+                descriptor,
+                Box::leak(line.into_boxed_str()),
+                exit,
+            );
+        }
+    };
+    let tree = Tree::sound();
+    tree.run.write("sweep-status.json", status.as_bytes());
+    let receipt = tree.receipt("verdict.json");
+    let args = [
+        "i-one".into(),
+        "--evidence".into(),
+        tree.run.directory().into(),
+        "--receipt".into(),
+        receipt.clone().into(),
+    ];
+    let hashed = || {
+        Ok(crate::judges::digest("chaos_judges")
+            .expect("the build digest")
+            .to_owned())
+    };
+    let mut family = Planted {
+        plants: [plant, None],
+        seen: (0, [0; 2]),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let exit = super::judged(
+        &tree.start(),
+        &args,
+        &mut family,
+        &mut out,
+        &mut err,
+        &hashed,
+        78,
+        Some(&arming),
+    );
+    crate::tools::chaos_validate_contract::disarm();
+    let record = object(&fs::read_to_string(receipt).expect("the receipt"));
+    let Some(Value::Object(key)) = record.get("key") else {
+        panic!("receipt key")
+    };
+    let filed = [key.get("outcome").cloned(), key.get("detail").cloned()];
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the judge writes UTF-8");
+    (exit, text(out), text(err), filed, family.seen)
+}
+
+fn status_filed(detail: &str, seen: (usize, [usize; 2])) -> StatusJudged {
+    let filed = ["invalid", detail].map(|member| Some(Value::String(Text::from(member))));
+    let line = format!("i-one: invalid: {detail}\n");
+    (2, line, String::new(), filed, seen)
+}
+
+const STATUS_FAULT: &str = "judge fault: MemoryError: ";
+
+#[test]
+fn a_name_refused_once_and_granted_behind_the_release_files_the_judge_fault() {
+    const ROLE: &str = "KESTRIKE_JUDGE_GRANTED_RETRY";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_name_refused_once_and_granted_behind_the_release_files_the_judge_fault",
+            ROLE,
+        );
+        return;
+    }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    let once = Some(crate::heap::Plant { size: 400, left: 1 });
+    let named = format!(r#"{{"{}":?}}"#, "a".repeat(100));
+    assert_eq!(
+        status_judged(&named, once),
+        status_filed(STATUS_FAULT, (1, [400, 0])),
+        "the 400 bytes of a name's code points refused once and granted behind the reserve's \
+         release, ahead of the syntax error the scan then reads"
+    );
+}
+
+#[test]
+fn a_refused_place_under_an_address_space_limit_files_the_judge_fault_for_a_deep_text() {
+    const ROLE: &str = "KESTRIKE_JUDGE_LIMIT_RESERVE";
+    if crate::restart::started_again(ROLE).is_none() {
+        crate::restart::rerun(
+            std::process::Command::new(std::env::current_exe().expect("test executable")),
+            module_path!(),
+            "a_refused_place_under_an_address_space_limit_files_the_judge_fault_for_a_deep_text",
+            ROLE,
+        );
+        return;
+    }
+    let every = Some(crate::heap::Plant {
+        size: 288,
+        left: usize::MAX,
+    });
+    let deep = format!("{}?{}", "[".repeat(900), "]".repeat(900));
+    let words = "sweep-status.json is unreadable: JSONDecodeError: Expecting value: line 1 \
+                 column 901 (char 900)";
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
+    assert_eq!(
+        status_judged(&deep, every),
+        status_filed(words, (1, [288, 0])),
+        "with no limit the judge files the second reading's verdict"
+    );
+    crate::heap::limit_address_space(1 << 40);
+    assert_eq!(
+        status_judged(&deep, every),
+        status_filed(STATUS_FAULT, (1, [288, 0])),
+        "under a limit of 2^40 bytes the place is refused once and the judge files the fault"
+    );
+    assert_eq!(
+        status_judged(&deep, None),
+        status_filed(words, (0, [0; 2])),
+        "under the limit with no refusal the judge files the reading's verdict"
     );
 }
 

@@ -33,7 +33,7 @@ use super::eni::{ENA_DRIVER, ENA_PCI, Eni, EniError, IpShows, NetState, Sighting
 use super::group::GroupError;
 use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
-use super::identity::{Controller, IdentityError, LINKS_FOLLOWED};
+use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
@@ -478,7 +478,8 @@ impl<K: Kernel> Binder<K> {
         // one a mount of another type covers, whose absence says nothing of
         // the kernel's mode.
         let parameter = sys.join("module/vfio/parameters/enable_unsafe_noiommu_mode");
-        let mounts = self.host.mount_table().map_err(|_| BindError::Posture)?;
+        let text = self.host.mount_table().map_err(|_| BindError::Posture)?;
+        let mounts = Mounts::of(&text, &self.host).map_err(|_| BindError::Posture)?;
         let shown = |entry| self.host.shown(&mounts, entry);
         let no_iommu = match shown(&parameter).and_then(fs::read_to_string) {
             Ok(value) => value.trim() == "Y",
@@ -1042,6 +1043,7 @@ impl<K: Kernel> Binder<K> {
             binding.original_override.as_deref(),
             unbind,
         )?;
+        (self.host.leader_network("network")).map_err(BindError::Eni)?;
         self.restore_net(binding)
     }
 
@@ -1385,6 +1387,9 @@ impl<K: Kernel> Binder<K> {
         checkpoint::step("releaseConsult", "", || {
             self.check_unrecorded(&lock, &bdfs, others)
         })?;
+        if mappings.eni.is_some() {
+            (self.host.leader_network("network")).map_err(BindError::Eni)?;
+        }
         let mut on_vfio = Vec::new();
         for (bdf, original, ids) in devices {
             let state = self.state(bdf);

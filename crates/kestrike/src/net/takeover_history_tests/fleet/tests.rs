@@ -2268,7 +2268,7 @@ fn a_raced_actuation_counts_its_zone_host_hold_under_reconciler_1_and_a_turn_und
     let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
     fleet.start_hosts();
     let [own, raced] = [0, 1].map(|r| fleet.survey_turn(r));
-    let held = [&own, &raced].map(|survey| survey.status.holds.zone_host);
+    let held = [&own, &raced].map(|survey| survey.status().holds.zone_host);
     assert_eq!(held, [true; 2], "surveys ahead of every host report");
     let other = fleet.reconcilers[1].zone_loop.take();
     let other = other.expect("reconciler 1's loop");
@@ -2359,7 +2359,7 @@ fn a_race_over_a_survey_its_loop_already_actuated_stops_by_name() {
             host: entry.host,
             target: entry.target,
         };
-        first.plan.steps.push(reserve);
+        first.edit().plan.steps.push(reserve);
         fleet.race(0, &first, super::reconcile::loop_now(fleet.round));
         let hook = fleet.reconcilers[0].effects.borrow_mut().hook.take();
         let (_, then) = hook.expect("the race's read hook");
@@ -2393,7 +2393,7 @@ fn a_slot_move_whose_slot_names_another_host_than_the_designation_stops_by_name(
             host,
             target: entry.target,
         };
-        survey.plan.steps.push(designate);
+        survey.edit().plan.steps.push(designate);
         fleet.move_slot(0, &survey);
         let hook = fleet.reconcilers[0].effects.borrow_mut().hook.take();
         let (_, then) = hook.expect("the move's read hook");
@@ -5223,7 +5223,7 @@ fn an_end_on_the_surveyed_volume_is_logged_after_the_shard_s_active_volume_moved
         let placement = fleet.cells[hosts::ATTACH_CELL].placement;
         let (shard, volume) = (placement.shard, placement.volume);
         let mut survey = fleet.survey_turn(0);
-        survey.plan.steps.push(Step::End { shard, host: h1 });
+        survey.edit().plan.steps.push(Step::End { shard, host: h1 });
         let other = VolumeId::new("vol-0f00000000000000f").expect("a volume ID");
         let mut store = fleet.store.clone();
         let flip = move || {
@@ -5281,7 +5281,7 @@ fn an_end_that_commits_with_an_unknown_reply_is_logged_and_a_lost_one_is_not() {
             host: h1,
         };
         let mut survey = fleet.survey_turn(0);
-        survey.plan.steps.push(end);
+        survey.edit().plan.steps.push(end);
         let aim = Aim::Write(Key::Volume(placement.volume), 0);
         fleet.reconcilers[0].effects.borrow_mut().aim = Some((aim, Arm::Timeout { commit }));
         fleet.actuate_turn(0, survey);

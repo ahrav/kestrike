@@ -457,6 +457,30 @@ fn yielded() -> bool {
     true
 }
 
+/// `yielded_to_stack` releases the decision reserve when the soft `RLIMIT_AS` limit is finite
+/// or `getrlimit` fails, and records the release for [`short`]. The decision reserve and stack
+/// growth share the soft `RLIMIT_AS` budget. A soft limit of `RLIM_INFINITY` preserves the
+/// reserve.
+///
+/// After the reserve is released, [`yielded`] returns `false`, and the allocator passes
+/// each null allocation result to [`refused`]. A judge that reads `true` from [`short`]
+/// replaces its decision's verdict, a decode diagnostic included, with a judge fault. Both
+/// effects fail closed: the stage ends as [`refused`] ends it or with a judge fault, which
+/// reads `INVALID`.
+pub fn yielded_to_stack() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit` for the
+    // length of the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) } == 0;
+    let unlimited = read && limit.rlim_cur == libc::RLIM_INFINITY;
+    if !unlimited && released() {
+        SHORT.store(true, Ordering::Release);
+    }
+}
+
 /// `Refusing` passes each call to the allocator it holds and returns that allocator's result. At
 /// a null result of `alloc`, `alloc_zeroed` or `realloc`, if [`yielded`] returns `true`,
 /// `Refusing` passes the call to the inner allocator once more. A null result that remains
