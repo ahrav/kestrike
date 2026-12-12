@@ -116,8 +116,13 @@ if [ "${1-}" = metadata ]; then
   printf 'cargo %s|%s\n' "$args" "$(pwd -P)" >> "$root/log"
   env > "$root/metadata.env"
   echo 'stand-in cargo metadata: standard output'
-  [ ! -e "$root/answers/build-says" ] || cat "$root/answers/build-says" >&2
-  echo 'stand-in cargo metadata: standard error' >&2
+  [ ! -e "$root/answers/metadata-prints" ] || cat "$root/answers/metadata-prints"
+  if [ -e "$root/answers/metadata-says" ]; then
+    cat "$root/answers/metadata-says" >&2
+  else
+    echo 'warning: the stand-in cargo metadata on standard error' >&2
+    [ ! -e "$root/answers/build-says" ] || cat "$root/answers/build-says" >&2
+  fi
   [ ! -e "$root/answers/configuration-loads" ] || exit 0
   [ ! -e "$root/answers/metadata-status" ] || exit "$(cat "$root/answers/metadata-status")"
   exit 101
@@ -2565,6 +2570,12 @@ const WITHHELD: &str = "tool.sh: Cargo could not load its configuration, and its
                         because it can quote a line of a configuration file; check .cargo/config.toml and \
                         .cargo/config in the top level and in each directory above it, and config.toml \
                         and config in the Cargo home\n";
+const UNCONFIRMED: &str = "tool.sh: the build's output ends in the lines of Cargo's message for a \
+                           configuration it could not load, and the launcher could not confirm their \
+                           origin, so the output is withheld because it can quote a line of a \
+                           configuration file; to read what Cargo reports, run the pinned toolchain's \
+                           cargo metadata --no-deps --format-version 1 --locked --quiet in the top \
+                           level\n";
 const FAILED: &str = "tool.sh: the build of kestrike-tools failed\n";
 const HEADER: &str = "error: could not load Cargo configuration";
 const COLORED: &str = "\x1b[1m\x1b[91merror\x1b[0m: could not load Cargo configuration";
@@ -2593,7 +2604,7 @@ fn unparsed(header: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum Says {
+enum Says<'a> {
     Rustc,
     Cargo,
     /// `cargo metadata` exits 0 after the failed build.
@@ -2602,6 +2613,10 @@ enum Says {
     Fails,
     /// The failed build removes the Cargo file.
     Leaves,
+    /// `cargo metadata` writes these bytes to standard error and exits 101 after the failed build.
+    Answers(&'a str),
+    /// `cargo metadata` writes these bytes to standard output and exits 101 after the failed build.
+    Prints(&'a str),
 }
 
 /// A failed call's standard error. `asked` holds when the last program the call started was
@@ -2624,12 +2639,17 @@ fn asked(tree: &Tree) -> String {
 /// left when the launcher exits 127 with empty standard output, starts each program up to the failing
 /// one, and removes the cache file. An optional final `cargo metadata` call must use the build's
 /// environment. `Err` describes any other call.
-fn failed_call(says: Says, said: &str, startup: &str) -> Result<Left, String> {
+fn failed_call(says: Says<'_>, said: &str, startup: &str) -> Result<Left, String> {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::write(tree.cache(), "{}").expect("the cache is written");
     let (answer, calls) = match says {
         Says::Rustc => ("rustc-says", 4),
-        Says::Cargo | Says::Loads | Says::Fails | Says::Leaves => ("build-says", 5),
+        Says::Cargo
+        | Says::Loads
+        | Says::Fails
+        | Says::Leaves
+        | Says::Answers(_)
+        | Says::Prints(_) => ("build-says", 5),
     };
     tree.answer(answer, Some(said));
     match says {
@@ -2637,6 +2657,11 @@ fn failed_call(says: Says, said: &str, startup: &str) -> Result<Left, String> {
         Says::Loads => tree.answer("configuration-loads", Some("")),
         Says::Fails => tree.answer("metadata-status", Some("1\n")),
         Says::Leaves => tree.answer("cargo-leaves", Some("")),
+        Says::Answers(bytes) => tree.answer("metadata-says", Some(bytes)),
+        Says::Prints(bytes) => {
+            tree.answer("metadata-says", Some(""));
+            tree.answer("metadata-prints", Some(bytes));
+        }
     }
     fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
@@ -2671,7 +2696,7 @@ fn failed_call(says: Says, said: &str, startup: &str) -> Result<Left, String> {
     }
 }
 
-fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> Left {
+fn failed_with(row: &str, says: Says<'_>, said: &str, startup: &str) -> Left {
     failed_call(says, said, startup).unwrap_or_else(|other| panic!("{row}: {other}"))
 }
 
@@ -2683,6 +2708,13 @@ fn withheld() -> Left {
     Left {
         stderr: format!("{WITHHELD}{FAILED}"),
         asked: true,
+    }
+}
+
+fn unconfirmed(asked: bool) -> Left {
+    Left {
+        stderr: format!("{UNCONFIRMED}{FAILED}"),
+        asked,
     }
 }
 
@@ -3184,26 +3216,233 @@ fn a_log_that_ends_in_the_shape_prints_whole_when_cargo_metadata_succeeds() {
     assert_eq!(differing, [], "each row's standard error is its whole log");
 }
 
-/// The launcher prints a log that ends in the shape only after `cargo metadata` exits 0. Another
-/// exit status, or a Cargo file that is gone when the launcher starts the command, leaves unknown
-/// whether the configuration loads. The fixed line stands then, since the log could quote a line of
-/// a configuration file. Bash's message for the Cargo file it cannot start stays out of standard
-/// error.
 #[test]
 fn a_log_that_ends_in_the_shape_is_withheld_when_cargo_metadata_fails_or_cannot_start() {
+    let message = unparsed(HEADER);
+    let script = joined(&[HEADER, MARKER, REFUSED]);
     let rows = [
-        ("cargo metadata exits 101", Says::Cargo, true),
-        ("cargo metadata exits 1", Says::Fails, true),
-        ("the build removes the Cargo file", Says::Leaves, false),
+        (
+            "cargo metadata exits 101 with the message",
+            Says::Cargo,
+            &message,
+            withheld(),
+        ),
+        (
+            "cargo metadata exits 1 with the message",
+            Says::Fails,
+            &message,
+            withheld(),
+        ),
+        (
+            "the build removes the Cargo file",
+            Says::Leaves,
+            &message,
+            unconfirmed(false),
+        ),
+        (
+            "the build removes the Cargo file after a script's lines",
+            Says::Leaves,
+            &script,
+            unconfirmed(false),
+        ),
     ];
     let mut differing = Vec::new();
-    for (row, says, asked) in rows {
-        let left = failed_with(row, says, &unparsed(HEADER), "");
-        let expected = Left {
-            stderr: format!("{WITHHELD}{FAILED}"),
-            asked,
-        };
+    for (row, says, said, expected) in rows {
+        let left = failed_with(row, says, said, "");
         if left != expected {
+            differing.push((row, left));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is its two lines");
+}
+
+const UNREAD: &str =
+    "error: failed to read `/top/Cargo.toml`\n\nCaused by:\n  Permission denied (os error 13)\n";
+
+fn elsewhere(header: &str) -> String {
+    unparsed(header).replace("/cargo-home/", "/top/.cargo/")
+}
+
+#[test]
+fn a_failed_cargo_metadata_without_the_log_s_first_cause_leaves_the_origin_unconfirmed() {
+    let message = unparsed(HEADER);
+    let script = joined(&[HEADER, MARKER, REFUSED]);
+    let cased = message.replace("/cargo-home/config.toml", "/cargo-home/CONFIG.toml");
+    let shorter = message.replace("/cargo-home/config.toml`", "/cargo-home/config.toml");
+    let longer = message.replace("/cargo-home/config.toml`", "/cargo-home/config.toml`s");
+    let starred = message.replace("/cargo-home/config.toml", "/cargo-home/*");
+    let trailed = format!("{message}error: the command ends with another line\n");
+    let second = format!("{message}{}", elsewhere(HEADER));
+    let dangling = joined(&[HEADER, "", MARKER]);
+    let bare = joined(&[HEADER, UNPARSED]);
+    let worded = message.replace(HEADER, &format!("{HEADER} file"));
+    let headless = message.replace(&format!("{HEADER}\n"), "");
+    let other = elsewhere(HEADER);
+    let colored = elsewhere(COLORED);
+    let rows = [
+        (
+            "a script's lines, and a manifest Cargo cannot read",
+            "",
+            &script,
+            Says::Answers(UNREAD),
+        ),
+        (
+            "Cargo's message, and a manifest Cargo cannot read",
+            "",
+            &message,
+            Says::Answers(UNREAD),
+        ),
+        (
+            "a script's lines, and Cargo's message",
+            "",
+            &script,
+            Says::Answers(&message),
+        ),
+        (
+            "the header over another first cause",
+            "",
+            &message,
+            Says::Answers(&other),
+        ),
+        (
+            "the colored header over another first cause",
+            "",
+            &message,
+            Says::Answers(&colored),
+        ),
+        (
+            "a first cause that differs by case alone, with nocasematch set",
+            "shopt -s nocasematch\n",
+            &message,
+            Says::Answers(&cased),
+        ),
+        (
+            "a first cause that the log's first cause starts with",
+            "",
+            &message,
+            Says::Answers(&shorter),
+        ),
+        (
+            "a first cause that starts with the log's first cause",
+            "",
+            &message,
+            Says::Answers(&longer),
+        ),
+        (
+            "a log's first cause that reads as a pattern",
+            "",
+            &starred,
+            Says::Answers(&message),
+        ),
+        (
+            "the command's first cause that reads as a pattern",
+            "",
+            &message,
+            Says::Answers(&starred),
+        ),
+        (
+            "the message ahead of another line",
+            "",
+            &message,
+            Says::Answers(&trailed),
+        ),
+        (
+            "the message ahead of a header over another first cause",
+            "",
+            &message,
+            Says::Answers(&second),
+        ),
+        (
+            "the header and a Caused by: line alone",
+            "",
+            &message,
+            Says::Answers(&dangling),
+        ),
+        (
+            "the first cause directly under the header",
+            "",
+            &message,
+            Says::Answers(&bare),
+        ),
+        (
+            "the header's words in a longer line",
+            "",
+            &message,
+            Says::Answers(&worded),
+        ),
+        ("no byte on standard error", "", &message, Says::Answers("")),
+        (
+            "the message's causes with no header over them",
+            "",
+            &message,
+            Says::Answers(&headless),
+        ),
+        (
+            "the message on standard output alone",
+            "",
+            &message,
+            Says::Prints(&message),
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (row, startup, said, says) in rows {
+        let left = failed_with(row, says, said, startup);
+        if left != unconfirmed(true) {
+            differing.push((row, left));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is the two lines");
+}
+
+#[test]
+fn a_failed_cargo_metadata_that_ends_with_the_log_s_first_cause_confirms_cargo_s_message() {
+    let message = unparsed(HEADER);
+    let tinted = unparsed(COLORED);
+    let recounted = message.replace("line 2, column 29", "line 3, column 1");
+    let starred = message.replace("/cargo-home/config.toml", "/cargo-home/*[?]");
+    let both = format!("{}{message}", elsewhere(HEADER));
+    let rows = [
+        (
+            "the command's other second cause",
+            "",
+            &message,
+            Says::Answers(&recounted),
+        ),
+        (
+            "the command's colored header under the log's plain one",
+            "",
+            &message,
+            Says::Answers(&tinted),
+        ),
+        (
+            "the command's plain header under the log's colored one",
+            "",
+            &tinted,
+            Says::Answers(&message),
+        ),
+        (
+            "a log of two messages, and the command's message with the last one's first cause",
+            "",
+            &both,
+            Says::Answers(&message),
+        ),
+        (
+            "the command's two messages, the last with the log's first cause",
+            "",
+            &message,
+            Says::Answers(&both),
+        ),
+        (
+            "a first cause of pattern characters with failglob and nocasematch set",
+            "shopt -s failglob nocasematch\n",
+            &starred,
+            Says::Answers(&starred),
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (row, startup, said, says) in rows {
+        let left = failed_with(row, says, said, startup);
+        if left != withheld() {
             differing.push((row, left));
         }
     }
@@ -3344,6 +3583,24 @@ fn an_inherited_case_or_integer_attribute_changes_no_build() {
             &withheld,
         ),
         (
+            "a lower case found",
+            "declare -l found\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "an upper case found",
+            "declare -u found\n",
+            &message,
+            &withheld,
+        ),
+        (
+            "a capitalized found",
+            "declare -c found 2>/dev/null\n",
+            &message,
+            &withheld,
+        ),
+        (
             "an integer built with Cargo's message",
             "declare -i built\n",
             &message,
@@ -3390,7 +3647,6 @@ fn an_inherited_case_or_integer_attribute_changes_no_build() {
 
 #[test]
 fn a_quoted_workflow_field_that_reads_cause_withholds_no_output() {
-    let workflow = format!("{}  UNSTABLE: \"cause\"\n", workflow_text("\n"));
     let rows = [
         (
             "rustc's probe fails",
@@ -3400,12 +3656,15 @@ fn a_quoted_workflow_field_that_reads_cause_withholds_no_output() {
         ),
         ("Cargo fails with no output", "build-says", 5, ""),
     ];
-    for (row, answer, calls, said) in rows {
-        let tree = Tree::new(workflow.as_bytes()).with_old_binary();
-        tree.answer(answer, Some(said));
-        let output = tree.call(&["scan-weakened-tests"]);
-        refused(row, &output, &whole(said));
-        assert_eq!(tree.take_log(), tree.resolved_until(calls), "{row}");
+    for word in ["cause", "confirmed", "unconfirmed"] {
+        let workflow = format!("{}  UNSTABLE: \"{word}\"\n", workflow_text("\n"));
+        for (row, answer, calls, said) in rows {
+            let tree = Tree::new(workflow.as_bytes()).with_old_binary();
+            tree.answer(answer, Some(said));
+            let output = tree.call(&["scan-weakened-tests"]);
+            refused(&format!("{word}, {row}"), &output, &whole(said));
+            assert_eq!(tree.take_log(), tree.resolved_until(calls), "{word}, {row}");
+        }
     }
 }
 
@@ -3712,4 +3971,60 @@ fn a_build_script_s_lines_in_the_whole_shape_of_cargo_s_message_print_whole() {
         }
     }
     assert_eq!(differing, [], "each row's standard error is its whole log");
+}
+
+#[cfg(target_os = "linux")]
+fn opens_without_permission(directory: &Path) -> bool {
+    let file = directory.join("unreadable");
+    fs::write(&file, "").expect("the file is written");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    File::open(&file).is_ok()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_script_s_lines_are_withheld_as_unconfirmed_when_the_pinned_cargo_s_metadata_fails() {
+    let manifest = "concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/Cargo.toml\")";
+    let broken = format!(
+        "    std::fs::write({manifest}, \"[package\\n\").expect(\"the manifest is written\");"
+    );
+    let unreadable = format!(
+        "    std::fs::set_permissions(\n        {manifest},\n        \
+         <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o000),\n    )\n    \
+         .expect(\"the mode is set\");"
+    );
+    let configured = format!(
+        "    let directory = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/.cargo\");\n    \
+         std::fs::create_dir_all(directory).expect(\"the directory is made\");\n    \
+         std::fs::write(format!(\"{{directory}}/config.toml\"), {:?})\n        \
+         .expect(\"the configuration file is written\");",
+        unterminated()
+    );
+    let mut rows = vec![
+        ("the script leaves a manifest that does not parse", broken),
+        (
+            "the script leaves a configuration file that does not parse",
+            configured,
+        ),
+    ];
+    let probe = scratch("launcher-mode-");
+    if opens_without_permission(&probe.0) {
+        eprintln!(
+            "the unreadable manifest row needs an account without CAP_DAC_OVERRIDE; it ran no call"
+        );
+    } else {
+        rows.push(("the script leaves a manifest Cargo cannot read", unreadable));
+    }
+    let mut differing = Vec::new();
+    for (row, action) in rows {
+        let package = Package::new(Some(&format!("{action}\n{AFTER}")));
+        let output = package.build();
+        assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+        assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        let stderr = text(&output.stderr);
+        if stderr != format!("{UNCONFIRMED}{FAILED}") {
+            differing.push((row, stderr.to_owned()));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is the two lines");
 }

@@ -244,59 +244,89 @@ prepare() {
       # Cargo ends a failed call with its own message: the line `error: <summary>` and, for each cause, an
       # empty line, the line `Caused by:` and the cause's lines, each indented by two spaces. Where Cargo
       # cannot load a configuration file, the summary is `could not load Cargo configuration` and a cause
-      # can quote a line of the file, such as a token. Where a Cargo log ends with that message and Cargo's
-      # `metadata` command then fails or cannot start, the launcher prints one fixed line in the log's
-      # place. It prints every other log whole, the `rustc -vV` output included.
-      # Splitting at line feeds with pathname expansion off gives the log's nonempty lines. A caller's
-      # readonly variable blocks a local of the same name, so the loop reuses `value` and inlines the
-      # headers. `value` ends as `cause` when those lines end with the header and then one or more
-      # causes, each a `Caused by:` line with one or more lines indented by two spaces under it. The
+      # can quote a line of the file, such as a token. A log that ends in Cargo's configuration-error
+      # shape is withheld where Cargo confirms that its configuration does not load, or where the
+      # launcher cannot confirm the origin. Every other log prints whole. The `rustc -vV` output prints
+      # whole.
+      # Splitting at line feeds with pathname expansion off gives a text's nonempty lines. A caller's
+      # readonly variable blocks a local of the same name, so the loop reuses the working variables and
+      # inlines the headers. `value` ends as `cause` when those lines end with the header and then one or
+      # more causes, each a `Caused by:` line with one or more lines indented by two spaces under it. The
       # value is `header` after the header, `marker` after a `Caused by:` line that follows the header
       # or an indented line of a cause, and `cause` after an indented line that follows a `Caused by:`
       # line or another indented line of a cause. The second header comparison matches Cargo's colored
       # header under `CLICOLOR_FORCE`. Each pattern comparison limits the prefix removal after it to a
       # line of the pattern's length, and the removal matches case even when `nocasematch` is set.
-      # The launcher prints the whole log where any of these follows its last header: an unindented
-      # line other than `Caused by:`, a `Caused by:` line directly under another, or an indented line
-      # directly under the header. It also prints whole a log whose last nonempty line is `Caused by:`.
+      # A text ends outside the shape where any of these follows its last header: an unindented line
+      # other than `Caused by:`, a `Caused by:` line directly under another, or an indented line
+      # directly under the header. A text whose last nonempty line is `Caused by:` ends outside it too.
       # The loop recognizes a header only when the entire line equals the plain or colored header.
-      set -f
-      IFS=$'\n'
-      lines=($log)
-      IFS=$' \t\n'
-      set +f
-      for line in "${lines[@]}"; do
-        if [[ ($line == 'error: could not load Cargo configuration' &&
-          -z ${line#'error: could not load Cargo configuration'}) ||
-          ($line == $'\e[1m\e[91merror\e[0m: could not load Cargo configuration' &&
-          -z ${line#$'\e[1m\e[91merror\e[0m: could not load Cargo configuration'}) ]]; then
-          value=header
-        elif [[ ($value == header || $value == cause) &&
-          $line == 'Caused by:' && -z ${line#'Caused by:'} ]]; then
-          value=marker
-        elif [[ ($value == marker || $value == cause) && $line == '  '* ]]; then
-          value=cause
-        else
-          value=
-        fi
-      done
+      # `entry` holds the first cause line: the first indented line after the text's last header, where
+      # Cargo names the configuration file.
       # The lines have the same shape whichever program wrote them, so for a log that ends in the
       # shape the launcher asks Cargo whether its configuration loads. `cargo metadata --no-deps` loads
       # the configuration in the build's directory and environment and reads the workspace's manifests.
-      # The launcher prints the whole log when the command exits 0. It keeps the fixed line after any
-      # other status and when Cargo cannot start. The command's output can quote the same line of a
-      # configuration file, so both of its streams go to /dev/null.
-      if [[ $value == cause ]] &&
-        "$cargo" metadata --no-deps --format-version 1 --locked --quiet >/dev/null 2>&1; then
+      # The launcher keeps the command's standard error in memory, sends its standard output to
+      # /dev/null and prints neither, since the command can quote the same line of a configuration
+      # file. The first pass of the loop scans the build's log and the second the command's standard
+      # error, and `value` ends as one of three:
+      # - empty, where the log ends outside the shape or the command exits 0. The log prints whole. A
+      #   configuration file edited between the build's end and the command's start can load for the
+      #   command after it failed the build, and that build's log then prints whole.
+      # - `confirmed`, where the command exits nonzero and its standard error ends in the shape with
+      #   the first cause line of the build's log, which `found` holds. Cargo's configuration does not
+      #   load, and the first fixed line stands in the log's place.
+      # - `unconfirmed` after every other end of the command, one that cannot start included. The
+      #   second fixed line stands in the log's place.
+      rest=$log
+      for at in 1 2; do
+        set -f
+        IFS=$'\n'
+        lines=($rest)
+        IFS=$' \t\n'
+        set +f
         value=
-      fi
+        for line in "${lines[@]}"; do
+          if [[ ($line == 'error: could not load Cargo configuration' &&
+            -z ${line#'error: could not load Cargo configuration'}) ||
+            ($line == $'\e[1m\e[91merror\e[0m: could not load Cargo configuration' &&
+            -z ${line#$'\e[1m\e[91merror\e[0m: could not load Cargo configuration'}) ]]; then
+            value=header
+            entry=
+          elif [[ ($value == header || $value == cause) &&
+            $line == 'Caused by:' && -z ${line#'Caused by:'} ]]; then
+            value=marker
+          elif [[ ($value == marker || $value == cause) && $line == '  '* ]]; then
+            value=cause
+            [[ -n $entry ]] || entry=$line
+          else
+            value=
+          fi
+        done
+        if [[ $at == 2 ]]; then
+          [[ $value == cause && -z ${entry#"$found"} ]] && value=confirmed || value=unconfirmed
+        elif [[ $value != cause ]]; then
+          value=
+          break
+        elif rest=$("$cargo" metadata --no-deps --format-version 1 --locked --quiet 2>&1 >/dev/null); then
+          value=
+          break
+        else
+          found=$entry
+        fi
+      done
     fi
   fi
   if [[ -z $built ]]; then
-    if [[ $value == cause ]]; then
+    if [[ $value == confirmed ]]; then
       printf '%s\n' "tool.sh: Cargo could not load its configuration, and its output is withheld because it \
 can quote a line of a configuration file; check .cargo/config.toml and .cargo/config in the top level and \
 in each directory above it, and config.toml and config in the Cargo home" >&2 || true
+    elif [[ $value == unconfirmed ]]; then
+      printf '%s\n' "tool.sh: the build's output ends in the lines of Cargo's message for a configuration it \
+could not load, and the launcher could not confirm their origin, so the output is withheld because it \
+can quote a line of a configuration file; to read what Cargo reports, run the pinned toolchain's cargo \
+metadata --no-deps --format-version 1 --locked --quiet in the top level" >&2 || true
     else
       printf '%s\n' "$log" >&2 || true
     fi
