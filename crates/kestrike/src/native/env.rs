@@ -268,13 +268,12 @@ unsafe extern "C" {
     fn funlockfile(stream: *mut libc::FILE);
 }
 
-/// Points DPDK's log back at standard error when dropped, unwinding included.
-struct RestoreLog;
+struct RestoreLog(*mut sys::FILE);
 
 impl Drop for RestoreLog {
     fn drop(&mut self) {
-        // SAFETY: a null stream selects standard error.
-        unsafe { sys::rte_openlog_stream(std::ptr::null_mut()) };
+        // SAFETY: `self.0` must remain a valid, open stream for as long as DPDK can write to it.
+        unsafe { sys::rte_openlog_stream(self.0) };
     }
 }
 
@@ -360,13 +359,14 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let stream = captured.stream;
     // SAFETY: the stream is open for the process; the lock orders the rewind before DPDK writes.
-    unsafe {
+    let restore = unsafe {
         flockfile(stream);
         libc::rewind(stream);
         funlockfile(stream);
+        let earlier = RestoreLog(sys::rte_log_get_stream());
         sys::rte_openlog_stream(stream.cast());
-    }
-    let restore = RestoreLog;
+        earlier
+    };
     let out = f();
     drop(restore);
     let log = captured.flushed(|buf, len| {
@@ -381,13 +381,15 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
     (out, log)
 }
 
-/// Writes a captured native `log` to standard error. The caller keeps the
-/// log and acts on the native call's result, so a standard error that
-/// cannot be written loses only this copy: the write's error is dropped
-/// where `eprint!` would panic and unwind out of the native step.
 pub(crate) fn echo(log: &str) {
-    use std::io::Write;
-    let _ = std::io::stderr().write_all(log.as_bytes());
+    // SAFETY: DPDK's log stream is open, each line is readable for its length, and the C library locks the stream within each call.
+    unsafe {
+        let stream = sys::rte_log_get_stream().cast::<libc::FILE>();
+        for line in log.split_inclusive('\n') {
+            libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
+        }
+        libc::fflush(stream);
+    }
 }
 
 /// The initialized environment, owned by the thread that initialized it.
