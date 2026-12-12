@@ -431,6 +431,7 @@ impl LaunchedJava {
     ///
     /// Returns the signal's error when the id names no child of this process, an error of the
     /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
+    /// The [`REAP`] poll returns `TimedOut` if its final wait finds Java unreaped.
     /// With a retained descriptor wait error, `end` returns that error once `child` reaps Java,
     /// and the error of [`unreaped`] when that reap fails or times out.
     fn end(&mut self) -> io::Result<()> {
