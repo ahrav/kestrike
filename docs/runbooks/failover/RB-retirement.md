@@ -675,12 +675,12 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   states them as four decimal numbers joined by `/`, in that order (`LAYOUT_TAG` in
   `crates/kestrike-aws/src/ec2/actions.rs`). Each number stands as plain digits, with no sign, blank or leading
   zero, so the tag's `Value` equals that text character for character, and each item of `Tags` shows one `Key`
-  as text. `units` counts 4096-byte units, and `Size` counts GiB of 262,144
+  as text of one character or more. `units` counts 4096-byte units, and `Size` counts GiB of 262,144
   such units each, so the capacity passes where `Size` times 262,144, less `units`, is 2 or more: for a `Size`
   of 4, where 1,048,576 less `units` is 2 or more. The rule's other checks read the layout alone
   (`Layout::check_created`), and the receipt's issue write followed them (`create_at` in
   `failover/reconcile.rs`). A reply whose capacity leaves fewer than 2 by that count, a tag `Value` that differs
-  from that text, several such tags or none, an item of `Tags` that shows no `Key` as text, and a read that
+  from that text, several such tags or none, an item of `Tags` that shows no `Key` or an empty one, and a read that
   fails or shows no `Size`, stop exit B: retain the active volume and escalate to
   `{escalation_owner}` with the receipt and the reply. `flip_for` reads no listing and no tag, so this check is
   the operator's too, and a reply that passes it shows the volume as listed at that read alone. The CLI prints
@@ -710,9 +710,10 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   mismatch needs a new LISTED-SPARE observation and a new approval. Behind a receipt at `Created` with the
   spare, the release command must also list the spare ahead of each round, apply the rule of `listed_layout` to
   the spare's row of that listing, and refuse, before any write of the round, a listing that fails, holds no row
-  of the spare or refuses the receipt's layout. `flip_for` lists nothing between the rounds it repeats, so the
-  command ends its attempt where a round's shard write loses its version condition, and the next attempt takes
-  the Target proof's reads again. The Target proof's reread of the receipt does
+  of the spare or refuses the receipt's layout. `flip_for` repeats a round whose shard write lost its version condition inside one
+  call, so a command over it places no listing between two rounds. The command needs a release step of one round
+  that returns that loss to its caller, which this tree does not hold, and this Action stays blocked until it
+  does; behind such a loss the next attempt takes the Target proof's reads again. The Target proof's reread of the receipt does
   not bind the flip either. `flip_for` reads the receipt at call time (`unheld`) and writes it back, by an
   exact-version write, only where it records the volume the flip displaces (`fence` in `failover/reconcile.rs`),
   and the replace step moves a receipt from `Open` to `Issued` by an exact-version write of the receipt alone
