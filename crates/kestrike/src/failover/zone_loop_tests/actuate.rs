@@ -101,6 +101,8 @@ pub(super) struct Crash {
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
     pub(super) unread: Option<Key>,
+    /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
+    pub(super) unwritten: Vec<Key>,
 }
 
 impl Crash {
@@ -146,9 +148,11 @@ impl Store for Probe {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
-        if self.faults.borrow().dead {
+        let faults = self.faults.borrow();
+        if faults.dead || faults.unwritten.contains(key) {
             return Written::Unknown;
         }
+        drop(faults);
         let due = matches!(&*self.hook.borrow(), Some((at, _)) if at == key);
         if due && let Some((_, hook)) = self.hook.borrow_mut().take() {
             hook();
@@ -2607,7 +2611,12 @@ fn request_times_end_with_the_shards_volume_and_outlast_a_failed_read() {
 }
 
 pub(super) fn plant_volume(cell: &Cell, number: u32, change: impl FnOnce(&mut VolumeRecord)) {
-    let key = Key::Volume(volume(number));
+    plant_record(cell, volume(number), change);
+}
+
+/// Stores `volume`'s record with `change` applied, by a store write that asks no successor rule.
+pub(super) fn plant_record(cell: &Cell, volume: VolumeId, change: impl FnOnce(&mut VolumeRecord)) {
+    let key = Key::Volume(volume);
     let mut store = cell.store().clone();
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted: VolumeRecord = stored(&store, key);
