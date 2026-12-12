@@ -1204,7 +1204,7 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         .expect("premise: `sleep` starts");
     let child = Reaped(child);
     let pid = libc::pid_t::try_from(child.0.id()).expect("a process id fits pid_t");
-    if std::env::var_os(MOUNTED).is_none() {
+    if std::env::var(MOUNTED).ok().as_deref() != Some(id.as_str()) {
         for none in [0, -1] {
             let refused = opened(none).expect_err("an id of no one process gives a pidfd");
             assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
@@ -1238,7 +1238,7 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
             .args(unshared)
             .arg(std::env::current_exe().expect("the test executable has a path"))
             .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(MOUNTED, "1")
+            .env(MOUNTED, &id)
             .stdin(Stdio::null())
             .output()
             .expect("premise: `unshare` starts");
