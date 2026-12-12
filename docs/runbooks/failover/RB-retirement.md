@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 33 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request whose root version reads `0x8005` or is unread, or a newer build's root while a rollback is open, which step 3 holds at no exit with the volume retained: the plan reads the request ahead of the receipt and of the volume's health, so the shard's row reads `RetirementRequested` and no replacement advances while the request stands (`assess` in `failover/zone_loop/plan.rs`). Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which holds with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -665,7 +665,28 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   request's generation first and then `held` and the phase: the flip reads the receipt at call time and stops only
   over a held one at `Created` with its target (`unheld` in `failover/reconcile.rs`), so a receipt that moved
   behind step 3's read, as from `Open` to `Issued`, passes it. This read is the operator's check and binds
-  nothing: the Action states what the release command must carry of it. For an exit B that step 3 chose on a loss, repeat
+  nothing: the Action states what the release command must carry of it. Where that receipt reads `Created` with
+  the spare as its volume, read now as well, right before this attempt and before every retry of it, the spare's
+  `Size` and `Tags`
+  (`aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <volume id>`), and hold
+  them to the rule the zone loop holds its own flip to (`listed_layout` in `failover/zone_loop/plan.rs`): the
+  capacity leaves the receipt's layout two payload units or more, and the volume's one `kestrike:layout` tag
+  states that layout. The layout's four fields are `units`, `slots`, `slot_units` and `entries`, and the tag
+  states them as four decimal numbers joined by `/`, in that order (`LAYOUT_TAG` in
+  `crates/kestrike-aws/src/ec2/actions.rs`). Each number stands as plain digits, with no sign, blank or leading
+  zero, so the tag's `Value` equals that text character for character, and each item of `Tags` shows one `Key`
+  as text of one character or more. `units` counts 4096-byte units, and `Size` counts GiB of 262,144
+  such units each, so the capacity passes where `Size` times 262,144, less `units`, is 2 or more: for a `Size`
+  of 4, where 1,048,576 less `units` is 2 or more. The rule's other checks read the layout alone
+  (`Layout::check_created`), and the receipt's issue write followed them (`create_at` in
+  `failover/reconcile.rs`). A reply whose capacity leaves fewer than 2 by that count, a tag `Value` that differs
+  from that text, several such tags or none, an item of `Tags` that shows no `Key` or an empty one, and a read that
+  fails or shows no `Size`, stop exit B: retain the active volume and escalate to
+  `{escalation_owner}` with the receipt and the reply. `flip_for` reads no listing and no tag, so this check is
+  the operator's too, and a reply that passes it shows the volume as listed at that read alone. The CLI prints
+  the tags as its parser took the reply, so this read does not show an item whose key the reply holds twice or
+  nested, which the loop reads as no stated layout; the release command's own listing, which the Action states,
+  applies the loop's reading. For an exit B that step 3 chose on a loss, repeat
   now as well the list of
   [RB-correlated-hold step 1](RB-correlated-hold.md#step-1-list-the-zones-impaired-and-lost-volumes) and apply
   step 3's rule on the loss to it. The list is whole, with a value for every volume of its set and a count in
@@ -686,7 +707,13 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
-  mismatch needs a new LISTED-SPARE observation and a new approval. The Target proof's reread of the receipt does
+  mismatch needs a new LISTED-SPARE observation and a new approval. Behind a receipt at `Created` with the
+  spare, the release command must also list the spare ahead of each round, apply the rule of `listed_layout` to
+  the spare's row of that listing, and refuse, before any write of the round, a listing that fails, holds no row
+  of the spare or refuses the receipt's layout. `flip_for` repeats a round whose shard write lost its version condition inside one
+  call, so a command over it places no listing between two rounds. The command needs a release step of one round
+  that returns that loss to its caller, which this tree does not hold, and this Action stays blocked until it
+  does; behind such a loss the next attempt takes the Target proof's reads again. The Target proof's reread of the receipt does
   not bind the flip either. `flip_for` reads the receipt at call time (`unheld`) and writes it back, by an
   exact-version write, only where it records the volume the flip displaces (`fence` in `failover/reconcile.rs`),
   and the replace step moves a receipt from `Open` to `Issued` by an exact-version write of the receipt alone
@@ -727,7 +754,8 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
   (LISTED-SPARE) and have `{approver}` check the listing: `flip_for` reads no listing, and the spare can detach or
   gain an attachment while the shard record still names it. The Target proof's reads of the receipt and, for a
-  loss, of the zone's list are taken again with them. After a store error the flip may still commit, so a
+  loss, of the zone's list are taken again with them. Its read of the spare's `Size` and `Tags` behind a receipt
+  at `Created` with the spare is taken again as well. After a store error the flip may still commit, so a
   reread that shows the old active volume shows no commit yet, not a refusal.
 - **Rollback or roll-forward:** none; a flipped record names the spare active for good.
 - **Evidence:** both persons, the record versions before and after.
