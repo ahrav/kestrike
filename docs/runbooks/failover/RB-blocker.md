@@ -1149,8 +1149,9 @@ While the remedy is open, the operator does not:
   shard with no receipt item holds none. A row that reads `Unobserved` shows no receipt either: the loop counts
   no unit for a shard whose records its survey did not read, and counts that shard's receipt again from the
   survey that reads them, so read the receipt and the record of such a shard the same way and count by the same
-  rule. The served shard's own receipt counts by this rule as every other does, and step M3 charges that
-  receipt and its flip as one unit.
+  rule, unless the row's `error` is one the Deviation leaves unknown. Read the served shard's own receipt by
+  this rule as well: step M3 charges that receipt and its flip as one unit and counts the other shards' units
+  beside it.
 - **Expected invariant:** on a shard of shared reach a `foreign-format` entry whose bring-up parked with its
   request stays at the same `(g, owner, E)`: no bump follows until the request is served. A held entry rises by
   one `E` each incarnation and reads the same refusal; a `foreign-format` entry that held rises the same way,
@@ -1172,7 +1173,20 @@ While the remedy is open, the operator does not:
   correlated hold, so step M3 serves no flip while it stands unread. Read again, and at the timeout escalate to
   `{escalation_owner}` with the rows and the read
   that failed. A read that returns no item for `replacement#<shard>` is a reading: the shard has no receipt.
-- **Retry or reconcile:** none for the operator.
+  A read that returns no item for `shard#<shard>` beside a receipt leaves that receipt unknown as well:
+  escalate to `{escalation_owner}` with both keys. A record that the loop's store client refused is unknown
+  though its item decodes. The client holds each read to the key's codec, to the store's namespace and to its
+  watermark, and a namespace or watermark refusal withdraws it (`StoreError` in `storage/store/client.rs`); a
+  read of the item by hand checks none of the three. So the count is unknown, and step M3 serves no flip, in
+  three cases: the latest `status.json` reads `client` `ClientWithdrawn` or a `store_alarm` other than `Clear`;
+  the row of any shard of the zone reads `Unobserved` with `source` `Store` and an `error` other than
+  `Unavailable` or `Absent`, as one that names `Codec`, `Namespace` or `Regression`; or a decoded receipt names
+  another shard than its key, or another namespace than its shard record. For a withdrawn client open
+  [RB-store-degraded](RB-store-degraded.md); in each other case escalate to `{escalation_owner}` with the row
+  and the items. A row that reads `Unobserved` with an `error` of `Unavailable` or `Absent` is one the two reads
+  resolve: count its receipt by the rule once both reads return.
+- **Retry or reconcile:** repeat a read of a receipt or of a shard record that failed, until the timeout, as the
+  Deviation states. A read that returned no item for a receipt is a reading and takes no retry.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the report sequence, the record reads, the list of shards, the `Replacing` and `ReplacementHeld`
   rows, and each receipt read with the generation and reach of its shard record and the count of units they
@@ -1208,18 +1222,29 @@ While the remedy is open, the operator does not:
   step M2's list one at a time, each flip within the zone's `replacements_inflight_max` units as step M2 counts
   them, and none while the zone reads a correlated hold (CORRELATED-HOLD
   in `failover/zone_loop/plan.rs`): the zone loop plans no step for a retirement request, so these are the
-  operator's bounds, and they charge a flip as the loop charges a replacement (`fn replacements`, same file). A
-  flip of a shard whose own receipt holds no unit by step M2's count, a shard with no receipt, with one at
-  `Open` or with an earlier replacement's at or below the record's generation, takes a free unit, as a
-  replacement the loop starts does: serve it only while the units the zone's receipts hold number fewer than
-  the bound. The served shard's own receipt at `Created` that holds a unit by that count and its flip are one
-  unit. [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) admits exit B over a pending receipt
+  operator's bounds, and they charge a flip as the loop charges a replacement (`fn replacements`, same file).
+  Right before each flip read again all that step M2's count read: the rows, each receipt and the shard record
+  beside it, with no generation taken from an earlier read. A read that fails or cannot be decoded, and each
+  reading that step M2's Deviation leaves unknown, stops every flip, the flip on the served shard's own unit
+  included (step M2). The served shard's own receipt and its flip are one unit in every case.
+  [RB-retirement step 3](RB-retirement.md#step-3-choose-the-exit) admits exit B over a pending receipt
   only where its request's generation is one above the shard record's, and the flip raises the record by that
-  one generation (`flipped` in `failover/flip.rs`). The receipt is then pending no longer and its unit ends
-  with the flip, so the flip takes no second unit: at a
-  bound of 1 that receipt's own unit admits its flip. Serve such a flip whatever the count of the zone's other
-  receipts reads, as the loop gives a receipt that holds a unit its step also where the count stands above the
-  bound. The bound is the `replacements_inflight_max` of the zone's `{config}`, 1 where the file does
+  one generation (`flipped` in `failover/flip.rs`). The receipt is then pending no longer, and a unit it held
+  ends with the flip. So count the units of the zone's other shards, and serve the flip only while they number
+  fewer than the bound: the flip takes the free unit, as a replacement the loop starts does. One flip waits for
+  no free unit. Where the served shard's own receipt is pending, reads `held: false` and stands at `Created`
+  with the spare, and [step 6's Target proof](RB-retirement.md#step-6-exit-b-declare-the-loss) read the spare's
+  `Size` and `kestrike:layout` tag as holding the receipt's layout, the loop counts that receipt's unit
+  already, and its unit rule gives a receipt that holds a unit its step also where the count stands above the
+  bound. Serve that flip whatever the count of the other shards reads: at a bound of 1 that receipt's own unit
+  admits its flip. An own receipt at `Created` with another volume earns no such flip and waits for the free
+  unit: the loop counts no unit for a created receipt whose listed volume refuses its layout, and no step here
+  reads that volume's listing. The bound is the unit rule alone: under the operator hold or the zone host hold
+  the loop runs a replace step only for a correlated hold's write (HOLDS, same file), and this step reads
+  neither of those two holds. The reads are observations and reserve nothing. `status.json` shows the survey of
+  its tick, the loop counts no operator's flip, and the loop can issue another shard's replacement between the
+  count and the flip, so the bound limits the operator's own flips and caps no count of the zone's receipts.
+  The bound is the `replacements_inflight_max` of the zone's `{config}`, 1 where the file does
   not set it; the replacements in flight and the hold are the rows and receipts step M2 read, read again right
   before each flip. Where the shard's receipt reads `Created` with the spare,
   [step 6's Target proof](RB-retirement.md#step-6-exit-b-declare-the-loss) also reads the spare's `Size` and
@@ -1230,13 +1255,20 @@ While the remedy is open, the operator does not:
   reports the same unit refuses the same way; escalate with the unit.
 - **Expected invariant:** the shard record names the spare active at the next generation, the refused volume reads
   retired, and the spare's owner reaches `serving` from a cold start.
-- **Timeout:** `{recovery_wait}` after the flip.
+- **Timeout:** `{recovery_wait}` after the flip. Ahead of the flip, `{recovery_wait}` from the first count that
+  withholds it; a later count that withholds it again starts no new wait.
 - **Deviation:** RB-retirement's step 6 deviations apply. The spare's owner refuses its own format in turn: the
-  spare was formatted by another build; stop and escalate.
+  spare was formatted by another build; stop and escalate. A count withholds the flip: the other shards' units
+  stand at the bound, for a flip that waits for the free unit; the zone reads a correlated hold; or a receipt
+  or a record stands unread or unknown (step M2). Serve no flip, with the request standing and the volume
+  retained, and count again on later ticks. At the timeout escalate to `{escalation_owner}` with the shards,
+  the rows and the receipts that hold the units or the hold, or with the reads that failed.
 - **Retry or reconcile:** as RB-retirement step 6 states.
 - **Rollback or roll-forward:** none: a retirement discards the refused volume's cached objects for good.
-- **Evidence:** both persons, the record versions before and after, the list of step M2, and the units and the
-  hold as read right before each flip.
+- **Evidence:** both persons, the record versions before and after, the list of step M2, and for each flip the
+  bound as read from `{config}`, 1 where the file sets none, the units and the hold as read right before each
+  flip with the receipts and the record generations they rest on, and whether the flip took the free unit or
+  the served receipt's own.
 
 ## An owner that stalls while its health bit reads true
 
