@@ -66,7 +66,10 @@
 //!   `Mismatch::retires` is true for either listing, the loop retires the replacement in the records
 //!   through `Reconciler::retire_spare`, whose own shard read decides the spare removal, and raises
 //!   `Reason::Foreign`. A retiring mismatch in the survey's listing rejects the replacement before the fresh
-//!   attachment read; every other survey result leads to that read.
+//!   attachment read; every other survey result leads to that read. The attach request follows a survey row and
+//!   a fresh listing that both read the host's instance missing; where the row passes the check and the fresh
+//!   listing omits the instance, the step waits `Reason::Moved` and the next survey decides (CALL-ROTATION in
+//!   `zone_loop::actuate`).
 //!   The loop keeps the rejected volume in memory until that retirement settles and repeats it on
 //!   later ticks whatever the listing then shows. A replacement whose record reads retired raises `Reason::Foreign`
 //!   with no listing read, after the settling shard write while the shard record still names it spare. The receipt
@@ -377,6 +380,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let rows = tick.view.volumes.as_ref().ok();
         let row = rows.and_then(|rows| rows.iter().find(|row| row.volume == volume));
         let surveyed = row.map(|row| check(&row.attachments, &instance, []));
+        let landed = matches!(surveyed, Some(Ok(())));
         let checked = match surveyed {
             Some(Err(mismatch)) if mismatch.retires() => Err(mismatch),
             _ => match effects.attachments(&volume) {
@@ -403,6 +407,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match checked {
             Ok(()) => {}
             Err(_) if named => return (Verdict::Alarm(Reason::Foreign), None),
+            Err(_) if landed => return (Verdict::Wait(Reason::Moved), None),
             Err(_) => {
                 return self.attach_replacement(
                     tick.now_us,

@@ -856,7 +856,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// that host; the shard record names no spare; and the survey's listing row of the volume fails
     /// `attachments::check` for that host's instance, which is where the step's effect is the attach request. A
     /// row that passes the check shows the attach landed: the step's effect is then the spare naming, a write,
-    /// which a replacement record that names another shard or none refuses on every tick.
+    /// which a replacement record that names another shard or none refuses on every tick. The step holds to the
+    /// same reading: where the row passes the check and the step's own listing omits the instance, the step
+    /// waits `Moved` and sends no request (`ZoneLoop::replace`).
     fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {

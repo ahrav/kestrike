@@ -1562,3 +1562,44 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
     let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
     assert_eq!(latest, Some(EventKind::Ended));
 }
+
+/// The two attach steps and shard 3's `Replace` step share a budget of two calls per tick. Shard 3's replacement
+/// holds its attach record. The loop allocates both calls to the two attach steps because the survey shows the
+/// replacement attached. The attachment ends between survey and actuation. Both attach steps send their
+/// requests and the `Replace` step waits `Moved`. The next survey's row omits the instance, so the loop keeps
+/// one call for the `Replace` step, which sends its attach request on that tick.
+#[test]
+fn a_replacement_s_attachment_that_ends_behind_the_survey_takes_its_request_on_the_next_tick() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    cell.fixture.world.volume(before.active, error());
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before, layout, true);
+    let replacement = recorded_third(&mut cell);
+    let attacher = instance(record_of(&cell, replacement).events[0].host.get());
+    let requests = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        let made = |(volume, _): &&(VolumeId, InstanceId)| *volume == replacement;
+        calls.iter().filter(made).count()
+    };
+    assert_eq!(requests(&cell), 0);
+    cell.fixture.world.attach(replacement, attacher);
+    let survey = cell.survey();
+    cell.fixture.world.detach(replacement, attacher);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let step = replace_of(&outcomes, 3).unwrap();
+    assert_eq!(
+        (step.verdict, step.replaced),
+        (Verdict::Wait(Reason::Moved), None)
+    );
+    assert_eq!([sent(&outcomes, 1), sent(&outcomes, 2)], [1, 1]);
+    assert_eq!(requests(&cell), 0);
+    let (_, outcomes) = cell.tick();
+    let step = replace_of(&outcomes, 3).unwrap();
+    assert!(
+        matches!(step.replaced, Some(Replaced::Requested(_))),
+        "{step:?}"
+    );
+    assert_eq!(requests(&cell), 1);
+    assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1);
+}
