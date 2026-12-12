@@ -29,6 +29,9 @@
 //! During a sealed cold bootstrap the share charges 4096 bytes at `Volume::submit` for each of these reads: a later
 //! piece of a longer slot A, a piece of slot B read at the byte a verified longer slot A names, and a piece of a
 //! slot B candidate. The share exempts the read of slot A's first block and the slot B probe at its fixed block address.
+//! On an atomic area under `Labeled::Unlabeled`, `Labeled::Pending` or `Labeled::Committed`, a cold or warm bootstrap
+//! that scans the root area first probes both slots, then reads later area blocks whose starting offsets fall within
+//! the root area. The share charges each of those later reads its block length at submission.
 //!
 //! SUFFIX-RESERVE: bulk charges (reads and checkpoint units) leave [`RESERVE`] bytes of the capacity unspent, which
 //! only suffix blocks take, so with a checkpoint or a load taking all the bulk room, a suffix block is refused only

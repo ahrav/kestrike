@@ -1543,7 +1543,7 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let state = setup.state.clone();
     let (stored, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
-        assert_eq!(locked, state);
+        assert_eq!(locked.state_dir(), state);
         Ok(store_files(&state))
     })
     .unwrap();

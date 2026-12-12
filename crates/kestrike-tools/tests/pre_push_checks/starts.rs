@@ -135,8 +135,11 @@ fn a_repeated_path_starts_git_and_each_check_from_its_first_entry() {
         let (gits, checks): (Vec<&String>, Vec<&String>) =
             ran.iter().partition(|logged| **logged == line("git"));
         assert!(!gits.is_empty(), "{ran:?}");
-        assert_eq!(checks, [&line("python3")], "{ran:?}");
-        assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+        assert_eq!(checks, [&line("python3"), &line("python3")], "{ran:?}");
+        assert_eq!(
+            fx.ran(),
+            [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN, JUDGES_RUN]
+        );
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -365,7 +368,12 @@ fi
 printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
 "#;
     for program in ["bash", "cargo"] {
-        executable(&counts.join(program), counter);
+        let report = if program == "cargo" {
+            super::push::CASE_PASSED
+        } else {
+            ""
+        };
+        executable(&counts.join(program), &format!("{counter}{report}\n"));
     }
     let b = directory(&fx, "b");
     let stand_in = counts.join("bash");
@@ -382,12 +390,7 @@ printf 'nameless %s\n' "${count-}" >> "$STUB_LOG.which"
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         let run = push(&fx, &environ, &head, &fx.base);
         assert_eq!(run.code, Some(0), "{}", run.stderr);
-        assert_eq!(
-            which_log(&fx),
-            ["nameless 0", "nameless 0"],
-            "{}",
-            run.stderr
-        );
+        assert_eq!(which_log(&fx), ["nameless 0"; 4], "{}", run.stderr);
         fs::remove_file(fx.logged(".which")).expect("the log is removed");
         fx.clear();
     }
@@ -489,7 +492,13 @@ fn a_locked_check_and_an_unlocked_check_read_one_spelling_of_a_path_entry() {
     ran.sort();
     assert_eq!(
         ran,
-        [spelled("cargo"), spelled("cargo"), spelled("python3")],
+        [
+            spelled("cargo"),
+            spelled("cargo"),
+            spelled("cargo"),
+            spelled("python3"),
+            spelled("python3")
+        ],
         "{}",
         run.stderr
     );

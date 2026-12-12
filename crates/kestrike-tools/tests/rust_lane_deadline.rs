@@ -991,6 +991,48 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     assert_eq!(children(), before, "the shell past its limit is reaped");
 }
 
+/// Bash uses `O_CREAT` for `<>` redirections, so opening a missing path for a pause can create a
+/// regular file.
+#[test]
+fn the_pauses_of_deadline_and_stop_group_create_no_file_where_the_pseudoterminal_is_absent() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let swapped = |name: &str, path: &Path| {
+        let body = cut(&script, &[name]);
+        assert_eq!(body.matches("/dev/ptmx").count(), 1, "{name}");
+        body.replace("/dev/ptmx", &quoted_path(path))
+    };
+    let (stop, limit) = (lane.path("stop-ptmx"), lane.path("deadline-ptmx"));
+    let bodies = [
+        swapped("stop_group", &stop),
+        cut(&script, &["drain_group", "on_signal"]),
+        swapped("deadline", &limit),
+    ]
+    .concat();
+    let program = format!(
+        "EVIDENCE={}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n\
+         deadline 30 sleep 0.3 || exit 9\n\
+         setsid bash -c \"trap '' TERM; : > {ready}; sleep 1\" &\nCHILD=$!\n\
+         until [ -e {ready} ]; do sleep 0.01; done\nkill -TERM $$\nsleep 60\n",
+        quoted_path(lane.dir()),
+        ready = quoted_path(&lane.path("ready"))
+    );
+    let ran = waited(
+        bash(&lane, &program),
+        Streams::Piped,
+        HANG,
+        "the deadline or the stop waited past its command",
+    );
+    assert_eq!(ran.code, Some(143), "{}", ran.stderr);
+    let standing: Vec<&PathBuf> = [&limit, &stop]
+        .into_iter()
+        .filter(|path| {
+            !fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
+        .collect();
+    assert_eq!(standing, Vec::<&PathBuf>::new(), "a pause made its path");
+}
+
 #[test]
 fn cut_takes_each_function_through_its_first_closing_line() {
     let script = "\nfirst() {\n  one\n}\nsecond() {\n  two\n}\n}\n";

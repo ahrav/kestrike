@@ -8,7 +8,6 @@ use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use sha2::{Digest as _, Sha256};
 
@@ -25,37 +24,6 @@ use super::sweep::Fault;
 
 /// The harness reads at most the last `TAIL_BYTES` bytes of a command's capture file.
 pub const TAIL_BYTES: u64 = 8000;
-
-/// Bit `n` is set where descriptor `n` of 0, 1 and 2 was closed when the C library ran the
-/// program's initializers, ahead of the Rust runtime, which opens each closed one on the null
-/// device.
-static CLOSED: AtomicU8 = AtomicU8::new(0);
-
-extern "C" fn note_closed() {
-    for descriptor in 0..3_u8 {
-        // SAFETY: `fcntl` with `F_GETFD` takes three integers and reads no memory of the caller.
-        // The zero is a `c_ulong`, the operand musl's `fcntl` reads.
-        let status = unsafe { libc::fcntl(descriptor.into(), libc::F_GETFD, 0 as libc::c_ulong) };
-        if status == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
-            CLOSED.fetch_or(1 << descriptor, Ordering::SeqCst);
-        }
-    }
-}
-
-// SAFETY: the C library calls each function of `.init_array` once, on the main thread, before
-// `main` and so before the Rust runtime starts, in each Linux executable that keeps this entry.
-// `note_closed` takes none of the arguments the C library passes. When `fcntl` returns `-1`,
-// `note_closed` reads the calling thread's `errno` and sets the descriptor's bit in `CLOSED`
-// only for `EBADF`. It allocates nothing and writes to no standard stream.
-#[used]
-#[unsafe(link_section = ".init_array")]
-static NOTE_CLOSED: extern "C" fn() = note_closed;
-
-/// `closed_at_start` holds where standard stream `descriptor`, one of 0, 1 and 2, was closed when
-/// the process started. The script's interpreter gives such a stream no file object.
-pub fn closed_at_start(descriptor: u8) -> bool {
-    descriptor < 3 && CLOSED.load(Ordering::SeqCst) & (1 << descriptor) != 0
-}
 
 /// `unflushed` gives the two lines the script's interpreter writes on standard error when the
 /// flush of its standard output at shutdown fails with `error`: a first line that names the

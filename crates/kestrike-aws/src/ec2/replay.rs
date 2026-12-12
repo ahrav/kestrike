@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::records::Layout;
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::config::{OwnerBounds, TICK_US, ZoneBounds, ZoneConfig};
+use kestrike::failover::zone_loop::config::{
+    Controller, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
+};
 
 use crate::client::{Client, Stage};
 use crate::config::{Config, Service};
@@ -450,6 +452,7 @@ pub(crate) fn bounds_with(zone: Zone, name: &str, replacement: Layout) -> ZoneBo
         replacement,
         PathBuf::from("/etc/kestrike/zone-1.directory"),
         TICK_US,
+        Controller::Absent,
     );
     config.validate().unwrap()
 }

@@ -19,7 +19,10 @@ use super::block::{
 use super::layout::{Slot, first_slot};
 use super::persisted::Area;
 use super::session::Session;
-use crate::failover::records::MAX_ROOT_UNIT;
+use crate::failover::records::{MAX_ROOT_UNIT, ROOT_UNITS};
+
+/// `ROOT_AREA` measures the root area in bytes from device offset zero.
+pub(crate) const ROOT_AREA: usize = (ROOT_UNITS * super::layout::UNIT_BYTES) as usize;
 
 const INCARNATION_AT: usize = PAYLOAD;
 const START_AT: usize = PAYLOAD + 8;
@@ -290,10 +293,85 @@ impl Wide {
 }
 
 /// A sealed cold bootstrap reads the candidate slot B blocks in ascending order before writing a RESET or returning `Unformatted`. When both nominal slots are invalid, the label differs from `Labeled::Shared` and slot A holds no whole root at a longer unit, a sealed warm bootstrap reads the same blocks in the same order before returning [`warm_gate_under`]'s outcome. A layout with unit `n * area.layout().unit` places slot B at area block `n`. The longer layouts of at most [`MAX_ROOT_UNIT`] bytes give each `n` from 2 on. `torn` is the `n` of the unit that slot A's header recorded when its wider read completed with a failed crc32c; above [`MAX_ROOT_UNIT`] it adds that older layout's slot B as the last candidate.
+/// On atomic areas, slot B candidates include every area block numbered 2 or higher whose starting byte offset is less than [`ROOT_AREA`].
 pub(crate) fn candidates(area: &Area, torn: Option<u64>) -> impl Iterator<Item = u64> + use<> {
-    let longer = 2..=MAX_ROOT_UNIT / u64::from(area.layout().unit);
+    let unit = u64::from(area.layout().unit);
+    let longer = match area.block_write() {
+        BlockWrite::Sealed => 2..=MAX_ROOT_UNIT / unit,
+        BlockWrite::Atomic => 2..=(ROOT_AREA as u64).div_ceil(unit) - 1,
+    };
     let older = torn.filter(|block| !longer.contains(block));
     longer.chain(older)
+}
+
+/// The result of [`elsewhere`] over the root positions it walked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Elsewhere {
+    Clear,
+    /// A read gap leaves a root possible at a walked position.
+    Unread,
+    /// The slot index that `block::verified` checked the block against, with the root's format ID or the block's
+    /// refusal.
+    Found(Slot, Result<FormatId, Undecodable>),
+}
+
+/// `elsewhere` checks root slots whose first piece fits entirely in `read` and whose exclusive end exceeds `from`:
+/// each slot of every other layout, and nominal slot `n` of the area's own layout when `own_slots[n]` is set.
+/// `read` covers the root-area prefix, and bit `n` of `pieces` is set when a read returned piece
+/// `n` of [`UNIT_BYTES`](super::layout::UNIT_BYTES) bytes. `elsewhere` skips a slot of another layout when
+/// [`block::excluded`] rules it out from its read first piece, and any slot when verification of the fully read slot
+/// returns `Err(Undecodable::Invalid)`. `elsewhere` skips slots whose exclusive end exceeds `read.len()`.
+/// The result is [`Elsewhere::Found`] for the first verified slot, else
+/// [`Elsewhere::Unread`] when a plausible slot holds an unread piece, else [`Elsewhere::Clear`].
+pub(crate) fn elsewhere(
+    crc: Crc32c,
+    area: &Area,
+    (read, pieces): (&[u8], u64),
+    from: usize,
+    own_slots: [bool; 2],
+) -> Elsewhere {
+    let unit = super::layout::UNIT_BYTES as usize;
+    let whole =
+        |at: usize, len: usize| (at / unit..(at + len) / unit).all(|n| pieces >> n & 1 == 1);
+    let own = (area.layout().unit as usize, area.block_write());
+    let atomic = (1..=MAX_ROOT_UNIT as usize / unit).map(|n| (n * unit, BlockWrite::Atomic));
+    let mut unread = false;
+    let found = std::iter::once((unit, BlockWrite::Sealed))
+        .chain(atomic)
+        .flat_map(|(len, write)| [Slot::A, Slot::B].map(|slot| (slot, len, write)))
+        .filter(|&(slot, len, write)| (len, write) != own || own_slots[slot.block() as usize])
+        .find_map(|(slot, len, write)| {
+            let nominal = (len, write) == own;
+            let at = slot.block() as usize * len;
+            if at + len <= from || at + unit > read.len() {
+                return None;
+            }
+            if !whole(at, unit) {
+                unread = true;
+                return None;
+            }
+            if !nominal && block::excluded(&read[at..at + unit], len, write) {
+                return None;
+            }
+            let block = read.get(at..at + len)?;
+            if !whole(at, len) {
+                unread = true;
+                return None;
+            }
+            let found = match nominal {
+                true => block::judged(crc, block, write, slot.block()),
+                false => block::verified(crc, block, write, slot.block()),
+            };
+            match found {
+                Err(Undecodable::Invalid) => None,
+                found => Some((slot, found)),
+            }
+        });
+    match found {
+        Some((slot, found)) => Elsewhere::Found(slot, found),
+        None if unread => Elsewhere::Unread,
+        None => Elsewhere::Clear,
+    }
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block.
@@ -335,14 +413,23 @@ fn valid(probed: &Probed) -> Option<&(FormatId, Root)> {
     probed.as_ref()?.as_ref().ok()
 }
 
-/// [`beside`] treats `whole`, the root at a longer layout's slot B candidate, as slot B for [`validate`]. It pairs `whole` with the first valid sealed probe (`a` before `b`), or with an invalid probe if both are invalid. A root of this version yields `FormatMismatch`. A root of another version yields `Unsupported` at slot B beside a valid probe and the refusal from [`foreign`] beside two invalid probes.
-pub(crate) fn beside(a: &Probed, b: &Probed, whole: Undecodable) -> MetadataOutcome {
+/// `whole` represents a root from another layout at `slot`. If [`validate`] accepts the resulting pair, [`beside`] returns `FormatMismatch`.
+pub(crate) fn beside(
+    a: &Probed,
+    b: &Probed,
+    (slot, whole): (Slot, Undecodable),
+) -> MetadataOutcome {
     let invalid: Probed = Some(Err(Undecodable::Invalid));
     let peer = [a, b]
         .into_iter()
         .find(|probed| valid(probed).is_some())
         .unwrap_or(&invalid);
-    validate(peer, &Some(Err(whole)))
+    let whole: Probed = Some(Err(whole));
+    let (a, b) = match slot {
+        Slot::A => (&whole, peer),
+        Slot::B => (peer, &whole),
+    };
+    validate(a, b)
         .err()
         .unwrap_or(MetadataOutcome::FormatMismatch)
 }

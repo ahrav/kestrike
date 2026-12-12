@@ -18,6 +18,11 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
+- **`/proc`.** Mounted, and numbering processes in the supervisor's own PID
+  namespace. A launch owns its gate's process descriptor only once `/proc`
+  shows it as the gate's; under another `/proc` every launch fails before
+  it records its intent or creates its cgroup, with an error whose text
+  holds ``check `/proc`:``.
 - **State, archive and `sim` artifact directories.** Directories owned by
   you, mode 0700, on a read-write xfs mount or a journaled ext4 mount
   (`data=ordered` or `data=journal`, barriers on). Every ancestor must be a
@@ -582,6 +587,24 @@ command: the `sweep` process's variables except every `LD_*` variable and
 `GLIBC_TUNABLES`, with the archive's library directory as the whole
 `LD_LIBRARY_PATH`. `sweep` adds three glibc allocator settings,
 `MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_` and `MALLOC_TOP_PAD_`.
+
+`sweep`, `fuzz` and the `sim` commands start the worker through the
+descriptor the archive's verification read the executable's digest through.
+The process such a command starts, directly or behind its gate, is the file
+that verification read, even when another file has taken the worker's name
+since. A worker's command line therefore begins with `/proc/self/fd/<n>` and
+`ps` shows `<n>` as its process name. The worker inherits that descriptor,
+read-only, and so do the processes it starts. `/proc/<pid>/exe` opens the
+running file, and its text names the archive's `worker` while that file
+stands at its name.
+
+Three starts go by path. The kernel maps the program interpreter from the
+path the worker requests, the interpreter maps each library by name from the
+archive's library directory, and a process the worker starts of itself, a
+fuzz merge's inner process and a fresh replay among them, starts at the path
+the worker reads as its own. A file that takes one of those names during a
+use can run in its place. The check after the use refuses such a file while
+it stands, and one put back whose identity differs.
 
 ### Histories in a sweep
 
@@ -1200,6 +1223,8 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
+ROOT/corpus.swap      while a merge's swap runs: the device and inode of the
+                      merged directory
 ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
@@ -1213,7 +1238,11 @@ A run goes through these steps:
    probes the archived worker with `-merge=1` and `-help=1`: a worker that
    refuses a merge exits 2, and a probe that cannot run or passes 60
    seconds exits 4. It restores the corpus when a kill cut a merge's
-   swap, and makes `findings.jsonl` and the key counts agree with the
+   swap: where `corpus.swap` stands, `corpus/` is kept only when it is
+   the directory that file records, and a root that holds another
+   directory at `corpus/` beside `corpus.old/` ends the run with exit 4
+   and every corpus directory as it stands. It makes `findings.jsonl`
+   and the key counts agree with the
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.
 2. It files the failure files that the last run started left, as a run

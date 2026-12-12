@@ -68,9 +68,11 @@ fn another_count_of_operands_is_refused_with_the_usage() {
 fn a_started_command_reads_the_end_of_input() {
     use crate::tools::json_field::replay_support::rerun_with_open_input;
 
-    let name = "tools::lane_quarantine::tests::a_started_command_reads_the_end_of_input";
-    if let Some(passed) = rerun_with_open_input(name) {
-        assert!(passed, "the command waited on the lane's standard input");
+    let name = "a_started_command_reads_the_end_of_input";
+    if let Some(second) = rerun_with_open_input(module_path!(), name) {
+        if let Err(report) = second {
+            panic!("{report}");
+        }
         return;
     }
     let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsString::from);

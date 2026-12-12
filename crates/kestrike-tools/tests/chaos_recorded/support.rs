@@ -4,10 +4,12 @@
 //! release, each embedded text hashes to the blob the head names for it, each row names a script at
 //! its pinned blob and holds every member, and the row count equals the pinned count.
 //!
-//! [`Tree::build`] writes a row's inputs into a scratch directory of its own. A base file marked
-//! `tree` comes from the checkout. [`Tree::build`] rejects the file if its blob differs from the blob
-//! named in the head. [`Outcome::differs`] compares what a library entry gave with the row: both
-//! streams, the exit code and every entry the run created, changed or removed below the tree.
+//! [`Tree::build`] writes a row's inputs into a scratch directory of its own. [`from_checkout`]
+//! reads a base file marked `tree`: a path below [`RUNS`] as the commit [`COMMIT`] holds it in the
+//! checkout's history, and any other path as the checkout's tree holds it. [`Tree::build`] rejects
+//! the file if its blob differs from the blob named in the head. [`Outcome::differs`] compares what
+//! a library entry gave with the row: both streams, the exit code and every entry the run created,
+//! changed or removed below the tree.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,6 +18,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges;
@@ -25,6 +28,7 @@ use sha1::Sha1;
 
 use crate::pre_push_checks::push::fresh;
 use crate::scratch_support::scratch_root;
+use crate::stand_in::{assert_written, install};
 
 /// The commit of `main` whose scripts the recorder ran.
 pub const COMMIT: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
@@ -424,6 +428,11 @@ impl Document {
         Ok(())
     }
 
+    /// `member` gives what the file's top-level object holds under `key`.
+    pub fn member(&self, key: &str) -> Option<&Value> {
+        self.value.get(key)
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = &Object> {
         let listed = self.value.get("rows").and_then(array).unwrap_or_default();
         listed.iter().filter_map(object)
@@ -474,12 +483,56 @@ impl Document {
     }
 }
 
+/// The directory of the runs of record. A base reads a file below it as the recording commit
+/// [`COMMIT`] holds it, from the checkout's history.
+const RUNS: &str = "chaos/runs/";
+
+/// [`STORED`] caches the bytes [`COMMIT`] holds, by path, for reads below [`RUNS`]. After a
+/// successful read of a path, later reads of it in this process return the cached bytes.
+static STORED: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// `stored` returns the bytes of `path` as [`COMMIT`] holds it, read from the checkout's history.
+///
+/// # Errors
+///
+/// `stored` returns an error naming `path` if `git` fails to start or exits with a failure.
+fn stored(path: &str) -> Result<Vec<u8>, String> {
+    let mut held = STORED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(data) = held.get(path) {
+        return Ok(data.clone());
+    }
+    let output = Command::new("git")
+        .args(["--no-replace-objects", "show", &format!("{COMMIT}:{path}")])
+        .current_dir(top())
+        .env_clear()
+        .envs(GIT)
+        .output()
+        .map_err(|error| format!("{path}: {error}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{path}: git returned {} for {COMMIT}: {}",
+            output.status,
+            said.trim_end()
+        ));
+    }
+    held.insert(path.to_owned(), output.stdout.clone());
+    Ok(output.stdout)
+}
+
+/// `from_checkout` returns the bytes of `path`: a path below [`RUNS`] as [`COMMIT`] holds it, read
+/// from the checkout's history, and any other path as the checkout's tree holds it.
+///
 /// # Errors
 ///
 /// `from_checkout` returns an error naming `path` if the read fails or the file's SHA-1 blob ID
 /// differs from `blob`.
 pub fn from_checkout(path: &str, blob: &str) -> Result<Vec<u8>, String> {
-    let data = fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?;
+    let data = if path.starts_with(RUNS) {
+        stored(path)?
+    } else {
+        fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?
+    };
     if blob_id::<Sha1>(&data) != blob {
         return Err(format!(
             "{path} is not the blob {blob} the recorded file names"
@@ -530,9 +583,15 @@ fn mode_of(entry: &Object) -> u32 {
     u32::from_str_radix(mode, 8).expect("a mode is octal digits")
 }
 
-fn written(path: &Path, data: &[u8], mode: u32) {
-    fs::write(path, data).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+/// A child forked by another test thread inherits any writable descriptor the test process holds.
+/// While the child holds that descriptor, the kernel rejects execution of the file.
+fn written(path: &Path, data: &[u8], mode: u32, started: &mut dyn FnMut()) {
+    if mode & 0o111 == 0 {
+        fs::write(path, data).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    } else {
+        assert_written(path, install(path, data, mode, |_| started()));
+    }
 }
 
 /// The environment of each `git` command that makes a base a repository. With the same files it
@@ -591,6 +650,10 @@ impl Tree {
     /// edits. It makes the base a repository with one commit if the base contains the `git` key,
     /// and then applies the row's edits in their order.
     pub fn build(document: &Document, row: &Object) -> Self {
+        Self::build_beside(document, row, &mut || {})
+    }
+
+    pub fn build_beside(document: &Document, row: &Object, started: &mut dyn FnMut()) -> Self {
         let parent = fs::canonicalize(scratch_root()).expect("the scratch root resolves");
         let scratch = fresh(&parent, "chaos-recorded-");
         let root = scratch.join("tree");
@@ -607,7 +670,8 @@ impl Tree {
             if file.get("dir").is_some() {
                 fs::create_dir_all(&target).expect("a base directory is made");
             } else if let Some(key) = file.get("use").and_then(string) {
-                written(&target, document.text(key).as_bytes(), mode_of(file));
+                let data = document.text(key).as_bytes();
+                written(&target, data, mode_of(file), started);
             } else {
                 let path = text_of(file, "tree");
                 let data = from_checkout(path, document.blob(path));
@@ -615,11 +679,12 @@ impl Tree {
                     &target,
                     &data.unwrap_or_else(|why| panic!("{why}")),
                     mode_of(file),
+                    started,
                 );
             }
         }
         for edit in base.get("edits").and_then(array).unwrap_or_default() {
-            tree.edit(object(edit).expect("an edit is an object"));
+            tree.edit(object(edit).expect("an edit is an object"), started);
         }
         if base.get("git").is_some() {
             git(&tree.root, &["init", "-q", "-b", "main"]);
@@ -628,7 +693,7 @@ impl Tree {
             tree.commit = Some(git(&tree.root, &["rev-parse", "HEAD"]).trim().to_owned());
         }
         for edit in items_of(row, "edits") {
-            tree.edit(object(edit).expect("an edit is an object"));
+            tree.edit(object(edit).expect("an edit is an object"), started);
         }
         tree
     }
@@ -710,17 +775,17 @@ impl Tree {
         }
     }
 
-    fn edit(&self, edit: &Object) {
+    fn edit(&self, edit: &Object, started: &mut dyn FnMut()) {
         let target = self.target(text_of(edit, "path"));
         let said = |key: &str| edit.get(key).and_then(string);
         if let Some(spans) = edit.get("splice").and_then(array) {
             let mode = fs::metadata(&target).expect("a spliced file stands").mode();
             let old = fs::read(&target).expect("a spliced file reads");
-            written(&target, &spliced(&old, spans), mode & 0o7777);
+            written(&target, &spliced(&old, spans), mode & 0o7777, started);
         } else if let Some(text) = said("text") {
-            written(&target, self.fill(text).as_bytes(), mode_of(edit));
+            written(&target, self.fill(text).as_bytes(), mode_of(edit), started);
         } else if let Some(digits) = said("hex") {
-            written(&target, &unhex(digits), mode_of(edit));
+            written(&target, &unhex(digits), mode_of(edit), started);
         } else if edit.get("remove").is_some() {
             let status = fs::symlink_metadata(&target).expect("a removed entry stands");
             let removed = if status.is_dir() {

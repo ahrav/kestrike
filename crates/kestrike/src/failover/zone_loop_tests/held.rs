@@ -90,7 +90,7 @@ fn run(bumps: u32, publisher: u64, entries: &[VolumeEntry], silent: &[u64]) -> R
 }
 
 fn row(run: &Run) -> (ShardState, Option<Blocker>) {
-    let row = run.tick.survey.status.shards[0];
+    let row = run.tick.survey.status().shards[0];
     (row.state, row.blocker)
 }
 
@@ -111,7 +111,7 @@ fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
         let at = Blocker::RestartHeld.position();
         assert_eq!(run.tick.part.blockers[at], 1, "bumps {bumps}");
         assert_eq!(run.tick.part.stale_serving, 0, "bumps {bumps}");
-        let steps = &run.tick.survey.plan.steps;
+        let steps = &run.tick.survey.plan().steps;
         assert!(steps.is_empty(), "bumps {bumps}: {steps:?}");
         assert!(!run.wrote, "bumps {bumps}: the blocker writes no store key");
     }

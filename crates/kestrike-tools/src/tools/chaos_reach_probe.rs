@@ -39,7 +39,7 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
             std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(2)),
         )
     };
-    if crate::chaos_harness::closed_at_start(2) {
+    if crate::tools::chaos_validate_contract::closed_at_start(2) {
         // SAFETY: as above; this second handle of descriptor 1 is never dropped either.
         let mut cause = unsafe {
             use std::os::fd::FromRawFd as _;

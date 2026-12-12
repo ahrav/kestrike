@@ -1300,13 +1300,13 @@ fn drawn_rounds(report: &super::Report) -> Result<Redrawn, String> {
 /// # Errors
 ///
 /// The place of the failure [`uninstalled`] returns: the refusal of `Shape::check`, then that of
-/// `Scenario::admits`, then a draw the root refuses.
+/// `Config::admits`, then a draw the root refuses.
 fn drawn_anew(config: &super::Config) -> Result<Anew, String> {
     let shape = &config.shape;
     if let Err(refused) = shape.check() {
         return Err(format!("the shape is refused: {refused:?}"));
     }
-    if let Err(refused) = config.scenario.admits(shape) {
+    if let Err(refused) = config.admits() {
         return Err(format!("the scenario refuses the shape: {refused:?}"));
     }
     let undrawn = || "the root draws no rounds".to_owned();

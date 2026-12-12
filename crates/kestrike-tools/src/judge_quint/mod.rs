@@ -13,6 +13,7 @@ mod result;
 mod roster;
 mod run;
 mod shards;
+mod sources;
 mod view;
 
 #[cfg(test)]
@@ -37,6 +38,8 @@ mod roster_tests;
 mod run_tests;
 #[cfg(test)]
 mod shards_tests;
+#[cfg(test)]
+mod sources_tests;
 #[cfg(test)]
 mod view_tests;
 
@@ -64,3 +67,4 @@ pub use run::{
     shard_name, shard_run,
 };
 pub use shards::{judge, judge_shards, shard_manifest, shard_pins};
+pub use sources::{BUILT, sources};

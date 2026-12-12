@@ -11,6 +11,7 @@
 //! WHOLE-OR-ABSENT: [`open`] admits a block only when its magic, version, recorded layout, crc, role, format ID, generation and self-index all match, checked in that order; a version other than [`VERSION`] reads `Foreign` when the block's role byte names the caller's role and its crc checks over the whole block, and `Unsupported` otherwise, whatever follows the version.
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 were damaged reads `Unsupported` and one whose layout bytes 12..24 were damaged reads `ForeignLayout`, each of which refuses a cold attach, where damage elsewhere reads `Invalid`. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
+use super::super::device::BlockWrite;
 use super::super::record::{Crc32c, RunningCrc};
 use super::sector::{WriteId, stamp, stamped};
 #[cfg(test)]
@@ -243,6 +244,79 @@ pub(crate) fn open(
         return Err(Undecodable::Invalid);
     }
     fields(block, role, index)
+}
+
+/// Returns the format ID of a root of another layout. The caller reads slot `index` at that layout's offset and block
+/// length: the sealed layout when `write` is `BlockWrite::Sealed`, otherwise the atomic layout of `block.len()` bytes. Any recorded prefix
+/// passes.
+///
+/// # Errors
+///
+/// For a version other than [`VERSION`] and [`SECTORED`] whose crc checks, `Foreign` when the role byte names the root
+/// and `Unsupported` otherwise. `Invalid` covers framing and root-field errors: a wrong magic, the other layout's
+/// version, a recorded unit other than `block.len()`, a failed crc, a sealed sector without the header's write
+/// identity, or a role, format ID, generation or self-index that `open` refuses.
+pub(crate) fn verified(
+    crc: Crc32c,
+    block: &[u8],
+    write: BlockWrite,
+    index: u64,
+) -> Result<FormatId, Undecodable> {
+    if excluded(block, block.len(), write) {
+        return Err(Undecodable::Invalid);
+    }
+    judged(crc, block, write, index)
+}
+
+pub(crate) fn judged(
+    crc: Crc32c,
+    block: &[u8],
+    write: BlockWrite,
+    index: u64,
+) -> Result<FormatId, Undecodable> {
+    if block.len() < HEAD || block[..VERSION_AT] != MAGIC {
+        return Err(Undecodable::Invalid);
+    }
+    let (sealed, own) = match write {
+        BlockWrite::Sealed => (true, SECTORED),
+        BlockWrite::Atomic => (false, VERSION),
+    };
+    let version = u16::from_le_bytes(field(block, VERSION_AT));
+    if version != own {
+        return Err(
+            match (checks(crc, block), block[ROLE_AT] == Role::Root as u8) {
+                (false, _) => Undecodable::Invalid,
+                (true, true) => Undecodable::Foreign { version },
+                (true, false) => Undecodable::Unsupported { version },
+            },
+        );
+    }
+    let framed = checks(crc, block)
+        && (!sealed
+            || (block.len() == super::checkpoint::UNIT_LEN && stamped(block, identity(block))));
+    if !framed {
+        return Err(Undecodable::Invalid);
+    }
+    fields(block, Role::Root, index).map(|(format, _, _)| format)
+}
+
+/// Whether `head`, the first bytes of a root position, rules out a root of the layout of `len`-byte blocks written with
+/// `write`. The first 24 bytes suffice to decide whether to exclude the position. If the version is unfamiliar,
+/// matching magic and unit length keep the position eligible for further checks.
+pub(crate) fn excluded(head: &[u8], len: usize, write: BlockWrite) -> bool {
+    if head.len() < UNITS_AT {
+        return false;
+    }
+    if head[..VERSION_AT] != MAGIC {
+        return true;
+    }
+    let other = match write {
+        BlockWrite::Sealed => VERSION,
+        BlockWrite::Atomic => SECTORED,
+    };
+    let recorded = u32::from_le_bytes(field(head, UNIT_AT));
+    !usize::try_from(recorded).is_ok_and(|unit| unit == len)
+        || u16::from_le_bytes(field(head, VERSION_AT)) == other
 }
 
 /// `Fold` processes a root wider than the reader's `layout.unit` in `layout.unit`-byte pieces and compares the whole-root crc32c with the stored crc.

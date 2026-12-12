@@ -72,6 +72,18 @@
 //!   every other shard carries the survey's blocker. Above that share the pass reads the owner's hold of every
 //!   shard and no step follows it, so the tick makes one pass of the view. The gate's rows bound the shards it can
 //!   watch, and the view reads their number in place of a count of the set.
+//! - SERVED: `open_deploy` opens the deploy phase only when `ZoneConfig::controller` is [`Controller::Serves`]. A loop
+//!   under [`Controller::Serves`] reads every host as under a move (`Moves::Unknown`) from [`ZoneLoop::new`] until
+//!   its open phase's gate has rebuilt from the controller's record (`ZoneLoop::moving`). A host the controller
+//!   moves outside the gate therefore gains a new role or a replacement's flip only from a loop that has taken the
+//!   controller's standing moves, and a successor in a new process waits for the controller's standing moves. A
+//!   loop under [`Controller::Absent`] reads the known empty set of moves until an `open_deploy` reaches it. That
+//!   open is refused `Unserved` and latches the loop: its phase stays closed, and it reads `Moves::Unknown` for the
+//!   rest of its life, so a loop a controller has reached gives no host a new role and flips no replacement
+//!   whatever its configuration names. The latch starts at the open the loop refuses: the roles a loop under
+//!   [`Controller::Absent`] gave ahead of that open stand, and a successor in a new process under the same
+//!   configuration reads the known empty set until an `open_deploy` reaches it. A zone therefore leaves
+//!   [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -90,6 +102,7 @@ use crate::failover::rollout::{
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::records;
+use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
@@ -113,9 +126,13 @@ pub struct Deploy {
     last: Option<TickOutcome>,
 }
 
-/// Why [`ZoneLoop::open_deploy`] kept the open phase.
+/// Why [`ZoneLoop::open_deploy`] left the deploy phase as it stood: an open phase stays open under its gate, and a
+/// closed phase stays closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRefusal {
+    /// The loop's validated configuration reads [`Controller::Absent`], so the loop holds no phase and the refusal
+    /// leaves it closed. The refusal latches the loop: from it on the loop reads every host as under a move (SERVED).
+    Unserved,
     /// `started_s` is at or below the open phase's.
     Stale,
     /// The resend interval leaves no resend tick inside the gate's progress bound for a first copy sent on the tick
@@ -217,16 +234,23 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// ```
     ///
     /// A reopened phase takes over the open phase's queued commands, so each command [`ZoneLoop::command`] accepted
-    /// gets a decision.
+    /// gets a decision. An accepted reopen withdraws the identity of the loop's latest survey (TICK-ORDER in
+    /// `zone_loop::actuate`): that survey's plan read the earlier gate, so [`ZoneLoop::actuate`] refuses it
+    /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
+    /// gate and withdraws nothing, and neither does an open the loop refuses.
     ///
     /// # Errors
     ///
+    /// [`OpenRefusal::Unserved`] when `ZoneConfig::controller` of the loop's validated configuration is
+    /// [`Controller::Absent`], ahead of every other refusal: such a loop holds no phase, and it reads every host as
+    /// under a move from that refusal on (SERVED).
     /// [`OpenRefusal::Stale`] when `started_s` is at or below the open phase's `started_s`, and
     /// [`OpenRefusal::RetryWindow`] when one tick plus the resend interval (the larger of `deadline_us` and one report
     /// period plus one tick), rounded up to the loop's tick, reaches the gate's progress bound, so a first copy sent on
     /// the tick after its admission and delivered `Unknown` would halt before its resend. An accepted open holds one
     /// resend tick inside the bound for that copy; each copy still waits for [`Gate::deliverable`], and the bound
-    /// runs from the admission whenever the first copy leaves. A refused open keeps the open phase.
+    /// runs from the admission whenever the first copy leaves. A refused open leaves the phase as it stood: a
+    /// refused reopen keeps the open phase and its gate, and a refused first open leaves the phase closed.
     pub fn open_deploy(
         &mut self,
         _gate: &StandbyGate,
@@ -234,6 +258,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         deadline_us: NonZeroU32,
         started_s: u32,
     ) -> Result<(), OpenRefusal> {
+        if self.bounds.config().controller == Controller::Absent {
+            self.unserved = true;
+            return Err(OpenRefusal::Unserved);
+        }
         if (self.deploy.as_ref()).is_some_and(|deploy| started_s <= deploy.started_s) {
             return Err(OpenRefusal::Stale);
         }
@@ -246,7 +274,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if resent.is_none_or(|resent_us| resent_us >= bounds.progress_us()) {
             return Err(OpenRefusal::RetryWindow);
         }
-        let commands = (self.deploy.take()).map_or_else(Vec::new, |deploy| deploy.commands);
+        let reopened = self.deploy.take();
+        if reopened.is_some() {
+            self.survey.revoke();
+        }
+        let commands = reopened.map_or_else(Vec::new, |deploy| deploy.commands);
         self.deploy = Some(Deploy {
             gate: Gate::new(bounds),
             started_s,
@@ -261,7 +293,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log and its standing moves outside
-    /// the gate. `None` while the phase is closed.
+    /// the gate. `None` while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's
+    /// latest survey (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
+    /// before it, so [`ZoneLoop::actuate`] refuses that survey `Superseded` whether or not the rebuild changed the
+    /// loop's reading of the moves. A rebuild that fails changes no row or move of the gate and withdraws no
+    /// identity. On a gate that had rebuilt it turns the loop's reading of the moves to unknown
+    /// ([`ZoneLoop::moving`]), so `actuate` refuses `Superseded` a survey taken under the known reading; on a gate
+    /// that had not, the reading stands and the failure supersedes nothing.
     pub fn rebuild_deploy(
         &mut self,
         log: Vec<Action>,
@@ -269,7 +307,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        Some(deploy.gate.rebuild(log, moves, now_us))
+        let rebuilt = deploy.gate.rebuild(log, moves, now_us);
+        if rebuilt.is_ok() {
+            self.survey.revoke();
+        }
+        Some(rebuilt)
     }
 
     /// # Errors
@@ -314,8 +356,24 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy.as_ref().map(Deploy::gate)
     }
 
+    /// The hosts under a move outside the gate, as the plan, the flip and the actuation read them (SERVED). A
+    /// rebuilt gate gives its standing moves ([`Gate::host_moves`]). `moving` reports [`Moves::Unknown`] for an open
+    /// phase whose gate has not rebuilt, for a closed phase under [`Controller::Serves`], and for a loop under
+    /// [`Controller::Absent`] from the `open_deploy` it refused `Unserved`. A loop under [`Controller::Absent`] that
+    /// no `open_deploy` has reached reads the known empty set.
+    pub(super) fn moving(&self) -> Moves {
+        match (&self.deploy, self.bounds.config().controller) {
+            (Some(deploy), _) if deploy.gate.rebuilt() => {
+                Moves::Known(deploy.gate.host_moves().map(|held| held.host).collect())
+            }
+            (Some(_), _) | (None, Controller::Serves) => Moves::Unknown,
+            (None, Controller::Absent) if self.unserved => Moves::Unknown,
+            (None, Controller::Absent) => Moves::NONE,
+        }
+    }
+
     pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
-        let Ok(view) = &survey.observation.zone else {
+        let Ok(view) = &survey.observation().zone else {
             return;
         };
         if self.deploy.is_none() {
@@ -406,7 +464,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
             })
             .collect();
-        let rows = &survey.status.shards;
+        let rows = &survey.status().shards;
         let shards = (view.shards.iter())
             .filter_map(|seen| {
                 let at = rows
@@ -439,7 +497,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 })
             })
             .collect();
-        let complete = survey.observation.complete;
+        let complete = survey.observation().complete;
         let unread = (view.shards.iter()).any(|seen| match &view.census {
             Ok(census) => seen.unread(census),
             Err(_) => seen.records.is_err(),
@@ -461,9 +519,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
-                hosts: survey.status.holds.zone_host || suspecting,
+                hosts: survey.status().holds.zone_host || suspecting,
                 store_alarm: self.reconciler.store_state().0 != Alarm::Clear,
-                warming: survey.status.holds.warm_up || unreported,
+                warming: survey.status().holds.warm_up || unreported,
                 designating,
                 // The survey reads the records of the directory's shards alone.
                 inventory: false,
@@ -479,7 +537,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         survey: &Survey,
         now_us: u64,
     ) -> Option<Vec<(Shard, Option<Blocker>)>> {
-        let view = survey.observation.zone.as_ref().ok()?;
+        let view = survey.observation().zone.as_ref().ok()?;
         let observation = self.gate_view(survey, view, now_us, designating(survey));
         let blockers = (observation.shards.iter()).map(|fact| (fact.shard, fact.blocker));
         Some(blockers.collect())
@@ -491,7 +549,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// unreleased, and the copy's end state. `None` while the phase is closed or the zone view failed.
     #[cfg(test)]
     pub(crate) fn gate_answers(&self, survey: &Survey, now_us: u64) -> Option<[GateAnswer; 2]> {
-        let view = survey.observation.zone.as_ref().ok()?;
+        let view = survey.observation().zone.as_ref().ok()?;
         let deploy = self.deploy.as_ref()?;
         let designating = designating(survey);
         let answer = |every: bool| {
@@ -547,8 +605,8 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
-fn designating(survey: &Survey) -> bool {
-    (survey.plan.steps.iter()).any(|step| {
+pub(super) fn designating(survey: &Survey) -> bool {
+    (survey.plan().steps.iter()).any(|step| {
         matches!(
             step,
             Step::Designate { .. } | Step::Replace { host: Some(_), .. }
@@ -608,16 +666,6 @@ pub(super) fn held(deploy: Option<&Deploy>, observation: &Observation) -> BTreeS
             (standing && !fresh).then_some(shard)
         })
         .collect()
-}
-
-/// The hosts under a move outside the gate of the open phase ([`Gate::host_moves`]), which the plan leaves out of
-/// its choices (MOVE-EXCLUDED in `zone_loop::plan`).
-pub(super) fn moving(deploy: Option<&Deploy>) -> Moves {
-    match deploy {
-        Some(deploy) if !deploy.gate.rebuilt() => Moves::Unknown,
-        Some(deploy) => Moves::Known(deploy.gate.host_moves().map(|held| held.host).collect()),
-        None => Moves::NONE,
-    }
 }
 
 /// Drops each designation that would pair an owner host in flight with a standby host that is in flight or is the

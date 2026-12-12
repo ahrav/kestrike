@@ -1,4 +1,5 @@
-//! The scanner returns each process start it recognizes, its line and the guard that credits it.
+//! The scanner returns each recognized process start with its line and any credit from a live
+//! guard or the spawner's path.
 
 use std::collections::BTreeMap;
 
@@ -18,12 +19,16 @@ const METHODS: &str = "spawn output status";
 const LIBC: &str = "clone system daemon";
 const HELPER: &str = "spawn_quiet";
 
-/// The scan credits [`SPAWNS`] calls through this path to the spawner's module because that
-/// module takes the spawn guard. Under a live guard of the caller the spawner waits on that
-/// guard, so the scan reports a call there that ends in the spawner's type and method.
+/// The spawner's module takes the spawn guard, so the scan credits to that module a call of a
+/// [`SPAWNS`] method through `crate::exact_child::ExactChild` and a call of [`ENTRY`] through
+/// `crate::exact_child`. The spawner waits on a guard its caller holds, so the scan reports a call
+/// under a held guard that names the spawner's type and method or ends in `exact_child::run`.
 const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
 const SPAWNS: &str = "spawn spawn_under";
+const ENTRY: &str = "run";
 const BINDINGS: &str = "mod as type struct enum union";
+/// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
+/// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
 const MARK: &str = "libc : : SYS_close_range , 3_i64 , 0xffff_ffff_i64 , \
     libc : : CLOSE_RANGE_CLOEXEC as : : core : : primitive : : i64 , 0_i64 , 0_i64 , 0_i64";
 
@@ -47,7 +52,8 @@ impl std::fmt::Display for Credit {
     }
 }
 
-/// `credit` is `None` for a start the scan reports. `function` names the enclosing named body.
+/// `credit` is `None` for a start the scan reports. `function` names the enclosing named body; it
+/// is empty for a start outside a named body or read after the tree walk.
 #[derive(Debug)]
 pub struct Start {
     pub line: usize,
@@ -139,13 +145,14 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
     let (method, library) = (listed(METHODS, named), named == "libc" && colons(1));
     let mut statement = words[..at].iter().rev().take_while(|word| *word != ";");
     let threaded = named == "spawn" && word(-3) == "thread";
+    let renamed = library && word(3) == "self" && word(4) == "as";
     let token = if listed(CALLS, named) || named == HELPER {
         named.to_owned()
     } else if strict && method && word(-1) == "." && matches!(word(1), "()" | "(#") {
         format!(".{named}()")
     } else if colons(-2)
         && !threaded
-        && (method || listed(SPAWNS, named))
+        && (method || listed(SPAWNS, named) || named == ENTRY && word(-3) == SPAWNER[1])
         && (!colons(1) || word(3) == "<")
     {
         named.to_owned()
@@ -154,7 +161,9 @@ fn shape(words: &[String], at: usize, strict: bool, attribute: bool) -> Option<S
             || strict && (matches!(word(3), "{" | "*") || word(3) == "self" && word(4) != "as"))
     {
         format!("libc::{}", word(3))
-    } else if strict && matches!(named, "Command" | "libc" | "include") && word(1) == "as" {
+    } else if strict
+        && (matches!(named, "Command" | "libc" | "include") && word(1) == "as" || renamed)
+    {
         format!("{named} as")
     } else if strict && word(-1) == "fn" && listed(LIBC, named) {
         named.to_owned()
@@ -278,6 +287,9 @@ struct Scan {
     /// Inside an `extern` block, the visitor treats the identifier after `fn` as a name token when
     /// `shape` returns `None`.
     foreign: bool,
+    /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
+    /// names the spawner's type.
+    own: bool,
 }
 
 impl Scan {
@@ -325,6 +337,40 @@ impl Scan {
     /// `attributed` holds for a call that has an argument with an outer attribute.
     fn attributed(&self, paren: &syn::token::Paren) -> bool {
         self.attributed.contains(&paren.span.open().start())
+    }
+
+    /// `spawner` holds for a qualified self type whose path ends in the spawner's type or in an
+    /// alias of it, so `<crate::exact_child::ExactChild>::spawn` reads as a call of the spawner.
+    fn spawner(&self, mut own: &syn::Type) -> bool {
+        while let syn::Type::Paren(syn::TypeParen { elem, .. }) = own {
+            own = elem;
+        }
+        let syn::Type::Path(own) = own else {
+            return false;
+        };
+        let last = own.path.segments.last().map(|step| name(&step.ident));
+        last.is_some_and(|last| {
+            last == SPAWNER[2] || self.own && last == "Self" || self.aliases.contains(&last)
+        })
+    }
+
+    fn entries(&mut self, module: &Ident, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Name(syn::UseName { ident })
+            | syn::UseTree::Rename(syn::UseRename { ident, .. }) => {
+                if name(ident) == ENTRY {
+                    self.record(ident, ENTRY.to_owned(), false);
+                } else if name(ident) == "self" && matches!(tree, syn::UseTree::Rename(_)) {
+                    self.record(ident, format!("{} as", SPAWNER[1]), false);
+                }
+            }
+            syn::UseTree::Glob(_) => self.record(module, format!("{}::*", SPAWNER[1]), false),
+            syn::UseTree::Group(group) => {
+                let items = group.items.iter();
+                items.for_each(|item| self.entries(module, item));
+            }
+            syn::UseTree::Path(_) => {}
+        }
     }
 
     fn marked(&self, call: &syn::ExprCall) -> Option<LineColumn> {
@@ -450,6 +496,7 @@ impl<'ast> Visit<'ast> for Scan {
             return visit::visit_expr_call(self, call);
         };
         let plain = !self.attributed(&call.paren_token);
+        let mut read = false;
         if let Some(last) = path.path.segments.last() {
             let named = name(&last.ident);
             let [root, module, spawner] = SPAWNER;
@@ -458,12 +505,25 @@ impl<'ast> Visit<'ast> for Scan {
             }
             let held =
                 |body: &(String, Guards, bool, bool)| body.3 || body.1.iter().any(|guard| guard.2);
-            let (spawns, held) = (listed(SPAWNS, &named), self.bodies.iter().any(held));
-            let whole = ends(path, &[root, module, spawner, &named], true);
-            let spawned = plain && spawns && !held && whole;
+            let spawns = listed(SPAWNS, &named);
+            let whole = if spawns {
+                ends(path, &[root, module, spawner, &named], true)
+            } else {
+                ends(path, &[root, module, ENTRY], true)
+            };
             let typed = |typed: &str| ends(path, &[typed, &named], false);
             let typed = typed(spawner) || self.aliases.iter().any(|alias| typed(alias));
-            let waits = spawns && (held || !plain) && typed;
+            let typed = typed || self.own && ends(path, &["Self", &named], false);
+            let own = path.qself.as_ref().is_some_and(|own| self.spawner(&own.ty));
+            let entry = ends(path, &[module, ENTRY], false);
+            let reports = spawns && (typed || own) || entry;
+            read = whole || reports;
+            if read {
+                call.args.iter().for_each(|arg| self.visit_expr(arg));
+            }
+            let held = self.bodies.iter().any(held);
+            let spawned = plain && !held && whole;
+            let waits = (held || !plain) && reports;
             let number = named == "syscall" && !self.globbed && unlisted(call.args.first());
             let exact = plain && !self.globbed && ends(path, &["libc", "syscall"], true);
             let mark = exact.then(|| self.marked(call)).flatten();
@@ -478,7 +538,9 @@ impl<'ast> Visit<'ast> for Scan {
             mark.and_then(|mark| self.places.remove(&mark));
         }
         visit::visit_expr_path(self, path);
-        call.args.iter().for_each(|arg| self.visit_expr(arg));
+        if !read {
+            call.args.iter().for_each(|arg| self.visit_expr(arg));
+        }
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
@@ -522,6 +584,20 @@ impl<'ast> Visit<'ast> for Scan {
         visit::visit_use_name(self, leaf);
     }
 
+    fn visit_use_path(&mut self, path: &'ast syn::UsePath) {
+        if name(&path.ident) == SPAWNER[1] {
+            self.entries(&path.ident, &path.tree);
+        }
+        visit::visit_use_path(self, path);
+    }
+
+    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
+        if name(&leaf.ident) == SPAWNER[1] {
+            self.record(&leaf.ident, format!("{} as", SPAWNER[1]), false);
+        }
+        visit::visit_use_rename(self, leaf);
+    }
+
     fn visit_type_param(&mut self, param: &'ast syn::TypeParam) {
         if name(&param.ident) == "libc" {
             self.record(&param.ident, "libc".to_owned(), false);
@@ -530,21 +606,41 @@ impl<'ast> Visit<'ast> for Scan {
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
-        use syn::Item::{ExternCrate, ForeignMod, Type, Use, Verbatim};
-        let used = |tree: TokenTree| matches!(tree, TokenTree::Ident(word) if word == "use");
+        use syn::Item::{ExternCrate, ForeignMod, Impl, Type, Use, Verbatim};
+        let used = |tree: &TokenTree| matches!(tree, TokenTree::Ident(word) if *word == "use");
         if let Verbatim(tokens) = item
-            && tokens.clone().into_iter().any(used)
+            && tokens.clone().into_iter().any(|tree| used(&tree))
         {
             let mut found = Vec::new();
             idents(tokens.clone(), &mut found);
             let bound = found.iter().filter(|ident| name(ident) == "libc");
             bound.for_each(|ident| self.record(ident, "libc".to_owned(), false));
+            // The item imports the helper where the helper's name is a leaf of its tree: the name
+            // occupies the source-name position and ends its group or precedes `,`.
+            let tree = tokens.clone().into_iter().skip_while(|tree| !used(tree));
+            let mut imported = Vec::new();
+            idents(tree.collect(), &mut imported);
+            for ident in imported.iter().filter(|ident| name(ident) == HELPER) {
+                let leaf = self
+                    .places
+                    .get(&at(ident))
+                    .is_some_and(|(level, place, _)| {
+                        let words = &self.levels[*level].0;
+                        let next = words.get(*place + 1).map(String::as_str);
+                        let renames = *place > 0 && words[*place - 1] == "as";
+                        !renames && matches!(next, None | Some(","))
+                    });
+                if leaf {
+                    self.places.remove(&at(ident));
+                }
+            }
         }
-        let (outer, foreign) = (self.strict, self.foreign);
+        let (outer, foreign, own) = (self.strict, self.foreign, self.own);
         self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
         self.foreign = matches!(item, ForeignMod(_));
+        self.own = matches!(item, Impl(item) if self.spawner(&item.self_ty));
         visit::visit_item(self, item);
-        (self.strict, self.foreign) = (outer, foreign);
+        (self.strict, self.foreign, self.own) = (outer, foreign, own);
     }
 
     fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {

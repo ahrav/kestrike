@@ -685,6 +685,7 @@
 {"enum":"storage::volume::open::OpenReason","variant":"Load","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OwnerLock","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"SingleReach","sites":[],"state":"unmeasured"},
+{"enum":"storage::volume::open::OpenReason","variant":"Caused","sites":[["storage/volume/open.rs","OpenReason::unloadable","call"]],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OpenedWarm","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OpenedCold","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OpenedFresh","sites":[],"state":"unmeasured"},

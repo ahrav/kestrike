@@ -14,13 +14,12 @@ mod harness {
     use std::path::Path;
 
     use super::NAME;
-    use crate::chaos_harness::closed_at_start;
     use crate::chaos_harness::run::{Streams, run_scenario_on};
     use crate::chaos_harness::{Judge, Start};
     use crate::judges;
     use crate::process::ignore_file_size_signal;
     use crate::stream::emit;
-    use crate::tools::chaos_validate_contract::codec_at_start;
+    use crate::tools::chaos_validate_contract::{closed_at_start, codec_at_start};
 
     /// `terminal` asks the terminal on descriptor 1 for its window size and gives its columns, or
     /// `None` where the descriptor is no terminal.

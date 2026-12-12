@@ -3,46 +3,60 @@
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
 //!   refusal record, a single-reach hold file, their staging files or a soak-store entry before it truncates or
 //!   writes the receipt.
+//! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
+//!   directory's path names another directory than the one the owner lock holds, so a receipt addressed through
+//!   the path is compared with the records it can reach.
 //! - CREATED-ONLY-REMOVAL: [`Entry`] anchors cleanup to the opened creation directory even if a directory link in
 //!   the receipt path changes.
 
-use std::ffi::CString;
-use std::fs::{File, Metadata, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 
 use super::store::STORE_DIR;
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, MAPPINGS_NAME, REFUSAL_PREFIX, STAGING_SUFFIX,
-    UNCONFIRMED_PREFIX,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME, OwnerLock,
+    REFUSAL_PREFIX, STAGING_SUFFIX, UNCONFIRMED_PREFIX,
 };
 
-/// `state` must be the locked state directory.
+/// `open_receipt` resolves every state-record lookup through the directory `state` holds. Behind those lookups,
+/// and ahead of the create of an absent receipt and of the truncation of an existing one, it requires the state
+/// directory's path to name the held directory at that read.
 ///
 /// # Errors
 ///
 /// Returns an error if the receipt names a block device, cannot be opened or created, aliases a state record, or
-/// fails metadata inspection or truncation. State-directory read errors also propagate. Cleanup failures are
-/// appended to the original error.
-pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
+/// fails metadata inspection or truncation, and if the state directory's path names another directory than the
+/// held one. State-directory read errors also propagate. Cleanup failures are appended to the original error.
+pub fn open_receipt(path: &Path, state: &OwnerLock) -> Result<File, String> {
     let block = "KESTRIKE_SOAK_RECEIPT names a block device";
     if std::fs::metadata(path).is_ok_and(|named| named.file_type().is_block_device()) {
         return Err(block.to_owned());
     }
     let cannot = || format!("{} cannot be created", path.to_string_lossy());
     let entry = Entry::of(path).map_err(|_| cannot())?;
+    #[cfg(test)]
+    if let Some(pause) = BEHIND_PARENT.take() {
+        pause();
+    }
     let (file, created) = match entry.open(libc::O_WRONLY) {
         Ok(file) => (file, false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Some(record) = entry.record(state)? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
             }
+            still_named(state)?;
+            entry.still_parent(path)?;
             let file = entry
                 .open(libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
                 .map_err(|_| cannot())?;
+            #[cfg(test)]
+            if let Some(pause) = BEHIND_CREATE.take() {
+                pause();
+            }
             (file, true)
         }
         Err(_) => return Err(cannot()),
@@ -54,7 +68,10 @@ pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
             if own.file_type().is_block_device() {
                 return Err(block.to_owned());
             }
-            alias(state, &own).map(|()| own)
+            alias(state, &own)?;
+            still_named(state)?;
+            still_target(path, &own)?;
+            Ok(own)
         });
     let own = match checked {
         Ok(own) => own,
@@ -81,28 +98,21 @@ pub fn open_receipt(path: &Path, state: &Path) -> Result<File, String> {
 }
 
 /// `Entry` anchors receipt opens and cleanup to the same opened directory.
-struct Entry {
-    directory: File,
-    name: CString,
+struct Entry<'p> {
+    directory: HeldDirectory,
+    readable: File,
+    name: &'p OsStr,
 }
 
-impl Entry {
-    fn of(path: &Path) -> io::Result<Self> {
-        let bytes = path.as_os_str().as_bytes();
-        let (directory, name) = match bytes.iter().rposition(|&byte| byte == b'/') {
-            Some(0) => (&b"/"[..], &bytes[1..]),
-            Some(at) => (&bytes[..at], &bytes[at + 1..]),
-            None => (&b"."[..], bytes),
-        };
-        if matches!(name, b"" | b"." | b"..") {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let name = CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(Path::new(std::ffi::OsStr::from_bytes(directory)))?;
-        Ok(Self { directory, name })
+impl<'p> Entry<'p> {
+    fn of(path: &'p Path) -> io::Result<Self> {
+        let (directory, name) = HeldDirectory::containing(path)?;
+        let readable = directory.readable()?;
+        Ok(Self {
+            directory,
+            readable,
+            name,
+        })
     }
 
     /// The record an absent entry of this name would stand for: a reserved name in `state`, or any name in the soak
@@ -111,72 +121,76 @@ impl Entry {
     /// # Errors
     ///
     /// `record` propagates errors from metadata lookups for `state` and the opened parent, and from [`store`].
-    fn record(&self, state: &Path) -> Result<Option<String>, String> {
+    fn record(&self, state: &OwnerLock) -> Result<Option<String>, String> {
         let own = self
             .directory
             .metadata()
             .map_err(|error| format!("receipt: {error}"))?;
-        let within =
-            |directory: &Metadata| (own.dev(), own.ino()) == (directory.dev(), directory.ino());
         let name = self.name.to_string_lossy();
-        let root = std::fs::metadata(state).map_err(state_lookup)?;
-        if reserved(self.name.to_bytes()) && within(&root) {
+        let state = state.directory();
+        if state.is(&own).map_err(state_lookup)? && reserved(self.name.as_bytes()) {
             return Ok(Some(name.into_owned()));
         }
-        Ok(store(state)
-            .map_err(store_lookup)?
-            .filter(within)
-            .map(|_| format!("{STORE_DIR}/{name}")))
+        let within = match store(state).map_err(store_lookup)? {
+            Some(store) => store.is(&own).map_err(store_lookup)?,
+            None => false,
+        };
+        Ok(within.then(|| format!("{STORE_DIR}/{name}")))
     }
 
     fn open(&self, flags: libc::c_int) -> io::Result<File> {
-        let mode: libc::mode_t = 0o666;
-        // SAFETY: `name` is NUL-terminated and `directory` is an open directory descriptor this entry owns.
-        let fd = unsafe {
-            libc::openat(
-                self.directory.as_raw_fd(),
-                self.name.as_ptr(),
-                flags | libc::O_CLOEXEC,
-                mode,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
+        self.directory.entry(self.name, flags, 0o666)
+    }
+
+    fn still_parent(&self, path: &Path) -> Result<(), String> {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let named = std::fs::metadata(parent)
+            .and_then(|named| self.directory.is(&named))
+            .map_err(|error| format!("receipt: {error}"))?;
+        if !named {
+            return Err(MOVED.to_owned());
         }
-        // SAFETY: a nonnegative result is a descriptor this process now owns.
-        Ok(unsafe { File::from_raw_fd(fd) })
+        Ok(())
     }
 
     fn remove(&self, own: &Metadata) -> Result<(), String> {
         let failed = |error: io::Error| format!("removing the receipt: {error}");
-        let named = self
-            .open(libc::O_PATH | libc::O_NOFOLLOW)
-            .and_then(|named| named.metadata())
-            .map_err(failed)?;
+        let named = self.directory.link_metadata(self.name).map_err(failed)?;
         if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
             return Err(
                 "removing the receipt: its name links another file, which stays".to_owned(),
             );
         }
-        // SAFETY: `name` is NUL-terminated and `directory` is an open directory descriptor.
-        if unsafe { libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0) } != 0 {
-            return Err(failed(io::Error::last_os_error()));
-        }
-        self.directory
-            .sync_all()
+        self.directory.unlink(self.name).map_err(failed)?;
+        (self.readable.sync_all())
             .map_err(|error| format!("syncing the receipt's directory: {error}"))
     }
 }
 
-/// `store` returns metadata for `state/STORE_DIR`, or `None` if the lookup yields `NotFound`.
+const MOVED: &str = "receipt: the receipt's path names another entry than the one opened";
+
+fn still_target(path: &Path, own: &Metadata) -> Result<(), String> {
+    let named = std::fs::metadata(path).map_err(|error| format!("receipt: {error}"))?;
+    if (named.dev(), named.ino()) != (own.dev(), own.ino()) {
+        return Err(MOVED.to_owned());
+    }
+    Ok(())
+}
+
+/// `store` returns a held directory for [`STORE_DIR`] under `state`, or `None` on `NotFound`.
 ///
 /// # Errors
 ///
 /// `store` returns `NotADirectory` for a symlink or a file at that path and propagates other lookup errors.
-fn store(state: &Path) -> io::Result<Option<Metadata>> {
-    match std::fs::symlink_metadata(state.join(STORE_DIR)) {
-        Ok(entry) if entry.is_dir() => Ok(Some(entry)),
-        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+fn store(state: &HeldDirectory) -> io::Result<Option<HeldDirectory>> {
+    match state.subdirectory(OsStr::new(STORE_DIR)) {
+        Ok(store) => Ok(Some(store)),
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            Err(io::ErrorKind::NotADirectory.into())
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -191,43 +205,63 @@ fn store(state: &Path) -> io::Result<Option<Metadata>> {
 /// `alias` returns an error if the receipt aliases a state record, listing the state directory fails, [`store`]
 /// returns an error, listing the store directory fails, reading a record's metadata fails with an error other than
 /// `NotFound`, or reading a store entry fails.
-fn alias(state: &Path, own: &Metadata) -> Result<(), String> {
-    let same = |path: &Path| match std::fs::metadata(path) {
+fn alias(state: &OwnerLock, own: &Metadata) -> Result<(), String> {
+    let shown = state.state_dir();
+    let same = |directory: &HeldDirectory, shown: &Path, name: &OsStr| match directory
+        .target_metadata(name)
+    {
         Ok(record) => Ok((record.dev(), record.ino()) == (own.dev(), own.ino())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("receipt: {}: {error}", path.display())),
+        Err(error) => Err(format!("receipt: {}: {error}", shown.join(name).display())),
     };
+    let state = state.directory();
     for name in FIXED {
         for staged in [name.to_owned(), format!("{name}{STAGING_SUFFIX}")] {
-            if same(&state.join(&staged))? {
+            if same(state, shown, OsStr::new(&staged))? {
                 return Err(format!("KESTRIKE_SOAK_RECEIPT names the {staged} record"));
             }
         }
     }
     // A retained refusal record, a hold file and their staging files carry a digest in their names, so a prefix
     // finds them.
-    let records = std::fs::read_dir(state).map_err(state_lookup)?;
-    for entry in records {
-        let entry = entry.map_err(state_lookup)?;
-        let name = entry.file_name();
-        if digested(name.as_bytes()) && same(&entry.path())? {
+    for name in state.names().map_err(state_lookup)? {
+        if digested(name.as_bytes()) && same(state, shown, &name)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {} record",
                 name.to_string_lossy()
             ));
         }
     }
-    if store(state).map_err(store_lookup)?.is_none() {
+    let Some(store) = store(state).map_err(store_lookup)? else {
         return Ok(());
-    }
-    for entry in std::fs::read_dir(state.join(STORE_DIR)).map_err(store_lookup)? {
-        let entry = entry.map_err(store_lookup)?;
-        if same(&entry.path())? {
+    };
+    for name in store.names().map_err(store_lookup)? {
+        if same(&store, &shown.join(STORE_DIR), &name)? {
             return Err(format!(
                 "KESTRIKE_SOAK_RECEIPT names the {STORE_DIR}/{} record",
-                entry.file_name().to_string_lossy()
+                name.to_string_lossy()
             ));
         }
+    }
+    Ok(())
+}
+
+/// The guards above compare a receipt with the records of the directory the lock holds. `still_named` requires the
+/// state directory's path, read without following a final link, to name that directory, so a receipt addressed
+/// through the path is judged against the records it could reach. The answer describes the path at this read.
+fn still_named(state: &OwnerLock) -> Result<(), String> {
+    let held = state.directory();
+    let canonical = std::fs::symlink_metadata(state.state_dir())
+        .and_then(|named| held.is(&named))
+        .map_err(state_lookup)?;
+    let given = std::fs::metadata(state.named())
+        .and_then(|named| held.is(&named))
+        .map_err(state_lookup)?;
+    if !(canonical && given) {
+        return Err(
+            "receipt: the state directory's path names another directory than the locked one"
+                .to_owned(),
+        );
     }
     Ok(())
 }
@@ -272,6 +306,8 @@ fn reserved(name: &[u8]) -> bool {
 #[cfg(test)]
 thread_local! {
     static BEFORE_REMOVAL: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_PARENT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEHIND_CREATE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]

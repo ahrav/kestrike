@@ -56,6 +56,39 @@ fn queued(names: &mut Vec<OsString>, route: &Path) {
 ///
 /// A failure to open or inspect `state` produces an error naming `KESTRIKE_CELL_STATE`. Entering `state`, or opening it at the final name, produces `KESTRIKE_CELL_WORKLOAD: a path outside the state directory`. Other workload path resolution and open failures produce `KESTRIKE_CELL_WORKLOAD`.
 pub(crate) fn admitted(state: &Path, path: &Path) -> Result<File, String> {
+    let route = routed(state, path, "WORKLOAD")?;
+    let unproved = |_: io::Error| Reader::name("WORKLOAD");
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(route.named())
+        .map_err(unproved)?;
+    let meta = held.metadata().map_err(unproved)?;
+    match (meta.dev(), meta.ino()) == route.owned {
+        true => Err(format!(
+            "{}: a path outside the state directory",
+            Reader::name("WORKLOAD")
+        )),
+        false => Ok(held),
+    }
+}
+
+/// `Route` pins the final component's resolved parent directory.
+pub(crate) struct Route {
+    owned: (u64, u64),
+    _pinned: File,
+    parent: File,
+    last: OsString,
+}
+
+impl Route {
+    pub(crate) fn named(&self) -> std::path::PathBuf {
+        within(&self.parent).join(&self.last)
+    }
+}
+
+/// `routed` resolves `path`'s parent and uses `Reader::name(short)` for input-path errors.
+pub(crate) fn routed(state: &Path, path: &Path, short: &str) -> Result<Route, String> {
     let directory = |dir: &Path| {
         let flags = libc::O_PATH | libc::O_DIRECTORY;
         let held = OpenOptions::new()
@@ -65,14 +98,14 @@ pub(crate) fn admitted(state: &Path, path: &Path) -> Result<File, String> {
         let meta = held.metadata()?;
         Ok::<_, io::Error>(((meta.dev(), meta.ino()), held))
     };
-    let (owned, _pinned) = directory(state).map_err(|error| {
+    let (owned, pinned) = directory(state).map_err(|error| {
         let (name, kind) = (Reader::name("STATE"), error.kind());
         let state = state.display();
         format!("{name}: the state directory {state} does not resolve: {kind:?}")
     })?;
-    let unproved = |_: io::Error| Reader::name("WORKLOAD");
+    let unproved = |_: io::Error| Reader::name(short);
     let placement = || {
-        let name = Reader::name("WORKLOAD");
+        let name = Reader::name(short);
         format!("{name}: a path outside the state directory")
     };
     let outside = |held: File| {
@@ -80,14 +113,14 @@ pub(crate) fn admitted(state: &Path, path: &Path) -> Result<File, String> {
         match (meta.is_dir(), (meta.dev(), meta.ino()) == owned) {
             (true, false) => Ok(held),
             (true, true) => Err(placement()),
-            (false, _) => Err(Reader::name("WORKLOAD")),
+            (false, _) => Err(Reader::name(short)),
         }
     };
     let root = || outside(directory(Path::new("/")).map_err(unproved)?.1);
-    let last = path.file_name().ok_or_else(|| Reader::name("WORKLOAD"))?;
+    let last = path.file_name().ok_or_else(|| Reader::name(short))?;
     let spelled = path.as_os_str().as_encoded_bytes();
     if !spelled.ends_with(last.as_encoded_bytes()) {
-        return Err(Reader::name("WORKLOAD"));
+        return Err(Reader::name(short));
     }
     let mut names = Vec::new();
     queued(&mut names, path.parent().unwrap_or(Path::new("")));
@@ -105,7 +138,7 @@ pub(crate) fn admitted(state: &Path, path: &Path) -> Result<File, String> {
         }
         links += 1;
         if links > LINKS {
-            return Err(Reader::name("WORKLOAD"));
+            return Err(Reader::name(short));
         }
         let target = std::fs::read_link(within(&at).join(&name)).map_err(unproved)?;
         if target.is_absolute() {
@@ -115,16 +148,12 @@ pub(crate) fn admitted(state: &Path, path: &Path) -> Result<File, String> {
     }
     #[cfg(test)]
     stepped(1);
-    let held = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(within(&at).join(last))
-        .map_err(unproved)?;
-    let meta = held.metadata().map_err(unproved)?;
-    match (meta.dev(), meta.ino()) == owned {
-        true => Err(placement()),
-        false => Ok(held),
-    }
+    Ok(Route {
+        owned,
+        _pinned: pinned,
+        parent: at,
+        last: last.to_owned(),
+    })
 }
 
 pub(crate) fn captured(held: &File) -> Result<Vec<u8>, String> {

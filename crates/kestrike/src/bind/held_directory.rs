@@ -1,0 +1,228 @@
+//! [`HeldDirectory`] uses its directory descriptor for entry lookups, opens, renames, removals and listings.
+//!
+//! - HELD-DIRECTORY: each entry-name argument is one path component, resolved in the directory the descriptor
+//!   was opened on. Operations stay anchored to the held directory even when its original path names another
+//!   directory.
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+use super::walk::{Directory, RECORDS};
+
+/// An `O_PATH` descriptor of a directory. Its open needs search permission on the directories above and none on
+/// the directory itself.
+#[derive(Debug)]
+pub(crate) struct HeldDirectory(File);
+
+/// # Errors
+///
+/// `InvalidInput` for an empty name, `.`, `..`, and a name that holds `/` or a NUL byte.
+fn component(name: &OsStr) -> io::Result<CString> {
+    let bytes = name.as_bytes();
+    if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    CString::new(bytes).map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+impl HeldDirectory {
+    /// `open` follows a final symbolic link and holds the resulting directory.
+    ///
+    /// # Errors
+    ///
+    /// `open` propagates the open error, including `ENOTDIR` when `path` resolves to a non-directory.
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::opened(path, 0)
+    }
+
+    /// `open_nofollow` fails with `ENOTDIR` or `ELOOP` for a symbolic link as the final component of `path`.
+    pub(crate) fn open_nofollow(path: &Path) -> io::Result<Self> {
+        Self::opened(path, libc::O_NOFOLLOW)
+    }
+
+    /// `read(true)` meets the access mode `OpenOptions` requires; the kernel ignores the access mode under
+    /// `O_PATH`.
+    fn opened(path: &Path, flags: libc::c_int) -> io::Result<Self> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags)
+            .open(path)
+            .map(Self)
+    }
+
+    /// `containing` holds the directory of `path`'s last component and returns that component. A bare file name
+    /// selects the current directory.
+    ///
+    /// # Errors
+    ///
+    /// `containing` returns `InvalidInput` when `path.file_name()` is `None` or `path` continues past that name,
+    /// as `record/` and `record/.` do, and propagates errors from opening the parent directory.
+    pub(crate) fn containing(path: &Path) -> io::Result<(Self, &OsStr)> {
+        let name = path
+            .file_name()
+            .filter(|name| path.as_os_str().as_bytes().ends_with(name.as_bytes()))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Ok((Self::open(parent)?, name))
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<Metadata> {
+        self.0.metadata()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn anchored(&self) -> std::path::PathBuf {
+        Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
+    }
+
+    pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
+        component(name).map(drop)
+    }
+
+    pub(crate) fn is(&self, other: &Metadata) -> io::Result<bool> {
+        let own = self.metadata()?;
+        Ok((own.dev(), own.ino()) == (other.dev(), other.ino()))
+    }
+
+    /// `mode` specifies the requested permissions when `flags` create an entry.
+    ///
+    /// # Errors
+    ///
+    /// `entry` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
+    /// propagates errors from `openat`.
+    pub(crate) fn entry(
+        &self,
+        name: &OsStr,
+        flags: libc::c_int,
+        mode: libc::mode_t,
+    ) -> io::Result<File> {
+        self.openat(&component(name)?, flags, mode)
+    }
+
+    fn openat(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
+        loop {
+            // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the
+            // directory's descriptor open through it. `openat` reads its variadic `mode` argument only when
+            // `flags` hold `O_CREAT` or `O_TMPFILE`, and `mode` is passed on every call.
+            let fd = unsafe {
+                libc::openat(
+                    self.0.as_raw_fd(),
+                    name.as_ptr(),
+                    flags | libc::O_CLOEXEC,
+                    mode,
+                )
+            };
+            if fd >= 0 {
+                // SAFETY: a nonnegative result is a descriptor this process now owns.
+                return Ok(unsafe { File::from_raw_fd(fd) });
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    /// `link_metadata` returns the metadata of the entry itself: for a symbolic link, the link's own.
+    ///
+    /// # Errors
+    ///
+    /// `link_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry.
+    pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+        self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
+            .metadata()
+    }
+
+    /// `target_metadata` follows a symbolic link at `name` and returns the target's metadata.
+    ///
+    /// # Errors
+    ///
+    /// `target_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry
+    /// and for a dangling link.
+    pub(crate) fn target_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
+        self.entry(name, libc::O_PATH, 0)?.metadata()
+    }
+
+    /// # Errors
+    ///
+    /// `subdirectory` propagates [`entry`](Self::entry)'s errors, including `ENOTDIR` when `name` identifies a
+    /// symbolic link or a regular file.
+    pub(crate) fn subdirectory(&self, name: &OsStr) -> io::Result<Self> {
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        self.entry(name, flags, 0).map(Self)
+    }
+
+    /// # Errors
+    ///
+    /// `unlink` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
+    /// propagates `unlinkat` errors, including `EISDIR` when `name` identifies a directory.
+    pub(crate) fn unlink(&self, name: &OsStr) -> io::Result<()> {
+        let name = component(name)?;
+        // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the directory's
+        // descriptor open through it.
+        if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// `rename` replaces an entry at `to`. Both names resolve in the held directory.
+    ///
+    /// # Errors
+    ///
+    /// `rename` returns `InvalidInput` if either name is empty, equals `.` or `..`, or contains `/` or a NUL byte.
+    /// It propagates `renameat` errors.
+    pub(crate) fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let (from, to) = (component(from)?, component(to)?);
+        let directory = self.0.as_raw_fd();
+        // SAFETY: both names are NUL-terminated and outlive the call, and the borrow of `self` keeps the
+        // directory's descriptor open through it.
+        if unsafe { libc::renameat(directory, from.as_ptr(), directory, to.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// `links` reports whether `name`, read as the link itself, has the device and inode of `file`. The result
+    /// applies only to the entry observed during lookup.
+    ///
+    /// # Errors
+    ///
+    /// `links` propagates the lookup error, including `NotFound` when `name` is absent.
+    pub(crate) fn links(&self, name: &OsStr, file: &File) -> io::Result<bool> {
+        let (named, own) = (self.link_metadata(name)?, file.metadata()?);
+        Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
+    }
+
+    /// `readable` opens the held directory for reading: a directory sync and a listing need such a descriptor.
+    ///
+    /// # Errors
+    ///
+    /// `readable` propagates `openat` errors, including `EACCES` when the directory's mode withholds read
+    /// permission from the caller.
+    pub(crate) fn readable(&self) -> io::Result<File> {
+        self.openat(c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)
+    }
+
+    /// `names` preserves the order in which [`Directory::rest`] yields names.
+    ///
+    /// # Errors
+    ///
+    /// `names` propagates errors from [`Directory::open`] and [`Directory::rest`].
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
+        let listing = Directory::open(self.0.as_raw_fd(), c".")?;
+        let mut names = Vec::new();
+        listing.rest(&mut vec![0; RECORDS], |name| {
+            names.push(OsString::from_vec(name.to_bytes().to_vec()));
+        })?;
+        Ok(names)
+    }
+}

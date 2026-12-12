@@ -3,8 +3,8 @@
 //! then the envelope's and the guest's records, a member they lack as `None`.
 
 use super::report::{Summary, line};
-use super::suites::{count, modules_of, true_member, within};
-use super::values::{Number, holds, members_of, shown, sorted_items, sum};
+use super::suites::{count, counts_of, modules_of, quoted, true_member, within};
+use super::values::{Number, holds, shown, sorted_items, sum};
 use crate::json::{Integer, Value};
 use crate::python::{self, truthy, type_name};
 use crate::text::{Text, text};
@@ -17,16 +17,6 @@ fn inner<'v>(outer: Option<&'v Value>, key: &str) -> Result<Option<&'v Value>, S
         Some(outer) => true_member(outer, key),
         None => Ok(None),
     }
-}
-
-/// The names of `value`'s items, each in backquotes, with `, ` between each two.
-fn quoted(value: &Value, what: &str) -> Result<Text, Stop> {
-    let items = iterate(value, what)?;
-    let names: Vec<Text> = items
-        .iter()
-        .map(|name| text!("`", shown(Some(name)), "`"))
-        .collect();
-    Ok(Text::join(", ", &names))
 }
 
 fn or_none(text: Text) -> Text {
@@ -164,17 +154,7 @@ pub(super) fn qemu(
     let (envelope, guest) = (envelope.as_ref(), guest.as_ref());
     let declared = members(inventory, &["qemu"])?;
     let target = members(declared, &["target"])?;
-    let listed = members_of(targets, "the targets")?;
-    let counts = match target {
-        Value::String(name) => listed.get_text(name),
-        Value::Array(_) | Value::Object(_) => {
-            return Err(Stop::refused(format!(
-                "a {} names no target",
-                type_name(target)
-            )));
-        }
-        _ => None,
-    };
+    let counts = counts_of(targets, target)?;
     let tests = members(declared, &["tests"])?;
     let selected = python::len(tests)
         .ok_or_else(|| Stop::refused(format!("a {} of tests has no length", type_name(tests))))?;

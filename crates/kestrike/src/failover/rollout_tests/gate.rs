@@ -350,6 +350,8 @@ fn control_cold_on_mismatch_fails_the_compatibility_scenario() {
 
 #[test]
 fn the_format_table_reads_from_the_codecs_and_admits_itself() {
+    use crate::failover::records;
+
     let current = FormatSet::current();
     let rows = Family::ALL.map(|family| current.versions(family));
     assert_eq!(
@@ -362,6 +364,16 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     assert_eq!((volume.reads, volume.writes), ((2, 4), (2, 4)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 4), (2, 3)));
+    assert_eq!(
+        (
+            records::SHARD_VERSION,
+            records::STANDBY_VERSION,
+            records::SINGLE_REACH_VERSION,
+            records::SHARD_CREATE_MAX,
+        ),
+        (2, 3, 4, records::STANDBY_VERSION),
+        "the shard record's versions, and a create writes up to the standby version"
+    );
     let one = |family| current.versions(family).writes;
     let probe = u32::from(crate::failover::detect::probe::VERSION);
     assert_eq!(one(Family::Probe), (probe, probe));

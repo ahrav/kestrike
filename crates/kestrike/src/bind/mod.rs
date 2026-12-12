@@ -124,10 +124,9 @@
 //!   of `/proc/thread-self`, reads `/proc/sys/kernel/overflowuid` and opens
 //!   its lock entry under
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
-//!   `<attribute>` and `device` through `/proc/self/fd/<n>`, where `<n>` is
-//!   the device directory's file descriptor; that path resolves `<n>` in the
-//!   thread-group leader's descriptor table, so it names the opened directory
-//!   while the calling thread shares that table and the leader is live. [`Host::in_initial_pid_namespace`]
+//!   `<attribute>` and `device` through `/proc/thread-self/fd/<n>`, where
+//!   `<n>` is the device directory's file descriptor in the calling thread's
+//!   own descriptor table. [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is
@@ -139,6 +138,20 @@
 //!   by: a table that is itself another file system's text takes
 //!   `CAP_SYS_ADMIN` in the tool's mount namespace to place, which is the
 //!   privilege to unbind the device directly, and is outside this guard.
+//! - A tool the binder starts is polled and signaled through a process
+//!   descriptor only once `/proc` shows the value `pidfd_open` returned as
+//!   a process descriptor of the tool's PID and a wait by PID behind the
+//!   open finds the tool running (`tool`). The read of that record goes
+//!   through `openat2`, so a tool run needs Linux 5.6 or later, below the
+//!   5.14 that the ENI's capture needs, and a `/proc` that numbers the
+//!   binder's PID namespace; where either is missing every open is
+//!   refused: a run whose tool has exited at the wait behind the open
+//!   still returns its result, a run whose tool still runs then returns
+//!   the open's error, and a stop or a drop signals that tool by PID
+//!   behind a wait that found it running, as for every refused open
+//!   (`tool`). The check refuses 0, which a seccomp filter's error answer
+//!   returns, and each value that `/proc` does not show as a process
+//!   descriptor of the tool's PID.
 
 mod authority;
 #[cfg(test)]
@@ -152,6 +165,8 @@ mod capture_closing_tests;
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
+#[cfg(test)]
+mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
 mod count_cut_tests;
@@ -164,6 +179,8 @@ mod eni;
 mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
+#[cfg(test)]
+mod eni_thread_view_tests;
 #[cfg(test)]
 mod entering_ring_tests;
 #[cfg(test)]
@@ -183,10 +200,17 @@ mod group;
 mod group_hardware_tests;
 #[cfg(test)]
 mod guest_tests;
+mod held_directory;
+#[cfg(test)]
+mod held_directory_tests;
+#[cfg(test)]
+mod held_sysfs_tests;
 mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod identity_thread_view_tests;
 mod joined_threads;
 #[cfg(test)]
 mod joined_threads_tests;
@@ -208,6 +232,8 @@ pub(crate) mod mappings_tests;
 mod metadata;
 #[cfg(test)]
 mod metadata_tests;
+#[cfg(test)]
+mod mount_order_tests;
 #[cfg(test)]
 mod network_tests;
 #[cfg(test)]
@@ -289,6 +315,7 @@ pub use binder::{
 };
 pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
+pub(crate) use held_directory::HeldDirectory;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
@@ -301,6 +328,8 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
+#[cfg(test)]
+pub(crate) use mappings::Unconfirmed;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};

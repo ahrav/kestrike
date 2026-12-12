@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 /// The crate roots this crate's `Cargo.toml` dependencies bind;
 /// `external_crates_list_every_manifest_dependency` holds the list equal
 /// to the manifest's dependency keys.
-pub(crate) const EXTERNAL_CRATES: [&str; 17] = [
+pub(crate) const EXTERNAL_CRATES: [&str; 19] = [
     "libc",
     "memchr",
     "polyval",
@@ -30,6 +30,8 @@ pub(crate) const EXTERNAL_CRATES: [&str; 17] = [
     "serde_json",
     "unicode_ident",
     "litrs",
+    "proc_macro2",
+    "syn",
     "unit_test_attribute",
     "campaign_supervisor",
 ];
@@ -478,6 +480,8 @@ const SOURCE_MAX: u64 = 4 << 20;
 /// - If a directory or file under `dir` cannot be read.
 /// - If a file path lies outside `root`.
 /// - If a `.rs` file under `dir` is longer than `SOURCE_MAX` bytes.
+/// - If `sources` encounters a symbolic link under `dir` or a `.rs` entry there whose type is special (such as a
+///   FIFO, socket, or device).
 pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
     sources_within(root, dir, SOURCE_MAX, found);
 }
@@ -488,22 +492,66 @@ pub(crate) fn sources_within(
     limit: u64,
     found: &mut Vec<(String, String)>,
 ) {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let same = |seen: &fs::Metadata, entered: &fs::Metadata| {
+        (seen.dev(), seen.ino()) == (entered.dev(), entered.ino())
+    };
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
-            sources_within(root, &path, limit, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let name = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            let len = fs::metadata(&path).unwrap().len();
-            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
-            found.push((name, fs::read_to_string(&path).unwrap()));
+        let name = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let seen = fs::symlink_metadata(&path).unwrap();
+        let kind = seen.file_type();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        let source = path.extension().is_some_and(|ext| ext == "rs");
+        if !kind.is_dir() && !source {
+            continue;
         }
+        if let Some(between) = TYPED.take() {
+            between(&path);
+        }
+        if kind.is_dir() {
+            let entered = fs::metadata(&path).unwrap();
+            assert!(same(&seen, &entered), "{name}: replaced behind its type");
+            sources_within(root, &path, limit, found);
+            continue;
+        }
+        assert!(kind.is_file(), "{name}: no regular file");
+        let mut opened = fs::OpenOptions::new();
+        let file = opened
+            .read(true)
+            .custom_flags(NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let meta = file.metadata().unwrap();
+        assert!(meta.is_file(), "{name}: no regular file");
+        assert!(same(&seen, &meta), "{name}: replaced behind its type");
+        let len = meta.len();
+        assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+        let mut text = String::with_capacity(usize::try_from(len).unwrap());
+        let read = file.take(limit.saturating_add(1)).read_to_string(&mut text);
+        let len = read.unwrap() as u64;
+        assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+        found.push((name, text));
     }
 }
+
+/// Linux's `O_NONBLOCK`, so an open of a FIFO that took a source's name returns at once. The oracle's import guard
+/// holds this file to the standard library, which names no open flag.
+const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0 };
+
+thread_local! {
+    /// `sources_within` takes and runs this callback with an entry's path between its read of the entry's type
+    /// and its open of the entry.
+    pub(crate) static TYPED: std::cell::RefCell<Option<Between>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+type Between = Box<dyn FnOnce(&Path)>;
 
 /// Every `.rs` file under each `crates/*/src` directory as its path relative to the workspace root and its text, in
 /// path order. The first call of a test process reads the files, and every call returns that one read.
@@ -518,16 +566,41 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let mut found = Vec::new();
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
-            if src.is_dir() {
-                sources(&root, &src, &mut found);
+        workspace_within(&root)
+    })
+}
+
+/// Every `.rs` file under each `crates/*/src` directory of `root` as its path relative to `root` and its text, in
+/// path order.
+///
+/// # Panics
+///
+/// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
+/// - If a listing or the read of an entry's type fails.
+/// - If [`sources`] panics under a `src` directory.
+pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let unlinked = |entry: &fs::DirEntry| {
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        let name = path.strip_prefix(root).unwrap().to_string_lossy();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        kind.is_dir()
+    };
+    for member in fs::read_dir(root.join("crates")).unwrap() {
+        let member = member.unwrap();
+        if !unlinked(&member) {
+            continue;
+        }
+        for entry in fs::read_dir(member.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == "src" && unlinked(&entry) {
+                sources(root, &entry.path(), &mut found);
             }
         }
-        found.sort();
-        found
-    })
+    }
+    found.sort();
+    found
 }
 
 pub(crate) fn test_source(path: &str) -> bool {
@@ -604,11 +677,15 @@ fn oracle_sources_import_only_std_and_oracle_submodules() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Each crate of the list stands in one dependency table of the manifest,
+/// but `kept_threads`, which stands in two: the library takes it with no
+/// feature, and the test targets add the feature `child`.
 #[test]
 fn external_crates_list_every_manifest_dependency() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = fs::read_to_string(path).unwrap();
     let mut expected = EXTERNAL_CRATES.map(str::to_string).to_vec();
+    expected.push("kept_threads".to_owned());
     expected.sort();
     assert_eq!(manifest_crates(&manifest), expected);
 }
@@ -688,6 +765,125 @@ extra = ["dep:plain"]
             "table_form",
         ]
     );
+}
+
+/// `literal_spans` returns the inclusive byte offsets of each comment,
+/// string and character lexeme in `text`.
+fn literal_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let (kind, end) = lexeme(text, at);
+        if matches!(kind, Lexeme::Comment | Lexeme::Str { .. } | Lexeme::Char) {
+            found.push((at, end - 1));
+        }
+        at = end;
+    }
+    found
+}
+
+#[test]
+fn a_raw_string_is_one_literal() {
+    for (text, literals) in [
+        (r#"(r"a\", "b")"#, vec![(1, 5), (8, 10)]),
+        (r##"f(r#"a ")" b"#, c)"##, vec![(2, 13)]),
+        (r##"[br#"a"b"#, 0]"##, vec![(1, 9)]),
+        (r#"(bar"\"", "z")"#, vec![(4, 7), (10, 12)]),
+        (r###"f(r##"a "#)" b"##, c)"###, vec![(2, 16)]),
+        (r##"(r#gen, r#"x"#)"##, vec![(8, 13)]),
+        (r##"(r#"a \"#)"##, vec![(1, 8)]),
+        (r#"r"a\" (x)"#, vec![(0, 4)]),
+        (r#"(r"", x)"#, vec![(1, 3)]),
+        (r#"(b"\"", x)"#, vec![(1, 5)]),
+        (r#"(c"\"", x)"#, vec![(1, 5)]),
+        (r##"(cr#"a"b"#, 0)"##, vec![(1, 9)]),
+        (r#"(_r"\"", x)"#, vec![(3, 6)]),
+        (r#"(0r"\"", x)"#, vec![(3, 6)]),
+        (r#"(ér"\"", x)"#, vec![(4, 7)]),
+        (r#"(abr"\"", x)"#, vec![(4, 7)]),
+        (r#"('r"a\"b")"#, vec![(3, 8)]),
+        (r##"(r#r"\"")"##, vec![(4, 7)]),
+        (r#"("a"r"\"")"#, vec![(1, 4), (5, 8)]),
+        (r#"("a"br"\"")"#, vec![(1, 5), (6, 9)]),
+        (r##"(r#"a"#r"\"")"##, vec![(1, 7), (8, 11)]),
+        (r#"(#r"\")"#, vec![(2, 5)]),
+        (r##"("a"#r"\")"##, vec![(1, 3), (5, 8)]),
+        (r##"("a"r#r"\")"##, vec![(1, 4), (6, 9)]),
+        (r##"(cr#"a"r"b"#, 0)"##, vec![(1, 11)]),
+        (r##"(/* r#" */ r#"x"#, y)"##, vec![(1, 9), (11, 16)]),
+        (r#"(/* a /* b */ " */ x)"#, vec![(1, 17)]),
+        (r#"("/*", x)"#, vec![(1, 4)]),
+        (r##"("a"r"\""#r"\")"##, vec![(1, 4), (5, 8), (10, 13)]),
+        (r###"(r##"a"##r"\"")"###, vec![(1, 9), (10, 13)]),
+        (r##"(/* r#" */"a"#r"\")"##, vec![(1, 9), (10, 12), (14, 17)]),
+        (r##"(ar#r"\")"##, vec![(4, 7)]),
+        (r#"(cr"a\", x)"#, vec![(1, 6)]),
+        (r#"(/*/ x */)"#, vec![(1, 8)]),
+        (r#"(/* /*/ */ */)"#, vec![(1, 12)]),
+        (r###"f(r##"a "x# "b"##, c)"###, vec![(2, 16)]),
+        (r#"('\"', '"', "x")"#, vec![(1, 4), (7, 9), (12, 14)]),
+        (
+            r##"(r#"a"#r#"b"#r"\" "c", '"')"##,
+            vec![(1, 7), (9, 11), (13, 16), (18, 20), (23, 25)],
+        ),
+        (r##"(br#"a"#r"\"" '"')"##, vec![(1, 8), (9, 12), (14, 16)]),
+        (r##"('r#r"\" '"')"##, vec![(5, 10)]),
+        (r#"(/* /* /* */ */ */)"#, vec![(1, 17)]),
+        (r#"("", x)"#, vec![(1, 2)]),
+        (r##"f("#bigint")"##, vec![(2, 10)]),
+        ("(\u{2028}r\"a\\\", \"b\")", vec![(4, 8), (11, 13)]),
+        (r#"('\'','"')"#, vec![(1, 4), (6, 8)]),
+        (r#"('é','"')"#, vec![(1, 4), (6, 8)]),
+        (r##"(r#r#r"\", x)"##, vec![(5, 8)]),
+        (r###"(r##"a "#r"\") b"##, tail)"###, vec![(1, 18)]),
+        ("b", vec![]),
+        ("br", vec![]),
+        ("cr", vec![]),
+        ("r#", vec![]),
+        ("x r", vec![]),
+        (r#"/* r#""#, vec![(0, 5)]),
+        (r#"r"a\""#, vec![(0, 4)]),
+        (r##"r#"a\"#"##, vec![(0, 6)]),
+        (r#"cr"a\""#, vec![(0, 5)]),
+        (r#"x // r""#, vec![(2, 6)]),
+    ] {
+        assert_eq!(literal_spans(text), literals, "{text}");
+    }
+    for marks in 1..=8 {
+        let (full, short) = ("#".repeat(marks), "#".repeat(marks - 1));
+        let text = format!("r{full}\"a \"{short} \"b\"{full}");
+        assert_eq!(literal_spans(&text), [(0, text.len() - 1)], "{text}");
+        let suffixed = format!("{text}r\"\\\"\" '\"'");
+        let (string, character) = (text.len() + 1, text.len() + 6);
+        assert_eq!(
+            literal_spans(&suffixed),
+            [
+                (0, text.len()),
+                (string, string + 3),
+                (character, character + 2)
+            ],
+            "{suffixed}"
+        );
+    }
+    for ahead in (0..0x3000).filter_map(char::from_u32) {
+        let (text, at) = (format!("{ahead}r\"\""), ahead.len_utf8());
+        let literal = match ahead {
+            '"' => continue,
+            'b' | 'c' => (0, 3),
+            '_' | '\'' => (at + 1, at + 2),
+            _ if ahead.is_ascii_digit() || is_xid_start(ahead) => (at + 1, at + 2),
+            _ => (at, at + 2),
+        };
+        assert_eq!(literal_spans(&text), [literal], "{ahead:?}");
+    }
+    for open in [r##"(r#"a", "b")"##, r#"("a)"#] {
+        assert_eq!(lexeme(open, 1), (Lexeme::Unclosed, open.len()), "{open}");
+    }
+    let groups = "\"a\"#r\"x\" ".repeat(64);
+    let literals: Vec<_> = (0..64)
+        .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
+        .collect();
+    assert_eq!(literal_spans(&groups), literals);
 }
 
 /// `tokens` consumes a literal's suffix with the literal and a lifetime's

@@ -1,0 +1,508 @@
+//! The cases exercise [`sources`] against a scratch Git repository.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use super::sources::sources_within;
+use super::{BUILT, WRITER, sources};
+use crate::environ::{self, Environ};
+use crate::genmc::refusal::{Code, Error};
+use crate::git::{REPOSITORY_VARIABLES, git_spawned};
+use crate::kani::{COMPILED, MANIFESTS};
+use crate::paths::tests::Scratch;
+use crate::process::{self, Interrupt};
+
+const GIT_LIMIT: Duration = Duration::from_secs(30);
+
+const COMMITTER: [&str; 8] = [
+    "-c",
+    "user.name=case",
+    "-c",
+    "user.email=case@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=",
+];
+
+const FILES: [&str; 9] = [
+    "Cargo.toml",
+    "crates/kestrike/src/lib.rs",
+    "crates/spdk-sys/src/lib.rs",
+    "crates/kestrike-tools/src/lib.rs",
+    "crates/kept-threads/src/lib.rs",
+    "crates/unit-test-attribute/src/lib.rs",
+    "scripts/tool.sh",
+    ".cargo/config.toml",
+    ".github/workflows/agent-checks.yml",
+];
+
+struct Checkout {
+    top: PathBuf,
+    environ: Environ,
+    scratch: Scratch,
+}
+
+fn ran(top: &Path, environ: &Environ, lead: &[&str], words: &[&str]) -> std::process::Output {
+    let child = git_spawned(environ, |git| {
+        git.args(lead)
+            .arg("-C")
+            .arg(top)
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .expect("git starts");
+    process::captured_within(child, GIT_LIMIT, &Interrupt::new())
+        .expect("no signal is recorded")
+        .expect("the capture ends")
+        .expect("git ends within the bound")
+}
+
+impl Checkout {
+    fn git(&self, words: &[&str]) -> String {
+        let output = ran(&self.top, &self.environ, &COMMITTER, words);
+        assert!(
+            output.status.success(),
+            "git {words:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("git prints UTF-8")
+            .trim()
+            .to_owned()
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.top.join(path);
+        let parent = path.parent().expect("a file has a parent");
+        fs::create_dir_all(parent).expect("the parent is made");
+        fs::write(&path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn checked(&self, revision: &str) -> Result<(), Error> {
+        sources(&self.top, OsStr::new(revision), &self.environ)
+    }
+}
+
+fn host_git() -> PathBuf {
+    let path = std::env::var_os("PATH").expect("the test process has a PATH");
+    std::env::split_paths(&path)
+        .map(|entry| entry.join("git"))
+        .find(|git| {
+            fs::metadata(git)
+                .is_ok_and(|status| status.is_file() && status.permissions().mode() & 0o111 != 0)
+        })
+        .expect("the host's PATH holds git")
+}
+
+fn unborn() -> Checkout {
+    let scratch = Scratch::new("sources");
+    let top = scratch.0.join("top");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&top)
+        .expect("the top is made");
+    let mut path = OsString::from(host_git().parent().expect("git has a directory"));
+    path.push(":/usr/bin:/bin");
+    let environ: Environ = vec![
+        ("PATH".into(), path),
+        ("HOME".into(), scratch.0.clone().into()),
+        ("GIT_CEILING_DIRECTORIES".into(), scratch.0.clone().into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+    ];
+    let checkout = Checkout {
+        top,
+        environ,
+        scratch,
+    };
+    checkout.git(&["init", "--quiet", "--template="]);
+    checkout
+}
+
+fn committed() -> Checkout {
+    let checkout = unborn();
+    for file in FILES {
+        checkout.write(file, "one\n");
+    }
+    checkout.git(&[&["add", "--"][..], &FILES[..]].concat());
+    checkout.git(&["commit", "--quiet", "-m", "one"]);
+    checkout
+}
+
+impl Checkout {
+    fn stand_in(&mut self, word: &str, body: &str) {
+        let bin = self.scratch.0.join("bin");
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&bin)
+            .expect("the stand-in's directory is made");
+        let script = format!(
+            "#!/bin/sh\ncase \" $* \" in *\" {word} \"*) {body} ;; esac\nexec '{}' \"$@\"\n",
+            host_git().display()
+        );
+        crate::stand_in::executable_private(&bin.join("git"), &script);
+        let mut path = OsString::from(bin);
+        path.push(":/usr/bin:/bin");
+        environ::set(&mut self.environ, "PATH", path);
+    }
+}
+
+fn refusal(result: Result<(), Error>) -> String {
+    match result {
+        Err(Error::Refusal(refusal)) => {
+            assert_eq!(refusal.code(), Code::ToolFailure, "{refusal}");
+            refusal.reason().to_owned()
+        }
+        other => panic!("{other:?} is no refusal"),
+    }
+}
+
+fn differs(entry: &str) -> String {
+    format!("the sources the Quint lane builds differ from the commit: {entry}")
+}
+
+#[test]
+fn a_clean_checkout_at_the_commit_read_passes_with_files_outside_the_built_paths() {
+    let checkout = committed();
+    let head = checkout.head();
+    checkout.checked(&head).expect("the commit's files pass");
+    for outside in [
+        "crates/campaign-supervisor/src/extra.rs",
+        ".cargo/mutants.toml",
+        ".github/workflows/extra.yml",
+        "Cargo.lock",
+    ] {
+        checkout.write(outside, "\n");
+    }
+    checkout
+        .checked(&head)
+        .expect("a file outside the built paths passes");
+    unborn()
+        .checked("")
+        .expect("an unborn HEAD passes an empty revision");
+}
+
+#[test]
+fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
+    for file in FILES {
+        let checkout = unborn();
+        checkout.write(file, "\n");
+        assert_eq!(
+            refusal(checkout.checked("")),
+            differs(&format!("?? {file}")),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
+    for file in &FILES[1..6] {
+        let checkout = committed();
+        let extra = file.replace("lib.rs", "extra.rs");
+        checkout.write(".gitignore", "extra.rs\n");
+        checkout.write(&extra, "\n");
+        assert_eq!(
+            refusal(checkout.checked(&checkout.head())),
+            differs(&format!("!! {extra}")),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_tracked_file_that_differs_from_the_commit_is_refused_by_its_status_entry() {
+    for file in FILES {
+        let checkout = committed();
+        let head = checkout.head();
+        checkout.write(file, "two\n");
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            differs(&format!(" M {file}")),
+            "{file}"
+        );
+        checkout.git(&["add", "--", file]);
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            differs(&format!("M  {file}")),
+            "{file}"
+        );
+        checkout.git(&["rm", "--quiet", "--force", "--cached", "--", file]);
+        fs::remove_file(checkout.top.join(file)).expect("the file is removed");
+        assert_eq!(
+            refusal(checkout.checked(&head)),
+            differs(&format!("D  {file}")),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn a_changed_file_whose_index_entry_git_skips_is_refused_by_its_tag() {
+    for (mark, tag) in [("--assume-unchanged", "h"), ("--skip-worktree", "S")] {
+        let checkout = committed();
+        checkout.git(&["update-index", mark, "scripts/tool.sh"]);
+        checkout.write("scripts/tool.sh", "two\n");
+        assert_eq!(
+            refusal(checkout.checked(&checkout.head())),
+            format!(
+                "the sources the Quint lane builds hold an index entry marked to be skipped: \
+                 {tag} scripts/tool.sh"
+            ),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn a_head_at_another_commit_than_the_one_read_is_refused_with_both_commits() {
+    let moved = |read: &str, found: &str| {
+        format!(
+            "the checkout moved from the commit {read} to the commit {found} while the Quint lane ran"
+        )
+    };
+    let checkout = committed();
+    let before = checkout.head();
+    checkout.git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+    let after = checkout.head();
+    assert_ne!(before, after);
+    assert_eq!(refusal(checkout.checked(&before)), moved(&before, &after));
+    assert_eq!(refusal(checkout.checked("")), moved("none", &after));
+    assert_eq!(refusal(unborn().checked(&before)), moved(&before, "none"));
+    checkout.checked(&after).expect("the commit read passes");
+}
+
+#[test]
+fn a_revision_of_another_form_than_a_full_object_id_is_refused() {
+    let checkout = committed();
+    let head = checkout.head();
+    let upper = head.to_uppercase();
+    for (given, repr) in [
+        ("HEAD", "'HEAD'".to_owned()),
+        (&head[..12], format!("'{}'", &head[..12])),
+        (upper.as_str(), format!("'{upper}'")),
+        (" ", "' '".to_owned()),
+    ] {
+        assert_eq!(
+            refusal(checkout.checked(given)),
+            format!("--revision names no commit ID: {repr}")
+        );
+    }
+    let bytes = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff");
+    let refused = refusal(sources(&checkout.top, bytes, &checkout.environ));
+    assert_eq!(refused, "--revision names no commit ID: '\\udcff'");
+}
+
+#[test]
+fn an_entry_at_the_root_cargo_config_is_refused_and_a_failed_lookup_is_no_pass() {
+    let unbound =
+        "the tools' build would read .cargo/config, which the Quint identity leaves unbound";
+    for kind in ["file", "link", "directory"] {
+        let checkout = committed();
+        let config = checkout.top.join(".cargo/config");
+        match kind {
+            "file" => fs::write(&config, "").expect("the file is written"),
+            "link" => symlink("absent", &config).expect("the link is made"),
+            _ => fs::create_dir(&config).expect("the directory is made"),
+        }
+        assert_eq!(
+            refusal(checkout.checked(&checkout.head())),
+            unbound,
+            "{kind}"
+        );
+    }
+    let checkout = unborn();
+    fs::write(checkout.top.join(".cargo"), "").expect("the file is written");
+    checkout
+        .checked("")
+        .expect("a .cargo that is a file holds no configuration");
+    let checkout = unborn();
+    symlink(".cargo", checkout.top.join(".cargo")).expect("the loop is made");
+    let refused = refusal(checkout.checked(""));
+    assert!(
+        refused.starts_with(".cargo/config could not be looked up: "),
+        "{refused}"
+    );
+}
+
+#[test]
+fn the_checks_read_the_repository_at_the_top_under_each_repository_variable() {
+    let mut checkout = committed();
+    let head = checkout.head();
+    let absent = checkout.scratch.0.join("absent");
+    let own = checkout.environ.clone();
+    for name in REPOSITORY_VARIABLES {
+        environ::set(&mut checkout.environ, name, absent.clone().into());
+    }
+    checkout
+        .checked(&head)
+        .expect("the checkout's own files pass");
+    checkout.write("scripts/tool.sh", "two\n");
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        differs(" M scripts/tool.sh")
+    );
+    checkout.environ = own;
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        differs(" M scripts/tool.sh")
+    );
+}
+
+#[test]
+fn a_changed_file_that_a_replace_ref_shows_as_the_commit_s_is_refused() {
+    let checkout = committed();
+    checkout.write("scripts/tool.sh", "two\n");
+    checkout.git(&["add", "scripts/tool.sh"]);
+    checkout.git(&["commit", "--quiet", "-m", "two"]);
+    checkout.git(&["reset", "--quiet", "--soft", "HEAD~1"]);
+    checkout.git(&["replace", "HEAD", "ORIG_HEAD"]);
+    let mut honouring = std::process::Command::new(host_git());
+    honouring
+        .env_clear()
+        .envs(checkout.environ.iter().map(|(name, value)| (name, value)))
+        .arg("-C")
+        .arg(&checkout.top)
+        .args(["status", "--porcelain", "--", "scripts/tool.sh"]);
+    let hidden = honouring.output().expect("git starts");
+    assert!(
+        hidden.status.success() && hidden.stdout.is_empty(),
+        "{hidden:?}"
+    );
+    assert_eq!(
+        refusal(checkout.checked(&checkout.head())),
+        differs("M  scripts/tool.sh")
+    );
+}
+
+#[test]
+fn a_git_that_fails_a_read_is_a_refusal_that_names_the_read_and_git_s_end() {
+    let listing = "could not list the sources the Quint lane builds";
+    let commit = "git rev-parse could not read the checkout's commit";
+    let rows = [
+        (
+            "status",
+            "echo broken >&2; exit 3",
+            format!("git status {listing}: git exited 3: broken"),
+        ),
+        (
+            "ls-files",
+            "echo broken >&2; exit 3",
+            format!("git ls-files {listing}: git exited 3: broken"),
+        ),
+        (
+            "status",
+            "kill -KILL $$",
+            format!("git status {listing}: git died with signal 9: "),
+        ),
+        (
+            "rev-parse",
+            "echo broken >&2; exit 128",
+            format!("{commit}: git exited 128: broken"),
+        ),
+        (
+            "rev-parse",
+            "echo broken >&2; exit 1",
+            format!("{commit}: git exited 1: broken"),
+        ),
+        (
+            "rev-parse",
+            "echo junk; exit 1",
+            format!("{commit}: git exited 1: "),
+        ),
+        (
+            "rev-parse",
+            "echo junk; exit 0",
+            format!("{commit}: git printed \"junk\\n\""),
+        ),
+        ("rev-parse", "exit 0", format!("{commit}: git printed \"\"")),
+    ];
+    for (word, body, refused) in rows {
+        let mut checkout = committed();
+        let head = checkout.head();
+        checkout.stand_in(word, body);
+        assert_eq!(refusal(checkout.checked(&head)), refused, "{word}: {body}");
+    }
+}
+
+#[test]
+fn a_git_that_does_not_start_or_runs_past_the_bound_is_a_refusal() {
+    let mut checkout = committed();
+    let head = checkout.head();
+    let own = checkout.environ.clone();
+    let empty = checkout.scratch.0.join("empty");
+    fs::create_dir(&empty).expect("the directory is made");
+    environ::set(&mut checkout.environ, "PATH", empty.into());
+    let refused = refusal(checkout.checked(&head));
+    let lead = "git rev-parse could not read the checkout's commit: git did not start: ";
+    assert!(refused.starts_with(lead), "{refused}");
+    checkout.environ = own;
+    checkout.stand_in("status", "exec sleep 60");
+    let limit = Duration::from_millis(500);
+    let refused = refusal(sources_within(
+        &checkout.top,
+        OsStr::new(&head),
+        &checkout.environ,
+        limit,
+    ));
+    assert_eq!(
+        refused,
+        "git status could not list the sources the Quint lane builds: git did not end within 0.5 \
+         seconds"
+    );
+}
+
+#[test]
+fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writer_s_sources() {
+    let listed: Vec<&str> = [&MANIFESTS[..1], &COMPILED[..], &WRITER[..4], &WRITER[5..]].concat();
+    assert_eq!(BUILT.to_vec(), listed);
+    assert_eq!(WRITER[4], "Cargo.lock");
+    for (built, file) in BUILT.iter().zip(FILES) {
+        assert!(
+            file == *built || file.starts_with(&format!("{built}/")),
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn the_first_refusal_in_the_order_of_the_checks_is_the_one_returned() {
+    let checkout = committed();
+    let before = checkout.head();
+    checkout.git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+    let after = checkout.head();
+    fs::write(checkout.top.join(".cargo/config"), "").expect("the file is written");
+    checkout.git(&["update-index", "--assume-unchanged", "scripts/tool.sh"]);
+    checkout.write("scripts/tool.sh", "two\n");
+    checkout.write("Cargo.toml", "two\n");
+    assert_eq!(
+        refusal(checkout.checked(&before)),
+        format!(
+            "the checkout moved from the commit {before} to the commit {after} while the Quint lane ran"
+        )
+    );
+    assert_eq!(
+        refusal(checkout.checked(&after)),
+        "the tools' build would read .cargo/config, which the Quint identity leaves unbound"
+    );
+    fs::remove_file(checkout.top.join(".cargo/config")).expect("the file is removed");
+    assert_eq!(refusal(checkout.checked(&after)), differs(" M Cargo.toml"));
+    checkout.write("Cargo.toml", "one\n");
+    assert_eq!(
+        refusal(checkout.checked(&after)),
+        "the sources the Quint lane builds hold an index entry marked to be skipped: h \
+         scripts/tool.sh"
+    );
+}
