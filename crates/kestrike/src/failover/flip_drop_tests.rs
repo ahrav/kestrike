@@ -2010,7 +2010,7 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
         let all = adopter.replace_all([(&read, renamed)]);
         assert_eq!(
             all.into_iter().map(|one| one.map(drop)).collect::<Vec<_>>(),
-            vec![refused.clone()],
+            vec![refused],
             "{what}, through replace_all: {named:?}"
         );
     }
