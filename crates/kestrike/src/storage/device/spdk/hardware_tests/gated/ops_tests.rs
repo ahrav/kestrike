@@ -596,7 +596,7 @@ fn a_refill_of_every_resident_key_evicts_none_and_a_warm_tenure_hits_each_refill
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let keys = shape().keys;
-    let class = |key: u64| usize::from(key % 4 == 0);
+    let class = |key: u64| usize::from(key.is_multiple_of(4));
     let requests: Vec<_> = (1..=2)
         .flat_map(|version| (0..keys).map(move |key| fill(key, version, class(key))))
         .collect();

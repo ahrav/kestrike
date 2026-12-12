@@ -756,7 +756,7 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
     for keys in [1, shape().keys, 100] {
         let slots = sizing::object_slots(&keyed(keys)).unwrap();
         assert!(
-            slots >= keys + puts + retired + 1,
+            slots > keys + puts + retired,
             "{keys} keys: {slots} slots"
         );
     }
