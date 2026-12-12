@@ -19,6 +19,11 @@
 //! When `build-says` exists, the `cargo` stand-in writes only that file's bytes to standard error and
 //! exits 101. When `rustc-says` exists, the `rustc` stand-in writes only that file's bytes to standard
 //! error and exits 1.
+//! The `cargo` stand-in logs a `cargo metadata` call without counting a build and records the call's
+//! environment in `metadata.env`. The call writes a line to each stream, repeats `build-says` on
+//! standard error and exits 101. `configuration-loads` makes it exit 0, and `metadata-status` holds
+//! another exit status. `cargo-leaves` makes a build remove the stand-in's own file, so the launcher's
+//! next start of Cargo fails.
 //!
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there. Two rows tell forms of the attribute check apart on older releases alone: a
@@ -105,12 +110,23 @@ esac
 
 const CARGO: &str = r#"#!/bin/sh
 root='@ROOT@'
-build=$(( $(cat "$root/builds") + 1 ))
-echo "$build" > "$root/builds"
 args=
 for arg; do args="$args[$arg]"; done
+if [ "${1-}" = metadata ]; then
+  printf 'cargo %s|%s\n' "$args" "$(pwd -P)" >> "$root/log"
+  env > "$root/metadata.env"
+  echo 'stand-in cargo metadata: standard output'
+  [ ! -e "$root/answers/build-says" ] || cat "$root/answers/build-says" >&2
+  echo 'stand-in cargo metadata: standard error' >&2
+  [ ! -e "$root/answers/configuration-loads" ] || exit 0
+  [ ! -e "$root/answers/metadata-status" ] || exit "$(cat "$root/answers/metadata-status")"
+  exit 101
+fi
+build=$(( $(cat "$root/builds") + 1 ))
+echo "$build" > "$root/builds"
 printf 'cargo %s|%s\n' "$args" "$(pwd -P)" >> "$root/log"
 env > "$root/cargo.env"
+[ ! -e "$root/answers/cargo-leaves" ] || rm -f -- "$0"
 if [ -e "$root/answers/build-says" ]; then
   cat "$root/answers/build-says" >&2
   exit 101
@@ -2289,20 +2305,48 @@ fn unparsed(header: &str) -> String {
 enum Says {
     Rustc,
     Cargo,
+    /// `cargo metadata` exits 0 after the failed build.
+    Loads,
+    /// `cargo metadata` exits 1 after the failed build.
+    Fails,
+    /// The failed build removes the Cargo file.
+    Leaves,
+}
+
+/// A failed call's standard error. `asked` holds when the last program the call started was
+/// `cargo metadata`.
+#[derive(Debug, PartialEq)]
+struct Left {
+    stderr: String,
+    asked: bool,
+}
+
+fn asked(tree: &Tree) -> String {
+    format!(
+        "cargo [metadata][--no-deps][--format-version][1][--locked][--quiet]|{}",
+        tree.top()
+    )
 }
 
 /// `failed_call` runs the launcher once in a tree containing an old binary and a cache file. The
-/// launcher's Bash process reads `startup` as shell code through `BASH_ENV`. `Ok` holds the call's
-/// standard error when the launcher exits 127 with empty standard output, starts each program up to
-/// the failing one, and removes the cache file. `Err` describes any other call.
-fn failed_call(says: Says, said: &str, startup: &str) -> Result<String, String> {
+/// launcher's Bash process reads `startup` as shell code through `BASH_ENV`. `Ok` holds what the call
+/// left when the launcher exits 127 with empty standard output, starts each program up to the failing
+/// one, and removes the cache file. An optional final `cargo metadata` call must use the build's
+/// environment. `Err` describes any other call.
+fn failed_call(says: Says, said: &str, startup: &str) -> Result<Left, String> {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::write(tree.cache(), "{}").expect("the cache is written");
     let (answer, calls) = match says {
         Says::Rustc => ("rustc-says", 4),
-        Says::Cargo => ("build-says", 5),
+        Says::Cargo | Says::Loads | Says::Fails | Says::Leaves => ("build-says", 5),
     };
     tree.answer(answer, Some(said));
+    match says {
+        Says::Rustc | Says::Cargo => {}
+        Says::Loads => tree.answer("configuration-loads", Some("")),
+        Says::Fails => tree.answer("metadata-status", Some("1\n")),
+        Says::Leaves => tree.answer("cargo-leaves", Some("")),
+    }
     fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
     let output = tree.start(
@@ -2312,28 +2356,57 @@ fn failed_call(says: Says, said: &str, startup: &str) -> Result<String, String> 
         &[("BASH_ENV", file.as_str())],
         &["scan-weakened-tests"],
     );
-    let started = tree.take_log();
+    let mut started = tree.take_log();
+    let asked = started.len() > calls && started.last() == Some(&asked(&tree));
+    if asked {
+        started.pop();
+    }
     let cached = tree.cache().exists();
     if output.status.code() == Some(127)
         && output.stdout.is_empty()
         && started == tree.resolved_until(calls)
         && !cached
+        && (!asked || tree.environment("metadata.env") == tree.environment("cargo.env"))
     {
-        Ok(text(&output.stderr).to_owned())
+        Ok(Left {
+            stderr: text(&output.stderr).to_owned(),
+            asked,
+        })
     } else {
         Err(format!(
-            "{output:?}, started {started:?}, the cache file remains: {cached}"
+            "{output:?}, started {started:?}, cargo metadata started: {asked}, the cache file remains: \
+             {cached}"
         ))
     }
 }
 
-/// `failed_with` returns the launcher's standard error from [`failed_call`] and panics on its `Err`.
-fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> String {
+fn failed_with(row: &str, says: Says, said: &str, startup: &str) -> Left {
     failed_call(says, said, startup).unwrap_or_else(|other| panic!("{row}: {other}"))
 }
 
 fn whole(said: &str) -> String {
     format!("{}\n{FAILED}", said.trim_end_matches('\n'))
+}
+
+fn withheld() -> Left {
+    Left {
+        stderr: format!("{WITHHELD}{FAILED}"),
+        asked: true,
+    }
+}
+
+fn printed(said: &str) -> Left {
+    Left {
+        stderr: whole(said),
+        asked: false,
+    }
+}
+
+fn confirmed(said: &str) -> Left {
+    Left {
+        stderr: whole(said),
+        asked: true,
+    }
 }
 
 #[test]
@@ -2394,9 +2467,9 @@ fn cargo_s_message_for_a_configuration_it_cannot_load_is_withheld() {
     ];
     let mut differing = Vec::new();
     for (row, said, startup) in rows {
-        let stderr = failed_with(row, Says::Cargo, &said, startup);
-        if stderr != format!("{WITHHELD}{FAILED}") {
-            differing.push((row, stderr));
+        let left = failed_with(row, Says::Cargo, &said, startup);
+        if left != withheld() {
+            differing.push((row, left));
         }
     }
     assert_eq!(differing, [], "each row's standard error is the two lines");
@@ -2410,6 +2483,7 @@ fn cargo_s_message_for_a_configuration_it_cannot_load_is_withheld() {
     refused("a fresh build", &output, &format!("{WITHHELD}{FAILED}"));
     let mut log = resolved_fresh(&tree, fresh, 0);
     log.truncate(5);
+    log.push(asked(&tree));
     assert_eq!(tree.take_log(), log);
     tree.answer("build-says", None);
     let output = tree.call(&["scan-weakened-tests"]);
@@ -2562,9 +2636,9 @@ fn a_failed_log_with_the_same_words_outside_cargo_s_last_message_prints_whole() 
     ];
     let mut differing = Vec::new();
     for (row, says, said, startup) in rows {
-        let stderr = failed_with(row, says, &said, startup);
-        if stderr != whole(&said) {
-            differing.push((row, stderr));
+        let left = failed_with(row, says, &said, startup);
+        if left != printed(&said) {
+            differing.push((row, left));
         }
     }
     assert_eq!(differing, [], "each row's standard error is its whole log");
@@ -2618,9 +2692,9 @@ fn a_failed_build_with_another_message_of_cargo_s_prints_whole() {
     ];
     let mut differing = Vec::new();
     for (row, said) in rows {
-        let stderr = failed_with(row, Says::Cargo, &said, "");
-        if stderr != whole(&said) {
-            differing.push((row, stderr));
+        let left = failed_with(row, Says::Cargo, &said, "");
+        if left != printed(&said) {
+            differing.push((row, left));
         }
     }
     assert_eq!(differing, [], "each row's standard error is its whole log");
@@ -2635,14 +2709,14 @@ fn quoting() -> String {
 }
 
 /// `printed_otherwise` gives each row's bytes to the launcher as the stand-in Cargo's failed output
-/// and returns each row whose standard error differs from the row's lines followed by the launcher's
-/// last line.
-fn printed_otherwise(rows: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+/// and returns each row whose call started `cargo metadata` or left a standard error other than the
+/// row's lines followed by the launcher's last line.
+fn printed_otherwise(rows: &[(&'static str, String)]) -> Vec<(&'static str, Left)> {
     let mut differing = Vec::new();
     for (row, said) in rows {
-        let stderr = failed_with(row, Says::Cargo, said, "");
-        if stderr != whole(said) {
-            differing.push((*row, stderr));
+        let left = failed_with(row, Says::Cargo, said, "");
+        if left != printed(said) {
+            differing.push((*row, left));
         }
     }
     differing
@@ -2780,32 +2854,27 @@ fn a_build_script_s_lines_with_the_header_and_caused_by_lines_print_whole() {
     );
 }
 
-/// A build script can end the log with the same pattern as Cargo's message: the header, a
-/// `Caused by:` line and indented lines under it. The launcher selects its fixed line by the shape of
-/// the log's last lines, so a build script's lines of that shape get the same treatment as Cargo's.
-/// The launcher withholds configuration text in the matching suffix regardless of which program
-/// printed it. The fixed line also replaces build-script errors that match Cargo's message shape.
-/// The log alone loses that error's text: the fixed line names the files the reader checks, and the
-/// reader runs the Cargo command again by hand to read the error.
+/// Lines in the shape of Cargo's message can end the log of a build whose configuration loads, for
+/// example where a program writes them into Cargo's standard error after Cargo's own lines. For
+/// such a log the launcher starts `cargo metadata`, and the command's exit status 0 makes it print
+/// the log whole. Standard error and standard output hold no byte the command wrote.
 #[test]
-fn a_build_script_s_lines_in_the_whole_shape_of_cargo_s_message_are_withheld() {
+fn a_log_that_ends_in_the_shape_prints_whole_when_cargo_metadata_succeeds() {
     let listed =
         "  kestrike-tools build script: the listing of /top/crates/kestrike-tools/tests ends here";
     let rows = [
+        ("the message's own lines", unparsed(HEADER)),
+        ("the colored header", unparsed(COLORED)),
         (
-            "the header, a Caused by: line and the script's indented lines",
+            "the header, a Caused by: line and a script's indented lines",
             joined(&[HEADER, MARKER, REFUSED, listed]),
         ),
         (
-            "the colored header, a Caused by: line and the script's indented lines",
-            joined(&[COLORED, MARKER, REFUSED, listed]),
-        ),
-        (
-            "two causes of the script's with the empty lines Cargo writes",
+            "two causes of a script's with the empty lines Cargo writes",
             joined(&[HEADER, "", MARKER, REFUSED, "", MARKER, listed]),
         ),
         (
-            "Cargo's warning ahead of the script's lines",
+            "Cargo's warning ahead of a script's lines",
             joined(&[
                 "warning: kestrike-tools@0.1.0: the build script lists its cases",
                 HEADER,
@@ -2816,9 +2885,35 @@ fn a_build_script_s_lines_in_the_whole_shape_of_cargo_s_message_are_withheld() {
     ];
     let mut differing = Vec::new();
     for (row, said) in rows {
-        let stderr = failed_with(row, Says::Cargo, &said, "");
-        if stderr != format!("{WITHHELD}{FAILED}") {
-            differing.push((row, stderr));
+        let left = failed_with(row, Says::Loads, &said, "");
+        if left != confirmed(&said) {
+            differing.push((row, left));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is its whole log");
+}
+
+/// The launcher prints a log that ends in the shape only after `cargo metadata` exits 0. Another
+/// exit status, or a Cargo file that is gone when the launcher starts the command, leaves unknown
+/// whether the configuration loads. The fixed line stands then, since the log could quote a line of
+/// a configuration file. Bash's message for the Cargo file it cannot start stays out of standard
+/// error.
+#[test]
+fn a_log_that_ends_in_the_shape_is_withheld_when_cargo_metadata_fails_or_cannot_start() {
+    let rows = [
+        ("cargo metadata exits 101", Says::Cargo, true),
+        ("cargo metadata exits 1", Says::Fails, true),
+        ("the build removes the Cargo file", Says::Leaves, false),
+    ];
+    let mut differing = Vec::new();
+    for (row, says, asked) in rows {
+        let left = failed_with(row, says, &unparsed(HEADER), "");
+        let expected = Left {
+            stderr: format!("{WITHHELD}{FAILED}"),
+            asked,
+        };
+        if left != expected {
+            differing.push((row, left));
         }
     }
     assert_eq!(differing, [], "each row's standard error is the two lines");
@@ -2835,18 +2930,14 @@ fn a_build_script_s_lines_in_the_whole_shape_of_cargo_s_message_are_withheld() {
 /// `named_for_the_scan` replaces `NAME` in each startup text with `withheld`, `plain` and `colored`
 /// in turn and returns each call that deviates from its expected build outcome, along with its
 /// standard error or a description of the deviation.
-fn named_for_the_scan(startups: &[(&str, &str)]) -> Vec<(String, Result<String, String>)> {
+fn named_for_the_scan(startups: &[(&str, &str)]) -> Vec<(String, Result<Left, String>)> {
     let dangling = joined(&[HEADER, "", MARKER]);
     let logs = [
-        (
-            "Cargo's message",
-            unparsed(HEADER),
-            format!("{WITHHELD}{FAILED}"),
-        ),
+        ("Cargo's message", unparsed(HEADER), withheld()),
         (
             "a log that ends at a Caused by: line",
             dangling.clone(),
-            whole(&dangling),
+            printed(&dangling),
         ),
     ];
     let mut differing = Vec::new();
@@ -2931,9 +3022,9 @@ fn a_caller_s_integer_variable_named_for_the_scan_changes_no_call() {
 #[test]
 fn an_inherited_case_or_integer_attribute_changes_no_build() {
     let message = unparsed(HEADER);
-    let withheld = format!("{WITHHELD}{FAILED}");
+    let withheld = withheld();
     let dangling = joined(&[HEADER, "", MARKER]);
-    let printed = whole(&dangling);
+    let printed = printed(&dangling);
     let rows = [
         ("a lower case log", "declare -l log\n", &message, &withheld),
         ("an upper case log", "declare -u log\n", &message, &withheld),
@@ -3035,18 +3126,58 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withheld() {
+fn scratch(prefix: &str) -> Scratch {
     let root = crate::scratch_support::scratch_root()
         .canonicalize()
         .expect("the scratch directory resolves");
-    let scratch = Scratch(
-        kestrike_tools::temp_dir::make_temp_dir("launcher-cargo-", &root)
+    Scratch(
+        kestrike_tools::temp_dir::make_temp_dir(prefix, &root)
             .expect("the scratch directory is made"),
-    );
-    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    )
+}
+
+fn private(directory: &Path) {
+    DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(directory)
+        .expect("the directory is made");
+}
+
+/// `pinned` starts `launcher` with `--fresh-build` into `build` from `directory`. The launcher finds
+/// the real rustup on the test process's `PATH` and builds with the pinned Cargo. `home` is the Cargo
+/// home, so the configuration files of the user's own Cargo home stay out of the build, and
+/// `CLICOLOR_FORCE` holds `forced` or is unset.
+fn pinned(
+    launcher: &Path,
+    directory: &Path,
+    home: &Path,
+    build: &Path,
+    forced: Option<&str>,
+) -> Output {
     let [(rustup_home, rustup_path), _] = crate::rust_lane::tool::homes();
-    let unterminated = format!("[registry]\n{} = \"{QUOTED}-unterminated\n", "token");
+    let mut command = Command::new(bash());
+    command
+        .arg(launcher)
+        .arg("--fresh-build")
+        .arg(build)
+        .args(["no-python", "--help"])
+        .current_dir(directory)
+        .env("CARGO_HOME", home)
+        .env(rustup_home, &rustup_path)
+        .env_remove("CLICOLOR_FORCE")
+        .envs(forced.map(|value| ("CLICOLOR_FORCE", value)));
+    finish(command, b"")
+}
+
+fn unterminated() -> String {
+    format!("[registry]\n{} = \"{QUOTED}-unterminated\n", "token")
+}
+
+#[test]
+fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withheld() {
+    let scratch = scratch("launcher-cargo-");
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
     let rows: [(&str, &[&str], Option<&str>); 4] = [
         ("config.toml", &["config.toml"], None),
         ("CLICOLOR_FORCE set", &["config.toml"], Some("1")),
@@ -3062,26 +3193,12 @@ fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withhe
         let home = scratch.0.join(format!("home-{at}"));
         let build = scratch.0.join(format!("build-{at}"));
         for directory in [&home, &build] {
-            DirBuilder::new()
-                .mode(0o700)
-                .create(directory)
-                .expect("the directory is made");
+            private(directory);
         }
         for file in files {
-            fs::write(home.join(file), &unterminated).expect("the configuration file is written");
+            fs::write(home.join(file), unterminated()).expect("the configuration file is written");
         }
-        let mut command = Command::new(bash());
-        command
-            .arg(&launcher)
-            .arg("--fresh-build")
-            .arg(&build)
-            .args(["no-python", "--help"])
-            .current_dir(&scratch.0)
-            .env("CARGO_HOME", &home)
-            .env(rustup_home, &rustup_path)
-            .env_remove("CLICOLOR_FORCE")
-            .envs(forced.map(|value| ("CLICOLOR_FORCE", value)));
-        let output = finish(command, b"");
+        let output = pinned(&launcher, &scratch.0, &home, &build, forced);
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
         assert!(output.stdout.is_empty(), "{row}: {output:?}");
@@ -3095,4 +3212,213 @@ fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withhe
         );
     }
     assert_eq!(differing, [], "each row's standard error is the two lines");
+}
+
+/// A package named `kestrike-tools` with no dependency in `above/top`, under a copy of the launcher
+/// and of the checkout's workflow file, with an empty Cargo home and an empty build directory beside
+/// `above`. The launcher's copy builds the package with the pinned Cargo. The manifest's empty
+/// `[workspace]` table keeps Cargo's search for a workspace inside the package.
+struct Package(Scratch);
+
+impl Package {
+    /// With `script`, the package builds through a build script whose `main` holds `script`, beside
+    /// the file `shape.txt` that holds the lines of Cargo's message.
+    fn new(script: Option<&str>) -> Self {
+        let package = Self(scratch("launcher-package-"));
+        for directory in [
+            "above/top/scripts",
+            "above/top/.github/workflows",
+            "above/top/src",
+            "home",
+            "build",
+        ] {
+            private(&package.0.0.join(directory));
+        }
+        let top = package.top();
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for file in ["scripts/tool.sh", ".github/workflows/agent-checks.yml"] {
+            fs::copy(checkout.join(file), top.join(file)).expect("the file is copied");
+        }
+        let files = [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"kestrike-tools\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [workspace]\n"
+                    .to_owned(),
+            ),
+            (
+                "Cargo.lock",
+                "version = 4\n\n[[package]]\nname = \"kestrike-tools\"\nversion = \"0.1.0\"\n"
+                    .to_owned(),
+            ),
+            ("src/main.rs", "fn main() {}\n".to_owned()),
+        ];
+        for (file, text) in files {
+            fs::write(top.join(file), text).expect("the file is written");
+        }
+        if let Some(script) = script {
+            let source = format!(
+                "const SHAPE: &str = include_str!(\"shape.txt\");\n\nfn main() {{\n{script}\n}}\n"
+            );
+            fs::write(top.join("build.rs"), source).expect("the build script is written");
+            fs::write(top.join("shape.txt"), unparsed(HEADER)).expect("the lines are written");
+        }
+        package
+    }
+
+    fn top(&self) -> PathBuf {
+        self.0.0.join("above/top")
+    }
+
+    fn build_directory(&self) -> PathBuf {
+        self.0.0.join("build")
+    }
+
+    fn build(&self) -> Output {
+        pinned(
+            &self.top().join("scripts/tool.sh"),
+            &self.0.0,
+            &self.0.0.join("home"),
+            &self.build_directory(),
+            None,
+        )
+    }
+}
+
+#[test]
+fn the_pinned_cargo_s_message_for_a_configuration_file_in_or_above_the_top_level_is_withheld() {
+    let rows = [
+        (
+            "config.toml in the top level",
+            "above/top/.cargo",
+            "config.toml",
+        ),
+        ("config in the top level", "above/top/.cargo", "config"),
+        (
+            "config.toml in a directory above",
+            "above/.cargo",
+            "config.toml",
+        ),
+        ("config in a directory above", "above/.cargo", "config"),
+    ];
+    let mut differing = Vec::new();
+    for (row, directory, file) in rows {
+        let package = Package::new(None);
+        let directory = package.0.0.join(directory);
+        private(&directory);
+        fs::write(directory.join(file), unterminated()).expect("the configuration file is written");
+        let output = package.build();
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+        assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        if stderr != format!("{WITHHELD}{FAILED}") {
+            differing.push((row, stderr.to_owned()));
+        }
+        assert_eq!(
+            fs::read_dir(package.build_directory())
+                .expect("the directory lists")
+                .count(),
+            0,
+            "{row}: Cargo wrote into the build directory"
+        );
+    }
+    assert_eq!(differing, [], "each row's standard error is the two lines");
+}
+
+const EXITED: &str = "  process didn't exit successfully\n";
+
+/// The body of a build script whose child holds Cargo's standard error open and writes the lines of
+/// `shape.txt` to it once Cargo has exited. The child waits up to 30 seconds for that exit and writes
+/// only after it. The script itself exits 1 at once, so Cargo writes its message for the failed script
+/// first.
+const AFTER: &str = r#"    use std::process::{Command, Stdio};
+    if let Some(cargo) = std::env::args().nth(1) {
+        for _ in 0..3000 {
+            let stat = std::fs::read_to_string(format!("/proc/{cargo}/stat")).unwrap_or_default();
+            let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+            if state.is_empty() || state.starts_with('Z') {
+                print!("{SHAPE}");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        return;
+    }
+    let cargo = std::os::unix::process::parent_id();
+    let log = std::fs::OpenOptions::new()
+        .write(true)
+        .open(format!("/proc/{cargo}/fd/2"))
+        .expect("Cargo's standard error opens");
+    Command::new(std::env::current_exe().expect("the script's path reads"))
+        .arg(cargo.to_string())
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the writer starts");
+    std::process::exit(1);"#;
+
+/// Cargo prints a failed build script's captured standard error and standard output indented under
+/// its own `failed to run custom build command` message. That log ends in another shape than
+/// Cargo's message for a configuration it cannot load, and the launcher prints it whole. On Linux a
+/// third script's child writes the lines into Cargo's standard error after Cargo's own, so that log
+/// ends in the shape of the message. The pinned Cargo's configuration loads there, `cargo metadata`
+/// exits 0, and the launcher prints that log whole as well.
+#[test]
+fn a_build_script_s_lines_in_the_whole_shape_of_cargo_s_message_print_whole() {
+    let shape = unparsed(HEADER);
+    let indented: String = shape
+        .lines()
+        .map(|line| match line {
+            "" => "\n".to_owned(),
+            line => format!("  {line}\n"),
+        })
+        .collect();
+    let mut rows = vec![
+        (
+            "the script writes the lines to standard error",
+            "    eprint!(\"{SHAPE}\");\n    std::process::exit(1);",
+            format!("  --- stderr\n{indented}"),
+        ),
+        (
+            "the script writes the lines to standard output",
+            "    print!(\"{SHAPE}\");\n    std::process::exit(1);",
+            format!("  --- stdout\n{indented}"),
+        ),
+    ];
+    if cfg!(target_os = "linux") {
+        rows.push((
+            "the script's child writes the lines after Cargo's own",
+            AFTER,
+            shape.clone(),
+        ));
+    }
+    let mut differing = Vec::new();
+    for (row, script, under) in rows {
+        let package = Package::new(Some(script));
+        let output = package.build();
+        assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+        assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        let stderr: String = text(&output.stderr)
+            .split_inclusive('\n')
+            .map(|line| {
+                if line.starts_with("  process didn't exit successfully: `")
+                    && line.ends_with("/build-script-build` (exit status: 1)\n")
+                {
+                    EXITED
+                } else {
+                    line
+                }
+            })
+            .collect();
+        let expected = format!(
+            "error: failed to run custom build command for `kestrike-tools v0.1.0 ({})`\n\nCaused \
+             by:\n{EXITED}{under}{FAILED}",
+            package.top().display()
+        );
+        if stderr != expected {
+            differing.push((row, stderr));
+        }
+    }
+    assert_eq!(differing, [], "each row's standard error is its whole log");
 }

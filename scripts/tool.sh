@@ -231,9 +231,9 @@ prepare() {
       # Cargo ends a failed call with its own message: the line `error: <summary>` and, for each cause, an
       # empty line, the line `Caused by:` and the cause's lines, each indented by two spaces. Where Cargo
       # cannot load a configuration file, the summary is `could not load Cargo configuration` and a cause
-      # can quote a line of the file, such as a token. The launcher prints one fixed line in place of a
-      # Cargo log that ends with that message and prints every other log whole, the `rustc -vV` output
-      # included.
+      # can quote a line of the file, such as a token. Where a Cargo log ends with that message and Cargo's
+      # `metadata` command then fails or cannot start, the launcher prints one fixed line in the log's
+      # place. It prints every other log whole, the `rustc -vV` output included.
       # Splitting at line feeds with pathname expansion off gives the log's nonempty lines. A caller's
       # readonly variable blocks a local of the same name, so the loop reuses `value` and inlines the
       # headers. `value` ends as `cause` when those lines end with the header and then one or more
@@ -246,9 +246,7 @@ prepare() {
       # The launcher prints the whole log where any of these follows its last header: an unindented
       # line other than `Caused by:`, a `Caused by:` line directly under another, or an indented line
       # directly under the header. It also prints whole a log whose last nonempty line is `Caused by:`.
-      # The loop recognizes a header only when the entire line equals the plain or colored header. The
-      # comparisons read the lines' shape alone, so a log that ends with the header and its causes is
-      # withheld whichever program wrote those lines.
+      # The loop recognizes a header only when the entire line equals the plain or colored header.
       set -f
       IFS=$'\n'
       lines=($log)
@@ -269,6 +267,16 @@ prepare() {
           value=
         fi
       done
+      # The lines have the same shape whichever program wrote them, so for a log that ends in the
+      # shape the launcher asks Cargo whether its configuration loads. `cargo metadata --no-deps` loads
+      # the configuration in the build's directory and environment and reads the workspace's manifests.
+      # The launcher prints the whole log when the command exits 0. It keeps the fixed line after any
+      # other status and when Cargo cannot start. The command's output can quote the same line of a
+      # configuration file, so both of its streams go to /dev/null.
+      if [[ $value == cause ]] &&
+        "$cargo" metadata --no-deps --format-version 1 --locked --quiet >/dev/null 2>&1; then
+        value=
+      fi
     fi
   fi
   if [[ -z $built ]]; then
