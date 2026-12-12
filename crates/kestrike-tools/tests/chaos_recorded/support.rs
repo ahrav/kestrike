@@ -16,6 +16,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judges;
@@ -484,6 +485,39 @@ impl Document {
 /// [`COMMIT`] holds it, from the checkout's history.
 const RUNS: &str = "chaos/runs/";
 
+/// [`STORED`] caches the bytes [`COMMIT`] holds, by path, for reads below [`RUNS`]. After a
+/// successful read of a path, later reads of it in this process return the cached bytes.
+static STORED: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// `stored` returns the bytes of `path` as [`COMMIT`] holds it, read from the checkout's history.
+///
+/// # Errors
+///
+/// `stored` returns an error naming `path` if `git` fails to start or exits with a failure.
+fn stored(path: &str) -> Result<Vec<u8>, String> {
+    let mut held = STORED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(data) = held.get(path) {
+        return Ok(data.clone());
+    }
+    let output = Command::new("git")
+        .args(["--no-replace-objects", "show", &format!("{COMMIT}:{path}")])
+        .current_dir(top())
+        .env_clear()
+        .envs(GIT)
+        .output()
+        .map_err(|error| format!("{path}: {error}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{path}: git returned {} for {COMMIT}: {}",
+            output.status,
+            said.trim_end()
+        ));
+    }
+    held.insert(path.to_owned(), output.stdout.clone());
+    Ok(output.stdout)
+}
+
 /// `from_checkout` returns the bytes of `path`: a path below [`RUNS`] as [`COMMIT`] holds it, read
 /// from the checkout's history, and any other path as the checkout's tree holds it.
 ///
@@ -493,22 +527,7 @@ const RUNS: &str = "chaos/runs/";
 /// differs from `blob`.
 pub fn from_checkout(path: &str, blob: &str) -> Result<Vec<u8>, String> {
     let data = if path.starts_with(RUNS) {
-        let output = Command::new("git")
-            .args(["--no-replace-objects", "show", &format!("{COMMIT}:{path}")])
-            .current_dir(top())
-            .env_clear()
-            .envs(GIT)
-            .output()
-            .map_err(|error| format!("{path}: {error}"))?;
-        if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "{path}: git returned {} for {COMMIT}: {}",
-                output.status,
-                said.trim_end()
-            ));
-        }
-        output.stdout
+        stored(path)?
     } else {
         fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?
     };
