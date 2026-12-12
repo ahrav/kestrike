@@ -450,10 +450,12 @@ fn a_refused_reply_is_reported_while_another_process_holds_the_batch_s_streams()
     let repo = passing("no-python-held");
     let started = Cell::new(0);
     let began = Instant::now();
-    // The background shell inherits the batch's stdout and stderr pipes, writes the malformed
-    // reply itself and keeps the pipes open as `sleep` after the first shell is killed.
+    // The background shell inherits the batch's stdout and stderr pipes and keeps them open as
+    // `sleep` after the reader kills the batch shell. The background shell writes its process
+    // id to `holder` before it writes the malformed reply, so `holder` is complete when the
+    // refusal of that reply kills the batch shell.
     let batch = r#"case "$1" in
-        cat-file) (echo bogus; exec sleep 30) & echo $! > holder; wait;;
+        cat-file) sh -c 'echo $$ > holder; echo bogus; exec sleep 30' & wait;;
         *) exec git "$@";;
     esac"#;
     let start = scripted(&repo, batch, &started);
