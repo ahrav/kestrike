@@ -488,6 +488,7 @@ impl Cell {
         let mut stripped = survey.clone();
         let ending = |step: &Step| matches!(step, Step::End { .. });
         stripped
+            .edit()
             .plan
             .steps
             .retain(|step| self.ends || !ending(step));
@@ -627,7 +628,7 @@ impl Cell {
     pub(super) fn planned(&mut self, wanted: impl Fn(&Step) -> bool) -> Survey {
         for _ in 0..60 {
             let survey = self.survey();
-            if survey.plan.steps.iter().any(&wanted) {
+            if survey.plan().steps.iter().any(&wanted) {
                 return survey;
             }
             self.actuate(&survey);
@@ -711,8 +712,8 @@ pub(super) fn fence(store: &Shared, number: u32) {
 /// shard record names owner or standby, and an `Attach` or `Detach` step after a `ReleaseAttach` step.
 pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
     let mut breaks = Vec::new();
-    if let Ok(view) = &survey.observation.zone {
-        for step in &survey.plan.steps {
+    if let Ok(view) = &survey.observation().zone {
+        for step in &survey.plan().steps {
             let (Step::End { shard, host }
             | Step::Detach { shard, host }
             | Step::ReleaseAttach { shard, host }) = *step
@@ -727,7 +728,7 @@ pub(super) fn plan_breaks(survey: &Survey) -> Vec<String> {
             }
         }
     }
-    let steps = &survey.plan.steps;
+    let steps = &survey.plan().steps;
     let released = (steps.iter()).position(|step| matches!(step, Step::ReleaseAttach { .. }));
     let called =
         (steps.iter()).rposition(|step| matches!(step, Step::Attach { .. } | Step::Detach { .. }));
@@ -941,7 +942,7 @@ fn owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume() {
     for _ in 0..80 {
         let (survey, _) = cell.tick();
         let states = survey
-            .plan
+            .plan()
             .shards
             .iter()
             .filter(|plan| plan.shard == shard(1));
@@ -1352,7 +1353,7 @@ fn two_loops_racing_at_the_census_designate_one_host() {
         let mine = cell.survey();
         let directory = Ok(cell.fixture.directory());
         let theirs = (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
-        let reserving = (mine.plan.steps.iter()).any(|step| matches!(step, Step::Reserve { .. }));
+        let reserving = (mine.plan().steps.iter()).any(|step| matches!(step, Step::Reserve { .. }));
         let race = reserving && raced.is_none();
         if race {
             let (other, now_us, theirs) = (second.clone(), cell.now_us, theirs.clone());
@@ -1416,7 +1417,7 @@ fn a_slot_moved_inside_a_designation_leaves_a_named_standby_the_slots_host_repla
     let designating = |step: &Step| matches!(step, Step::Designate { .. });
     let survey = cell.planned(designating);
     let Some(&Step::Designate { host: first, .. }) =
-        survey.plan.steps.iter().find(|s| designating(s))
+        survey.plan().steps.iter().find(|s| designating(s))
     else {
         unreachable!()
     };
@@ -1483,7 +1484,7 @@ fn a_stale_census_read_fails_the_reservation_and_the_next_tick_converges() {
     let mut stale = None;
     for _ in 0..60 {
         let survey = cell.survey();
-        let only_reserve = matches!(survey.plan.steps.as_slice(), [Step::Reserve { .. }]);
+        let only_reserve = matches!(survey.plan().steps.as_slice(), [Step::Reserve { .. }]);
         if only_reserve && stale.is_none() {
             cell.store().schedule(Arm::StaleRead);
             stale = Some(cell.actuate(&survey));
@@ -1531,7 +1532,7 @@ fn the_loop_reserves_a_fresh_need_before_a_standby_need() {
     let (survey, order) = order.expect("one tick reserves for both needs");
     let need = |number: u32| {
         let plan = survey
-            .plan
+            .plan()
             .shards
             .iter()
             .find(|plan| plan.shard == shard(number));
@@ -1557,9 +1558,9 @@ fn the_loop_reserves_a_fresh_need_before_a_standby_need() {
     let reserving = |step: &Step, number: u32| matches!(*step, Step::Reserve { shard: at, .. } if at == shard(number));
     let survey = cell.planned(|step| reserving(step, 1));
     assert!(
-        reserving(&survey.plan.steps[0], 3),
+        reserving(&survey.plan().steps[0], 3),
         "{:?}",
-        survey.plan.steps
+        survey.plan().steps
     );
     let outcomes = cell.actuate(&survey);
     let verdict = |number| {
@@ -1725,14 +1726,14 @@ fn a_host_loss_storm_designates_every_shard_within_the_in_flight_and_start_rate_
             let (before, at) = (entries(cell), cell.now_us);
             let (survey, _) = cell.tick();
             starts.extend(std::iter::repeat_n(at, entries(cell) - before));
-            assert!(survey.plan.inflight <= config.enroll_inflight_max as usize);
+            assert!(survey.plan().inflight <= config.enroll_inflight_max as usize);
             assert!(in_flight(cell) <= config.enroll_inflight_max as usize);
             if done(cell) {
                 return;
             }
         }
         let (survey, _) = cell.tick();
-        panic!("the storm did not settle: {:?}", survey.plan.shards);
+        panic!("the storm did not settle: {:?}", survey.plan().shards);
     };
     check(&mut cell, 200, Cell::designated);
     let standbys: Vec<Host> = (1..=9).filter_map(|n| cell.shard(n).standby).collect();
@@ -1814,7 +1815,7 @@ fn recorded_enrollments_finish_under_the_zone_host_hold_and_none_starts() {
             let mut held = false;
             for _ in 0..30 {
                 let (survey, _) = cell.tick();
-                if survey.plan.holds.zone_host {
+                if survey.plan().holds.zone_host {
                     held = true;
                     break;
                 }
@@ -1831,8 +1832,8 @@ fn recorded_enrollments_finish_under_the_zone_host_hold_and_none_starts() {
         for _ in 0..120 {
             let (survey, _) = cell.tick();
             if hold {
-                assert!(survey.plan.holds.zone_host);
-                let reserving = survey.plan.steps.iter().any(
+                assert!(survey.plan().holds.zone_host);
+                let reserving = survey.plan().steps.iter().any(
                     |step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(waiting)),
                 );
                 assert!(!reserving);
@@ -2037,7 +2038,7 @@ fn a_slot_moved_after_the_survey_records_no_attach_entry() {
     let mut cell = Cell::new(6, 1);
     let mut survey = cell.planned(|step| matches!(step, Step::RecordAttach { .. }));
     let step = *survey
-        .plan
+        .plan()
         .steps
         .iter()
         .find(|step| matches!(step, Step::RecordAttach { .. }))
@@ -2048,7 +2049,7 @@ fn a_slot_moved_after_the_survey_records_no_attach_entry() {
     else {
         unreachable!()
     };
-    survey.plan.steps.push(step);
+    survey.edit().plan.steps.push(step);
     cell.move_slot(candidate);
     let events = cell.fixture.world.events().len();
     let outcomes = cell.actuate(&survey);
@@ -2163,7 +2164,7 @@ fn attach_outcome(outcomes: &[Outcome]) -> Outcome {
 }
 
 fn candidate_of(survey: &Survey) -> Host {
-    let found = survey.plan.steps.iter().find_map(|step| match *step {
+    let found = survey.plan().steps.iter().find_map(|step| match *step {
         Step::Attach { host, .. } | Step::RecordAttach { host, .. } => Some(host),
         _ => None,
     });
@@ -2197,7 +2198,7 @@ fn an_attach_step_spends_a_call_only_when_it_sends_a_request() {
         }
         let attaches: Vec<&Outcome> = (outcomes.iter()).filter(|o| attaching(&o.step)).collect();
         let planned = survey
-            .plan
+            .plan()
             .steps
             .iter()
             .filter(|step| attaching(step))
@@ -2291,12 +2292,12 @@ fn an_entry_bound_to_another_instance_or_none_takes_no_attach_request() {
         let mut survey = cell.planned(attaching);
         let candidate = candidate_of(&survey);
         let step = *survey
-            .plan
+            .plan()
             .steps
             .iter()
             .find(|step| attaching(step))
             .unwrap();
-        survey.plan.steps.push(step);
+        survey.edit().plan.steps.push(step);
         plant_volume(&cell, 1, |rebound| {
             let seq = rebound.live(candidate).unwrap();
             let entry = rebound.events.iter_mut().find(|event| event.seq == seq);
@@ -2424,7 +2425,7 @@ fn a_candidate_whose_instance_is_listed_without_an_entry_records_none() {
     let candidate = candidate_of(&survey);
     let id = instance(candidate.get());
     cell.fixture.world.attach(volume(1), id);
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let volumes = view.volumes.as_mut().unwrap();
     let listed = volumes.iter_mut().find(|listed| listed.volume == volume(1));
     listed.unwrap().attachments.push(id.as_str().to_owned());
@@ -2440,9 +2441,9 @@ fn a_candidate_whose_instance_is_listed_without_an_entry_records_none() {
     let records =
         |step: &Step| matches!(*step, Step::RecordAttach { host, .. } if host == candidate);
     assert!(
-        !next.plan.steps.iter().any(records),
+        !next.plan().steps.iter().any(records),
         "{:?}",
-        next.plan.steps
+        next.plan().steps
     );
 }
 
@@ -2451,7 +2452,7 @@ fn a_record_step_without_a_usable_survey_listing_records_no_entry() {
     use crate::failover::attachments::Unlisted;
     let mut cell = Cell::new(6, 1);
     let mut survey = cell.planned(|step| matches!(step, Step::RecordAttach { .. }));
-    survey.observation.zone.as_mut().unwrap().volumes = Err(Unlisted);
+    survey.edit().observation.zone.as_mut().unwrap().volumes = Err(Unlisted);
     let before = cell.volume(1);
     let outcomes = cell.actuate(&survey);
     let recorded = outcomes
@@ -2469,7 +2470,7 @@ fn a_candidate_whose_report_falls_below_the_era_floor_records_no_entry() {
     let mut cell = Cell::new(6, 1);
     let mut survey = cell.planned(|step| matches!(step, Step::RecordAttach { .. }));
     let candidate = candidate_of(&survey);
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let held = view
         .hosts
         .iter_mut()
@@ -2562,17 +2563,24 @@ fn request_times_end_with_the_shards_volume_and_outlast_a_failed_read() {
     let next = |cell: &mut Cell, change: &dyn Fn(&mut Survey)| {
         cell.now_us += 10 * S;
         let mut survey = cell.survey();
-        survey.plan.steps.clear();
+        survey.edit().plan.steps.clear();
         change(&mut survey);
         cell.actuate(&survey);
         cell.zone.requests.len()
     };
     let unread = |survey: &mut Survey| {
-        let view = survey.observation.zone.as_mut().unwrap();
+        let view = survey.edit().observation.zone.as_mut().unwrap();
         view.shards[0].records = Err(Source::Store(StoreError::Unavailable));
     };
     let delisted = |survey: &mut Survey| {
-        survey.observation.zone.as_mut().unwrap().shards.clear();
+        survey
+            .edit()
+            .observation
+            .zone
+            .as_mut()
+            .unwrap()
+            .shards
+            .clear();
     };
     let mut cell = requested();
     let config = bounds().config().clone();
@@ -2585,13 +2593,13 @@ fn request_times_end_with_the_shards_volume_and_outlast_a_failed_read() {
     assert_eq!(next(&mut cell, &delisted), 0);
     assert_eq!(cell.now_us, stuck_at);
     let flipped = |survey: &mut Survey| {
-        let view = survey.observation.zone.as_mut().unwrap();
+        let view = survey.edit().observation.zone.as_mut().unwrap();
         let records = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
         records.active.volume = VolumeId::new("vol-0f1").unwrap();
     };
     assert_eq!(next(&mut requested(), &flipped), 0);
     let gone = |survey: &mut Survey| {
-        let view = survey.observation.zone.as_mut().unwrap();
+        let view = survey.edit().observation.zone.as_mut().unwrap();
         let records = view.shards[0].records.as_mut().unwrap().as_mut().unwrap();
         for event in &mut records.active.events {
             if event.kind == EventKind::Attach && event.host != records.record.owner {
@@ -2702,7 +2710,7 @@ fn a_reservation_refused_by_a_full_or_taken_census_writes_nothing() {
         let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
         let survey = cell.planned(|step| matches!(step, Step::Reserve { .. }));
         let (planned, candidate) = survey
-            .plan
+            .plan()
             .steps
             .iter()
             .find_map(|step| match *step {
@@ -2848,7 +2856,11 @@ fn a_left_out_shards_stale_slot_is_released_and_its_place_admits_a_listed_shard(
     });
     let survey = cell.survey();
     let full = (ShardState::NoCandidate, Some(Blocker::CensusFull));
-    let row = survey.plan.shards.iter().find(|row| row.shard == shard(3));
+    let row = survey
+        .plan()
+        .shards
+        .iter()
+        .find(|row| row.shard == shard(3));
     assert_eq!(row.map(|row| (row.state, row.blocker)), Some(full));
     cell.actuate(&survey);
     cell.after_actuate();
@@ -3003,7 +3015,7 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
             false => matches!(step, Step::RecordAttach { .. }),
         };
         let survey = cell.planned(wanted);
-        let planned = survey.plan.steps.iter().find_map(|step| match *step {
+        let planned = survey.plan().steps.iter().find_map(|step| match *step {
             Step::Designate { host, .. } | Step::RecordAttach { host, .. } => Some(host),
             _ => None,
         });
@@ -3049,7 +3061,7 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
 fn a_reserve_planned_before_an_owner_bump_writes_no_census_entry() {
     let mut cell = Cell::new(6, 1);
     let survey = cell.planned(|step| matches!(step, Step::Reserve { .. }));
-    let planned = (survey.plan.steps.iter()).find_map(|step| match *step {
+    let planned = (survey.plan().steps.iter()).find_map(|step| match *step {
         Step::Reserve { shard, target, .. } => Some((shard, target)),
         _ => None,
     });
@@ -3086,13 +3098,13 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let mut survey = cell.planned(recording);
     let step = *survey
-        .plan
+        .plan()
         .steps
         .iter()
         .find(|step| recording(step))
         .unwrap();
     let candidate = candidate_of(&survey);
-    survey.plan.steps.push(step);
+    survey.edit().plan.steps.push(step);
     let owner = cell.shard(1).owner;
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
@@ -3196,9 +3208,9 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
     let survey = cell.planned(|step| matches!(step, Step::Release { .. }));
     let reserving = |step: &Step| matches!(step, Step::Reserve { .. });
     assert!(
-        !survey.plan.steps.iter().any(reserving),
+        !survey.plan().steps.iter().any(reserving),
         "{:?}",
-        survey.plan
+        survey.plan()
     );
     let gate = StandbyGate::qualified();
     let mut other = Reconciler::new(reconciler_client(cell.store()));
@@ -3257,7 +3269,7 @@ fn a_draining_slot_host_with_no_attach_yields_its_slot_to_another_candidate() {
     let reserved = outcomes
         .iter()
         .find(|o| matches!(o.step, Step::Reserve { .. }));
-    let reserved = reserved.unwrap_or_else(|| panic!("{:?}", survey.plan));
+    let reserved = reserved.unwrap_or_else(|| panic!("{:?}", survey.plan()));
     assert_eq!(reserved.verdict, Verdict::Advance);
     let slot = census_of(cell.store()).unwrap().slot(shard(1)).unwrap();
     assert_ne!(slot.host, first);
@@ -3411,7 +3423,7 @@ fn an_attach_entry_records_the_era_of_the_candidates_report() {
     let recording = |step: &Step| matches!(step, Step::RecordAttach { .. });
     let mut survey = cell.planned(recording);
     let candidate = candidate_of(&survey);
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let held = view
         .hosts
         .iter_mut()
@@ -3457,12 +3469,12 @@ fn an_unknown_attach_reply_stops_the_shards_later_steps_for_the_tick() {
     faults.push_back(AttachFault::Unknown { attached: false });
     let mut survey = cell.planned(attaching);
     let step = *survey
-        .plan
+        .plan()
         .steps
         .iter()
         .find(|step| attaching(step))
         .unwrap();
-    survey.plan.steps.push(step);
+    survey.edit().plan.steps.push(step);
     let events = cell.fixture.world.events().len();
     let outcomes = cell.actuate(&survey);
     let seen: Vec<(Verdict, Option<AttachReply>)> = (outcomes.iter())
@@ -3547,9 +3559,9 @@ fn a_reservation_over_a_slot_host_attached_again_since_the_survey_waits_taken() 
     let stale = cell.survey();
     let elsewhere = |step: &Step| matches!(step, Step::Reserve { host, .. } if *host != candidate);
     assert!(
-        stale.plan.steps.iter().any(elsewhere),
+        stale.plan().steps.iter().any(elsewhere),
         "{:?}",
-        stale.plan.steps
+        stale.plan().steps
     );
     record.push(EventKind::Attach, candidate, era).unwrap();
     assert!(record.live(candidate).is_some());

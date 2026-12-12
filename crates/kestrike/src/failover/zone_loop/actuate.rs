@@ -1,9 +1,19 @@
 //! [`ZoneLoop::actuate`] carries out one survey's plan through the gated `Reconciler` steps and the [`Attacher`].
 //!
-//! - TICK-ORDER: `actuate` acts only on the survey whose tick number is the loop's latest, once, at an elapsed time
-//!   no earlier than that survey's and less than `tick_us` after it. Any other call returns a [`Discard`] before its
-//!   first effect. `actuate` reads `now_us` once, at entry; the
-//!   caller passes the survey this loop returned and keeps the call's steps within the tick.
+//! - TICK-ORDER: `actuate` acts only on the survey this loop issued last, as the loop issued it, once, at an
+//!   elapsed time no earlier than that survey's and less than `tick_us` after it. Each survey carries the identity
+//!   its loop issued it under and the reading of the moves outside the gate its plan was made under (SERVED in
+//!   `zone_loop::deploy`). The loop holds the identity of its latest survey until one of these withdraws it: its
+//!   next survey; an accepted reopen of its deploy phase (`ZoneLoop::open_deploy` over an open phase); a
+//!   `ZoneLoop::rebuild_deploy` that succeeds; and `ZoneLoop::observe`, which revokes the latest survey identity
+//!   on entry.
+//!   `ZoneLoop::admits` requires that identity, the loop's tick number and a reading of the moves equal to the
+//!   loop's own at the call; the reading alone refuses a survey taken ahead of an open the loop refused
+//!   `Unserved` or of a failed rebuild of a rebuilt gate. A survey's observation, plan and status are private to
+//!   `zone_loop::plan`, whose `ZoneLoop::survey` is their one writer outside test builds (ISSUED-WHOLE), so the
+//!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
+//!   [`Discard`] before its first effect. `actuate` reads `now_us` once, at entry; the caller keeps the call's
+//!   steps within the tick.
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
@@ -196,6 +206,10 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
+    /// TICK-ORDER requires the survey to carry the identity of the loop's latest survey.
+    /// A later survey, reopening the deploy phase, successfully rebuilding its gate, or calling `observe` outside
+    /// a survey revoked the survey identity, or another loop issued the survey. Or its tick number or its reading
+    /// of the moves differs from the loop's.
     Superseded,
     /// The loop already actuated this survey.
     Repeated,
@@ -615,7 +629,7 @@ fn stage(view: &ZoneView, shard: Shard) -> Stage {
 
 /// Whether `survey`'s plan reads `shard` as enrolling for a fresh need.
 fn fresh(survey: &Survey, shard: Shard) -> bool {
-    let plan = survey.plan.shards.iter().find(|plan| plan.shard == shard);
+    let plan = survey.plan().shards.iter().find(|plan| plan.shard == shard);
     plan.is_some_and(|plan| {
         matches!(
             plan.state,
@@ -723,8 +737,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
-        self.actuated = survey.status.tick;
-        let Ok(view) = &survey.observation.zone else {
+        self.actuated = survey.status().tick;
+        let Ok(view) = &survey.observation().zone else {
             return Ok(Vec::new());
         };
         self.forget(view, now_us);
@@ -751,7 +765,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
         self.tried.retain_mut(|(tried, _, staged)| {
@@ -831,7 +845,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 }
                 if budget.writes < left && verdict != Verdict::Advance {
                     let staged = matches!(step, Step::Replace { .. }).then(|| stage(view, shard));
-                    self.tried.push((key, survey.status.tick, staged));
+                    self.tried.push((key, survey.status().tick, staged));
                 }
             }
             let stops = matches!(
@@ -855,7 +869,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.deploy(survey, now_us, effects);
         // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
         // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
-        let refused = survey.plan.refused.iter().map(|&step| Outcome {
+        let refused = survey.plan().refused.iter().map(|&step| Outcome {
             step,
             verdict: Verdict::Alarm(Reason::Binding),
             reply: None,
@@ -1002,7 +1016,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
     /// places. The release of a census entry outside `view` is no write step of this count.
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let budget = self.bounds.config().writes_per_tick as usize;
         let counted = |step: &&Step| self.charged(view, step);
         if self.tried.is_empty() || steps.iter().filter(counted).count() <= budget {
@@ -1061,7 +1075,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// runs in the second band. An attach whose surveyed entry [`requestable`] refuses with an alarm runs in a
     /// fourth band, behind every other `Attach` and `Detach` step.
     fn order(&self, survey: &Survey, view: &ZoneView, now_us: u64) -> Vec<usize> {
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let fresh = |shard: Shard| fresh(survey, shard);
         let attached = |shard: Shard, host: Host| {
             let active = &records(view, shard)?.active;
@@ -1356,9 +1370,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        let issued = (self.survey.issued.as_ref())
-            .is_some_and(|issued| std::sync::Arc::ptr_eq(issued, &survey.issued));
-        if !issued || survey.status.tick != tick || survey.moves != self.moving() {
+        let issued = self.survey.issued(survey);
+        if !issued || survey.status().tick != tick || *survey.moves() != self.moving() {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {

@@ -203,7 +203,7 @@ fn a_shard_whose_end_fails_on_every_tick_keeps_its_replacement_s_attach_request_
     };
     let failing = |cell: &mut Cell| {
         let survey = cell.survey();
-        let ends = survey.plan.steps.iter().any(ending);
+        let ends = survey.plan().steps.iter().any(ending);
         cell.faults.borrow_mut().unread = ends.then_some(Key::Volume(before[0].active));
         let outcomes = cell.actuate(&survey);
         cell.faults.borrow_mut().unread = None;
@@ -282,7 +282,7 @@ fn a_replace_step_that_alarms_on_every_tick_stops_no_yielding_step_of_its_shard(
     let mut verdicts = Vec::new();
     for _ in 0..60 {
         let survey = cell.survey();
-        let ends = survey.plan.steps.iter().any(ending);
+        let ends = survey.plan().steps.iter().any(ending);
         let fails = ends && verdicts.is_empty();
         cell.faults.borrow_mut().unread = fails.then_some(Key::Volume(before[0].active));
         let outcomes = cell.actuate(&survey);
@@ -416,9 +416,9 @@ fn two_attaches_requesting() -> (Cell, ShardRecord, Host) {
     let mut both = false;
     for _ in 0..40 {
         let (survey, outcomes) = cell.tick();
-        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let planned = survey.plan().steps.iter().filter(attaching).count();
         let requests = sent(&outcomes, 1) + sent(&outcomes, 2);
-        both = (planned, survey.plan.inflight, requests) == (2, 1, 2);
+        both = (planned, survey.plan().inflight, requests) == (2, 1, 2);
         if both {
             break;
         }
@@ -975,7 +975,7 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
     let mut read = None;
     for _ in 0..120 {
         let survey = cell.survey();
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let fresh = steps.iter().any(attaches) && steps.iter().any(releases);
         let requests = cell.attach_calls().len();
         if fresh {
@@ -1074,7 +1074,7 @@ fn attach_beside_five_listed_detaches(calls: u32) {
     for _ in 0..80 {
         let from = cell.fixture.world.events().len();
         let (survey, _) = cell.tick();
-        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let planned = survey.plan().steps.iter().filter(attaching).count();
         if !turns.is_empty() || planned > 0 {
             assert_eq!(planned, 1);
             turns.push(calls_since(&cell, from));
@@ -1136,11 +1136,11 @@ fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_
     let mut planned = None;
     for _ in 0..60 {
         let survey = cell.survey();
-        if survey.plan.steps.iter().any(attaches) {
+        if survey.plan().steps.iter().any(attaches) {
             planned = Some(survey);
             break;
         }
-        cell.drops = survey.plan.steps.iter().any(records);
+        cell.drops = survey.plan().steps.iter().any(records);
         cell.actuate(&survey);
         cell.after_actuate();
         cell.drops = false;
@@ -1151,7 +1151,7 @@ fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_
         host: left,
     };
     let calling = |step: &&Step| matches!(step, Step::Attach { .. } | Step::Detach { .. });
-    let calling: Vec<&Step> = survey.plan.steps.iter().filter(calling).collect();
+    let calling: Vec<&Step> = survey.plan().steps.iter().filter(calling).collect();
     assert_eq!(calling.len(), 2, "{calling:?}");
     assert!(attaches(calling[0]) && *calling[1] == detach, "{calling:?}");
     let from = cell.fixture.world.events().len();
@@ -1199,7 +1199,7 @@ fn detaches_beside_a_failing_read(fail: impl Fn(&mut Cell, bool)) {
         let unread = turns.len() % 4 == 3;
         fail(&mut cell, unread);
         let (survey, _) = cell.tick();
-        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let planned = survey.plan().steps.iter().filter(attaching).count();
         if !turns.is_empty() || planned > 0 {
             assert_eq!(planned, usize::from(!unread));
             turns.push(calls_since(&cell, from));
@@ -1264,9 +1264,9 @@ fn two_fresh_retries_with_no_unit(settle: u64, calls: u32) -> Cell {
     (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 512]);
     let overdue = |cell: &mut Cell| {
         let (survey, outcomes) = cell.tick();
-        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let planned = survey.plan().steps.iter().filter(attaching).count();
         let requests = sent(&outcomes, 1) + sent(&outcomes, 2);
-        (planned, survey.plan.inflight, requests) == (2, 0, 2)
+        (planned, survey.plan().inflight, requests) == (2, 0, 2)
     };
     assert!(
         (0..80).any(|_| overdue(&mut cell)),
@@ -1278,7 +1278,7 @@ fn two_fresh_retries_with_no_unit(settle: u64, calls: u32) -> Cell {
     let retrying = |cell: &mut Cell| {
         let (survey, outcomes) = cell.tick();
         let requests = sent(&outcomes, 1) + sent(&outcomes, 2);
-        (fresh_needs(&survey), survey.plan.inflight, requests) == (2, 0, 2)
+        (fresh_needs(&survey), survey.plan().inflight, requests) == (2, 0, 2)
     };
     assert!(
         (0..40).any(|_| retrying(&mut cell)),
@@ -1294,7 +1294,7 @@ fn two_fresh_retries_with_no_unit(settle: u64, calls: u32) -> Cell {
 /// with no unit.
 fn fresh_needs(survey: &Survey) -> usize {
     let retries = |number: &&u32| {
-        let plan = &survey.plan;
+        let plan = survey.plan();
         let enrolling = plan.shards.iter().any(|held| {
             let fresh = matches!(
                 held.state,
@@ -1391,7 +1391,7 @@ fn a_fresh_need_s_retry_keeps_the_call_from_a_standby_need_until_a_listed_detach
     let mut planned = false;
     for _ in 0..80 {
         let survey = cell.survey();
-        planned = survey.plan.steps.iter().any(attaches);
+        planned = survey.plan().steps.iter().any(attaches);
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
         if planned {
@@ -1453,7 +1453,7 @@ fn a_directory_that_omits_two_shards_in_turn_leaves_each_listed_detach_its_place
         });
         let from = cell.fixture.world.events().len();
         let (survey, _) = cell.tick();
-        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let planned = survey.plan().steps.iter().filter(attaching).count();
         if !turns.is_empty() || planned > 0 {
             assert_eq!(planned, 1);
             turns.push(calls_since(&cell, from));
@@ -1547,7 +1547,7 @@ fn a_release_reads_the_listing_its_volume_s_attach_step_left_unread_at_a_spent_c
     let mut read = None;
     for _ in 0..120 {
         let survey = cell.survey();
-        let steps = &survey.plan.steps;
+        let steps = &survey.plan().steps;
         let attaching = steps.iter().any(attaches) && steps.iter().any(releases);
         if !(attaching && steps.contains(&detach)) {
             cell.actuate(&survey);
@@ -1720,7 +1720,14 @@ fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_w
         let third = record_on(&cell, number, free[number as usize - 1]);
         cell.lose(third.get());
     }
-    let ends = |survey: &Survey| survey.plan.steps.iter().filter(|step| ending(step)).count();
+    let ends = |survey: &Survey| {
+        survey
+            .plan()
+            .steps
+            .iter()
+            .filter(|step| ending(step))
+            .count()
+    };
     let planned = (0..60).any(|_| ends(&cell.tick().0) == 3);
     assert!(planned, "each shard's plan ends its lost host's attach");
     cell.ends = true;
@@ -1737,7 +1744,7 @@ fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_w
         cell.faults.borrow_mut().unread = unread.then_some(Key::Standbys(ZONE));
         let survey = cell.survey();
         cell.faults.borrow_mut().unread = None;
-        assert_eq!(survey.plan.steps.is_empty(), unread, "{turns:?}");
+        assert_eq!(survey.plan().steps.is_empty(), unread, "{turns:?}");
         let outcomes = cell.actuate(&survey);
         cell.after_actuate();
         let unknown = |number: &u32| {
@@ -1780,14 +1787,14 @@ fn a_detach_an_unactuated_survey_planned_away_returns_as_never_requested() {
     let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(1));
     cell.fixture.world.detach(entry.0, entry.1);
     let survey = cell.survey();
-    assert!(!survey.plan.steps.iter().any(detaches));
+    assert!(!survey.plan().steps.iter().any(detaches));
     assert_eq!(cell.zone.detach_turns.len(), 4);
     assert!(!cell.zone.detach_turns.contains_key(&entry));
     cell.now_us += 10 * S;
     cell.fixture.world.attach(entry.0, entry.1);
     let from = cell.fixture.world.events().len();
     let (survey, _) = cell.tick();
-    assert!(survey.plan.steps.iter().any(detaches));
+    assert!(survey.plan().steps.iter().any(detaches));
     assert_eq!(calls_since(&cell, from), (vec![1], 0));
 }
 
