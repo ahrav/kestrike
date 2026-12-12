@@ -1265,6 +1265,23 @@ fn a_tree_removal_takes_files_directories_and_links_and_follows_no_link() {
 }
 
 #[test]
+fn a_tree_removal_refuses_a_file_at_its_path_and_leaves_it() {
+    let case = Case::new();
+    let file = case.root.join("file");
+    fs::write(&file, b"kept").expect("a file at the removal's path");
+    let refused = super::remove_tree(&file);
+    assert_eq!(
+        fs::read(&file).ok().as_deref(),
+        Some(&b"kept"[..]),
+        "the removal took the file at its path"
+    );
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENOTDIR))
+    );
+}
+
+#[test]
 fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     use std::process::{Command, Stdio};
     const ID: &str =

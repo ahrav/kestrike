@@ -869,6 +869,16 @@ pub fn remove_host(path: &Path) -> io::Result<()> {
 
 /// Removes the directory tree at host path `path` and unlinks each symlink
 /// in the tree. A missing `path` counts as removed.
+///
+/// # Errors
+///
+/// `ENOTDIR` when `path` names a file that is neither a directory nor a
+/// symlink; the file stays.
+/// `EXDEV` when `path` or a directory of the tree is a mount point; the
+/// entries behind the mount stay.
+/// An error of kind `Other` when the tree descends more than
+/// [`TREE_DEPTH`] directory levels below `path`.
+/// Entries removed before a failure stay removed.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
     match step::call(Step::Unlink, || removed(path)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -889,6 +899,12 @@ fn removed(path: &Path) -> io::Result<()> {
         .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let parent = fs::File::open(above)?;
+    let kind = sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
+        .metadata()?
+        .file_type();
+    if !kind.is_dir() && !kind.is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
     remove_entry(&parent, &name, TREE_DEPTH + 1)
 }
 
