@@ -151,7 +151,20 @@ prepare() {
   done
   IFS=$' \t\n'
   set +f
-  ((pins == 1)) && [[ $pin =~ ^[^[:space:]]+$ ]] || fail "$workflow pins no single STABLE toolchain"
+  ((pins == 1)) || fail "$workflow pins no single STABLE toolchain"
+
+  # A pin is one or more bytes in the ASCII graphic range 0x21 to 0x7E. In the C locale, bracket ranges
+  # compare byte values, so the subshell's result is the same under every `LC_ALL`, `LC_CTYPE` and
+  # `LANG` of the caller, and the preparation's own shell keeps the caller's locale. The local `LC_ALL`
+  # shadows a caller's name reference, and its declaration clears two attributes it inherits under
+  # `localvar_inherit`: the integer attribute evaluates `C` as arithmetic, and the lower case attribute
+  # stores `c`. A caller's readonly `LC_ALL` blocks the local. The removal leaves the empty string where
+  # the pin holds a byte outside the range. Prefix removal matches case even when `nocasematch` is set,
+  # and the pattern reads the same with either `extglob` setting.
+  (
+    local +i +l LC_ALL=C 2>/dev/null || fail "the variable LC_ALL is readonly"
+    [[ -n ${pin##*[!!-~]*} ]] || fail "$workflow pins no single STABLE toolchain"
+  ) || exit 127
 
   # The launcher validates the workflow pin before reporting a missing `rustup`.
   [[ -n $rustup ]] || fail "no rustup on PATH"

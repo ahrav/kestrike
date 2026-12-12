@@ -559,14 +559,15 @@ fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) 
 enum Pin {
     Read,
     NoneSingle,
-    /// The pin read, with a NUL byte read as 0x02, that the list then does not name.
+    /// `NotInstalled` carries the workflow pin when rustup's installed toolchain list has zero matches.
     NotInstalled(&'static str),
 }
 
 /// Each row is a workflow text and what the launcher makes of it. A line ends at `\n`, `\r\n` or a lone
 /// `\r`; a pin is `STABLE: "VALUE"` after spaces or tabs alone, with text after the closing quote allowed.
-/// An empty value, a value with a space, a value without its closing quote on the line, no pin line and
-/// two pin lines each give no single pin.
+/// The launcher reads `Pin::NoneSingle` from an empty value, a value that holds a space, a tab or a NUL
+/// byte, a value that reaches the line's end before its closing quote, a file with zero pin lines and a
+/// file with two.
 #[test]
 fn the_pin_is_read_by_the_line_rule() {
     let lf = workflow_text("\n");
@@ -641,7 +642,7 @@ fn the_pin_is_read_by_the_line_rule() {
         (
             "NUL in the value",
             lf.replace(&quoted, "\"1.99\0.0\""),
-            Pin::NotInstalled("1.99\u{2}.0"),
+            Pin::NoneSingle,
         ),
         (
             "value with a tab",
@@ -716,6 +717,296 @@ fn the_pin_is_read_by_the_line_rule() {
         tree.workflow().display()
     );
     refused_early(&tree, "no pin and no rustup", &output, &line);
+}
+
+/// `env` supplies the caller's locale variables, and `startup` holds the text of the startup file that
+/// bash reads from `BASH_ENV`. `width` is the number of characters the shell counts in `é`, the bytes
+/// 0xC3 0xA9: 1 in a UTF-8 locale and 2 in the C locale.
+struct Shell {
+    name: String,
+    env: Vec<(&'static str, &'static str)>,
+    startup: &'static str,
+    width: &'static str,
+}
+
+fn shells(utf8: &'static str) -> Vec<Shell> {
+    let shell = |name: &str, env: &[(&'static str, &'static str)], startup, width| Shell {
+        name: format!("{name} with {utf8}"),
+        env: env.to_vec(),
+        startup,
+        width,
+    };
+    let all = [("LC_ALL", utf8)];
+    vec![
+        shell("LC_ALL=C", &[("LC_ALL", "C")], "", "2"),
+        shell("an environment with zero locale variables", &[], "", "2"),
+        shell("LC_ALL", &all, "", "1"),
+        shell("LC_CTYPE", &[("LC_CTYPE", utf8)], "", "1"),
+        shell("LANG", &[("LANG", utf8)], "", "1"),
+        shell("nocasematch", &all, "shopt -s nocasematch\n", "1"),
+        shell("extglob", &all, "shopt -s extglob\n", "1"),
+        shell(
+            "ranges by collation",
+            &all,
+            "shopt -u globasciiranges\n",
+            "1",
+        ),
+        shell(
+            "the three options",
+            &all,
+            "shopt -s nocasematch extglob\nshopt -u globasciiranges\n",
+            "1",
+        ),
+        shell(
+            "an integer LC_ALL",
+            &all,
+            "shopt -s nocasematch\nshopt -u globasciiranges\ndeclare -i LC_ALL\n",
+            "1",
+        ),
+        shell(
+            "an inherited integer LC_ALL",
+            &all,
+            "shopt -s nocasematch localvar_inherit 2>/dev/null\nshopt -u globasciiranges\n\
+             declare -i LC_ALL\n",
+            "1",
+        ),
+        shell(
+            "an inherited lower case LC_ALL",
+            &all,
+            "shopt -s nocasematch localvar_inherit 2>/dev/null\nshopt -u globasciiranges\n\
+             declare -l LC_ALL\n",
+            "1",
+        ),
+        shell(
+            "LC_ALL as a name reference",
+            &[("LANG", utf8)],
+            "shopt -s nocasematch\nshopt -u globasciiranges\ndeclare -n LC_ALL=other\n",
+            "1",
+        ),
+    ]
+}
+
+fn under(locale: &'static str, width: &'static str) -> Shell {
+    Shell {
+        name: format!("LC_ALL={locale}"),
+        env: vec![("LC_ALL", locale)],
+        startup: "",
+        width,
+    }
+}
+
+/// Bash reads `tree`'s `startup.sh` through `BASH_ENV` before it runs `script` from `tree`'s `caller`
+/// directory.
+fn start_from(tree: &Tree, shell: &Shell, script: &Path, path: &str) -> Output {
+    let file = tree.at("startup.sh").display().to_string();
+    let mut env = shell.env.clone();
+    env.push(("BASH_ENV", file.as_str()));
+    tree.start(
+        script,
+        &tree.at("caller"),
+        path,
+        &env,
+        &["scan-weakened-tests"],
+    )
+}
+
+/// `counted` returns bash's character count for `é` as text, followed by the probe's standard error.
+fn counted(tree: &Tree, shell: &Shell) -> (String, String) {
+    fs::write(tree.at("startup.sh"), shell.startup).expect("the startup file is written");
+    fs::write(
+        tree.at("width.sh"),
+        "wide=$'\\xc3\\xa9'\nprintf '%s' \"${#wide}\"\n",
+    )
+    .expect("the probe is written");
+    let output = start_from(tree, shell, &tree.at("width.sh"), &tree.default_path());
+    (
+        text(&output.stdout).to_owned(),
+        text(&output.stderr).to_owned(),
+    )
+}
+
+/// `pin` may contain invalid UTF-8; its bytes pass through unchanged.
+fn workflow_pinning(pin: &[u8]) -> Vec<u8> {
+    let text = workflow_text("\n");
+    let (before, after) = text.split_once(PIN).expect("the workflow holds the pin");
+    [before.as_bytes(), pin, after.as_bytes()].concat()
+}
+
+/// ASCII graphic bytes span 0x21 through 0x7E, inclusive.
+#[test]
+fn a_pin_holds_ascii_graphic_bytes_alone_from_every_shell() {
+    let graphic: String = (0x21..=0x7E_u8)
+        .filter(|&byte| byte != b'"')
+        .map(char::from)
+        .collect();
+    let rows: [(&str, &[u8], bool); 13] = [
+        ("an ordinary pin", PIN.as_bytes(), true),
+        ("each graphic byte but the quote", graphic.as_bytes(), true),
+        ("a no-break space", b"1.99\xC2\xA0.0", false),
+        ("é in UTF-8", b"1.99\xC3\xA9.0", false),
+        ("the byte 0x7F", b"1.99\x7F.0", false),
+        ("a tab", b"1.99\t.0", false),
+        ("a space", b"1.99 .0", false),
+        ("the byte 0x01", b"1.99\x01.0", false),
+        ("the Kelvin sign", b"1.99\xE2\x84\xAA.0", false),
+        ("an ideographic space", b"1.99\xE3\x80\x80.0", false),
+        ("a lone byte 0xE9", b"1.99\xE9.0", false),
+        ("the byte 0x80", b"1.99\x80.0", false),
+        ("the byte 0xFF", b"1.99\xFF.0", false),
+    ];
+    let mut locales = vec!["C.UTF-8"];
+    let probe = Tree::new(workflow_text("\n").as_bytes());
+    let collating = "en_US.UTF-8";
+    if counted(&probe, &under(collating, "1")) == ("1".to_owned(), String::new()) {
+        locales.push(collating);
+    }
+    for utf8 in locales {
+        for shell in shells(utf8) {
+            let tree = Tree::new(workflow_text("\n").as_bytes());
+            assert_eq!(
+                counted(&tree, &shell),
+                (shell.width.to_owned(), String::new()),
+                "{}: the cases need the locale {utf8}",
+                shell.name
+            );
+            for (pin, bytes, accepted) in rows {
+                let row = format!("{}, {pin}", shell.name);
+                fs::write(tree.workflow(), workflow_pinning(bytes))
+                    .expect("the row's workflow is written");
+                let output = start_from(&tree, &shell, &tree.launcher(), &tree.default_path());
+                if bytes == PIN.as_bytes() {
+                    ran(&row, &output, 1);
+                    assert_eq!(
+                        tree.take_log(),
+                        tree.resolved(PIN, ("unset", "unset"), 1),
+                        "{row}"
+                    );
+                    if shell.startup.is_empty() {
+                        let file = tree.at("startup.sh").display().to_string();
+                        let mut caller = shell.env.clone();
+                        caller.push(("BASH_ENV", file.as_str()));
+                        let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+                        built_with(&tree, &caller, &rustc, WRAPPER);
+                        let tool = tree.environment("binary.env");
+                        for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+                            let given = shell.env.iter().find(|(given, _)| *given == name);
+                            assert_eq!(
+                                tool.get(name).map(String::as_str),
+                                given.map(|&(_, value)| value),
+                                "{row}: the tool's {name}"
+                            );
+                        }
+                    }
+                } else if accepted {
+                    let line = format!(
+                        "tool.sh: the pinned toolchain {graphic}-{HOST} is not installed; install it \
+                         with: rustup toolchain install {graphic}\n"
+                    );
+                    refused(&row, &output, &line);
+                    assert_eq!(tree.take_log(), tree.resolved_until(2), "{row}");
+                } else {
+                    let line = format!(
+                        "{} pins no single STABLE toolchain",
+                        tree.workflow().display()
+                    );
+                    refused_early(&tree, &row, &output, &line);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_byte_value_in_a_pin_ends_the_same_way_under_the_c_and_utf_8_locales() {
+    let mut differing = Vec::new();
+    for locale in ["C", "C.UTF-8"] {
+        let shell = under(locale, if locale == "C" { "2" } else { "1" });
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        assert_eq!(
+            counted(&tree, &shell),
+            (shell.width.to_owned(), String::new()),
+            "the cases need the locale {locale}"
+        );
+        fs::remove_file(tree.at("bin/rustup")).expect("the stand-in is removed");
+        for byte in 0..=u8::MAX {
+            fs::write(
+                tree.workflow(),
+                workflow_pinning(&[b'1', b'.', byte, b'.', b'0']),
+            )
+            .expect("the row's workflow is written");
+            let output = start_from(&tree, &shell, &tree.launcher(), &tree.isolated_path());
+            let line = if (0x21..=0x7E).contains(&byte) {
+                "tool.sh: no rustup on PATH\n".to_owned()
+            } else {
+                format!(
+                    "tool.sh: {} pins no single STABLE toolchain\n",
+                    tree.workflow().display()
+                )
+            };
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            let started = tree.take_log();
+            if output.status.code() != Some(127)
+                || stderr != line
+                || !output.stdout.is_empty()
+                || !started.is_empty()
+            {
+                differing.push((locale, format!("{byte:#04x}"), stderr, started));
+            }
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each byte from 0x21 to 0x7E reads as a pin's byte, and each other byte gives no single pin"
+    );
+}
+
+#[test]
+fn a_caller_s_readonly_lc_all_refuses_the_call() {
+    let startups = [
+        ("readonly", "readonly LC_ALL\n"),
+        ("readonly with the value C", "readonly LC_ALL=C\n"),
+        ("readonly in posix mode", "set -o posix\nreadonly LC_ALL\n"),
+        (
+            "readonly under inherit_errexit",
+            "shopt -s inherit_errexit\nreadonly LC_ALL\n",
+        ),
+        (
+            "readonly under localvar_inherit",
+            "shopt -s localvar_inherit 2>/dev/null\nreadonly LC_ALL\n",
+        ),
+    ];
+    for (name, startup) in startups {
+        for env in [vec![], vec![("LC_ALL", "C.UTF-8")]] {
+            let shell = Shell {
+                name: format!("{name}, {env:?}"),
+                env,
+                startup,
+                width: "",
+            };
+            let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+            fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+            let output = start_from(&tree, &shell, &tree.launcher(), &tree.default_path());
+            refused_early(
+                &tree,
+                &shell.name,
+                &output,
+                "the variable LC_ALL is readonly",
+            );
+
+            fs::write(
+                tree.workflow(),
+                workflow_text("\n").replace("STABLE", "UNSTABLE"),
+            )
+            .expect("the workflow is written");
+            let output = start_from(&tree, &shell, &tree.launcher(), &tree.default_path());
+            let line = format!(
+                "{} pins no single STABLE toolchain",
+                tree.workflow().display()
+            );
+            refused_early(&tree, &format!("{}, no pin", shell.name), &output, &line);
+        }
+    }
 }
 
 /// The launcher follows workflow symlinks and checks the target type before opening the file, so it

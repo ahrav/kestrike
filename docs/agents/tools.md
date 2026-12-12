@@ -58,7 +58,10 @@ caller's environment exports it, and the check sees no function. The launcher ne
 for `mapfile -d`, in posix mode too. The launcher's cases in `crates/kestrike-tools/tests/launcher.rs`
 start the first `bash` on `PATH`, and no lane runs them under bash 4.4: a change to the launcher runs
 `cargo test -p kestrike-tools --test tools launcher::` with the directory of a bash 4.4 build first on
-`PATH` and states the release it ran. Two of bash's answers differ by release. On bash 4.4 `${name@a}`
+`PATH` and states the release it ran. The cases of a pin's bytes need the locale `C.UTF-8`, and they run
+their rows under `en_US.UTF-8` as well where that bash sets the locale: with `globasciiranges` off its
+collation orders the digits outside the range from `!` to `~`, so those rows tell a comparison in the
+caller's locale from one in the C locale. Two of bash's answers differ by release. On bash 4.4 `${name@a}`
 is empty for a declared name that holds no value, which the rows `an unset RUSTC` and
 `a RUSTC made readonly with no value` show. Up to bash 5.1 `declare -p` prints a line feed of a value
 as it stands, which the row `values that hold lines like records` shows. On every call the launcher:
@@ -68,8 +71,12 @@ as it stands, which the row `values that hold lines like records` shows. On ever
    nothing. The workflow path must be a regular file once links are followed. A line ends at a line feed
    or a carriage return, so `\r\n` and a lone `\r` both end one. A line that holds, after spaces or tabs
    alone, `STABLE: "VALUE"` is a pin, where `VALUE` is one or more characters up to the first `"` on the
-   line; text after that quote is allowed. Exactly one such line must stand in the file, and its `VALUE`
-   must hold no whitespace. A NUL byte reads as the byte 0x02, an ordinary character. A read error after
+   line; text after that quote is allowed. Exactly one such line must stand in the file, and each byte
+   of its `VALUE` must be an ASCII graphic byte, 0x21 to 0x7E: a space, a tab, a control byte and a byte of
+   0x80 or above each refuse the pin. The launcher compares the bytes in a subshell whose own `LC_ALL` is
+   `C`, by prefix removal against one bracket range, so the caller's `LC_ALL`, `LC_CTYPE` and `LANG` and
+   its `nocasematch`, `extglob` and `globasciiranges` settings change no result, and rustup, Cargo and the
+   tool keep the caller's locale. A NUL byte reads as the byte 0x02, a control byte. A read error after
    the file opened is refused as a file that cannot be opened is: after `mapfile` returns, the launcher
    reads one more byte and takes only the end of the file as a complete read.
 2. Runs the pinned toolchain's own `cargo`, which `rustup which --toolchain <pin> cargo` names by an
@@ -178,7 +185,8 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | The directory after `--fresh-build` holds an entry, a name that starts with a dot included, or the launcher cannot list it: it lacks read permission, or a glob setting of the listing cannot be made | `tool.sh: <path> is not an empty directory` |
 | 127 | The workflow path is absent, a directory, a FIFO, a device or another file that is not a regular file once links are followed | `tool.sh: <path> is not a regular file` |
 | 127 | The workflow is a regular file that cannot be opened, or a read of it fails | `tool.sh: cannot read <path>` |
-| 127 | The workflow holds no pin line, two or more, or a pin whose value holds whitespace | `tool.sh: <path> pins no single STABLE toolchain` |
+| 127 | The workflow holds no pin line, two or more, or a pin whose value holds a byte outside the ASCII graphic range 0x21 to 0x7E | `tool.sh: <path> pins no single STABLE toolchain` |
+| 127 | The workflow holds one pin line and `LC_ALL` is readonly in the launcher's shell, as a `BASH_ENV` file can make it, so the subshell that compares the pin's bytes cannot set its own | `tool.sh: the variable LC_ALL is readonly` |
 | 127 | No executable regular file named `rustup` stands on `PATH` | `tool.sh: no rustup on PATH` |
 | 127 | `rustup show` names no single `Default host` | `tool.sh: rustup names no single host` |
 | 127 | `rustup toolchain list` fails | `tool.sh: rustup lists no toolchains` |
