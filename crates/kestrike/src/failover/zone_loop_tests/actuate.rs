@@ -100,6 +100,7 @@ pub(super) struct Crash {
     pub(super) dead: bool,
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
+    pub(super) unread: Option<Key>,
 }
 
 impl Crash {
@@ -136,9 +137,11 @@ pub(super) struct Probe {
 
 impl Store for Probe {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        if self.faults.borrow().dead {
+        let faults = self.faults.borrow();
+        if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
         }
+        drop(faults);
         self.inner.read(key)
     }
 

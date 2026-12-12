@@ -1757,6 +1757,7 @@
             "failover::zone_loop::tests::replace::a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_move_s_end",
             "failover::zone_loop::tests::replace::a_settling_read_over_a_recovered_volume_latches_no_hold_beside_an_impaired_peer",
             "failover::zone_loop::tests::replace::a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss",
+            "failover::zone_loop::tests::replace::a_step_that_fails_ahead_of_the_provider_leaves_its_call_to_a_later_token",
             "failover::zone_loop::tests::replace::a_superseded_issued_receipt_alarms_on_the_next_loss",
             "failover::zone_loop::tests::replace::a_wrongly_attached_replacement_is_never_promoted",
             "failover::zone_loop::tests::replace::an_abandon_over_a_recovered_volume_opens_the_next_attempt_unheld",

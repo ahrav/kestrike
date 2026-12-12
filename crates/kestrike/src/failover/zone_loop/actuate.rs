@@ -479,6 +479,11 @@ impl Budget {
         self.calls -= u32::from(left);
         left
     }
+
+    /// Returns one spent call to the tick's budget.
+    pub(super) fn return_call(&mut self) {
+        self.calls = self.calls.saturating_add(1);
+    }
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the

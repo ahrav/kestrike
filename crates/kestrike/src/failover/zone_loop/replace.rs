@@ -25,6 +25,7 @@
 //!   retry of the same request and attempt waits `create_settle_us` after the loop's previous call for that pair; a
 //!   create of a later attempt waits `backoff_us(create_backoff_us, create_backoff_max_us, failures - 1)` over the
 //!   request's failed creates. A create spends one write and one call of the tick's budget.
+//!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
 //! - SETTLE-AFTER-REFUSAL (`failover::loss`): for an issued receipt whose layout `Provider::admits` refuses,
@@ -522,6 +523,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let admitted = (receipt.request, receipt.attempt);
         let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
+        if reply.is_none() && settled.is_none() {
+            budget.return_call();
+        }
         match created {
             Err(ReconcileError::Layout(refusal))
                 if reply.is_none() && receipt.phase == Phase::Open =>

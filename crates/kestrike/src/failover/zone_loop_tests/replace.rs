@@ -2046,6 +2046,49 @@ fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_
     assert_eq!(reads[1], 0);
 }
 
+/// CREATE-AFTER-ISSUE at `calls_per_tick = 1`: shard 1's receipt read fails inside the actuation, ahead of the
+/// provider, and shard 2's issued token takes its settling read on the same tick.
+#[test]
+fn a_step_that_fails_ahead_of_the_provider_leaves_its_call_to_a_later_token() {
+    let config = super::config::config_of(8);
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap().with_calls(1));
+    cell.run_until(400, Cell::designated);
+    assert!(cell.designated());
+    let before = [cell.shard(1), cell.shard(2)];
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    let mut second = None;
+    for record in &before {
+        second = Some(issued_at(&mut cell, record, wide, true));
+        cell.fixture.world.volume(record.active, error());
+    }
+    let second = second.unwrap();
+    let made = VolumeId::new("vol-0c9").unwrap();
+    let world = &mut cell.fixture.world;
+    world.provider.created.push((second.token(), made));
+    let survey = cell.survey();
+    cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+    let outcomes = cell.actuate(&survey);
+    cell.faults.borrow_mut().unread = None;
+    let of = |number: u32| {
+        let replace = |outcome: &&Outcome| {
+            outcome.step.shard() == shard(number) && matches!(outcome.step, Step::Replace { .. })
+        };
+        outcomes.iter().find(replace).copied().unwrap()
+    };
+    assert_eq!(of(1).verdict, Verdict::Wait(Reason::Store));
+    assert_eq!(of(1).replaced, None);
+    assert_eq!(of(2).replaced, Some(Replaced::Settled(Ok(Some(made)))));
+    let provider = &cell.fixture.world.provider;
+    assert_eq!((provider.calls, provider.reads), (0, 1));
+    assert_eq!(receipt(&cell, 2).unwrap().phase, Phase::Created(made));
+    assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Issued);
+}
+
 /// REPLACE and the deploy phase: a created replacement that holds its attach event names its host on the plan's
 /// step, which the deploy phase reads as a designation; once its row of the listing refuses its layout the step
 /// names no host and the plan designates nothing, while the step still raises the `Layout` alarm.
