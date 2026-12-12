@@ -309,10 +309,20 @@ probe checks it. Its six points:
 
 The runs may start once points 1, 3 and 5 stand.
 
-**What stands.** The campaign's driver minted the reduced token on 11 December 2026 at
-23:35 UTC and mints it again every 30 minutes while the runs stand. Under it the four
+**What stood for the first make.** The campaign's driver minted the reduced token on
+11 December 2026 at 23:35 UTC and minted it again every 30 minutes. Under it the four
 other fences were probed again at 23:37 UTC, in a worktree of `main` `c8cfc38b551a`, and
-each was refused:
+each was refused. Twelve runs were made under it between 23:56 UTC and 00:38 UTC on
+12 December. "The remake of 12 December 2026" below says why the tree keeps none of
+them.
+
+**What stands for the runs this note keeps.** The driver minted the reduced token again
+on 12 December 2026 at 22:34:19 UTC, with no `workflows` permission, no
+`administration` permission and `ahrav/kestrike` as its one repository, and mints it
+again every 30 minutes while the runs stand. The active credential of `gh` compared
+equal to it at 22:34:22 UTC. Under it the four other fences were probed again between
+22:35:23 and 22:35:28 UTC, on the worker that makes the runs, in a worktree of `main`
+`d05a6694032d`, and each was refused:
 
 ```text
 ks-fleet-compute-is-unreachable: refused as 'unix user tsw; aws role <the worker's role>; github app installation (ahrav/kestrike)' (exit 1)
