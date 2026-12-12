@@ -1135,11 +1135,24 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
         assert_eq!(*foreign.value(), twin);
         let at = (commits(&store), store.0.borrow().commit_count(&key));
         let decided = unbrought.decided().expect("the bring-up's verdict");
-        unbrought.name(foreign);
+        unbrought.name(foreign.clone());
+        assert_eq!(
+            super::verdict(unbrought).map(|decided| decided.verdict()),
+            None,
+            "no verdict is taken over another shard's read"
+        );
+        unbrought.decide(super::Decided {
+            verdict: Verdict::Drop,
+            read: foreign,
+        });
         let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
             crate::failover::report::RecoveryStatus::NO_ATTEMPT
         });
-        assert_eq!(fallen, Fallback::Kept);
+        assert_eq!(
+            fallen,
+            Fallback::Kept,
+            "a verdict of drop bound to the other shard's read reaches the shard comparison"
+        );
         let after = (commits(&store), store.0.borrow().commit_count(&key));
         assert_eq!(after, at);
         let after = client(&store).read::<ShardRecord>(key).unwrap();
