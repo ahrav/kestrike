@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* During a hold, SPDK logging can proceed even when stderr stalls. */
 
+#define _GNU_SOURCE
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/types.h>
 #include <time.h>
 
+#include <rte_log.h>
 #include <spdk/log.h>
 
 #include "shim.h"
@@ -20,6 +23,9 @@ static bool holding;
 static char held[HELD_BYTES];
 static size_t held_len;
 static uint64_t held_refused;
+/* DPDK's line-buffered stream can split a line across wrote_dpdk calls when dpdk_text fills. */
+static FILE *dpdk_stream;
+static char dpdk_text[8192];
 
 _Static_assert(SPDK_LOG_ERROR == 0 && SPDK_LOG_WARN == 1 && SPDK_LOG_NOTICE == 2 &&
 		       SPDK_LOG_INFO == 3 && SPDK_LOG_DEBUG == 4,
@@ -59,41 +65,114 @@ static size_t prefixed(char *text, bool *cut, int level, const char *file, int l
 	return len;
 }
 
+/*
+ * The caller must hold held_lock and call appended during a hold. appended
+ * counts a line as refused where the buffer is closed or lacks room for it.
+ * An accepted line keeps at most LINE_BYTES - 1 bytes, and a newline replaces
+ * the last kept byte of a longer line.
+ */
+static void appended(const char *text, size_t len)
+{
+	bool cut = len > LINE_BYTES - 1;
+	size_t kept = cut ? LINE_BYTES - 1 : len;
+
+	if (held_refused != 0 || kept > HELD_BYTES - held_len) {
+		held_refused++;
+		return;
+	}
+	memcpy(held + held_len, text, kept);
+	held_len += kept;
+	if (cut) {
+		held[held_len - 1] = '\n';
+	}
+}
+
+/* closed counts the caller's line as refused while a hold's buffer is closed. */
+static bool closed(void)
+{
+	bool refused;
+
+	pthread_mutex_lock(&held_lock);
+	refused = holding && held_refused != 0;
+	if (refused) {
+		held_refused++;
+	}
+	pthread_mutex_unlock(&held_lock);
+	return refused;
+}
+
 static void logged(int level, const char *file, const int line, const char *func,
 		   const char *format, va_list args)
 {
 	char text[LINE_BYTES];
+	va_list whole;
 	bool cut = false;
-	size_t len;
+	bool hold;
+	size_t prefix, len;
 
 	if (level < SPDK_LOG_ERROR || level > SPDK_LOG_DEBUG || level > spdk_log_get_print_level()) {
 		return;
 	}
-	len = prefixed(text, &cut, level, file, line, func);
-	pthread_mutex_lock(&held_lock);
-	if (!holding) {
-		pthread_mutex_unlock(&held_lock);
-		flockfile(stderr);
-		fputs(text, stderr);
-		vfprintf(stderr, format, args);
-		funlockfile(stderr);
+	if (closed()) {
 		return;
 	}
-	len = grown(len, vsnprintf(text + len, LINE_BYTES - len, format, args), &cut);
-	if (cut) {
-		text[len - 1] = '\n';
-	}
-	/* A refused line closes the buffer until a take empties it, so the held lines are the first to arrive. */
-	if (held_refused == 0 && len <= HELD_BYTES - held_len) {
-		memcpy(held + held_len, text, len);
-		held_len += len;
-	} else {
-		held_refused++;
+	prefix = prefixed(text, &cut, level, file, line, func);
+	va_copy(whole, args);
+	len = grown(prefix, vsnprintf(text + prefix, LINE_BYTES - prefix, format, args), &cut);
+	pthread_mutex_lock(&held_lock);
+	hold = holding;
+	if (hold) {
+		if (cut) {
+			text[len - 1] = '\n';
+		}
+		appended(text, len);
 	}
 	pthread_mutex_unlock(&held_lock);
+	if (!hold) {
+		/* Standard error takes a cut line whole: its prefix from the stack, then its text formatted again. */
+		flockfile(stderr);
+		fwrite(text, 1, cut ? prefix : len, stderr);
+		if (cut) {
+			vfprintf(stderr, format, whole);
+		}
+		funlockfile(stderr);
+	}
+	va_end(whole);
 }
 
-static void install(void) { spdk_log_open(logged); }
+static ssize_t wrote_dpdk(void *cookie, const char *text, size_t size)
+{
+	size_t at = 0;
+	bool hold;
+
+	(void)cookie;
+	pthread_mutex_lock(&held_lock);
+	hold = holding;
+	while (hold && at < size) {
+		const char *end = memchr(text + at, '\n', size - at);
+		size_t len = end != NULL ? (size_t)(end - (text + at)) + 1 : size - at;
+
+		appended(text + at, len);
+		at += len;
+	}
+	pthread_mutex_unlock(&held_lock);
+	if (!hold) {
+		fwrite(text, 1, size, stderr);
+	}
+	return (ssize_t)size;
+}
+
+static void install(void)
+{
+	cookie_io_functions_t writes = {.write = wrote_dpdk};
+
+	spdk_log_open(logged);
+	dpdk_stream = fopencookie(NULL, "w", writes);
+	if (dpdk_stream != NULL) {
+		setvbuf(dpdk_stream, dpdk_text, _IOLBF, sizeof(dpdk_text));
+		rte_openlog_stream(dpdk_stream);
+	}
+}
 
 void spdk_sys_log_hold(void)
 {
