@@ -26,20 +26,21 @@
 //!   also holds the volume's capacity, its `size` in GiB as units of
 //!   `storage::IO_UNIT` bytes, and the layout its `LAYOUT_TAG` tag states,
 //!   which the loop holds a created replacement to (LAYOUT-LISTED in
-//!   `failover::records`). A row states a layout when its `tagSet` holds
-//!   exactly one item under the key `LAYOUT_TAG` and that item's value is
-//!   the text `VolumeActions` writes for a layout; a row with no such
-//!   item, with several or with another value states none. An item whose
-//!   key is absent, empty, repeated or nested, or whose key or value holds
-//!   an element, is unreadable and can hide a layout tag: a volume with
-//!   such an item in any of its rows lists with no stated layout in every
-//!   row. The listing compares layout readings within each volume. A
-//!   row's reading is the layout its readable items state. A fully
-//!   readable row that states no layout reads as no layout. A row has no
-//!   reading if it holds an unreadable item and its readable items state
-//!   no layout. Two differing readings of one volume make the view
-//!   `Unlisted`, so a volume lists with a stated layout only where every
-//!   row of it states that layout. A volume the
+//!   `failover::records`). An item of a row's `tagSet` is readable when
+//!   it holds one non-empty key as text and no element under any of its
+//!   fields. A row states a layout when exactly one of its items is under
+//!   the key `LAYOUT_TAG`, that item is readable and its value is the
+//!   text `VolumeActions` writes for a layout; a row with no such item,
+//!   with several or with another value states none. An unreadable item
+//!   can hide a layout tag, so a view lists a volume with no stated
+//!   layout in every row when one of its rows holds such an item. The
+//!   listing compares layout readings within each volume. A row reads as
+//!   what it states, a layout or none, when all its items are readable
+//!   or a readable item is under `LAYOUT_TAG`. A row with an unreadable
+//!   item and no readable item under `LAYOUT_TAG` has no reading. Two
+//!   differing readings of one volume make the view `Unlisted`, so a
+//!   volume lists with a stated layout only where every row of it states
+//!   that layout. A volume the
 //!   status listing leaves out reads `insufficient-data`, which the loop's
 //!   volume memory treats as no value, and the status of a volume the volume
 //!   listing leaves out is dropped. A volume row repeated with the same
@@ -169,7 +170,7 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                 };
                 let prior = rows.insert(volume, listed.len());
                 let moved = prior.is_some_and(|prior| !same_row(&listed[prior].1, &row));
-                let restated = row.tags.reading().is_some_and(|layout| {
+                let restated = row.tags.reading.is_some_and(|layout| {
                     (stated.insert(volume, layout)).is_some_and(|first| first != layout)
                 });
                 if moved || restated {
@@ -206,7 +207,7 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     },
                     attachments: row.attachments,
                     units: row.units,
-                    layout: (row.tags.layout).filter(|_| !unread.contains(&volume)),
+                    layout: (row.tags.reading.flatten()).filter(|_| !unread.contains(&volume)),
                 }
             })
             .collect())
@@ -222,27 +223,14 @@ struct Row {
     tags: Tags,
 }
 
-/// What one row's `tagSet` states of its volume's layout.
-#[derive(Clone, Copy)]
+/// What one row's `tagSet` shows of its volume's layout.
 struct Tags {
-    /// The layout the row's readable items state: `Some` when exactly one
-    /// of them is under `LAYOUT_TAG` and its value is a layout's tag text.
-    layout: Option<Layout>,
-    /// Whether the row holds an unreadable item: one whose key is absent,
-    /// empty, repeated or nested, or one with a nested field.
+    /// `Some(Some(layout))` means the row states `layout`, `Some(None)`
+    /// that it states none, and `None` that its layout is unknown. The
+    /// listing compares the `Some` readings of one volume.
+    reading: Option<Option<Layout>>,
+    /// Whether the row holds an unreadable item.
     unread: bool,
-}
-
-impl Tags {
-    /// The row's reading of the layout, which every row of one volume
-    /// shares in a listed view: the layout its readable items state, and
-    /// for a row of readable items alone also that they state none.
-    /// `None` for a row with an unreadable item whose readable items state
-    /// no layout: that item can hide the row's layout tag, so the row
-    /// shows neither a layout nor the absence of one.
-    fn reading(self) -> Option<Option<Layout>> {
-        (self.layout.is_some() || !self.unread).then_some(self.layout)
-    }
 }
 
 fn same_row(first: &Row, second: &Row) -> bool {
@@ -274,31 +262,39 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
     Ok((u64::from(gib) << 30) / IO_UNIT as u64)
 }
 
-/// What the row's `tagSet` states of the volume's layout. An item is
-/// readable when it holds one non-empty key as text and no nested field;
-/// any other item is unreadable and can hide a layout tag. The layout is
-/// `Some` when exactly one readable item is under `LAYOUT_TAG` and its
-/// value is a layout's tag text, and `None` for a row with no `tagSet`,
-/// with no such item, with several or with another value. A `tagSet` that
-/// is no set of items is `Unlisted`.
+/// An item of the row's `tagSet` is readable when it holds one non-empty
+/// key as text and no element under any of its fields. A layout item is
+/// one whose single key is the text `LAYOUT_TAG`. The row states a layout
+/// when it holds exactly one layout item, that item is readable and its
+/// value is a layout's tag text. A row reads as the layout or absence it
+/// states when all its items are readable or a layout item is readable;
+/// a row with no `tagSet` reads as stating none. Any other row's layout
+/// is unknown, since an unreadable item can be its layout tag. A `tagSet`
+/// that is no set of items is `Unlisted`.
 fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
+    fn key(tag: &Element) -> Option<&str> {
+        tag.text_of("key").filter(|key| !key.is_empty())
+    }
     if !volume.children.iter().any(|child| child.name == "tagSet") {
         return Ok(Tags {
-            layout: None,
+            reading: Some(None),
             unread: false,
         });
     }
     let tags = volume.items("tagSet").ok_or(Unlisted)?;
-    let keyed = |tag: &Element| tag.text_of("key").is_some_and(|key| !key.is_empty());
     let flat = |tag: &Element| tag.children.iter().all(|field| field.children.is_empty());
-    let mut stated = tags
-        .iter()
-        .filter(|tag| flat(tag) && tag.text_of("key") == Some(LAYOUT_TAG));
-    let (first, second) = (stated.next(), stated.next());
-    let value = first.filter(|_| second.is_none());
+    let unread = !tags.iter().all(|tag| key(tag).is_some() && flat(tag));
+    let layouts: Vec<&Element> = (tags.iter())
+        .filter(|tag| key(tag) == Some(LAYOUT_TAG))
+        .collect();
+    let layout = match layouts[..] {
+        [tag] => tag.text_of("value").and_then(tagged_layout),
+        _ => None,
+    };
+    let settled = !unread || layouts.iter().any(|tag| flat(tag));
     Ok(Tags {
-        layout: value.and_then(|tag| tagged_layout(tag.text_of("value")?)),
-        unread: !tags.iter().all(|tag| keyed(tag) && flat(tag)),
+        reading: settled.then_some(layout),
+        unread,
     })
 }
 

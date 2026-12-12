@@ -1818,14 +1818,12 @@ fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_l
     assert_eq!(retagged, Err(Unlisted), "two readable copies that differ");
 }
 
-/// The volume every case of repeated tag sets lists three times.
+/// The ID of the three volume rows that `copied` builds.
 const COPIED: &str = "vol-00000000000000d01";
 
-/// The views of two zone reads that hold one row of `COPIED` for each tag
-/// set of `copies`, in order: the three rows on one volume page ahead of
-/// an empty status page, and one row placed first on each of the three
-/// authored volume pages.
-fn copied(copies: [&str; 3]) -> [Result<Vec<ListedVolume>, Unlisted>; 2] {
+type Copies = (Result<Vec<Option<Layout>>, Unlisted>, usize);
+
+fn copied(pages: &[String], copies: [&str; 3]) -> [Copies; 2] {
     let row = |tags: &&str| {
         let row = volume_row(COPIED, "in-use", &[]);
         let tags = format!("<size>500</size><tagSet>{tags}</tagSet>");
@@ -1837,35 +1835,45 @@ fn copied(copies: [&str; 3]) -> [Result<Vec<ListedVolume>, Unlisted>; 2] {
     ));
     let statuses =
         ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
-    let mut bodies = zone_bodies();
+    let mut bodies = pages.to_vec();
     for (page, tags) in copies.iter().enumerate() {
         bodies[page] = prepended(&bodies[page], "volumeSet", &row(tags));
     }
-    [
-        zone(vec![volumes, statuses], 1).0,
-        zone(answers(&bodies), 3).0,
-    ]
+    [(vec![volumes, statuses], 1), (answers(&bodies), 3)].map(|(answers, pages)| {
+        let (view, replay) = zone(answers, pages);
+        let own = |view: Vec<ListedVolume>| {
+            let own = view.iter().filter(|row| row.volume.as_str() == COPIED);
+            own.map(|row| row.layout).collect()
+        };
+        (view.map(own), replay.sent().len())
+    })
 }
 
-/// The stated layout of each row of `COPIED` in `view`, in view order.
-fn copied_layouts(view: &[ListedVolume]) -> Vec<Option<Layout>> {
-    let own = view.iter().filter(|row| row.volume.as_str() == COPIED);
-    own.map(|row| row.layout).collect()
+fn unlisted(requests: usize) -> [Copies; 2] {
+    [(Err(Unlisted), 1), (Err(Unlisted), requests)]
+}
+
+fn unstated() -> [Copies; 2] {
+    [(Ok(vec![None; 3]), 2), (Ok(vec![None; 3]), 5)]
 }
 
 #[test]
 fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
-    let unread = format!("{first}<item><key><k>Name</k></key><value>x</value></item>");
+    let bare = "<item><key><k>Name</k></key><value>x</value></item>".to_owned();
+    let unread = format!("{first}{bare}");
+    let pages = zone_bodies();
     let differing = [
-        [&first, &unread, &second],
-        [&unread, &first, &second],
-        [&first, &second, &unread],
-        [&second, &unread, &first],
+        ([&first, &unread, &second], 3),
+        ([&unread, &first, &second], 3),
+        ([&first, &second, &unread], 2),
+        ([&second, &unread, &first], 2),
+        ([&first, &bare, &second], 3),
+        ([&second, &bare, &first], 3),
     ];
-    for order in differing {
+    for (order, requests) in differing {
         let copies = order.map(String::as_str);
-        assert_eq!(copied(copies), [Err(Unlisted), Err(Unlisted)], "{copies:?}");
+        assert_eq!(copied(&pages, copies), unlisted(requests), "{copies:?}");
     }
     let agreeing = [
         [&first, &unread, &first],
@@ -1874,71 +1882,82 @@ fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_un
     ];
     for order in agreeing {
         let copies = order.map(String::as_str);
-        for view in copied(copies) {
-            assert_eq!(copied_layouts(&view.unwrap()), [None; 3], "{copies:?}");
-        }
+        assert_eq!(copied(&pages, copies), unstated(), "{copies:?}");
     }
 }
 
-/// A copy that holds an unreadable item beside exactly one readable layout
-/// item states that item's layout to the comparison of a volume's copies.
-/// The zone is `Unlisted` where that layout is another than the one a
-/// second copy states: with the copy in each of the three places, on one
-/// page and across three, for each form of unreadable item ahead of the
-/// layout item and behind it, beside two readable copies of the first
-/// layout, beside two copies that hold the unreadable item with the first
-/// layout, and beside two readable copies that state no layout. The
-/// controls list every copy with no stated layout: the same copy stating
-/// the first layout, and a copy whose readable items state none (no
-/// layout item, one of another text, and two).
+/// The zone read returns `Err(Unlisted)` when two rows of `COPIED`
+/// identify different layouts, even if one row also contains an
+/// unreadable item.
 #[test]
 fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unlisted() {
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
     let unlaid = tag("Name", "64/3/2/2");
     let short = tag(LAYOUT_TAG, "64/3/2");
-    let unreadable = [
+    let hidden = [
         "<item><key><k>Name</k></key><value>x</value></item>".to_owned(),
         "<item><key>Name</key><key>Name</key><value>x</value></item>".to_owned(),
+        format!("<item><key>Name</key><key>{LAYOUT_TAG}</key><value>64/3/2/1</value></item>"),
+        format!("<item><key>{LAYOUT_TAG}</key><key>Name</key><value>64/3/2/1</value></item>"),
         "<item><value>x</value></item>".to_owned(),
         "<item><key/><value>x</value></item>".to_owned(),
         "<item><key>Name</key><value><v>x</v></value></item>".to_owned(),
         "<item><key>Name</key><tag><key>Name</key></tag><value>x</value></item>".to_owned(),
+    ];
+    let nested = [
         format!("<item><key>{LAYOUT_TAG}</key><value><v>64/3/2/1</v></value></item>"),
         format!("<item><key>{LAYOUT_TAG}</key><tag><v>x</v></tag><value>64/3/2/1</value></item>"),
     ];
-    let placed = |copy: &str, others: &str, at: usize| {
-        let mut copies = [others; 3];
-        copies[at] = copy;
-        copied(copies)
+    let pages = zone_bodies();
+    let placed = |copy: &str, others: &str| {
+        [0, 1, 2].map(|at| {
+            let mut copies = [others; 3];
+            copies[at] = copy;
+            copied(&pages, copies)
+        })
     };
-    for item in &unreadable {
-        let sides = [
-            (format!("{second}{item}"), format!("{first}{item}")),
-            (format!("{item}{second}"), format!("{item}{first}")),
-        ];
-        for (other, same) in &sides {
+    let differs = |copy: &str, others: &str| {
+        let stopped = [unlisted(2), unlisted(2), unlisted(3)];
+        assert_eq!(placed(copy, others), stopped, "{copy} among {others}");
+    };
+    let agrees = |copy: &str, others: &str| {
+        let listed = [unstated(), unstated(), unstated()];
+        assert_eq!(placed(copy, others), listed, "{copy} among {others}");
+    };
+    for item in &hidden {
+        let (ahead, behind) = (format!("{first}{item}"), format!("{item}{first}"));
+        for (other, same) in [
+            (format!("{second}{item}"), &ahead),
+            (format!("{item}{second}"), &behind),
+        ] {
             for others in [&first, same, &unlaid] {
-                for at in 0..3 {
-                    let views = placed(other, others, at);
-                    let at = format!("{other} at {at} among {others}");
-                    assert_eq!(views, [Err(Unlisted), Err(Unlisted)], "{at}");
-                }
+                differs(&other, others);
             }
+            agrees(same, &first);
         }
-        let silent = [
-            item.clone(),
+        agrees(&ahead, &behind);
+        agrees(&behind, &ahead);
+        for none in [
             format!("{item}{short}"),
             format!("{second}{item}{second}"),
-        ];
-        let agreeing = sides.iter().map(|(_, same)| same).chain(&silent);
-        for copy in agreeing {
-            for at in 0..3 {
-                for view in placed(copy, &first, at) {
-                    let layouts = copied_layouts(&view.unwrap());
-                    assert_eq!(layouts, [None; 3], "{copy} at {at}");
-                }
-            }
+            format!("{second}{short}{item}"),
+        ] {
+            differs(&none, &first);
+            agrees(&none, &unlaid);
         }
+        agrees(item, &first);
+    }
+    for item in &nested {
+        for none in [
+            format!("{second}{item}"),
+            format!("{item}{second}"),
+            format!("{first}{item}"),
+            format!("{item}{first}"),
+        ] {
+            differs(&none, &first);
+            agrees(&none, &unlaid);
+        }
+        agrees(item, &first);
     }
 }
 
