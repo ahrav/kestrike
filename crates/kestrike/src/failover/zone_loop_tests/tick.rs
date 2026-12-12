@@ -65,10 +65,10 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
     let mut fixture = roomy_fixture(4, 1);
     warm(&mut fixture, 12);
     let first = tick(&mut fixture, START + 200 * S);
-    let row = first.survey.status.shards[0];
+    let row = first.survey.status().shards[0];
     assert!(matches!(row.state, ShardState::Enrolling { .. }), "{row:?}");
     let part = &first.part;
-    assert_eq!((part.zone, part.tick), (ZONE, first.survey.status.tick));
+    assert_eq!((part.zone, part.tick), (ZONE, first.survey.status().tick));
     assert_eq!(part.needs, [1, 0]);
     assert_eq!(part.standby, [0, 1, 0, 0, 0]);
     assert_eq!(part.hosts.verdicts, [4, 0, 0, 0]);
@@ -92,17 +92,20 @@ fn each_tick_builds_its_part_from_its_own_survey_rows() {
     );
     designate_all(&fixture);
     let second = tick(&mut fixture, START + 210 * S);
-    assert_eq!(second.survey.status.shards[0].state, ShardState::Protected);
+    assert_eq!(
+        second.survey.status().shards[0].state,
+        ShardState::Protected
+    );
     assert_eq!(second.part.needs, [0, 0]);
     assert_eq!(second.part.standby, [1, 0, 0, 0, 0]);
     assert_eq!(second.part.tick, first.part.tick + 1);
     for tick in [&first, &second] {
-        let shards = tick.survey.status.shards.len() as u32;
+        let shards = tick.survey.status().shards.len() as u32;
         assert_eq!(tick.part.classes.iter().sum::<u32>(), shards);
         let rows: Vec<_> = tick.part.rows.iter().map(|row| row.shard).collect();
         let survey: Vec<_> = tick
             .survey
-            .status
+            .status()
             .shards
             .iter()
             .map(|row| row.shard)
@@ -132,8 +135,8 @@ fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
             fixture.listing = Some(listing);
         }
         let tick = tick(&mut fixture, START + 200 * S);
-        assert_eq!(tick.survey.plan.holds.operator, held);
-        let state = tick.survey.status.shards[0].state;
+        assert_eq!(tick.survey.plan().holds.operator, held);
+        let state = tick.survey.status().shards[0].state;
         let unreserved = matches!(
             state,
             ShardState::Enrolling {
@@ -143,7 +146,7 @@ fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
         );
         assert!(unreserved, "{state:?}");
         let reserves =
-            (tick.survey.plan.steps.iter()).any(|step| matches!(step, Step::Reserve { .. }));
+            (tick.survey.plan().steps.iter()).any(|step| matches!(step, Step::Reserve { .. }));
         let rows: Vec<_> = tick.part.rows.iter().map(|row| row.standby).collect();
         (reserves, tick.part.standby, rows)
     };
@@ -156,8 +159,8 @@ fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
     fixture.zone.bounds = bounds_with(|config| config.attach_starts_per_window = 1);
     warm(&mut fixture, 12);
     let tick = tick(&mut fixture, START + 200 * S);
-    assert!(!tick.survey.plan.holds.operator);
-    let phases: Vec<_> = (tick.survey.status.shards.iter())
+    assert!(!tick.survey.plan().holds.operator);
+    let phases: Vec<_> = (tick.survey.status().shards.iter())
         .map(|row| match row.state {
             ShardState::Enrolling { phase, .. } => (row.shard.get(), Some(phase)),
             _ => (row.shard.get(), None),
@@ -165,7 +168,7 @@ fn an_enrollment_the_plan_withholds_reads_by_its_exposure() {
         .collect();
     let unreserved = Some(EnrollPhase::Unreserved);
     assert_eq!(phases, [(1, unreserved), (2, unreserved)]);
-    let reserved: Vec<_> = (tick.survey.plan.steps.iter())
+    let reserved: Vec<_> = (tick.survey.plan().steps.iter())
         .filter_map(|step| match step {
             Step::Reserve { shard, .. } => Some(shard.get()),
             _ => None,
@@ -319,7 +322,7 @@ fn genuine(kind: crate::failover::report::status::Refused) -> [u32; 2] {
         let tick = tick(&mut fixture, START + now * S);
         assert_eq!(tick.part.events.refused.iter().sum::<u32>(), 0);
         counts[slot] = tick.part.events.refused[at];
-        let zone = tick.survey.observation.zone.as_ref().unwrap();
+        let zone = tick.survey.observation().zone.as_ref().unwrap();
         let view = zone.hosts.iter().find(|view| view.entry.host == host(2));
         sequences[slot] = view.unwrap().report.as_ref().unwrap().sequence;
     }
@@ -359,7 +362,7 @@ fn a_full_census_reads_full_and_one_free_slot_reserves() {
             .unwrap();
         warm(&mut fixture, 12);
         let tick = tick(&mut fixture, START + 200 * S);
-        let reserved = tick.survey.plan.steps.iter().any(|step| {
+        let reserved = tick.survey.plan().steps.iter().any(|step| {
             matches!(step, crate::failover::zone_loop::plan::Step::Reserve { shard, .. } if shard.get() == 2)
         });
         (tick.part, reserved)
@@ -414,7 +417,7 @@ fn closed_tick(
     let tick = tick(&mut fixture, START + 200 * S);
     let blockers = tick.part.blockers[Blocker::AttachClosed.position()];
     (
-        tick.survey.status.shards[0].state,
+        tick.survey.status().shards[0].state,
         tick.part.attaches,
         blockers,
     )
@@ -1126,10 +1129,10 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
         let tick = fixture
             .zone
             .tick(Ok(fixture.directory()), &mut fixture.world, now_us);
-        let row = tick.survey.status.shards[0];
+        let row = tick.survey.status().shards[0];
         assert_eq!(row.state, ShardState::OwnerUnknown, "slot {slot}");
         assert!(row.overdue, "slot {slot}");
-        assert_eq!(tick.survey.plan.inflight, usize::from(slot));
+        assert_eq!(tick.survey.plan().inflight, usize::from(slot));
         tick.part
     };
     for slot in [true, false] {
@@ -1185,7 +1188,7 @@ fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
         }
         warm(&mut fixture, 12);
         let tick = tick(&mut fixture, START + 200 * S);
-        (tick.survey.status.shards[1], tick.part)
+        (tick.survey.status().shards[1], tick.part)
     };
     let (row, unread) = part(true);
     assert_eq!(
@@ -1244,7 +1247,7 @@ fn unenrolled_named(shards: u32) -> (Fixture, u64) {
 /// The exposure of shard `number`'s row in `tick` when the row reads `Enrolling` for a standby need; the row
 /// otherwise.
 fn enrolling_exposure(tick: &Tick, number: u32) -> Result<u64, String> {
-    let rows = &tick.survey.status.shards;
+    let rows = &tick.survey.status().shards;
     let row = rows.iter().find(|row| row.shard.get() == number);
     let row = row.ok_or_else(|| format!("no row of shard {number}: {rows:?}"))?;
     let enrolling = matches!(
@@ -1275,7 +1278,7 @@ fn a_named_standby_s_enrollment_past_the_stuck_bound_fires_its_row() {
     assert_eq!(enrolling_past(&first), 0);
     let now_us = ENROLLING_FROM + stuck_us + 10 * S;
     let past = tick(&mut fixture, now_us);
-    let row = past.survey.status.shards[0];
+    let row = past.survey.status().shards[0];
     let reserved = ShardState::Enrolling {
         need: crate::failover::standbys::Need::Standby,
         phase: EnrollPhase::Unreserved,
@@ -1284,13 +1287,13 @@ fn a_named_standby_s_enrollment_past_the_stuck_bound_fires_its_row() {
     assert_eq!(row.state, reserved);
     let reserves =
         |step: &Step| matches!(step, Step::Reserve { host: named, .. } if *named == host(3));
-    assert!(past.survey.plan.steps.iter().any(reserves));
+    assert!(past.survey.plan().steps.iter().any(reserves));
     let entry = Client::open(fixture.store.clone(), MemLog::default())
         .unwrap()
         .read::<VolumeRecord>(Key::Volume(volume(1)))
         .unwrap();
     let entry = (volume(1), entry.value().live(host(3)).unwrap());
-    let stuck = fixture.zone.stuck(&past.survey.observation, now_us);
+    let stuck = fixture.zone.stuck(past.survey.observation(), now_us);
     assert!(stuck.contains(&entry), "the standby's entry: {stuck:?}");
     assert!(row.overdue, "past the standby target too");
     assert_eq!(past.part.standby, [0, 1, 0, 0, 0]);
@@ -1345,7 +1348,7 @@ fn an_enrollment_that_lands_clears_the_count_past_the_stuck_bound() {
     assert_eq!(enrolling_past(&past), 1);
     super::deploy::enroll_standbys(&fixture);
     let landed = tick(&mut fixture, ENROLLING_FROM + stuck_us + 20 * S);
-    let row = landed.survey.status.shards[0];
+    let row = landed.survey.status().shards[0];
     assert_eq!((row.state, row.exposure_us), (ShardState::Protected, None));
     assert_eq!(landed.part.standby, [1, 0, 0, 0, 0]);
     assert_eq!(enrolling_past(&landed.part), 0);
