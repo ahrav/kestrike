@@ -89,8 +89,10 @@ block device.
   any shared input, run the validator where the tip holds the ledger and
   `cargo test -p kestrike-tools --lib -- chaos_` where it holds the judges' library.
   For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
-  which runs each run receipt's judge again on its evidence, compares the
-  receipt it writes with the stored one and must exit 0. It runs on Linux
+  which runs each run receipt's judge again on its evidence and compares the
+  receipt it writes with the stored one. It must print no line that it does
+  not print at the change's base, and no line that says a receipt, a run or
+  the tree was not judged. It runs on Linux
   alone; from another host, run it on a Linux host on the same tree.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
@@ -124,7 +126,12 @@ block device.
   report names it as failed, the failure passes the comparison. A failing case
   that the base ignored or did not run leaves the comparison incomplete, and
   an incomplete comparison refuses the push, as does a missing base or a
-  report from either side that is cut short. See
+  report from either side that is cut short. For each ref that selects the
+  receipt replay, the hook replays the base with the image it runs itself, at
+  the tip's copies of the files the judges' digest covers. A replay
+  diagnostic that the base's replay lacks refuses the push, and so does one
+  that says the replay judged nothing, a replay that ends with an error and a
+  missing base. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
   The row runs at a base that the tip's history holds and whose tree holds
   the row's marker file wherever the tip's tree holds it; against any other

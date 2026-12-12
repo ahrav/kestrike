@@ -201,8 +201,9 @@ pub(super) enum Ended {
 /// followed by `: ` and the sentence of [`advice`] where the check has one; a row refused before its
 /// `cargo` starts gives its command, `: ` and the refusal's reason.
 /// Each check starts in `environ` with the worktree as its working directory and
-/// its own process group. Contract and judge rows capture standard output and compare it with
-/// each selecting ref's base. Other rows use the tool's three streams and fail on nonzero exit.
+/// its own process group. The contract, replay and judge rows capture standard output and compare
+/// it with each selecting ref's base. Other rows use the tool's three streams and fail on nonzero
+/// exit.
 /// For an admission with a planned base, `--base` and that commit follow its command.
 ///
 /// When any check satisfies `placed(*check, linux)`, `run_checks` calls `row_lock` for
@@ -588,7 +589,7 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        let paired = matches!(check, Check::Contract | Check::Judges);
+        let paired = compared(*check);
         let output = paired
             .then(|| comparison::capture(tree))
             .transpose()
@@ -615,7 +616,10 @@ fn checks_in(
                 unreachable!("run_checks takes the lock for each tip whose row placed holds for")
             }
             (false, _) => {
-                if paired && let Err(reason) = private_build(top, tree, tip)? {
+                if paired
+                    && !row.image
+                    && let Err(reason) = private_build(top, tree, tip)?
+                {
                     failures.push(format!("{command}: {reason}"));
                     continue;
                 }
@@ -773,12 +777,65 @@ struct Arms<'a> {
     base: &'a Text,
 }
 
+/// `compared` holds for a row whose standard output the hook captures and compares with the
+/// output of the same row at each selecting ref's base.
+fn compared(check: Check) -> bool {
+    matches!(check, Check::Contract | Check::Replay | Check::Judges)
+}
+
 fn alone(check: Check) -> &'static str {
-    if check == Check::Contract {
-        "each finding at the tip counts as new"
-    } else {
-        "each failing case at the tip leaves the comparison incomplete"
+    match check {
+        Check::Contract => "each finding at the tip counts as new",
+        Check::Replay => "each diagnostic at the tip counts as new",
+        _ => "each failing case at the tip leaves the comparison incomplete",
     }
+}
+
+/// `judged_alike` gives `base_tree` the tip's entry at each path the judges' digest covers, the
+/// lockfile among them: the bytes of the regular file `tip_tree` holds there, and no entry where
+/// it holds none. The replay copies those paths beside the tree's `chaos/` for its judges, which
+/// refuse to start on sources their image was not built from. With the tip's entries the hook's
+/// image judges the base's `chaos/` as it judges the tip's, so a diagnostic differs between the
+/// two arms only through the trees' `chaos/`.
+///
+/// # Errors
+///
+/// The path and the error of a removal, a directory creation, a read or a write that fails.
+fn judged_alike(tip_tree: &Path, base_tree: &Path) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let files =
+        crate::judges::files("chaos_judges").expect("the build hashes the judges' directory");
+    for file in files {
+        let path = crate::judges::below_top(file);
+        let (from, to) = (tip_tree.join(&path), base_tree.join(&path));
+        let named = |error: io::Error| format!("{path}: {error}");
+        match fs::remove_file(&to) {
+            Err(error) if !ignored(&error) => return Err(named(error)),
+            _ => (),
+        }
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&from);
+        let mut source = match opened {
+            Ok(source) => source,
+            Err(error) if ignored(&error) => continue,
+            Err(error) => return Err(named(error)),
+        };
+        if !source.metadata().map_err(named)?.is_file() {
+            continue;
+        }
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(named)?;
+        }
+        let mut target = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to)
+            .map_err(named)?;
+        io::copy(&mut source, &mut target).map_err(named)?;
+    }
+    Ok(())
 }
 
 fn holds(tree: &Path, marker: &str) -> io::Result<bool> {
@@ -960,14 +1017,27 @@ fn base_results(
                 Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
             }
         }
-        if let Err(reason) = private_build(top, &tree, base)? {
+        let row = check.row();
+        let ready = if row.image {
+            judged_alike(tip_tree, &tree)
+        } else {
+            private_build(top, &tree, base)?
+        };
+        if let Err(reason) = ready {
             return Ok(vec![format!("{label}: {reason}")]);
         }
         let file = comparison::capture(&tree)
             .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
-        let argv = check.row().argv;
-        let started = git::spawned(environ, argv[0], |cmd| {
-            cmd.args(&argv[1..])
+        let (program, args) = if row.image {
+            (SELF_IMAGE, &row.argv[LAUNCHER.len()..])
+        } else {
+            (row.argv[0], &row.argv[1..])
+        };
+        let started = git::spawned(environ, program, |cmd| {
+            if row.image {
+                cmd.arg(&tree);
+            }
+            cmd.args(args)
                 .current_dir(&tree)
                 .process_group(0)
                 .stdout(file.try_clone()?);
@@ -986,10 +1056,10 @@ fn base_results(
             comparison::text(file).and_then(|text| comparison::report(check, &text, Some(code)));
         let failures = match read {
             Ok(report) => {
-                let kind = if check == Check::Contract {
-                    "findings"
-                } else {
-                    "failing cases"
+                let kind = match check {
+                    Check::Contract => "findings",
+                    Check::Replay => "diagnostics",
+                    _ => "failing cases",
                 };
                 say(&format!(
                     "pre-push: {label}: {kind}: tip {}, base {}",

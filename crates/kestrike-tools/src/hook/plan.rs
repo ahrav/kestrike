@@ -294,7 +294,7 @@ impl Plan {
         let paired: Vec<_> = checks
             .iter()
             .copied()
-            .filter(|check| matches!(check, Check::Contract | Check::Judges))
+            .filter(|check| matches!(check, Check::Contract | Check::Replay | Check::Judges))
             .collect();
         if !paired.is_empty() {
             let new_ref = null_id(&remote);

@@ -3357,7 +3357,9 @@ require:
   receipt whose detail lacks the rule text its row expects of a control, a
   receipt or a `chaos/runs/*/run.json` whose `system_build` is not 64
   lowercase hexadecimal digits, and a `chaos/project.yaml` with no
-  `out_of_scope` item, one line on standard output for each refusal. The judges
+  `out_of_scope` item, one line on standard output for each refusal. The hook
+  refuses the push for a line that the replay of the ref's base lacks, as
+  the paragraph on the row's comparison below states. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
   `/tmp` where it is unset or empty. The tool trusts the working directory
   its starter names: it reads under the root as given, with the starter's
@@ -4014,6 +4016,47 @@ listing runs the row at the base. Both judges' Cargo commands also start with
 one outcome line for each case whatever the pusher's Cargo configuration and
 environment hold.
 
+The receipt replay's row compares too. For each ref that selects it, the hook
+replays the base named above with the image it runs itself, in a detached
+checkout of that base, and keeps each line the replay prints behind
+`chaos-receipt-replay: `, whole. A diagnostic at the tip passes where the
+base's replay prints an equal line. A diagnostic that the base's replay lacks
+refuses the push as `new: `, so a receipt that turns stale or fails at the
+tip refuses also where both replays print the same count. Before the base's
+replay starts, the hook gives the base's checkout the tip's entry at each
+path the judges' digest covers (`judges::files("chaos_judges")`, `Cargo.lock`
+among them): the tip's bytes where the tip holds a regular file there, and no
+entry otherwise. A
+judge refuses to start on sources its image was not built from, so with the
+base's own files a change to one of them between base and tip would stop
+every judge at the base and make each inherited diagnostic read as new. With
+the tip's entries the same judges read the base's `chaos/` and the tip's, and
+a diagnostic differs between the two replays only through `chaos/`. The base's
+diagnostics are therefore those of the pushing checkout's judges, which a
+replay by hand at the base with the base's own build can print otherwise. A
+replay report is complete where the replay exits 0 and prints nothing, or
+exits 1 and prints whole lines that each start with `chaos-receipt-replay: `
+and differ from one another. Every other result refuses the push at the tip
+and at the base alike: a scratch or start error, which exits 1 with its
+sentence on standard error and no output, an exit by a signal, a cut final
+line, a line of another form and two equal lines. A diagnostic that says the
+replay judged nothing refuses the push as `incomplete replay: ` whatever the
+base prints: one that starts with
+`cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ` or
+`cannot list the receipts or the runs: `, or that holds ` cannot be replayed: `,
+` has no receipt of its judge to compare with on ` or ` cannot be read: `.
+Such a line can come from the host, the image or the scratch tree, which
+both replays share, so an equal line at the base shows nothing about the
+tip's receipt. It covers a judge that refuses its start because the pushing
+checkout's image was built from other sources than the tip holds. The row
+keeps the rules above for a missing base, which refuses the push, and for a
+base outside the tip's history or one whose tree lacks `chaos/ledger.json`:
+the hook prints the reason and each diagnostic at the tip counts as new. Two
+limits stand. A receipt the tip changes passes where its diagnostic stays
+equal byte for byte. The replay
+prints no count and no closing line, so output that a failed write cut at the
+end of a whole line reads as complete.
+
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start
 as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
@@ -4023,8 +4066,8 @@ as the hook's own image, as `/proc/self/exe <worktree> select-tests check`,
 `/proc/self/exe <worktree> judge-verus reconcile`; the replay's judges start as
 that running image with `.` and the ledger row's judge words. Checks run in the
 worktree with the push's environment and the build settings described above.
-The hook captures standard output for the two comparisons; other checks inherit
-all three standard streams.
+The hook captures standard output for the three compared rows; other checks
+inherit all three standard streams.
 For a comparison row that adds a failure, the hook writes the tip's captured
 output to its own standard output.
 

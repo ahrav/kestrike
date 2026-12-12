@@ -192,8 +192,8 @@ fn a_change_to_the_calibration_controls_runs_the_judges_test_of_a_tip_that_holds
 }
 
 /// A chaos change at a tip that holds `chaos/ledger.json` runs the replay after the contract check, and
-/// a replay refusal blocks the push and reports its reason on standard output. Deleting the ledger runs
-/// the contract check and the judges' test only.
+/// a replay diagnostic that is new against the ref's base blocks the push and reaches standard output.
+/// Deleting the ledger runs the contract check and the judges' test only.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure_blocks() {
@@ -220,12 +220,12 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
          hexadecimal digits\n"
     );
-    assert!(
-        run.stderr
-            .contains("pre-push: failed: bash scripts/tool.sh chaos-receipt-replay\n"),
-        "{}",
-        run.stderr
+    let failed = format!(
+        "pre-push: failed: bash scripts/tool.sh chaos-receipt-replay: refs/heads/x: remote base \
+         {short}: new: chaos/runs/run/run.json has system_build None, not 64 lowercase hexadecimal \
+         digits\n"
     );
+    assert!(run.stderr.contains(&failed), "{}", run.stderr);
     fx.git(&["rm", "-q", "--", "chaos/ledger.json"]);
     fx.git(&["commit", "-q", "-m", "remove"]);
     let removed = fx.git(&["rev-parse", "HEAD"]);
@@ -714,6 +714,8 @@ fn a_failing_contract_check_or_judges_test_fails_the_push() {
 /// Without `origin/main`, each tip runs every check and the contract check and judges' test it holds.
 /// The receipt admission of each tip is one of those checks, and the tool's image refuses the
 /// fixture's tree, so the admissions are the push's failures. The image reconciles each tip once.
+/// Each compared row names the missing merge base: the contract check and the judges' test a tip
+/// holds, and the receipt replay of each of the two tips that hold the ledger.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
@@ -736,16 +738,23 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     let run = fx.push(&[(&tips[0], ZERO), (&tips[1], ZERO), (&tips[2], ZERO)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     run.admitted(&[ADMIT; 3]);
+    let unavailable: Vec<&str> = run
+        .failures()
+        .into_iter()
+        .filter(|line| line.ends_with("merge base unavailable"))
+        .collect();
+    let replays = unavailable
+        .iter()
+        .filter(|line| line.starts_with("bash scripts/tool.sh chaos-receipt-replay: "))
+        .count();
+    assert_eq!(replays, 2, "{}", run.stderr);
     assert_eq!(
-        run.failures()
-            .iter()
-            .filter(|line| line.ends_with("merge base unavailable"))
-            .count(),
-        expected.len(),
+        unavailable.len(),
+        expected.len() + replays,
         "{}",
         run.stderr
     );
-    assert_eq!(run.failures().len(), 3 + expected.len());
+    assert_eq!(run.failures().len(), 3 + unavailable.len());
     assert_eq!(fx.ran(), expected);
     for tip in &tips {
         let line = super::push::reconcile_line(tip);
