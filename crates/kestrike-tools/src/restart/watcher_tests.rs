@@ -30,8 +30,7 @@ use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, pidfd};
 use crate::process_support::{Pinned, marker};
 use crate::restart::bounded::bounded_started;
-use crate::restart::guard::case_id;
-use crate::restart::{Start, rerun, started_again};
+use crate::restart::{Start, case_id, rerun, started_again};
 use crate::rust_tokens::{self, Bracket, Kind};
 use crate::stand_in::waitable;
 

@@ -104,6 +104,15 @@ fn claimed_line(variable: &str) -> String {
     format!("the child claimed the start that {variable} names")
 }
 
+/// `case_id` returns the ID the test executable lists for `module`'s test `name`. `module` is a
+/// value of `module_path!()`, and the ID starts with the module path following the crate name.
+pub(crate) fn case_id(module: &str, name: &str) -> String {
+    let (_, path) = module
+        .split_once("::")
+        .expect("a test module lies under the crate");
+    format!("{path}::{name}")
+}
+
 #[test]
 fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     let mut command = Command::new("/bin/true");
@@ -234,7 +243,7 @@ fn reran(
     name: &str,
     start: &str,
 ) -> (String, std::process::Output, Start) {
-    let test = guard::case_id(module, name);
+    let test = case_id(module, name);
     launcher
         .args(["--exact", "--test-threads=1"])
         .arg(&test)
