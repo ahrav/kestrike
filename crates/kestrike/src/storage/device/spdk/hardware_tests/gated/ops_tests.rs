@@ -252,6 +252,11 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
         fill(1, 2, 0),
         get(1, 0),
         invalidate(1, 0),
+        invalidate(1, 2),
+        get(1, 0),
+        fill(1, 2, 0),
+        fill(1, 3, 0),
+        get(1, 0),
     ];
     let (plant, log) = logged(Plant::default());
     let (tenured, replies) = served(
@@ -271,7 +276,9 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
         .collect();
     assert_eq!(
         hits,
-        [false, true, false, false, false, false, true, false],
+        [
+            false, true, false, false, false, false, true, false, false, false, false, false, true
+        ],
         "{seen:?}"
     );
     assert_eq!(
@@ -285,8 +292,19 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
             &Replied::Error
         ]
     );
+    assert_eq!(
+        seen[8..12],
+        [
+            Replied::Acked,
+            Replied::Miss,
+            Replied::Refused,
+            Replied::Acked
+        ],
+        "{seen:?}"
+    );
     assert_eq!(hit(&seen[1]), Some(&bytes(1, 1, 0)[..]));
     assert_eq!(hit(&seen[6]), Some(&bytes(1, 2, 0)[..]));
+    assert_eq!(hit(&seen[12]), Some(&bytes(1, 3, 0)[..]));
     let session = record(&setup, "cell-open.1")["session"].as_u64();
     for reply in &replies {
         assert_eq!(reply.as_ref().ok().map(|reply| reply.session), session);
@@ -296,6 +314,55 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
     assert_eq!(locals, [Seen::Refused(Op::Invalidate)], "an empty interval");
     let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Contended));
     assert!(log.borrow().contains(&refused), "{:?}", log.borrow());
+
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &[fill(1, 2, 0), get(1, 0)],
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(
+        seen[0],
+        Replied::Refused,
+        "version 2 stays covered: {seen:?}"
+    );
+    assert_eq!(hit(&seen[1]), Some(&bytes(1, 3, 0)[..]), "{seen:?}");
+}
+
+#[test]
+fn a_hit_s_stamp_is_the_cell_clock_read_while_the_get_was_served() {
+    const SHIFT_US: u64 = 1 << 40;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let shifted = || clock_us().map(|now| now + SHIFT_US);
+    let run = Run {
+        clock_us: &shifted,
+        ..Run::of(1)
+    };
+    let before = shifted().unwrap();
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(21, 1, 0), get(21, 0)],
+    );
+    let after = shifted().unwrap();
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    let Replied::Hit {
+        at_us: Some(at_us), ..
+    } = told[1]
+    else {
+        panic!("a timed hit: {told:?}");
+    };
+    assert!(
+        (before..=after).contains(&at_us),
+        "{before} {at_us} {after}"
+    );
 }
 
 #[test]
