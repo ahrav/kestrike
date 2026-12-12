@@ -585,6 +585,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
         let (mut unanswered, mut dropped) = (BTreeSet::new(), 0);
+        let mut accepted = false;
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
@@ -605,6 +606,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     }
                     self.telemetry.forget(host);
                     self.reports.accepted(report, admission, now_us);
+                    accepted = true;
                 }
                 Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
                     self.telemetry.forget(host);
@@ -626,6 +628,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
+        }
+        // TICK-ORDER: the latest survey holds the report this one replaces, and the deploy phase reads a host's
+        // freshness from the loop's report memory at the actuation.
+        if accepted {
+            self.survey.revoke();
         }
         (unanswered, dropped)
     }

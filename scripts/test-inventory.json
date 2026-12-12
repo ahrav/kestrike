@@ -1480,6 +1480,7 @@
             "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_of_an_earlier_loop_at_the_same_tick_number_and_reading_of_the_moves",
             "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_taken_before_a_reopen_of_the_deploy_phase",
             "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_taken_before_a_successful_rebuild_of_the_gate",
+            "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_taken_before_the_loop_accepted_a_newer_report",
             "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_taken_before_the_loop_admitted_a_host_s_new_request_or_report_key",
             "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_taken_before_the_loop_admitted_the_operator_s_hold",
             "failover::zone_loop::tests::deploy::actuate_refuses_a_survey_that_an_earlier_loop_took_under_another_reading_of_the_moves",

@@ -2117,6 +2117,48 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_host_s_new_request_
     assert_eq!(refused.err(), Some(Discard::Superseded));
 }
 
+/// TICK-ORDER, for a report the loop accepts behind a survey. The owner's last report is older than the fresh
+/// window when a survey is taken, so that survey's gate view would refuse a handoff `Stale`. The owner then
+/// publishes a report that names a self-suspicion dwell, a standalone `observe` accepts it, and the directory and
+/// the moves stand as they stood. The loop's report memory now reads the owner fresh, which the deploy phase
+/// would pair with the earlier report the survey holds. The acceptance withdraws the survey's identity: `actuate`
+/// refuses the survey `Superseded`, the gate decides nothing and no request leaves; the next survey holds the
+/// accepted report and the gate refuses the handoff `Hosts`.
+#[test]
+fn actuate_refuses_a_survey_taken_before_the_loop_accepted_a_newer_report() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let gate = StandbyGate::qualified();
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.silent.push(OWNER);
+    for _ in 0..4 {
+        zone.step();
+    }
+    zone.publish();
+    let stale = zone.survey();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    let before = zone.fixture.zone.deployed().cloned();
+    zone.silent.clear();
+    zone.fixture.suspects.insert(OWNER, 1);
+    zone.publish();
+    let directory = Ok(zone.fixture.directory());
+    let world = &mut zone.fixture.world;
+    let observed = (zone.fixture.zone).observe(directory, world, zone.now_us);
+    assert!(observed.zone.is_ok());
+    let world = &mut zone.fixture.world;
+    let refused = (zone.fixture.zone).actuate(&gate, &stale, zone.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(zone.fixture.zone.deployed().cloned(), before);
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    let own = zone.survey();
+    zone.actuated(own);
+    let decided = zone.fixture.zone.deployed().unwrap();
+    assert_eq!(decided.decisions, [Decision::Refused(Reason::Hosts)]);
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+}
+
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
 /// host 2 names host 1 standby and shard 2 of host 3 names host 5. Hosts 1 and 5 alone differ from both owners in
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
