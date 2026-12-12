@@ -1940,7 +1940,7 @@ failed inventory read print the lines of no `pins.txt`.
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Four differences stand beside those of
+`git`, `cargo` and the launcher. Five differences stand beside those of
 [The lane's reads](#the-lanes-reads). A witness or bound pattern is read by the test selection's
 matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose grammar the check
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
@@ -1950,3 +1950,7 @@ matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose gra
 where the program read the name as a glob. In the Kani summary's ten slowest, a harness whose seconds
 are `NaN` ranks behind every harness whose seconds are a number, and such harnesses keep the report's
 order among themselves, where the program's sort placed each by what its comparisons with `NaN` gave.
+The three commands start as the crate's other children start: `git`, `bash` and `cargo` are searched
+along this process's `PATH` by one start a candidate, each name of the environment is handed once with
+its first value, and a candidate the kernel refuses with `ENOEXEC` fails the start, which ends the
+summary with exit 1, where the program tried the next entry.

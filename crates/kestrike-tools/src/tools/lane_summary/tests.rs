@@ -3,6 +3,8 @@ use std::path::Path;
 
 use super::report::{Host, Ran, command};
 use super::{USAGE, answer};
+use crate::environ::Environ;
+use crate::fixtures::tests::script;
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 use crate::tools::json_field::replay_support::{Row, replay, rerun_with_open_input};
@@ -11,11 +13,12 @@ use crate::tools::json_field::replay_support::{Row, replay, rerun_with_open_inpu
 /// directory, the row's `env` as its environment and the stand-ins of the row's `bin/` as the
 /// commands it starts.
 fn ended(row: &Row<'_>) -> Result<String, Stop> {
+    let environ: Environ = std::env::vars_os().collect();
     let run = |words: &[&OsStr]| {
         let stand_in = row.dir.join("bin").join(words[0]);
         let mut started = vec![stand_in.as_os_str()];
         started.extend(&words[1..]);
-        command(row.dir, &started)
+        command(row.dir, &environ, &started)
     };
     let host = Host {
         top: row.dir,
@@ -151,8 +154,36 @@ fn a_started_command_reads_the_end_of_input() {
         return;
     }
     let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsStr::new);
-    let ran = command(Path::new("."), &words).expect("the shell starts");
+    let environ: Environ = std::env::vars_os().collect();
+    let ran = command(Path::new("."), &environ, &words).expect("the shell starts");
     assert_eq!((ran.code, ran.stdout.as_str()), (0, "1\n"));
+}
+
+/// For a program name without a `/`, `command` searches the supplied `PATH`, and the program
+/// reads `HANDED_MARK` from the supplied environment. With this process's own environment,
+/// `command` returns a `Stop` with code 1 for the same words.
+#[test]
+fn a_bare_name_starts_from_the_path_of_the_handed_environment_and_reads_its_variables() {
+    let scratch = Scratch::new("handed-environment");
+    script(
+        &scratch.0.join("handed-probe"),
+        "#!/bin/sh\nprintf '%s' \"$HANDED_MARK\"\n",
+    );
+    assert_eq!(std::env::var_os("HANDED_MARK"), None);
+    let environ: Environ = vec![
+        ("PATH".into(), scratch.0.clone().into_os_string()),
+        ("HANDED_MARK".into(), "handed".into()),
+    ];
+    let words = [OsStr::new("handed-probe")];
+    let ran = command(Path::new("."), &environ, &words).expect("the stand-in starts");
+    assert_eq!((ran.code, ran.stdout.as_str()), (0, "handed"));
+    let own: Environ = std::env::vars_os().collect();
+    let missed = command(Path::new("."), &own, &words).err();
+    let missed = missed.expect("this process's PATH holds no such program");
+    assert!(
+        missed.code == 1 && missed.stderr.starts_with("handed-probe cannot start: "),
+        "{missed:?}"
+    );
 }
 
 /// If `name` matches zero tests, the second run exits 0, but `rerun_with_open_input` returns

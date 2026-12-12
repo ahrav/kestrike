@@ -9,11 +9,12 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
 
 use super::checkers;
 use super::suites;
 use super::values::shown;
+use crate::environ::Environ;
 use crate::json::{self, Value};
 use crate::python::{returncode, truthy};
 use crate::text::{Text, newlines, text};
@@ -36,20 +37,28 @@ pub struct Host<'h> {
     pub run: &'h dyn Fn(&[&OsStr]) -> Result<Ran, Stop>,
 }
 
-/// `command` starts `words` in `top` with this process's environment and the null device as
-/// its standard input, and returns its exit and its two streams as UTF-8.
+/// `command` starts `words` in `top` with `environ` as its environment and the null device as
+/// its standard input, and returns its exit and its two streams as UTF-8. The start is
+/// [`crate::git::spawned`], which searches a program named without a `/` along the `PATH` of
+/// `environ`.
 ///
 /// # Errors
 ///
-/// `command` refuses a program that cannot start and a stream that is no UTF-8.
-pub fn command(top: &Path, words: &[&OsStr]) -> Result<Ran, Stop> {
+/// `command` refuses a program that cannot start, a failed read of a stream or wait for the
+/// program, and a stream that is no UTF-8.
+pub fn command(top: &Path, environ: &Environ, words: &[&OsStr]) -> Result<Ran, Stop> {
     let shown = Path::new(words[0]).display();
-    let ended = Command::new(words[0])
-        .args(&words[1..])
-        .current_dir(top)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
+    let ended = crate::git::spawned(environ, words[0], |command| {
+        command
+            .args(&words[1..])
+            .current_dir(top)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)
+    .map_err(|error| Stop::refused(format!("{shown} cannot start: {error}")))?;
     let decoded = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .map(newlines)

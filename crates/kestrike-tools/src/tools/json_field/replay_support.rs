@@ -210,7 +210,7 @@ const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60)
 /// `rerun_with_open_input` returns `Some(Err(report))`. In the second run itself the call
 /// returns `None`, so the test can continue with the open input pipe.
 pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(), String>> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Instant;
 
     if std::env::var_os(OPEN_INPUT).is_some() {
@@ -222,15 +222,21 @@ pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(
     let scratch = Scratch::new("open-input");
     let stream =
         |file: &str| fs::File::create_new(scratch.0.join(file)).expect("the stream's file is made");
+    let streams = [stream("stdout"), stream("stderr")];
     let executable = std::env::current_exe().expect("the test executable's path");
-    let mut second = Command::new(executable)
-        .args([test.as_str(), "--exact", "--test-threads=1"])
-        .env(OPEN_INPUT, "1")
-        .stdin(Stdio::piped())
-        .stdout(stream("stdout"))
-        .stderr(stream("stderr"))
-        .spawn()
-        .expect("the test executable starts");
+    let environ: crate::environ::Environ = std::env::vars_os().collect();
+    // The start calls its settings once for each command it builds, so each call hands the
+    // command a duplicate of the two files.
+    let mut second = crate::git::spawned(&environ, executable, |second| {
+        second
+            .args([test.as_str(), "--exact", "--test-threads=1"])
+            .env(OPEN_INPUT, "1")
+            .stdin(Stdio::piped())
+            .stdout(streams[0].try_clone()?)
+            .stderr(streams[1].try_clone()?);
+        Ok(())
+    })
+    .expect("the test executable starts");
     let began = Instant::now();
     let ended = loop {
         if let Some(status) = second.try_wait().expect("the second run is waited for") {
