@@ -8,13 +8,18 @@ thread_local! {
     static QUEUED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
+/// `said` renders `line` before it borrows the queue, so a formatter that panics, calls `said` or drops a
+/// [`Deferred`] finds the queue unborrowed.
 pub(crate) fn said(line: std::fmt::Arguments<'_>) {
-    let queued = QUEUED.with_borrow_mut(|queued| {
-        let lines = queued.as_mut()?;
-        lines.push(line.to_string());
-        Some(())
+    let line = line.to_string();
+    let unqueued = QUEUED.with_borrow_mut(|queued| match queued {
+        Some(lines) => {
+            lines.push(line);
+            None
+        }
+        None => Some(line),
     });
-    if queued.is_none() {
+    if let Some(line) = unqueued {
         written(&line);
     }
 }

@@ -646,15 +646,40 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
-    let path = bind::mappings_path(state);
-    match Mappings::read_regular(&path) {
-        Ok(mappings) => {
-            let (recorded, _) = standing(&mappings, Ok(()))?;
-            Ok(Some(recorded.serial().to_owned()))
-        }
-        unread => Ok(serial_read(&path, unread, formed_standing).ok().flatten()),
+fn read_whole(path: &Path) -> Option<Mappings> {
+    let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    match Mappings::parsed(&text) {
+        Err(MappingsError::Version) => Mappings::parsed(&format_4_of(&text)?).ok(),
+        read => read.ok(),
     }
+}
+
+const EBS_PCI: &str = "1d0f:8061";
+const NO_VOLUME_ID: &str = "no-volume-id";
+
+fn format_4_of(text: &str) -> Option<String> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    let format = lines.iter().position(|line| *line == "format=3")?;
+    lines[format] = "format=4";
+    let mut restated = lines.join("\n");
+    if lines.iter().any(|line| line.starts_with("nvme.")) {
+        let volume = (lines.iter()).find_map(|line| line.strip_prefix("nvme.volume="));
+        let serial = volume.and_then(serial_of);
+        let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);
+        restated.push_str(&format!(
+            "\nnvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}"
+        ));
+    }
+    Some(restated)
+}
+
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let Some(mappings) = read_whole(&bind::mappings_path(state)) else {
+        return Ok(None);
+    };
+    let (recorded, _) = standing(&mappings, Ok(()))?;
+    Ok(Some(recorded.serial().to_owned()))
 }
 
 pub(crate) fn read_bytes(

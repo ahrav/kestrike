@@ -13454,13 +13454,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             another(state);
             let path = super::binding::mappings_path(state);
             let text = std::fs::read_to_string(&path).unwrap();
-            let lines = text.lines().map(|line| match line.starts_with(key) {
-                true => format!("{key}{value}"),
-                false => line.to_owned(),
-            });
-            let lines: Vec<String> = lines.collect();
-            assert_ne!(lines.join("\n"), text.trim_end(), "{key}");
-            std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+            std::fs::write(&path, lined(&text, key, Some(value))).unwrap();
         })
     };
     rows.push((
@@ -13480,6 +13474,82 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             Record::sample().write_in_the_other_format(state);
         });
         rows.push(("another volume's record of format 3", legacy, true));
+    }
+    fn lined(text: &str, key: &str, value: Option<&str>) -> String {
+        let lines = (text.lines()).filter_map(|line| match (line.starts_with(key), value) {
+            (true, Some(value)) => Some(format!("{key}{value}")),
+            (true, None) => None,
+            (false, _) => Some(line.to_owned()),
+        });
+        let lines: Vec<String> = lines.collect();
+        assert_ne!(lines.join("\n"), text.trim_end(), "{key}");
+        format!("{}\n", lines.join("\n"))
+    }
+    type Edit = Box<dyn Fn(&str) -> String>;
+    let format_3 = move |record: Record, edit: Edit| -> Plant {
+        let another = identified("vol0123456789abcdef9");
+        Box::new(move |state| {
+            another(state);
+            match head {
+                true => record.write_in_the_other_format(state),
+                false => record.write(state),
+            }
+            let path = super::binding::mappings_path(state);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.starts_with("format=3\n"), "{text}");
+            std::fs::write(&path, edit(&text)).unwrap();
+        })
+    };
+    let set = |key: &'static str, value: Option<&'static str>| -> Edit {
+        Box::new(move |text| lined(text, key, value))
+    };
+    let added = |line: &'static str| -> Edit { Box::new(move |text| format!("{text}{line}\n")) };
+    let sample = Record::sample;
+    rows.extend([
+        (
+            "another volume's format 3 record with an unformed boot",
+            format_3(sample(), set("boot=", Some(""))),
+            true,
+        ),
+        (
+            "another volume's format 3 record with an unformed instance",
+            format_3(sample(), set("instance=", Some("i-0"))),
+            true,
+        ),
+        (
+            "a format 3 record with an ENI",
+            format_3(sample().with_eni(), Box::new(str::to_owned)),
+            true,
+        ),
+        (
+            "a format 3 record of another original driver",
+            format_3(sample().restored_to("vfio-pci"), Box::new(str::to_owned)),
+            true,
+        ),
+        (
+            "a format 3 record of a volume with no volume ID",
+            format_3(sample(), set("nvme.volume=", Some("disk0"))),
+            true,
+        ),
+    ]);
+    let partial = [
+        ("no boot line", set("boot=", None)),
+        ("no instance line", set("instance=", None)),
+        ("no line of the volume's address", set("nvme.bdf=", None)),
+        ("an unknown key", added("other=1")),
+        ("one line of an ENI", added("eni.id=eni-0123456789abcdef0")),
+        ("a kind line", added("nvme.kind=ebs")),
+    ];
+    for (what, edit) in partial {
+        for name in std::fs::read_dir(&state).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+        format_3(sample(), edit)(&state);
+        let read = super::binding::stop_serial(&state);
+        assert_eq!(read, Ok(None), "a format 3 record with {what}");
+        let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+        let admitted = ebs_stop(&var, binder).is_ok();
+        assert!(admitted, "another volume's format 3 record with {what}");
     }
     if let Some(other) = other {
         rows.push(("another kind with an ENI", wrote(other.with_eni()), true));
@@ -13548,26 +13618,30 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     assert_eq!(standing, eni, "{what}: the replacement stands");
     assert_eq!((exit, units.stopped.len()), (2, 0), "{what}");
     let own = Ok(Some(sample_serial()));
-    let mut admitted = vec![("an unformed boot", "boot=", "")];
-    admitted.push(("an unformed instance", "instance=", "i-0"));
-    for (what, key, value) in admitted {
+    let mut admitted = vec![("an unformed boot", "boot=", "", false)];
+    admitted.push(("an unformed instance", "instance=", "i-0", false));
+    if head {
+        admitted.push(("an unformed boot in format 3", "boot=", "", true));
+        admitted.push(("an unformed instance in format 3", "instance=", "i-0", true));
+    }
+    for (what, key, value, legacy) in admitted {
         for name in std::fs::read_dir(&state).unwrap() {
             std::fs::remove_file(name.unwrap().path()).unwrap();
         }
         identified("")(&state);
+        if legacy {
+            Record::sample().write_in_the_other_format(&state);
+        }
         let path = super::binding::mappings_path(&state);
         let text = std::fs::read_to_string(&path).unwrap();
-        let lines = text.lines().map(|line| match line.starts_with(key) {
-            true => format!("{key}{value}"),
-            false => line.to_owned(),
-        });
-        let lines: Vec<String> = lines.collect();
-        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        std::fs::write(&path, lined(&text, key, Some(value))).unwrap();
         let refused = super::binding::recorded_serial(&state).unwrap_err();
         assert!(
-            refused.starts_with("the mappings record: "),
+            refused.starts_with("the mappings record"),
             "{what}: {refused}"
         );
+        let exercised = super::binding::exercise_serial(&state);
+        assert!(exercised.is_err(), "{what}: {exercised:?}");
         assert_eq!(super::binding::stop_serial(&state), own, "{what}");
         let binder = super::binding::Binder::new(rooted.clone(), state.clone());
         assert!(
@@ -13610,21 +13684,46 @@ fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     assert_eq!(reread.matches(once).count(), 1, "{reread}");
     assert_eq!(reread.matches("super::binding::").count(), 1, "{reread}");
     assert_eq!(reread.matches("binder.").count(), 1, "{reread}");
-    let body = concat!(
+    let stop = concat!(
         "(state: &Path) -> Result<Option<String>, String> {\n",
-        "    let path = bind::mappings_path(state);\n",
-        "    match Mappings::read_regular(&path) {\n",
-        "        Ok(mappings) => {\n",
-        "            let (recorded, _) = standing(&mappings, Ok(()))?;\n",
-        "            Ok(Some(recorded.serial().to_owned()))\n",
-        "        }\n",
-        "        unread => Ok(serial_read(&path, unread, formed_standing).ok().flatten()),\n",
+        "    let Some(mappings) = read_whole(&bind::mappings_path(state)) else {\n",
+        "        return Ok(None);\n",
+        "    };\n",
+        "    let (recorded, _) = standing(&mappings, Ok(()))?;\n",
+        "    Ok(Some(recorded.serial().to_owned()))",
+    );
+    let head = concat!(
+        "(path: &Path) -> Option<Mappings> {\n",
+        "    let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true).ok()?;\n",
+        "    let text = String::from_utf8(bytes).ok()?;\n",
+        "    match Mappings::parsed(&text) {\n",
+        "        Err(MappingsError::Version) => Mappings::parsed(&format_4_of(&text)?).ok(),\n",
+        "        read => read.ok(),\n",
         "    }",
     );
-    for form in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        let read = &form[form.find("\npub(crate) fn stop_serial(").unwrap()..];
-        let read = &read[..read.find("\n}\n").unwrap()];
-        assert_eq!(read.strip_prefix("\npub(crate) fn stop_serial"), Some(body));
+    let start = concat!(
+        "(path: &Path) -> Option<Mappings> {\n",
+        "    Mappings::read_regular(path).ok()",
+    );
+    let forms = [
+        (include_str!("binding.rs"), head),
+        (include_str!("binding_start.rs"), start),
+    ];
+    for (form, whole) in forms {
+        let body = |name: &str| {
+            let body = &form[form.find(name).unwrap()..];
+            body[..body.find("\n}\n").unwrap()].strip_prefix(name)
+        };
+        assert_eq!(body("\npub(crate) fn stop_serial"), Some(stop));
+        assert_eq!(body("\nfn read_whole"), Some(whole));
+        assert_eq!(whole.matches("Mappings::read_").count(), 1, "{whole}");
+        assert_eq!(form.matches("read_whole(").count(), 2, "one call");
+    }
+    let restated = include_str!("binding.rs");
+    let restated = &restated[restated.find("\nfn format_4_of(text: &str) -> ").unwrap()..];
+    let restated = &restated[..restated.find("\n}\n").unwrap()];
+    for opened in ["Mappings::", "fs::", "File", "path"] {
+        assert_eq!(restated.matches(opened).count(), 0, "{opened}: {restated}");
     }
 }
 
@@ -14230,6 +14329,99 @@ fn a_nested_scope_dropped_in_a_caught_unwind_leaves_the_outer_queue_open() {
     let places = order.map(|line| text.find(line).unwrap());
     assert!(places.is_sorted(), "{text}");
     assert!(text.ends_with(order[3]), "{text}");
+}
+
+/// `Unwinding::fmt` owns the nested `Deferred`, so the scope drops during the formatter's unwind.
+struct Unwinding(std::cell::Cell<Option<super::said::Deferred>>, &'static str);
+
+impl std::fmt::Display for Unwinding {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let _scope = self.0.take();
+        panic!("{}", self.1);
+    }
+}
+
+/// `said` renders its line before it borrows the queue. A formatter that panics while it holds a nested scope drops
+/// that scope during the unwind, and the scope's drop writes the queued lines ahead of the guard's abort.
+#[test]
+fn a_formatter_s_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort() {
+    use super::commands::told;
+    use super::said::Deferred;
+    use std::os::unix::process::ExitStatusExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_FORMATTER";
+    const PANIC: &str = "the formatter panics";
+    if let Some(root) = stalled_child_root(ROOT) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` lives through the call, which lowers this child's core limit ahead of its abort.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
+        let _said = Deferred::begin();
+        told(format_args!("queued ahead of the span"));
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let _guard = super::super::AbortOnUnwind;
+        let _unwound = Deferred::begin();
+        let line = Unwinding(std::cell::Cell::new(Some(Deferred::begin())), PANIC);
+        told(format_args!("{line}"));
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_formatter_s_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort",
+    );
+    let scratch = Scratch::new();
+    let (text, ended) = stalled(case, (ROOT, scratch.path()), || Ok(()));
+    assert_eq!(ended.signal(), Some(libc::SIGABRT), "{ended}\n{text}");
+    assert!(text.ends_with("cell: queued ahead of the span\n"), "{text}");
+    assert_eq!(text.matches("cell: ").count(), 1, "{text}");
+    assert_eq!(text.matches(PANIC).count(), 1, "{text}");
+    assert_eq!(text.matches("panicked at").count(), 1, "{text}");
+}
+
+#[test]
+fn a_formatter_s_caught_panic_writes_the_queued_lines_and_leaves_the_outer_queue_open() {
+    use super::commands::told;
+    use super::said::Deferred;
+    use std::io::Write;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_FORMATTER_CAUGHT";
+    const PANIC: &str = "the formatter panics and is caught";
+    if let Some(root) = stalled_child_root(ROOT) {
+        let outer = Deferred::begin();
+        told(format_args!("queued ahead of the formatter"));
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let line = Unwinding(std::cell::Cell::new(Some(Deferred::begin())), PANIC);
+        let told_line = std::panic::AssertUnwindSafe(|| told(format_args!("{line}")));
+        let caught = std::panic::catch_unwind(told_line);
+        assert!(caught.is_err(), "the formatter's panic is caught");
+        told(format_args!("queued behind the formatter"));
+        drop(Deferred::begin());
+        writeln!(std::io::stderr().lock(), "written with no queue").unwrap();
+        drop(outer);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_formatter_s_caught_panic_writes_the_queued_lines_and_leaves_the_outer_queue_open",
+    );
+    let scratch = Scratch::new();
+    let (text, ended) = stalled(case, (ROOT, scratch.path()), || Ok(()));
+    assert!(ended.success(), "{ended}\n{text}");
+    let order = [
+        "the formatter panics and is caught\n",
+        "cell: queued ahead of the formatter\n",
+        "written with no queue\n",
+        "cell: queued behind the formatter\n",
+    ];
+    for line in order {
+        assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
+    }
+    let places = order.map(|line| text.find(line).unwrap());
+    assert!(places.is_sorted(), "{text}");
+    assert!(text.ends_with(order[3]), "{text}");
+    assert_eq!(text.matches("cell: ").count(), 2, "{text}");
+    assert_eq!(text.matches("panicked at").count(), 1, "{text}");
 }
 
 #[test]

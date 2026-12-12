@@ -631,7 +631,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
-const REPLACEMENTS: [(&str, &str, &str); 45] = [
+const REPLACEMENTS: [(&str, &str, &str); 46] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -907,6 +907,37 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
             "    recorded_serial(state)\n",
             "}\n",
         ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "    let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true).ok()?;\n",
+            "    let text = String::from_utf8(bytes).ok()?;\n",
+            "    match Mappings::parsed(&text) {\n",
+            "        Err(MappingsError::Version) => Mappings::parsed(&format_4_of(&text)?).ok(),\n",
+            "        read => read.ok(),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "const EBS_PCI: &str = \"1d0f:8061\";\n",
+            "const NO_VOLUME_ID: &str = \"no-volume-id\";\n",
+            "\n",
+            "fn format_4_of(text: &str) -> Option<String> {\n",
+            "    let mut lines: Vec<&str> = text.lines().collect();\n",
+            "    let format = lines.iter().position(|line| *line == \"format=3\")?;\n",
+            "    lines[format] = \"format=4\";\n",
+            "    let mut restated = lines.join(\"\\n\");\n",
+            "    if lines.iter().any(|line| line.starts_with(\"nvme.\")) {\n",
+            "        let volume = (lines.iter()).find_map(|line| line.strip_prefix(\"nvme.volume=\"));\n",
+            "        let serial = volume.and_then(serial_of);\n",
+            "        let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);\n",
+            "        restated.push_str(&format!(\n",
+            "            \"\\nnvme.kind=ebs\\nnvme.serial={serial}\\nnvme.pci={EBS_PCI}\"\n",
+            "        ));\n",
+            "    }\n",
+            "    Some(restated)\n",
+        ),
+        "    Mappings::read_regular(path).ok()\n",
     ),
     (
         ADAPTER,
