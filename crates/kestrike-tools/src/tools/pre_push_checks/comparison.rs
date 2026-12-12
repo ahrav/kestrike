@@ -1,11 +1,19 @@
-//! Evidence from one completed contract or chaos library check. Each arm writes to an unlinked
-//! file in its worktree. The hook reads the same descriptor after the leader exits.
+//! Evidence from one completed contract check, receipt replay or chaos library check. Each arm writes
+//! to an unlinked file in its worktree. The hook reads the same descriptor after the leader exits.
 //!
-//! A [`Report`] holds what one arm printed: the validator's findings, or each case's name with its
-//! [`Outcome`]. [`Report::refusals`] compares the tip's report with a base's. A finding the base lacks
-//! refuses the row. A case that fails at the tip refuses the row unless the base's report holds the same
-//! case as failed: a base pass makes the failure new, and a case the base ignored or did not run leaves
-//! the comparison incomplete.
+//! A [`Report`] holds what one arm printed: the validator's findings, the replay's diagnostics, or
+//! each case's name with its [`Outcome`]. [`Report::refusals`] compares the tip's report with a
+//! base's. A finding the base lacks refuses the row. A replay diagnostic refuses the row unless the
+//! base's report holds an equal one and the diagnostic states a judged result: [`unjudged`] names the
+//! diagnostics of a receipt, a run or a tree the replay could not judge, which refuse the row at
+//! every tip. A case that fails at the tip refuses the row unless the base's report holds the same
+//! case as failed: a base pass makes the failure new, and a case the base ignored or did not run
+//! leaves the comparison incomplete.
+//!
+//! A replay report is complete when the replay exits 0 with no output, or exits 1 with whole lines
+//! that each start with the tool's name, `: ` and a nonempty diagnostic, no two of them equal. The
+//! replay writes a scratch or start error to standard error and exits 1 with no output, and a
+//! recorded signal ends it with another status, so neither is a complete report.
 //!
 //! A libtest report is complete when its first line declares a count of cases, the block of lines
 //! behind it holds exactly that many outcomes under distinct names, and one summary line whose counts
@@ -22,6 +30,7 @@ use std::path::Path;
 use crate::hook::Check;
 use crate::selector::{READ_BYTES, parse_summaries};
 use crate::text::Text;
+use crate::tools::chaos_receipt_replay::NAME as REPLAY;
 
 pub(super) fn capture(tree: &Path) -> io::Result<File> {
     let path = tree.join(".pre-push-output");
@@ -68,6 +77,8 @@ pub(super) enum Outcome {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Report {
     Findings(BTreeSet<Finding>),
+    /// Each line of the receipt replay behind the tool's name, whole.
+    Diagnostics(BTreeSet<String>),
     /// Every case the arm ran or ignored, by name.
     Cases(BTreeMap<String, Outcome>),
 }
@@ -77,15 +88,17 @@ impl Report {
     pub(super) fn empty(check: Check) -> Self {
         match check {
             Check::Contract => Self::Findings(BTreeSet::new()),
+            Check::Replay => Self::Diagnostics(BTreeSet::new()),
             Check::Judges => Self::Cases(BTreeMap::new()),
-            _ => unreachable!("only the two chaos rows compare outputs"),
+            _ => unreachable!("only the three chaos rows compare outputs"),
         }
     }
 
-    /// The count the hook prints for the arm: its findings, or its failing cases.
+    /// The count the hook prints for the arm: its findings, its diagnostics, or its failing cases.
     pub(super) fn count(&self) -> usize {
         match self {
             Self::Findings(found) => found.len(),
+            Self::Diagnostics(lines) => lines.len(),
             Self::Cases(cases) => cases
                 .values()
                 .filter(|outcome| **outcome == Outcome::Failed)
@@ -94,14 +107,28 @@ impl Report {
     }
 
     /// The reasons this tip report refuses the row against `base`, the report of the same check at
-    /// the ref's base. `new: ` starts a finding the base lacks and a failing case the base passed.
-    /// `incomplete comparison: ` starts a failing case the base ignored or did not run, since
-    /// neither is a base pass, and a pair of reports of two different checks.
+    /// the ref's base. `new: ` starts a finding or a replay diagnostic the base lacks and a failing
+    /// case the base passed. `incomplete replay: ` starts a replay diagnostic for which [`unjudged`]
+    /// holds, whatever the base's report holds. `incomplete comparison: ` starts a failing case the
+    /// base ignored or did not run, since neither is a base pass, and a pair of reports of two
+    /// different checks.
     pub(super) fn refusals(&self, base: &Self) -> Vec<String> {
         match (self, base) {
             (Self::Findings(tip), Self::Findings(base)) => tip
                 .difference(base)
                 .map(|finding| format!("new: {finding}"))
+                .collect(),
+            (Self::Diagnostics(tip), Self::Diagnostics(base)) => tip
+                .iter()
+                .filter_map(|line| {
+                    if unjudged(line) {
+                        Some(format!("incomplete replay: {line}"))
+                    } else if base.contains(line) {
+                        None
+                    } else {
+                        Some(format!("new: {line}"))
+                    }
+                })
                 .collect(),
             (Self::Cases(tip), Self::Cases(base)) => tip
                 .iter()
@@ -145,14 +172,69 @@ pub(super) fn text(mut file: File) -> Result<String, String> {
 ///
 /// # Errors
 ///
-/// `report` propagates the errors of `findings` for `Check::Contract` and of `cases` for
-/// `Check::Judges`.
+/// `report` propagates the errors of `findings` for `Check::Contract`, of `diagnostics` for
+/// `Check::Replay` and of `cases` for `Check::Judges`.
 pub(super) fn report(check: Check, data: &str, code: Option<i32>) -> Result<Report, String> {
     match check {
         Check::Contract => findings(data, code).map(Report::Findings),
+        Check::Replay => diagnostics(data, code).map(Report::Diagnostics),
         Check::Judges => cases(data, code).map(Report::Cases),
-        _ => unreachable!("only the two chaos rows compare outputs"),
+        _ => unreachable!("only the three chaos rows compare outputs"),
     }
+}
+
+/// The words by which the replay says that it judged no receipt: of the whole tree, where it could
+/// read no project, ledger or `chaos/` or list no receipt or run, and of one receipt or run, where
+/// it could not replay the receipt, its judge wrote no receipt to compare with, or it could not
+/// read the run's record.
+const UNJUDGED_TREE: [&str; 2] = [
+    "cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ",
+    "cannot list the receipts or the runs: ",
+];
+const UNJUDGED_RECORD: [&str; 3] = [
+    " cannot be replayed: ",
+    " has no receipt of its judge to compare with on ",
+    " cannot be read: ",
+];
+
+/// `unjudged` holds for a replay diagnostic that states no judged result: one that starts with a
+/// sentence of [`UNJUDGED_TREE`] or holds one of [`UNJUDGED_RECORD`]. The cause can lie in the
+/// replay's host, its image or its scratch tree, where it shows equally at the tip and at the base,
+/// so an equal diagnostic at the base is no evidence that the tip's receipt is as it was. A judged
+/// diagnostic whose path or quoted judge output holds one of those sentences reads as unjudged too.
+pub(super) fn unjudged(line: &str) -> bool {
+    UNJUDGED_TREE.iter().any(|words| line.starts_with(words))
+        || UNJUDGED_RECORD.iter().any(|words| line.contains(words))
+}
+
+/// `diagnostics` reads `data`, the replay's whole standard output, with the replay's exit `code`.
+///
+/// # Errors
+///
+/// `diagnostics` refuses output beside an exit other than 1, an exit other than 0 beside no
+/// output, a final line without its line feed, a line that does not start with the tool's name
+/// and `: ` or holds nothing behind them, and two equal lines.
+fn diagnostics(data: &str, code: Option<i32>) -> Result<BTreeSet<String>, String> {
+    let mut found = BTreeSet::new();
+    if data.is_empty() && code == Some(0) {
+        return Ok(found);
+    }
+    let Some(lines) = data.strip_suffix('\n').filter(|_| code == Some(1)) else {
+        return Err(format!(
+            "incomplete replay output or unexpected exit {code:?}"
+        ));
+    };
+    for line in lines.split('\n') {
+        let diagnostic = line
+            .strip_prefix(REPLAY)
+            .and_then(|rest| rest.strip_prefix(": "))
+            .filter(|diagnostic| !diagnostic.is_empty())
+            .ok_or("expected chaos-receipt-replay: diagnostic")?;
+        if !found.insert(diagnostic.to_owned()) {
+            return Err("indistinguishable replay diagnostics".into());
+        }
+    }
+    Ok(found)
 }
 
 fn findings(data: &str, code: Option<i32>) -> Result<BTreeSet<Finding>, String> {
@@ -356,6 +438,122 @@ mod tests {
         }
         assert!(findings(data, Some(0)).is_err());
         assert!(findings("", Some(1)).is_err());
+    }
+
+    const STALE: &str = "chaos/receipts/run/row.json differs in key.judge from the receipt its \
+                         judge writes on chaos/runs/run; the judge exits 0 with 'row: held'";
+
+    fn replayed(lines: &[&str]) -> Report {
+        let data: String = lines
+            .iter()
+            .map(|line| format!("chaos-receipt-replay: {line}\n"))
+            .collect();
+        report(Check::Replay, &data, Some(i32::from(!lines.is_empty()))).unwrap()
+    }
+
+    #[test]
+    fn a_replay_report_is_whole_named_lines_beside_exit_1_or_nothing_beside_exit_0() {
+        let other =
+            "chaos/runs/run/run.json has system_build None, not 64 lowercase hexadecimal digits";
+        let data = format!("chaos-receipt-replay: {STALE}\nchaos-receipt-replay: {other}\n");
+        assert_eq!(
+            diagnostics(&data, Some(1)),
+            Ok(BTreeSet::from([STALE.to_owned(), other.to_owned()]))
+        );
+        assert_eq!(diagnostics("", Some(0)), Ok(BTreeSet::new()));
+        let incomplete = |code: Option<i32>| {
+            Err(format!(
+                "incomplete replay output or unexpected exit {code:?}"
+            ))
+        };
+        // A scratch error leaves no output beside exit 1, and a recorded signal exits 128 + n.
+        for code in [Some(1), Some(2), Some(143), Some(-9), None] {
+            assert_eq!(diagnostics("", code), incomplete(code));
+        }
+        for code in [Some(0), Some(2), Some(143), Some(-9), None] {
+            assert_eq!(diagnostics(&data, code), incomplete(code));
+        }
+        assert_eq!(
+            diagnostics(data.trim_end_matches('\n'), Some(1)),
+            incomplete(Some(1))
+        );
+        for bad in [
+            format!("{data}\n"),
+            format!("{data}chaos-receipt-replay: \n"),
+            format!("{data}chaos-receipt-replay:{STALE}\n"),
+            format!("{data}{STALE}\n"),
+            format!("warning: a line of another program\n{data}"),
+        ] {
+            assert_eq!(
+                diagnostics(&bad, Some(1)),
+                Err("expected chaos-receipt-replay: diagnostic".to_owned()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            diagnostics(&format!("{data}chaos-receipt-replay: {STALE}\n"), Some(1)),
+            Err("indistinguishable replay diagnostics".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_replay_diagnostic_passes_only_where_it_is_judged_and_the_base_holds_an_equal_one() {
+        let moved = STALE.replace("run/row.json", "run/other.json");
+        let changed = STALE.replace("key.judge", "key.detail, key.judge");
+        let base = replayed(&[STALE]);
+        assert_eq!(replayed(&[STALE]).refusals(&base), [""; 0]);
+        assert_eq!(replayed(&[]).refusals(&base), [""; 0]);
+        // One diagnostic at each arm: the count stays and the receipt or its difference is new.
+        assert_eq!(
+            replayed(&[&moved]).refusals(&base),
+            [format!("new: {moved}")]
+        );
+        assert_eq!(
+            replayed(&[&changed]).refusals(&base),
+            [format!("new: {changed}")]
+        );
+        assert_eq!(
+            replayed(&[STALE]).refusals(&Report::empty(Check::Replay)),
+            [format!("new: {STALE}")]
+        );
+        assert_eq!(replayed(&[STALE, &moved]).count(), 2);
+        assert_eq!(
+            replayed(&[STALE]).refusals(&Report::empty(Check::Contract)),
+            ["incomplete comparison: the tip and the base report different checks"]
+        );
+    }
+
+    #[test]
+    fn a_diagnostic_of_a_receipt_the_replay_did_not_judge_refuses_beside_an_equal_one_at_the_base()
+    {
+        let unjudged_lines = [
+            "cannot read chaos/project.yaml, chaos/ledger.json or chaos/: chaos/ledger.json: \
+             No such file or directory (os error 2)",
+            "cannot list the receipts or the runs: chaos/receipts: Permission denied (os error 13)",
+            "chaos/receipts/run/row.json cannot be replayed: the judge ran past 600 seconds",
+            "chaos/receipts/run/row.json has no receipt of its judge to compare with on \
+             chaos/runs/run: No such file or directory (os error 2); the judge exits 2 with 'row: \
+             cannot read the judge: ValueError: the judge was not built from the sources its tree \
+             holds'",
+            "chaos/runs/run/run.json cannot be read: No such file or directory (os error 2)",
+        ];
+        for line in unjudged_lines {
+            assert!(unjudged(line), "{line}");
+            let both = replayed(&[line, STALE]);
+            assert_eq!(both.refusals(&both), [format!("incomplete replay: {line}")]);
+        }
+        for line in [
+            STALE,
+            "chaos/project.yaml has no out_of_scope list or an empty one",
+            "chaos/runs/run/run.json has system_build None, not 64 lowercase hexadecimal digits",
+            "chaos/receipts/run/row.json: its judge exits 0 and writes the outcome 'broken' on \
+             chaos/runs/run, which is not the outcome of that exit",
+            "chaos/receipts/run/row.json is broken and its detail holds no rule text the row \
+             expects of a control: 'rule'",
+            "chaos/receipts/cannot read chaos/project.yaml, chaos/ledger.json or chaos/: differs",
+        ] {
+            assert!(!unjudged(line), "{line}");
+        }
     }
 
     #[test]

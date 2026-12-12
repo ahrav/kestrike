@@ -17,6 +17,8 @@ mod main_ref;
 pub(crate) mod push;
 mod reads;
 mod ref_lines;
+#[cfg(target_os = "linux")]
+mod replayed;
 mod repository;
 #[cfg(target_os = "linux")]
 pub(crate) mod row_place;
