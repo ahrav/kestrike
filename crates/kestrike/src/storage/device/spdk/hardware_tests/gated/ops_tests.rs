@@ -16,10 +16,10 @@ use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, t
 use super::sizing::Pattern;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::CoveragePage;
-use crate::net::link::{Faults, Net};
+use crate::net::link::{Faults, Net, TxRelease};
 use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
 use crate::storage::device::disk::CommandToken;
-use crate::storage::device::sim::Stage;
+use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 
@@ -794,7 +794,16 @@ fn holding_delta_writes(
 ) -> Rc<RefCell<Vec<CommandToken>>> {
     let held = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&held);
-    rig.hold = Some(Box::new(move |control| {
+    let attached = Rc::new(RefCell::new(None::<SimControl>));
+    let watched = Rc::clone(&attached);
+    rig.watch = Some(Box::new(move |control| {
+        *watched.borrow_mut() = control.cloned();
+    }));
+    let servicing = move || {
+        let attached = attached.borrow();
+        let Some(control) = attached.as_ref() else {
+            return;
+        };
         let mut kept = kept.borrow_mut();
         if !holding.get() {
             kept.drain(..).for_each(|token| control.release(token));
@@ -813,7 +822,8 @@ fn holding_delta_writes(
                 kept.push(token);
             }
         }
-    }));
+    };
+    super::owner::SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(servicing)));
     held
 }
 
@@ -872,6 +882,7 @@ fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_a
     };
     let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
     super::owner::DOMAIN.with(|domain| domain.borrow_mut().take());
+    super::owner::SERVICING.with(|hook| hook.borrow_mut().take());
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let told = replied(&replies);
     assert!(told.iter().all(|told| *told == Replied::Acked), "{told:?}");
@@ -1180,50 +1191,110 @@ fn a_failed_link_ends_the_tenure_through_the_operations() {
     );
 }
 
+fn holding_get_data(withheld: bool, held_at: Rc<Cell<usize>>, asking: Arc<AtomicBool>) -> Link {
+    Box::new(move |(request, ended), net| {
+        if ended.is_none() && request.is_some_and(|request| request.op == Op::Get) {
+            match withheld {
+                true => net.set_tx_release(TxRelease::Withheld),
+                false => net.set_faults(
+                    0,
+                    Faults {
+                        delay: 1_000,
+                        ..Faults::default()
+                    },
+                ),
+            }
+            let held = if withheld {
+                net.withheld()
+            } else {
+                net.nic_held()
+            };
+            if held_at.get() == 0 && held > 0 {
+                held_at.set(held);
+                asking.store(true, Ordering::Release);
+            }
+        }
+    })
+}
+
 #[test]
 fn a_drain_cut_with_get_data_held_on_the_link_stops_the_driver_once() {
+    for withheld in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let requested = Arc::new(AtomicBool::new(false));
+        let held_at_cut = Rc::new(Cell::new(0_usize));
+        let link = holding_get_data(withheld, Rc::clone(&held_at_cut), Arc::clone(&requested));
+        let plant = Plant {
+            link: Some(link),
+            ..Plant::default()
+        };
+        let run = Run {
+            requested: Some(&requested),
+            limit_s: 0,
+            ..Run::of(1)
+        };
+        let class = largest_class();
+        let requests = [fill(27, 1, class), get(27, class)];
+        let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+        assert!(
+            held_at_cut.get() > 0,
+            "{withheld}: GET data held at the cut"
+        );
+        assert_eq!(
+            (rig.stops, rig.contained),
+            (1, 0),
+            "{withheld}: {tenured:?}"
+        );
+        let Stopped::Unfinished(cut) = &tenured.stopped else {
+            panic!("{withheld}: the drain's window cut the get: {tenured:?}");
+        };
+        assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
+    }
+}
+
+#[test]
+fn a_clock_that_panics_at_the_stop_s_first_reading_with_get_data_held_stops_the_driver_once() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let requested = Arc::new(AtomicBool::new(false));
-    let asking = Arc::clone(&requested);
-    let held_at_cut = Rc::new(Cell::new(0_usize));
-    let holding = Rc::clone(&held_at_cut);
-    let link: Link = Box::new(move |(request, ended), net| {
-        if ended.is_none() && request.is_some_and(|request| request.op == Op::Get) {
-            let held = Faults {
-                delay: 1_000,
-                ..Faults::default()
-            };
-            net.set_faults(0, held);
-            if holding.get() == 0 && net.nic_held() > 0 {
-                holding.set(net.nic_held());
-                asking.store(true, Ordering::Release);
-            }
-        }
-    });
+    let (armed, requested) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+    let held_at_stop = Rc::new(Cell::new(0_usize));
+    let link = holding_get_data(false, Rc::clone(&held_at_stop), Arc::clone(&armed));
     let plant = Plant {
         link: Some(link),
         ..Plant::default()
     };
+    let ticks = || {
+        if armed.load(Ordering::Acquire) {
+            requested.store(true, Ordering::Release);
+        }
+        boot_ticks()
+    };
+    let clock = || {
+        if requested.load(Ordering::Acquire) {
+            panic!("the cell clock fails at the stop's first reading");
+        }
+        clock_us()
+    };
     let run = Run {
         requested: Some(&requested),
-        limit_s: 0,
+        ticks_ns: &ticks,
+        clock_us: &clock,
         ..Run::of(1)
     };
     let class = largest_class();
-    let requests = [fill(27, 1, class), get(27, class)];
+    let requests = [fill(28, 1, class), get(28, class)];
     let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
-    assert!(
-        held_at_cut.get() > 0,
-        "GET data held on the link at the cut"
-    );
+    assert!(held_at_stop.get() > 0, "GET data held at the stop");
     assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
-    let Stopped::Unfinished(cut) = &tenured.stopped else {
-        panic!("the drain's window cut the get: {tenured:?}");
-    };
-    assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
+    assert!(
+        matches!(tenured.stopped, Stopped::Unfinished(_)),
+        "{tenured:?}"
+    );
 }
 
 #[test]

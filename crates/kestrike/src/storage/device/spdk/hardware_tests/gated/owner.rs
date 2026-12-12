@@ -109,6 +109,7 @@ thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
+    pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -333,6 +334,11 @@ impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
 
     pub(super) fn read(&self) -> Option<u64> {
         if let Ok(mut rig) = self.rig.try_borrow_mut() {
+            SERVICING.with(|servicing| {
+                if let Some(servicing) = servicing.borrow_mut().as_mut() {
+                    servicing();
+                }
+            });
             rig.service();
         }
         let sample = match self.failed.get() {
@@ -1302,7 +1308,9 @@ where
             gated.stop,
             || {
                 if !dutied.replace(false) {
-                    link.borrow_mut().kill(0);
+                    let mut net = link.borrow_mut();
+                    net.kill(0);
+                    net.release_tx();
                 }
                 turns.now()
             },

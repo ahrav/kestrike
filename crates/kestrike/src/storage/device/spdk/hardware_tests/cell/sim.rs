@@ -23,7 +23,6 @@ pub(crate) const RUN: &str = "simulated";
 pub(crate) const CYCLE: u64 = 1;
 
 pub(crate) type Watch = Box<dyn FnMut(Option<&SimControl>)>;
-pub(crate) type Hold = Box<dyn FnMut(&SimControl)>;
 pub(crate) type Admission = Box<dyn Fn(&std::path::Path) -> Result<(), Refused>>;
 
 pub(crate) struct Sim<'a> {
@@ -59,8 +58,6 @@ pub(crate) struct Sim<'a> {
     pub(crate) stop_refused_at: Option<u32>,
     /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
-    /// `service` calls `hold` with the attached driver's control before checking `self.fault`.
-    pub(crate) hold: Option<Hold>,
     _devices: super::owner_tests::Scratch,
     pub(crate) device_path: std::path::PathBuf,
     pub(crate) admission: Option<Admission>,
@@ -111,7 +108,6 @@ impl<'a> Sim<'a> {
             stop_refuses: false,
             stop_refused_at: None,
             watch: None,
-            hold: None,
             device_path: devices.path().join("device"),
             admission: None,
             _devices: devices,
@@ -323,9 +319,6 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn service(&mut self) {
         if let Some(control) = &self.control {
-            if let Some(hold) = &mut self.hold {
-                hold(control);
-            }
             if let Some(fault) = self.fault {
                 let stage = crate::storage::device::sim::Stage::Execute;
                 for token in control.ready(stage) {
