@@ -293,8 +293,7 @@ struct Getting {
 }
 
 /// `Taken` accumulates the fragments of one get. `add` discards a fragment whose offset differs from `consumed`
-/// and clears `ordered`. `add` sets `over` when a fragment would carry `bytes` past `largest`, and discards every
-/// fragment while `over` is set.
+/// and clears `ordered`. `add` sets `over` when a fragment would carry `bytes` past `largest`.
 pub(super) struct Taken {
     pub(super) largest: usize,
     pub(super) bytes: Vec<u8>,
