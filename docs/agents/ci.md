@@ -65,8 +65,32 @@ Pull requests and pushes to `main` run, in dependency order:
    `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
    PID namespace with a `/proc` of its own print `not run` under the
    hold and pass without their bodies too; no step runs them outside it.
+   The same holds for seven cases of
+   `crates/kept-threads/src/descriptor_tests.rs`,
+   `a_thread_names_itself_under_a_read_only_proc`,
+   `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
+   `a_record_on_another_mount_is_refused`,
+   `a_refused_root_or_record_leaves_no_descriptor_open`,
+   `a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount`,
+   `a_checked_root_opens_its_child_behind_a_mount_over_proc` and
+   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`, and for
+   the namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
+   `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
+   `unshare --user --map-root-user --mount`, prints `not run` under the
+   hold and passes without its body, and no step runs it outside the
+   hold. So does
+   `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
+   of `crates/campaign-supervisor/src/store/publish_tests.rs`, and
+   `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
+   of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
+   prints `skipped:` and passes the same way. These are the cases this
+   guide names; a further case that mounts passes held without its body
+   as well. Where the suite runs held, the lane therefore does not show
+   what these bodies assert, among it that a record or a root behind a
+   mount is refused and that a tree removal stops at a mount.
    The test harness keeps the output of a passing case, so `run.txt`
-   shows each of the six as `ok` with no `not run` line.
+   shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
@@ -144,8 +168,9 @@ Pull requests and pushes to `main` run, in dependency order:
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
-   library test executable's close-on-exec marking and Linux 6.9 for its
-   watcher's group signal: on an older kernel the cases of
+   library test executable's close-on-exec marking, Linux 6.9 for its
+   watcher's group signal, and a user namespace that its user can make for
+   one run of the in-flight case: on an older kernel the cases of
    `restart::watcher::tests` that end a role and require its stand-ins' end
    fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
@@ -3538,7 +3563,8 @@ require:
   (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
   process holds the lock's descriptor itself and a program its cases start
   holds no copy of it. When the kernel or a policy refuses the call, such a
-  program inherits the descriptor and holds a copy of the lock while it runs. After
+  program inherits a copy of the descriptor, and the lock stays held until
+  that copy closes too or a holder unlocks. After
   the abrupt end of a test process, a watcher ends the stand-ins that the
   process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
   process groups they lead; on an older kernel it ends each stand-in alone.
@@ -3546,7 +3572,10 @@ require:
   `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
   which fails the row when the marking, the fork handlers or the watcher's
   start failed in the process that runs the row's cases; it does not read
-  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`). In a
+  run that includes the case, such as the workspace suite, the case also
+  fails when no filter of the row's command selects it; the row itself
+  runs without the case once its filter stops selecting it.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with

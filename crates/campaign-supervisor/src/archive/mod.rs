@@ -59,8 +59,8 @@
 //! Exit codes, from [`Error::exit`]: 0 for a published, verified archive;
 //! 2 for a refused output, executable or library resolution; 3 for a
 //! build failure; 4 for a failed closing checkout probe, or a build input or output that changed or vanished
-//! during the command, an output directory that could not be created or
-//! removed, a failed write, a host fault such as `EIO` while a check reads
+//! during the command, failure to create the output directory,
+//! a failed write, a host fault such as `EIO` while a check reads
 //! a file, a loader listing past its deadline, or a published archive that
 //! fails its verification. A use whose archive fails [`Archive::verify`]
 //! exits by the same rule, `Invalid::exit` before a worker ran.
