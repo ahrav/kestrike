@@ -1230,3 +1230,100 @@ fn a_held_directory_is_named_by_its_own_name_and_by_no_symlink_to_it() {
         assert!(!named, "{}", other.display());
     }
 }
+
+#[test]
+fn a_tree_removal_takes_files_directories_and_links_and_follows_no_link() {
+    let case = Case::new();
+    let (tree, outside) = (case.root.join("tree"), case.root.join("outside"));
+    fs::create_dir_all(tree.join("sub/deeper")).expect("the tree is made");
+    fs::create_dir(&outside).expect("a directory outside the tree");
+    fs::write(outside.join("kept"), b"kept").expect("a file outside the tree");
+    fs::write(tree.join("file"), b"file").expect("a file in the tree");
+    fs::write(tree.join("sub/deeper/inner"), b"inner").expect("a file below");
+    std::os::unix::fs::symlink(&outside, tree.join("sub/link")).expect("a link out of the tree");
+    super::remove_tree(&tree).expect("the tree is removed");
+    assert!(!tree.exists());
+    assert_eq!(
+        fs::read(outside.join("kept")).expect("the file reads"),
+        b"kept"
+    );
+    super::remove_tree(&tree).expect("a missing path counts as removed");
+    let link = case.root.join("link");
+    std::os::unix::fs::symlink(&outside, &link).expect("a link at the removal's path");
+    super::remove_tree(&link).expect("the link is unlinked");
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        fs::read(outside.join("kept")).expect("the file reads"),
+        b"kept"
+    );
+}
+
+#[test]
+fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
+    use std::process::{Command, Stdio};
+    const ID: &str =
+        "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
+    const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
+    let unshared = ["--user", "--map-root-user", "--mount"];
+    if std::env::var(MOUNTED).ok().as_deref() != Some(ID) {
+        let bounded = |seconds: &str| {
+            let mut command = Command::new("timeout");
+            command.args(["--kill-after=5s", seconds, "unshare"]);
+            command.args(unshared).stdin(Stdio::null());
+            command
+        };
+        let probe = bounded("20s").arg("true").output();
+        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+            println!(
+                "not run: `unshare --user --map-root-user --mount` makes no namespace on this \
+                 host: {probe:?}"
+            );
+            return;
+        }
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let output = bounded("60s")
+            .arg(exe)
+            .args(["--exact", ID, "--nocapture", "--test-threads=1"])
+            .env(MOUNTED, ID)
+            .output()
+            .expect("premise: the test executable starts in the namespace");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let case = Case::new();
+    let tree = case.root.join("tree");
+    let mount = tree.join("sub/mount");
+    fs::create_dir_all(&mount).expect("the tree is made");
+    fs::write(tree.join("sub/inner"), b"inner").expect("a file beside the mount point");
+    let mounted = Command::new("mount")
+        .args(["-t", "tmpfs", "none"])
+        .arg(&mount)
+        .status();
+    assert!(
+        mounted.is_ok_and(|status| status.success()),
+        "premise: a tmpfs mounts in the tree"
+    );
+    fs::write(mount.join("kept"), b"kept").expect("a file behind the mount");
+    let refused = super::remove_tree(&tree);
+    let kept = fs::read(mount.join("kept")).ok();
+    let unmounted = Command::new("umount").arg(&mount).status();
+    assert!(
+        unmounted.is_ok_and(|status| status.success()),
+        "premise: the tmpfs unmounts"
+    );
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EXDEV))
+    );
+    assert_eq!(
+        kept.as_deref(),
+        Some(&b"kept"[..]),
+        "the removal crossed the mount"
+    );
+    super::remove_tree(&tree).expect("the tree is removed once no mount stands in it");
+    assert!(!tree.exists());
+}

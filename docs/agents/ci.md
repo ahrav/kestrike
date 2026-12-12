@@ -60,7 +60,7 @@ Pull requests and pushes to `main` run, in dependency order:
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process mounts nothing, not in a
    user namespace of its own either, so a case that mounts takes its
-   `not run` path held and passes without its body. The lane runs one
+   skip path held and passes without its body. The lane runs one
    such case outside the hold: `MOUNT_CASE` in `scripts/rust-lane.sh`,
    a case of the kernel crate's suite. The six cases of
    `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
@@ -80,11 +80,18 @@ Pull requests and pushes to `main` run, in dependency order:
    `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
    `unshare --user --map-root-user --mount`, prints `not run` under the
    hold and passes without its body, and no step runs it outside the
-   hold. Where the suite runs held, the lane therefore does not show
+   hold. So does
+   `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
+   of `crates/campaign-supervisor/src/store/publish_tests.rs`, and
+   `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
+   of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
+   prints `skipped:` and passes the same way. These are the cases this
+   guide names; a further case that mounts passes held without its body
+   as well. Where the suite runs held, the lane therefore does not show
    what these bodies assert, among it that a record or a root behind a
-   mount is refused.
+   mount is refused and that a tree removal stops at a mount.
    The test harness keeps the output of a passing case, so `run.txt`
-   shows each of these cases as `ok` with no `not run` line.
+   shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held

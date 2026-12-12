@@ -117,8 +117,8 @@ TLC_MEASURED_SECONDS=6300
 KANI_MEASURED_SECONDS=12600
 # The workspace lane runs MOUNT_CASE in a separate unheld step. The case hides a process behind a `hidepid` procfs in
 # its own namespaces. The kernel denies mount(2) to each process of a Landlock domain that handles file-system
-# rights, even in the process's own user namespace. Under the hold, each case that mounts takes its `not run` path
-# and reports a pass after skipping the case body. `docs/agents/ci.md` lists the suite's other cases that mount; the
+# rights, even in the process's own user namespace. Under the hold, each case that mounts takes its skip path
+# and reports a pass after skipping the case body. `docs/agents/ci.md` names cases of the suite that mount; the
 # lane runs them with the suite, under the hold.
 MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
 mkdir -p "$EVIDENCE"

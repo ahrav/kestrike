@@ -877,10 +877,62 @@ pub fn remove_host(path: &Path) -> io::Result<()> {
 /// Removes the directory tree at host path `path` and unlinks each symlink
 /// in the tree. A missing `path` counts as removed.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    match step::call(Step::Unlink, || fs::remove_dir_all(path)) {
+    match step::call(Step::Unlink, || removed(path)) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// The most directory levels [`remove_tree`] descends below its path.
+const TREE_DEPTH: usize = 256;
+
+fn removed(path: &Path) -> io::Result<()> {
+    let above = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let parent = fs::File::open(above)?;
+    remove_entry(&parent, &name, TREE_DEPTH)
+}
+
+fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
+    let gone = |result: io::Result<()>| match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    match sys::unlink(parent, name) {
+        Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {}
+        result => return gone(result),
+    }
+    if depth == 0 {
+        return Err(io::Error::other(format!(
+            "the tree is deeper than the {TREE_DEPTH} levels a removal descends"
+        )));
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir = match sys::open_beneath(parent, name, flags, 0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        dir => dir?,
+    };
+    let mut entries = Vec::new();
+    let mut buffer = vec![0; 32 << 10];
+    loop {
+        let filled = sys::entries(&dir, &mut buffer)?;
+        if filled == 0 {
+            break;
+        }
+        for entry in sys::names(&buffer[..filled]).filter(|&name| name != b"." && name != b"..") {
+            entries.push(CString::new(entry).map_err(io::Error::other)?);
+        }
+    }
+    for entry in entries {
+        remove_entry(&dir, &entry, depth - 1)?;
+    }
+    gone(sys::rmdir(parent, name))
 }
 
 pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
