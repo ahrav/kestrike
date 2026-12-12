@@ -93,12 +93,14 @@
 //!   that keeps a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps: each
 //!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
 //!   ranked step keeps a call where the survey reads it able to send one: an issued receipt over a loss the
-//!   survey admits or of a layout the provider refuses, which its settling read needs; an open receipt
-//!   over a loss the survey admits; and a created receipt over such a loss whose volume lists available and
-//!   holds its attach event, short of its naming as spare, while the survey's listing of the volume does not
-//!   show the attach landed. A step whose effect on the tick is the hold's write, the spare naming
-//!   or an alarm that needs no budget keeps none. The call is kept whether or not the step sends one on the
-//!   tick, as behind a settle time. A validated configuration so leaves the `Attach` and `Detach` steps
+//!   survey admits or of a layout the provider refuses, which its settling read needs; an open receipt over a
+//!   loss the survey admits; and a created receipt over such a loss whose volume lists available outside the
+//!   loop's rejected volumes, whose volume record reads unused for the host of its attach event, whose host the
+//!   view admits, whose shard record names no spare, and whose listing row does not show the attach landed.
+//!   Every other ranked step keeps no call: one whose effect on the tick is the hold's write, the spare naming
+//!   or an alarm that needs no budget, and one whose receipt names another generation than the one after the
+//!   shard record's. A step keeps its call on a tick whether or not it sends one, as behind a settle time. A
+//!   validated configuration so leaves the `Attach` and `Detach` steps
 //!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
 //!   behind the other ranked steps, so a ranked step outside the yielding ones that is due a call sends it within
 //!   `m` ticks on which it finds the write that a create or a settling read spends with its call, where `m`
@@ -843,17 +845,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             || refused_listing(view, shard)
     }
 
-    /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps: a ranked `Replace` step
-    /// outside `Self::free` that the survey reads able to send a call. An issued receipt keeps one over a loss
-    /// `complete_loss` admits, where its step repeats the create, and over a layout `provider` refuses, where
-    /// its step makes the settling read, which needs no admitted loss; over an admitted layout and a loss the
-    /// survey does not admit, its step waits `Unconfirmed` with no call. An open
-    /// receipt keeps one over a loss `complete_loss` admits. A created receipt keeps one over such a loss while
-    /// its volume lists available, holds its attach event short of retired, the shard record does not name it
-    /// spare, and the survey's listing row of the volume fails `attachments::check` for the attaching host's
-    /// instance, which is where the step's effect is the attach request. A row that passes the check shows the
-    /// attach landed: the step's effect is then the spare naming, a write, which a replacement record that
-    /// names another shard or none refuses on every tick.
+    /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
+    /// outside `Self::free` keeps a call, and only where its receipt names the generation after the shard
+    /// record's. An issued receipt keeps a call over a loss that `complete_loss` admits, where its step repeats the
+    /// create, and over a layout that `provider` refuses, where its step makes the settling read, which needs no
+    /// admitted loss; over an admitted layout and a loss the survey does not admit its step waits `Unconfirmed`
+    /// and keeps none. An open receipt keeps a call over a loss that `complete_loss` admits. A created receipt
+    /// keeps a call over such a loss when five conditions hold: the volume lists available outside the rejected
+    /// volumes; the volume's record reads `unused` for the host of its attach event; `replace::admits` admits
+    /// that host; the shard record names no spare; and the survey's listing row of the volume fails
+    /// `attachments::check` for that host's instance, which is where the step's effect is the attach request. A
+    /// row that passes the check shows the attach landed: the step's effect is then the spare naming, a write,
+    /// which a replacement record that names another shard or none refuses on every tick.
     fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
