@@ -266,6 +266,9 @@ impl Process {
     /// Opens the process that has the ID `pid` now. `None` for an ID below
     /// 2, since the first process of a PID namespace has the ID 1, and for
     /// an ID that `pidfd_open` refuses, as one that names no process.
+    /// `open` returns `None` when `pidfd_open` returns 0: a seccomp filter's
+    /// error answer can return 0, the number of the process's standard
+    /// input.
     fn open(pid: u32) -> Option<Self> {
         if pid < 2 {
             return None;
@@ -274,7 +277,7 @@ impl Process {
         // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
         // memory.
         let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-        let descriptor = i32::try_from(descriptor).ok().filter(|&fd| fd >= 0)?;
+        let descriptor = i32::try_from(descriptor).ok().filter(|&fd| fd > 0)?;
         // SAFETY: `descriptor` is the open descriptor `pidfd_open` just
         // returned, which nothing else owns.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
@@ -468,6 +471,84 @@ fn a_signal_names_one_process_above_the_first_and_a_child_names_its_parent() {
         to_child,
         [true, false],
         "to the test's child, to the child's"
+    );
+}
+
+const FILTERED: &str = "REACH_MEASURE_FILTERED";
+
+/// A seccomp filter answers `pidfd_open` with 0 on the case's thread, so
+/// the case runs in a process of its own. `Process::open` returns `None`
+/// there, and descriptor 0 stays the file it was.
+#[test]
+fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
+    use std::os::unix::fs::MetadataExt;
+    const ID: &str = "an_open_owns_no_descriptor_zero_from_pidfd_open";
+    if std::env::var_os(FILTERED).is_none() {
+        let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", ID, "--nocapture", "--test-threads=1"])
+            .env(FILTERED, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: the test executable starts");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+    let before = zero().expect("premise: descriptor 0 is open");
+    let mut child = Command::new("sleep")
+        .arg("300")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("premise: a child starts");
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let call = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's length fits"),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(unprivileged, 0, "{}", std::io::Error::last_os_error());
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let (read, none) = ((&raw const program) as usize as libc::c_long, flags);
+    // SAFETY: `seccomp` reads `program` and the statements of `filter`,
+    // which both live through the call.
+    let installed =
+        unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, read, none, none, none) };
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `pidfd_open` takes a PID and flags by value.
+    let answered = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
+    let opened = Process::open(child.id()).is_some();
+    let after = zero().ok();
+    child.kill().expect("the child is signalled");
+    child.wait().expect("the child ends");
+    assert_eq!(
+        answered, 0,
+        "premise: the filter answers `pidfd_open` with 0"
+    );
+    assert!(!opened, "a `pidfd_open` that returns 0 is owned");
+    assert_eq!(
+        after,
+        Some(before),
+        "the refused open closed or replaced descriptor 0"
     );
 }
 

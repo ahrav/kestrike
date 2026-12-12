@@ -15,6 +15,7 @@ use super::exercise::{
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
     serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
+use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
 use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
@@ -30,7 +31,7 @@ use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::{Case, Event, Opening, Peer};
 use super::state;
-use super::tools::{Clock, children_awaited, limits_as_errors, sha256_of};
+use super::tools::{Clock, Printed, children_awaited, limits_as_errors, sha256_of};
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
     digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
@@ -658,14 +659,14 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(
+pub(crate) fn released(
     binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
     timed: (&mut dyn FnMut() -> Option<u64>, u64),
 ) -> bool {
     let settled = settled_on(binder, serial, whole, timed, (kernel_read, unrecorded_read));
-    released_by(settled, &mut std::io::stdout().lock())
+    released_by(settled, &mut Printed)
 }
 
 pub(crate) fn released_by(
@@ -1030,13 +1031,43 @@ impl Hand<'_> {
         };
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
+        let unbegun = std::cell::Cell::new(None);
+        let extending = match stopped {
+            Stopped::Unproven(_) => extending(self.base.limit_s)
+                .map_err(|error| unbegun.set(Some(error.kind())))
+                .ok(),
+            Stopped::Clean | Stopped::Unfinished(_) => None,
+        };
+        let unbegun = || {
+            if let Some(kind) = unbegun.take() {
+                told(format_args!(
+                    "the asks to extend the unit's stop timeout did not start: {kind:?}"
+                ));
+            }
+        };
         let hold = |dir: &Path| {
+            unbegun();
             let boot = || host.instance_and_boot().map(|(_, boot)| boot);
             mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
         };
         let held = super::binding::held_state(&lock);
-        yielded(&held, custody, stopped, lock, freed, hold)
+        let parted = yielded(&held, custody, stopped, lock, freed, hold);
+        unbegun();
+        if let Some((failed, kind)) = extending.and_then(Extending::ended) {
+            told(format_args!(
+                "{failed} asks to extend the unit's stop timeout failed, the last with {kind:?}"
+            ));
+        }
+        parted
     }
+}
+
+/// Behind an unproven driver stop, this process's owner lock holds custody of the device until the stop mark
+/// stands. `extending` requests more time for the process to write the stop mark before the unit sends SIGKILL.
+fn extending(limit_s: u64) -> std::io::Result<Extending> {
+    let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+    let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);
+    Extending::begin(socket.as_deref(), timeout)
 }
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
@@ -1526,10 +1557,13 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
+    // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
+    let held = unsafe { super::binding::HeldLog::begin() };
     let serving = Serving::start(Duration::MAX);
     let exit = owned(&exercise.base, ordinal, |lock| {
         tenure(exercise, (ordinal, lock), loaded, shape, binder)
     });
+    drop(held);
     drop(serving);
     exit
 }
@@ -2086,7 +2120,7 @@ pub(crate) fn submit_bound(
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
 ) -> Result<(), Vec<String>> {
-    let write_open = |opened| opened_by(opened, &mut std::io::stdout().lock());
+    let write_open = |opened| opened_by(opened, &mut Printed);
     let release = |limit| {
         released(
             binder,
@@ -2688,14 +2722,13 @@ pub(crate) struct Seen {
 }
 
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let mut out = std::io::stdout().lock();
     let caller = (own_euid(), &Host::system());
     check_as(
         var,
         (0, caller),
         (answering, remote),
         &mut clock_us,
-        &mut out,
+        &mut Printed,
     )
 }
 
