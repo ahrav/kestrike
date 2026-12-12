@@ -1801,7 +1801,7 @@ fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unreco
 
 /// LOSS-NEEDS-EVIDENCE for a step admitted for its settling read alone: shard 1's issued receipt stands over an
 /// active volume that reads in use again, so no survey admits its loss, and the provider refuses the layout to the
-/// replace step and then admits it to the create step. The create step's create reaches no provider: the step
+/// kept-call read (`ZoneLoop::calls`) and to the replace step and then admits it to the create step. The create step's create reaches no provider: the step
 /// waits `Unknown`, the provider counts zero creates and zero settling reads, and the receipt stays issued.
 #[test]
 fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
@@ -1811,7 +1811,7 @@ fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
     cell.fixture.world.volume(lost.active, in_use());
     let mut waited = 0;
     for _ in 0..20 {
-        cell.fixture.world.provider.refuse_next.set(1);
+        cell.fixture.world.provider.refuse_next.set(2);
         let (_, outcomes) = cell.tick();
         let verdict = replace_verdict(&outcomes);
         waited += usize::from(verdict == Some(Verdict::Wait(Reason::Unknown)));

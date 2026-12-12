@@ -523,6 +523,33 @@ fn an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach
     assert_eq!(cell.fixture.world.provider.calls, 0);
 }
 
+/// An issued receipt whose layout the provider admits keeps no call on a survey that does not admit the loss.
+/// Shard 3 holds a released issued receipt of the configured layout while its active volume reads in use, so
+/// its step waits `Unconfirmed` with no provider call on every tick, and both attach steps of the fixture send
+/// their requests on each of six ticks.
+#[test]
+fn an_issued_receipt_of_an_admitted_layout_over_a_volume_that_reads_in_use_keeps_no_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let layout = cell.bounds.config().replacement;
+    issued_at(&mut cell, &before, layout, true);
+    for tick in 1..=6 {
+        let (_, outcomes) = cell.tick();
+        let verdict = replace_of(&outcomes, 3).map(|step| step.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Wait(Reason::Unconfirmed)),
+            "tick {tick}"
+        );
+        assert_eq!(
+            [sent(&outcomes, 1), sent(&outcomes, 2)],
+            [1, 1],
+            "tick {tick}"
+        );
+    }
+    assert_eq!(cell.fixture.world.provider.calls, 0);
+    assert_eq!(cell.fixture.world.provider.reads, 0);
+}
+
 fn recorded_third(cell: &mut Cell) -> VolumeId {
     for _ in 0..40 {
         let (_, outcomes) = cell.tick();

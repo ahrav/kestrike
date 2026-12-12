@@ -92,7 +92,8 @@
 //!   together behind every other step of the view's shards. In a call whose plan holds a ranked `Replace` step
 //!   that keeps a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps: each
 //!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
-//!   ranked step keeps a call where the survey reads it able to send one: an issued receipt; an open receipt
+//!   ranked step keeps a call where the survey reads it able to send one: an issued receipt over a loss the
+//!   survey admits or of a layout the provider refuses, which its settling read needs; an open receipt
 //!   over a loss the survey admits; and a created receipt over such a loss whose volume lists available and
 //!   holds its attach event, short of its naming as spare, while the survey's listing of the volume does not
 //!   show the attach landed. A step whose effect on the tick is the hold's write, the spare naming
@@ -711,7 +712,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, at)
         });
         let order = self.order(survey, view, now_us);
-        budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
+        budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
             .into_iter()
             .partition(|&at| outside(view, &steps[at]));
@@ -843,15 +844,17 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps: a ranked `Replace` step
-    /// outside `Self::free` that the survey reads able to send a call. An issued receipt keeps one: its settling
-    /// read needs no admitted loss, and the view does not hold the provider's answer on its layout. An open
+    /// outside `Self::free` that the survey reads able to send a call. An issued receipt keeps one over a loss
+    /// `complete_loss` admits, where its step repeats the create, and over a layout `provider` refuses, where
+    /// its step makes the settling read, which needs no admitted loss; over an admitted layout and a loss the
+    /// survey does not admit, its step waits `Unconfirmed` with no call. An open
     /// receipt keeps one over a loss `complete_loss` admits. A created receipt keeps one over such a loss while
     /// its volume lists available, holds its attach event short of retired, the shard record does not name it
     /// spare, and the survey's listing row of the volume fails `attachments::check` for the attaching host's
     /// instance, which is where the step's effect is the attach request. A row that passes the check shows the
     /// attach landed: the step's effect is then the spare naming, a write, which a replacement record that
     /// names another shard or none refuses on every tick.
-    fn calls(&self, view: &ZoneView, step: &Step) -> bool {
+    fn calls(&self, view: &ZoneView, step: &Step, provider: &impl Provider) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
             return false;
@@ -868,7 +871,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let needed = loss_run(self.bounds.config().loss_ticks);
         let admitted = complete_loss(&held.judgement, needed);
         match receipt.phase {
-            Phase::Issued => true,
+            Phase::Issued => admitted || provider.admits(&receipt.layout).is_err(),
             Phase::Open => admitted,
             Phase::Created(made) => {
                 let attacher = created(held, made).and_then(|volume| {
