@@ -1627,6 +1627,7 @@ fn a_refused_place_for_an_open_container_keeps_the_verdict_of_an_armed_judge_wit
         );
         return;
     }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
     let arming = |stage: super::Stage<'_>| {
         if let super::Stage::Fault {
             descriptor,

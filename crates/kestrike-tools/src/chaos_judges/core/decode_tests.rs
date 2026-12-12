@@ -980,6 +980,7 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         );
         return;
     }
+    crate::heap::limit_address_space(libc::RLIM_INFINITY);
     let place = 4 * size_of::<Open>();
     let deep = "[[[[[?]]]]]";
     let value = || Some(Fault::Decode(VALUE, 5));
