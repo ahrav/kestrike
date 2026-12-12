@@ -4084,11 +4084,36 @@ no history with the tip, and another merge base each refuse the row with
 the advice to fetch `origin`'s `main` and push again. The read changes no
 ref, and its wait ends with the remote's answer, with Git's failure of the
 connection or with a signal to the hook. The other rows read the recorded
-base as they did. Before the hook gives the base's checkout the tip's entry
+base as they did. The plan asks the remote the same question before it
+decides whether a new ref selects the row. For a new ref at a tip that
+holds the ledger, where the paths that differ from the recorded base hold
+no chaos change, the plan reads the remote's `main` with the same
+`git ls-remote` and the merge base of the listed commit and the tip. Where
+that merge base is the recorded base, the row stays unselected. Where it is
+another commit, the row is selected when the paths that differ between that
+commit and the tip hold a chaos change. Where the listing or the merge base
+gives no commit, the row is selected. A row selected this way runs at the
+tip and then refuses its comparison as above, so a record of `origin/main`
+that stands behind the remote cannot drop the row. Before the hook gives the base's checkout the tip's entry
 at a path the judges' digest covers, it refuses the row where a directory
 above that path is a symbolic link in the tip's worktree or in the base's,
-so each read, removal and write stays inside its worktree. One limit
-stands. A receipt the tip changes passes where its diagnostic stays equal
+so each read, removal and write stays inside its worktree.
+
+Each arm of the row replays only a checkout that holds the replay's inputs
+as its commit does. Before the replay starts at the tip, and before it
+starts at a base, the hook lists the commit's blobs with
+`git ls-tree -r -z --full-tree` and hashes the worktree's raw bytes at each
+of them as a Git blob: `chaos/ledger.json` and every entry below
+`chaos/runs` and `chaos/receipts` against the arm's own commit, and each
+path the judges' digest covers against the tip's commit, whose entries the
+base's checkout holds by then. A file the worktree lacks, a receipt
+directory among them, a file whose bytes hash to another blob, an entry of
+another kind and an entry below the two directories that the commit lacks
+each refuse the row as `the checkout differs from its commit: `, and the
+row compares nothing. The hook's worktrees take the clone's sparse patterns
+and checkout filters, which leave such files out or rewrite them with no
+read error, so a missing receipt directory never replays as an empty one.
+One limit stands. A receipt the tip changes passes where its diagnostic stays equal
 byte for byte.
 
 The test selection's check, the receipt

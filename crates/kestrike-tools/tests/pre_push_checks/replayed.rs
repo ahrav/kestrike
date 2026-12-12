@@ -579,7 +579,7 @@ fn a_linked_directory_above_a_judged_source_refuses_the_row_and_keeps_the_file_b
 
 /// `origin` makes a bare repository beside the fixture's, names it as the remote `origin` and
 /// sets its `main` to `commit`, which also records `refs/remotes/origin/main` there.
-fn origin(fx: &Fixture, commit: &str) -> String {
+pub fn origin(fx: &Fixture, commit: &str) -> String {
     let bare = fx.temp.join("origin.git");
     let path = bare
         .to_str()
@@ -719,5 +719,159 @@ fn an_old_tip_this_clone_lacks_refuses_the_row_of_a_clean_tip() {
         "{}",
         run.stderr
     );
+    assert_eq!(fx.worktrees(), 1);
+}
+
+const DIFFERS: &str = "the checkout differs from its commit: ";
+
+/// The hook's worktrees take the sparse patterns of the clone's own. Patterns that leave out the
+/// receipts' directory, or one run's record, give both arms a tree without them, which would
+/// replay as a tree that holds none: the row refuses at the tip before the replay starts, and
+/// compares nothing.
+#[test]
+fn a_sparse_checkout_refuses_the_replay_before_it_starts() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    fx.commit(&[("chaos/receipts/fences/row.json", "{\"stale\": 1}\n")]);
+    let tip = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let run = fx.push(&[(&tip, &clean)]);
+    assert!(run.stderr.contains("diagnostics: tip "), "{}", run.stderr);
+    for (pattern, lacked) in [
+        ("!/chaos/receipts/", "chaos/receipts/fences/row.json"),
+        ("!/chaos/runs/run/run.json", "chaos/runs/run/run.json"),
+    ] {
+        fx.git(&["sparse-checkout", "set", "--no-cone", "/*", pattern]);
+        assert!(!fx.repo.join(lacked).exists(), "{pattern}");
+        let blob = fx.git(&["rev-parse", &format!("{tip}:{lacked}")]);
+        let run = fx.push(&[(&tip, &clean)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let [failure] = refused(&run)[..] else {
+            panic!("one failure names the replay: {}", run.stderr);
+        };
+        let start = format!(
+            "tip {}: {DIFFERS}the checkout lacks {lacked}, and the commit {} holds blob {blob} \
+             there; ",
+            &tip[..12],
+            &tip[..12]
+        );
+        assert!(failure.starts_with(&start), "{}", run.stderr);
+        assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+        fx.git(&["sparse-checkout", "disable"]);
+    }
+}
+
+/// A checkout filter of the clone rewrites a run's record as the hook's worktrees are made, so
+/// the replay would judge other bytes than the commit holds. With the filter on both arms the
+/// tip's new diagnostic would vanish: the row refuses at the tip before the replay starts. With
+/// the filter on the base's tree alone the tip is replayed and the base refuses, uncompared.
+#[test]
+fn a_filtered_checkout_refuses_the_replay_at_either_arm() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let clean = fx.commit(&[(".gitattributes", "chaos/runs/*/run.json filter=built\n")]);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let plain = fx.commit(&[(".gitattributes", "\n"), ("chaos/survey.md", "s\n\n")]);
+    let run = fx.push(&[(&stale, &clean)]);
+    assert_eq!(
+        refused(&run),
+        [format!(
+            "refs/heads/x: remote base {}: new: {UNBUILT}",
+            &clean[..12]
+        )],
+        "{}",
+        run.stderr
+    );
+    let smudge = fx.temp.join("smudge");
+    executable(
+        &smudge,
+        &format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{RUN}'\n"),
+    );
+    let smudge = smudge.to_str().expect("the fixture's path is UTF-8");
+    fx.git(&["config", "filter.built.smudge", smudge]);
+    let held = fx.git(&["rev-parse", &format!("{stale}:chaos/runs/run/run.json")]);
+    let read = fx.git(&["rev-parse", &format!("{clean}:chaos/runs/run/run.json")]);
+    let differs = |commit: &str| {
+        format!(
+            "{DIFFERS}the checkout's chaos/runs/run/run.json hashes to blob {read}, and the \
+             commit {} holds blob {held} there; ",
+            &commit[..12]
+        )
+    };
+    let run = fx.push(&[(&stale, &clean)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let start = format!("tip {}: {}", &stale[..12], differs(&stale));
+    assert!(failure.starts_with(&start), "{}", run.stderr);
+    assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+
+    let run = fx.push(&[(&plain, &stale)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let start = format!(
+        "refs/heads/x: remote base {}: {}",
+        &stale[..12],
+        differs(&stale)
+    );
+    assert!(failure.starts_with(&start), "{}", run.stderr);
+    assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+/// A new ref's row is selected against the remote's `main` and not against this clone's record
+/// of it alone. The record stands behind the remote's `main`, whose commit changed a run's
+/// record, and the tip restores the recorded commit's bytes: the paths that differ from the
+/// recorded base hold no chaos change and select no replay, and those that differ from the merge
+/// base with the remote's `main` do. The row runs at the tip and refuses the recorded base. With
+/// the record at the remote's commit the same tip is replayed and compared.
+#[test]
+fn a_stale_record_of_main_cannot_drop_the_replay_from_a_new_ref() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let tip = fx.commit(&[("chaos/runs/run/run.json", RUN), ("crates/plain.rs", "q\n")]);
+    origin(&fx, &stale);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &clean]);
+    let announced = format!("pre-push: {}: {REPLAY}\n", &tip[..12]);
+    let run = fx.push(&[(&tip, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains(&announced), "{}", run.stderr);
+    assert_eq!(
+        refused(&run),
+        [format!(
+            "{}: origin's main stands at {stale}, whose merge base with the tip is {stale:?} \
+             and not this commit, which this clone's record of origin/main gave; fetch origin's \
+             main and push again",
+            new_ref(&clean)
+        )],
+        "{}",
+        run.stderr
+    );
+    // A remote that gives no listing leaves the fresh base unknown, and the row is selected.
+    fx.git(&["remote", "rename", "origin", "elsewhere"]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &clean]);
+    let run = fx.push(&[(&tip, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains(&announced), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let unread = format!("{}: the base's freshness is unread: ", new_ref(&clean));
+    assert!(failure.starts_with(&unread), "{}", run.stderr);
+    // The record agrees with the remote: the row runs and compares with the fresh base.
+    fx.git(&["remote", "rename", "elsewhere", "origin"]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &stale]);
+    let run = fx.push(&[(&tip, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let counts = format!(
+        "pre-push: {REPLAY}: {}: diagnostics: tip 0, base 1\n",
+        new_ref(&stale)
+    );
+    assert!(run.stderr.contains(&counts), "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
 }

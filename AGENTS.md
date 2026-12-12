@@ -138,7 +138,10 @@ block device.
   a base outside the tip's history, refuses a base without the ledger and,
   for a new ref, refuses a base that is not the merge base of the tip and
   `main` as the remote `origin` holds it now; fetch `origin`'s `main` and
-  push again. See
+  push again. The plan reads that merge base before it decides whether a new
+  ref selects the row. Each arm replays only a checkout whose replay inputs
+  hash to the blobs of its commit, so a sparse or filtered checkout refuses
+  the row. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
   The contract check and the judges' row run at a base that the tip's
   history holds and whose tree holds the row's marker file wherever the

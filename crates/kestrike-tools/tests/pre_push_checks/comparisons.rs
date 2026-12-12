@@ -131,7 +131,7 @@ fn a_new_ref_names_its_origin_main_merge_base() {
     fx.set("RUST_TEST_NOCAPTURE", "1");
     contract(&fx);
     let base = validator(&fx, "r: rule: message\n");
-    fx.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    super::replayed::origin(&fx, &base);
     let tip = fx.commit(&[(CONTROLS, "changed\n")]);
     let run = fx.push(&[(&tip, ZERO)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);

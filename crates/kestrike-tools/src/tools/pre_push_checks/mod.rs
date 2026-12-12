@@ -116,6 +116,7 @@
 
 mod cancel;
 mod clock;
+mod fidelity;
 mod lock;
 mod place;
 mod worktree;

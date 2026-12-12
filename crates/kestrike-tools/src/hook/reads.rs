@@ -221,6 +221,54 @@ fn main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
     Ok(base.map(Text::from))
 }
 
+/// The remote whose branch [`MAIN`] a new ref's base is read against, and that branch.
+pub const ORIGIN: &str = "origin";
+pub const MAIN: &str = "refs/heads/main";
+
+/// `listed_main` reads `listing`, the whole standard output of `git ls-remote --refs` for
+/// [`MAIN`], and returns the commit the remote holds there.
+///
+/// # Errors
+///
+/// `listed_main` refuses every listing but one record of a full object id, a tab, [`MAIN`] and a
+/// line feed: an empty listing, a second record, a record of another ref and a cut record.
+pub fn listed_main(listing: &str) -> Result<&str, String> {
+    listing
+        .strip_suffix('\n')
+        .and_then(|record| record.split_once('\t'))
+        .filter(|(id, name)| is_object_id(id) && *name == MAIN)
+        .map(|(id, _)| id)
+        .ok_or_else(|| format!("unexpected listing {listing:?}"))
+}
+
+/// `remote_main_base` returns the merge base of `local` and the commit at which the remote
+/// [`ORIGIN`] holds [`MAIN`] now, read with `git ls-remote`, and `None` where that base is
+/// unknown: the listing fails or [`listed_main`] refuses it, this clone lacks the listed commit,
+/// or the two commits share no history. It changes no ref.
+///
+/// # Errors
+///
+/// Git that does not start, and a probe that reports `Err` once a read returns.
+pub(super) fn remote_main_base(reads: Reads<'_>, local: &Text) -> Result<Option<Text>, Failure> {
+    let listed = output(reads, &["ls-remote", "--refs", "--", ORIGIN, MAIN])?;
+    if !listed.status.success() {
+        return Ok(None);
+    }
+    let Ok(listing) = String::from_utf8(listed.stdout) else {
+        return Ok(None);
+    };
+    let Ok(main) = listed_main(&listing) else {
+        return Ok(None);
+    };
+    let base = library::merge_base(reads.environ, OsString::from(main), argument(local));
+    (reads.probe)().map_err(Failure::Cancelled)?;
+    match base {
+        Ok(base) => Ok(base.map(Text::from)),
+        Err(error @ GitError::Start(_)) => Err(error.into()),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The most commits one push may send for the research-artifact scan. One scan of this repository's
 /// `main` at `95bd8e0cdda1` took 0.251 s on an aarch64 worker of 32 processors (the median of three runs,
 /// the tool started directly), so the scans of a push at this bound take about 50 s.

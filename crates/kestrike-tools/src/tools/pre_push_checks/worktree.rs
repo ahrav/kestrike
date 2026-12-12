@@ -87,11 +87,13 @@ use std::thread;
 
 use crate::environ::Environ;
 use crate::git::{self, GitError};
-use crate::hook::{Check, LAUNCHER, Plan, TOOLS_TARGET, argument, short};
+pub(super) use crate::hook::listed_main;
+use crate::hook::{Check, LAUNCHER, MAIN, ORIGIN, Plan, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
 use crate::text::{Text, strip_str};
 
 use super::cancel::{self, Lingering, Unwaited};
+use super::fidelity;
 use super::lock::{self, Held, Unheld};
 use super::place::{self, Place};
 use super::{Exit, NAME, fail, failed, say, shown};
@@ -589,6 +591,12 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
+        if *check == Check::Replay
+            && let Err(reason) = fidelity::faithful(environ, tree, tip, tip)?
+        {
+            failures.push(format!("{command}: tip {}: {reason}", short(tip)));
+            continue;
+        }
         let paired = compared(*check);
         let output = paired
             .then(|| comparison::capture(tree))
@@ -798,10 +806,6 @@ fn alone(check: Check) -> &'static str {
     }
 }
 
-/// The remote whose branch [`MAIN`] a new ref's base is read against, and that branch.
-const ORIGIN: &str = "origin";
-const MAIN: &str = "refs/heads/main";
-
 /// `git_read` runs `git args` with its standard output on an unlinked file in `tree` and returns
 /// that output where Git exits 0.
 ///
@@ -810,7 +814,7 @@ const MAIN: &str = "refs/heads/main";
 /// The inner error is a reason that refuses the row: Git's exit status where it is not 0, or the
 /// output's read error. The outer error ends the push: the output file cannot be created, Git
 /// cannot start, or the wait for Git gives no status.
-fn git_read(
+pub(super) fn git_read(
     environ: &Environ,
     tree: &Path,
     args: &[&OsStr],
@@ -831,22 +835,6 @@ fn git_read(
         return Ok(Err(format!("{label} ended with {status}")));
     }
     Ok(comparison::text(file).map_err(|reason| format!("{label}: {reason}")))
-}
-
-/// `listed_main` reads `listing`, the whole standard output of `git ls-remote --refs` for
-/// [`MAIN`], and returns the commit the remote holds there.
-///
-/// # Errors
-///
-/// `listed_main` refuses every listing but one record of a full object id, a tab, [`MAIN`] and a
-/// line feed: an empty listing, a second record, a record of another ref and a cut record.
-pub(super) fn listed_main(listing: &str) -> Result<&str, String> {
-    listing
-        .strip_suffix('\n')
-        .and_then(|record| record.split_once('\t'))
-        .filter(|(id, name)| git::is_object_id(id) && *name == MAIN)
-        .map(|(id, _)| id)
-        .ok_or_else(|| format!("unexpected listing {listing:?}"))
 }
 
 /// `fresh_base` holds where `base`, the merge base the plan read from this clone's record of
@@ -918,7 +906,7 @@ fn fresh_base(
 ///
 /// `path` with the linked directory, a component of `path` that is no plain name, or the error of
 /// a status read that fails for another reason than a missing entry.
-fn unlinked(tree: &Path, path: &str) -> Result<(), String> {
+pub(super) fn unlinked(tree: &Path, path: &str) -> Result<(), String> {
     let mut at = tree.to_path_buf();
     let mut parts = Path::new(path).components().peekable();
     while let Some(part) = parts.next() {
@@ -1192,6 +1180,11 @@ fn base_results(
             private_build(top, &tree, base)?
         };
         if let Err(reason) = ready {
+            return Ok(vec![format!("{label}: {reason}")]);
+        }
+        if check == Check::Replay
+            && let Err(reason) = fidelity::faithful(environ, &tree, base, head)?
+        {
             return Ok(vec![format!("{label}: {reason}")]);
         }
         let file = comparison::capture(&tree)

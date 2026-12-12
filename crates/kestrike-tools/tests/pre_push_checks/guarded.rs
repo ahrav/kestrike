@@ -190,7 +190,7 @@ fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
     // `new` and `merged` both have `held` as an ancestor, and `origin/team/topic` points at `held`, so the
     // guard passes over the refused record in its parent for both updates.
     let start = contract(&fx);
-    fx.git(&["update-ref", "refs/remotes/origin/main", &start]);
+    super::replayed::origin(&fx, &start);
     fx.commit(&[("chaos/runs/run/run.json", LEAK)]);
     let held = fx.commit(&[("chaos/runs/run/run.json", RUN)]);
     fx.git(&["update-ref", "refs/remotes/origin/team/topic", &held]);
