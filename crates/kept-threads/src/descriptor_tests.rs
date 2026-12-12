@@ -2040,21 +2040,57 @@ fn descriptor_limit() -> libc::rlimit {
     limit
 }
 
-/// `held_numbers` counts the open descriptor numbers below the soft limit
-/// of `RLIMIT_NOFILE`, the range from which the kernel gives each open and
-/// each duplication its number. `held_numbers` probes each number with
-/// `fcntl` alone, so it counts the descriptors where a mount hides `/proc`.
+/// `COUNTED` caps the soft `RLIMIT_NOFILE` limit for leak-case children.
+const COUNTED: libc::rlim_t = 1 << 12;
+
+/// `counted_limit` sets the soft limit of `RLIMIT_NOFILE` to [`COUNTED`],
+/// or to the hard limit where that is lower, and returns it. While the
+/// returned limit applies, the kernel assigns each newly opened or
+/// duplicated descriptor a number below it.
+fn counted_limit() -> RawFd {
+    let mut limit = descriptor_limit();
+    let counted = limit.rlim_max.min(COUNTED);
+    if limit.rlim_cur != counted {
+        limit.rlim_cur = counted;
+        // SAFETY: `setrlimit` reads `limit`, which lives through the call.
+        let set = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(set, 0, "premise: the case sets its soft descriptor limit");
+    }
+    RawFd::try_from(counted).expect("the counted limit fits a descriptor number")
+}
+
+/// The scan covers every number the kernel can assign while
+/// [`counted_limit`] applies, at most [`COUNTED`] numbers. A descriptor
+/// opened at a higher number before the first count is outside every
+/// count. Each probe is one `fcntl` call, so the count works where a mount
+/// hides `/proc`.
 fn held_numbers() -> usize {
-    let limit = RawFd::try_from(descriptor_limit().rlim_cur).unwrap_or(RawFd::MAX);
+    let limit = counted_limit();
     // SAFETY: `F_GETFD` takes a descriptor number by value and returns
     // `EBADF` for an unassigned one.
     let open = |number: &RawFd| unsafe { libc::fcntl(*number, libc::F_GETFD, 0) } != -1;
     (0..limit).filter(open).count()
 }
 
-/// The case lifts a lower soft limit of `RLIMIT_NOFILE` to this number,
-/// or to the hard limit where that is lower.
-const LIFTED: libc::rlim_t = 1 << 16;
+/// Capping the soft limit bounds each count to at most [`COUNTED`] `fcntl`
+/// calls.
+#[test]
+fn a_count_of_held_numbers_probes_a_range_the_case_bounds() {
+    let id = "child::tests::descriptor::a_count_of_held_numbers_probes_a_range_the_case_bounds";
+    run(id, DEADLINE, || {
+        let mut limit = descriptor_limit();
+        limit.rlim_cur = limit.rlim_max;
+        // SAFETY: `setrlimit` reads `limit`, which lives through the call.
+        let lifted = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
+        assert_eq!(lifted, 0, "premise: the case lifts its soft limit");
+        held_numbers();
+        let probed = descriptor_limit().rlim_cur;
+        assert!(
+            probed <= COUNTED,
+            "a count probes the {probed} numbers below the host's limit"
+        );
+    });
+}
 
 /// A leak case compares two counts, so the count must change for a
 /// descriptor at any number the kernel can give. The case places one at
@@ -2064,15 +2100,7 @@ const LIFTED: libc::rlim_t = 1 << 16;
 fn the_count_of_held_numbers_holds_the_highest_number_the_limit_admits() {
     let id = "child::tests::descriptor::the_count_of_held_numbers_holds_the_highest_number_the_limit_admits";
     run(id, DEADLINE, || {
-        let mut limit = descriptor_limit();
-        if limit.rlim_cur < LIFTED {
-            limit.rlim_cur = limit.rlim_max.min(LIFTED);
-            // SAFETY: `setrlimit` reads `limit`, which lives through the
-            // call.
-            let lifted = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) };
-            assert_eq!(lifted, 0, "premise: the case lifts its soft limit");
-        }
-        let highest = RawFd::try_from(limit.rlim_cur).unwrap_or(RawFd::MAX) - 1;
+        let highest = counted_limit() - 1;
         let (read, _write) = io::pipe().expect("premise: the case makes a pipe");
         let before = held_numbers();
         // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
