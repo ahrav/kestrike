@@ -2047,10 +2047,7 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
         let mut rig = Sim::new(&arena, shape().bytes);
         let (mut lock, earlier, refusing) = refusing_behind_zero(&scratch, &mut rig);
         let failed = (RETIREMENT[place], Scripted::Errno(libc::EIO));
-        let passed = |step: &&RecordStep| **step == failed.0;
-        let passed = RETIREMENT[..place].iter().filter(passed).count();
-        let mut script = vec![(failed.0, Scripted::Pass); passed];
-        script.push(failed);
+        let script = cut_script(place);
         let mut calls = 0;
         let draw = || {
             calls += 1;
@@ -2104,13 +2101,18 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
     }
 }
 
-/// `cut_removal` removes the store in `dir` and fails the step at `place` of `RETIREMENT` with `EIO`.
-fn cut_removal(dir: &Path, place: usize) -> Result<(), Cut> {
+/// `cut_script` fails the step at `place` of `RETIREMENT` with `EIO` and passes each earlier occurrence of that step's kind. Steps of every other kind make their calls unscripted.
+fn cut_script(place: usize) -> Vec<(RecordStep, Scripted)> {
     let failed = RETIREMENT[place];
     let ahead = RETIREMENT[..place].iter();
     let mut script = vec![(failed, Scripted::Pass); ahead.filter(|step| **step == failed).count()];
     script.push((failed, Scripted::Errno(libc::EIO)));
-    scripted(script, Box::new(|_| {}), || remove_store(dir)).0
+    script
+}
+
+/// `cut_removal` removes the store in `dir` under [`cut_script`] of `place`.
+fn cut_removal(dir: &Path, place: usize) -> Result<(), Cut> {
+    scripted(cut_script(place), Box::new(|_| {}), || remove_store(dir)).0
 }
 
 /// A `Repeating` puts back the line that stood when it was made: the outer guard's line behind a guard that a panic unwinds, and each directory's own identity behind the outer guard.
@@ -2264,9 +2266,7 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         let (mut lock, earlier) = stored(&scratch);
         let marked = identity_of(&live);
         let mixed = || VecDeque::from([Ok(()), Err(Refused::new("store"))]);
-        let ahead = RETIREMENT[..SYNC_BEHIND_MARKER].iter();
-        let mut script = vec![(sync, Scripted::Pass); ahead.filter(|step| **step == sync).count()];
-        script.push((sync, Scripted::Errno(libc::EIO)));
+        let script = cut_script(SYNC_BEHIND_MARKER);
         let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
         assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
         assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
