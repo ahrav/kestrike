@@ -387,6 +387,21 @@ fn layout_tag(layout: Layout) -> String {
     format!("{units}/{slots}/{slot_units}/{entries}")
 }
 
+/// The layout whose `layout_tag` text is `text`, `None` for every other
+/// text: four decimal numbers joined by `/`, each written as `layout_tag`
+/// writes it.
+pub(crate) fn tagged_layout(text: &str) -> Option<Layout> {
+    let mut fields = text.split('/');
+    let mut field = || fields.next();
+    let layout = Layout {
+        units: field()?.parse().ok()?,
+        slots: field()?.parse().ok()?,
+        slot_units: field()?.parse().ok()?,
+        entries: field()?.parse().ok()?,
+    };
+    (layout_tag(layout) == text).then_some(layout)
+}
+
 impl<W: Wire, C: Clock> Attacher for VolumeActions<W, C> {
     /// `attach` sends at most one `AttachVolume` request for `volume` and
     /// `instance`, naming the pair's next device candidate in order from its

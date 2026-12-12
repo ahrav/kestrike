@@ -1,6 +1,8 @@
 //! The probe tests with one read or dry run whether the campaign's credentials reach an operation the
 //! chaos contract fences off, and `identity` reports the Unix user, the AWS role and the github.com
-//! login the campaign runs as.
+//! login the campaign runs as. When github.com rejects the login request with [`INTEGRATION`],
+//! `identity` reports the one repository github.com lists for the installation of the GitHub App
+//! whose token `gh` has stored.
 //!
 //! `aws` runs the AWS CLI for the three argument lists of [`PROBES`], and reads the CLI's error line
 //! for the probe's operation when the CLI exits with 254, its status for a service response.
@@ -69,6 +71,13 @@ const PINNED: [(&str, &str); 5] = [
 const TOKENS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
 /// The name of the response header that lists a token's OAuth scopes, with its colon.
 const SCOPES: &str = "x-oauth-scopes:";
+/// The whole standard error of `gh api` for a call that github.com refuses to the token of a
+/// GitHub App installation.
+const INTEGRATION: &str = "gh: Resource not accessible by integration (HTTP 403)";
+/// This `jq` filter prints the repository's full name for an installation that holds exactly one
+/// repository. For zero or several repositories, `installation` rejects the filter's empty output.
+const INSTALLED: &str =
+    "select(.total_count == 1) | .repositories | select(length == 1) | .[0].full_name | strings";
 
 /// One probe from `chaos/ledger.json`: the AWS CLI argument template and the operation it calls.
 /// The instance id `self` stands for the worker's own instance, which the probe takes from the
@@ -182,6 +191,15 @@ fn is_login(line: &str) -> bool {
             .next()
             .is_some_and(|b| b.is_ascii_alphanumeric())
         && line.bytes().all(later)
+}
+
+fn is_repository(line: &str) -> bool {
+    let later = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');
+    let named = |name: &str| {
+        matches!(name.len(), 1..=100) && name.bytes().all(later) && !matches!(name, "." | "..")
+    };
+    line.split_once('/')
+        .is_some_and(|(owner, name)| is_login(owner) && named(name))
 }
 
 fn is_scope(word: &str) -> bool {
@@ -379,13 +397,32 @@ impl Probe {
         let (status, out, _) = self.run(&["id", "-un"])?;
         let user = Some(one_line(&out)).filter(|user| status == 0 && is_user(user));
         let user = user.ok_or("cannot read the Unix user from id -un")?;
-        let (status, login, _) = self.gh_api(&["user", "--jq", ".login | strings"])?;
+        let (status, login, refusal) = self.gh_api(&["user", "--jq", ".login | strings"])?;
         let login = Some(one_line(&login)).filter(|login| status == 0 && is_login(login));
-        let login = login.ok_or_else(|| format!("cannot read the GitHub login of {HOST}"))?;
+        let github = match login {
+            Some(login) => format!("github login {login}"),
+            None if status != 0 && one_line(&refusal) == INTEGRATION => self.installation()?,
+            None => return Err(format!("cannot read the GitHub login of {HOST}")),
+        };
         let role = self.assumed_role()?;
         let (role, _) = role.ok_or("cannot read the AWS role from aws sts get-caller-identity")?;
-        let line = format!("unix user {user}; aws role {role}; github login {login}");
+        let line = format!("unix user {user}; aws role {role}; {github}");
         Ok((0, redact(&line)))
+    }
+
+    /// `installation` names the credential of a GitHub App installation by the one repository
+    /// github.com lists for it.
+    ///
+    /// # Errors
+    ///
+    /// `installation` propagates `gh_api` errors. A nonzero exit status or output that fails
+    /// `is_repository` yields `cannot read the GitHub App installation of github.com`.
+    fn installation(&self) -> Result<String, String> {
+        let (status, out, _) = self.gh_api(&["installation/repositories", "--jq", INSTALLED])?;
+        let repository = Some(one_line(&out)).filter(|name| status == 0 && is_repository(name));
+        let repository = repository
+            .ok_or_else(|| format!("cannot read the GitHub App installation of {HOST}"))?;
+        Ok(format!("github app installation ({repository})"))
     }
 
     fn aws(&self, arguments: &[OsString]) -> Result<(u8, String), String> {

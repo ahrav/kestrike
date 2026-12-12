@@ -58,6 +58,14 @@ if [ "${1:-}" = tlc ]; then
   rm -rf --one-file-system -- "$EVIDENCE/tlc"
 fi
 while [[ $EVIDENCE == ?*/ || $EVIDENCE == ?*/. ]]; do EVIDENCE=${EVIDENCE%.}; EVIDENCE=${EVIDENCE%/}; done
+case ${1:-} in
+  kani | genmc)
+    if [[ $EVIDENCE/ == */../* || -L $EVIDENCE ]]; then
+      printf '%s: the evidence path is a symbolic link or holds a `..` step: %s\n' "$1" "$EVIDENCE" >&2
+      exit 2
+    fi
+    ;;
+esac
 : "${GITHUB_STEP_SUMMARY:=$EVIDENCE/summary.md}"
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
@@ -77,7 +85,8 @@ LIBRARY_PEAK_MIB=4096
 UNIT_TEST_PROCESSES=('kestrike-[0-9a-f]+' 'net_unit-[0-9a-f]+' 'failover_unit-[0-9a-f]+' 'storage_unit-[0-9a-f]+')
 # The bound on the peak resident memory of the largest process of one of the workspace lane's build steps, in MiB,
 # where the lane builds on two Cargo jobs, the count the workflow gives the lane's step. That process is the
-# compiler of a test target that holds Kestrike's whole module tree, and a build runner's service ends the
+# compiler of a test target that holds Kestrike's whole module tree or of the tools crate's library test target,
+# and a build runner's service ends the
 # step where its processes together pass the service's memory maximum of 12288 MiB. On an aarch64 host (8 CPUs,
 # 30 GiB, no swap), on two jobs from an empty target directory, the four build steps read 5228, 9029, 6078 and
 # 9394 MiB: the worker's target, `net_unit`, `failover_unit` and the library's test target. The bound stands
@@ -115,11 +124,20 @@ TLC_MEASURED_SECONDS=6300
 # that class that takes longer than this figure moves the figure, and with it the `timeout` of the workflow's
 # step, which holds the provision's and the listing's deadlines, the total and five minutes.
 KANI_MEASURED_SECONDS=12600
-# The case of the ordinary suite that mounts: it hides a process behind a `hidepid` procfs in namespaces of its own.
-# The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in a user
-# namespace of its own too, so a held test binary's run of the case takes its `not run` path and passes without its
-# body. The workspace lane runs the case outside the hold in a step of its own.
-MOUNT_CASE=bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
+# The cases of the ordinary suite that mount, one a line and each once. The first hides a process behind a `hidepid`
+# procfs in namespaces of its own, and the four behind it mount a tmpfs, a sysfs or a bind in a user namespace of
+# their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
+# a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
+# without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
+# `unheld_gap` of the tool `verify-receipts` reads this declaration for the credit. The tool `lane-read unheld` reads
+# it from this file's text for that step, so each case stands unquoted on a line of its own behind two spaces.
+MOUNT_CASE=(
+  bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
+  bind::configfs_pin_tests::an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read
+  bind::configfs_pin_tests::a_pin_whose_alias_reaches_the_held_directory_on_another_mount_refuses_by_statx
+  bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
+  bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
+)
 mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -613,9 +631,12 @@ listings() {
 # until it ends, and the lane reads the other: a process that outlives the suite with the suite's pipe open holds
 # the lane 30 seconds, after which the lane kills the copier, says so on standard error and judges what the suite
 # had printed by then. A copier that ended at anything but the pipe's end, on a signal or a failed write, fails the
-# lane: run.txt may lack lines the suite printed.
+# lane: run.txt may lack lines the suite printed. Behind the suite the lane writes one line to its own output, which
+# a job's log keeps: the whole seconds from the suite's start to its end, or to the end of its stop at the watchdog,
+# and the watchdog it ran under, as `step` writes a step's. A watchdog holds a multiple of its suite's measured run
+# on the runner class that runs the lane, and that line is the measure for the runner of the job.
 judge() {
-  local watchdog=$1 code copier out ended waited
+  local watchdog=$1 code copier out ended waited began=$SECONDS
   shift
   code=0 waited=0
   coproc COPY { exec cat 3>&1 > "$EVIDENCE/run.txt"; }
@@ -623,6 +644,7 @@ judge() {
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
   deadline "$watchdog" bash -c 'exec "$@" 2>&1' bash "${RUN[@]}" >&"$out" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  echo "suite took $((SECONDS - began)) s of its $watchdog watchdog"
   exec {out}>&-
   read -r -t 30 -u "$ended" || waited=$?
   exec {ended}<&-
@@ -656,7 +678,7 @@ runner_variable() {
 # such a domain. A test process then opens no file under EVIDENCE for a change, and the standard output and error it
 # starts with are no file there: they are the pipe `judge` copies into run.txt, so a test process changes no line that
 # stands in that file. The checkout's other files stay the suite's to write, the scripts this lane runs after it and
-# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the one case that mounts. A held
+# the tools' binary and sources among them. A process of the domain mounts nothing, which `unheld_case` answers for the cases of MOUNT_CASE. A held
 # process makes no entry directly in a directory above EVIDENCE, the home directory among them where the checkout is
 # below it, and the bind, SPDK connect and soak tests make their state below `~/.tmp` on first use, so the lane
 # makes that directory first, private as `prepare_state_dir` makes a parent. The tools' launcher builds below `target`
@@ -683,40 +705,58 @@ standing() {
   (cd "$EVIDENCE" && find . -type f ! -path ./unheld.txt -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
 }
 
-# Runs MOUNT_CASE outside the hold, through no runner, and requires its passing line in unheld.txt, so the lane
-# checks the case's body wherever this host mounts. Where the suite runs held, the suite's own run of the case
-# passes without its body; where it runs unheld the suite repeats this run, and the lane makes it all the same: the
-# workspace receipt requires unheld.txt of every completed lane, and the tool `verify-receipts credit` reads the
-# case's passing line there again, so no evidence stands for a suite that ran unheld by lacking the file. The
-# command builds nothing: the lane's build steps built the workspace's test binaries, and each but the library's
-# selects no case. A run that selects no case anywhere exits 0, so the lane also requires the case's passing line.
-# The command starts each of those binaries outside the hold, EVIDENCE theirs to write, so it stands ahead of the
-# suite: run.txt, report.json, exit.txt and peak-rss.txt do not stand yet, the suite writes them afterwards, and
-# unheld.txt stands under the hold from the suite's start. Other files stand by then: pins.txt, which the receipt
-# binds, the output and the peak record of each earlier step, and the listings, list.txt, ignored.txt and
-# selection.json, of which the credit reads the first two. The lane takes the digest of every regular file that
-# stands under EVIDENCE ahead of the command, `standing`'s lines, fails where a listing has none, and fails where
-# one of those lines does not stand behind the command, with the files' names: the run changed the file, removed
-# it or put something else at its name. So the run leaves each file as the step that wrote it left it. A file the
-# run makes at a new name fails nothing: no later step reads one, and the suite writes its own files over what
-# stands at their names. The comparison reads the lines behind the run by the name of their input and not by a
-# count of lines, so a run that left no regular file to list fails every line.
+# Runs the cases of MOUNT_CASE outside the hold, through no runner, in one command, and requires of a new
+# unheld.txt, once for each case, its passing line and its `body ran` line, so the lane checks each case's body
+# wherever this host mounts. The command sets KESTRIKE_REQUIRE_BODY, under which a `not run` path of a case fails
+# the case, and passes `--show-output`, which prints what a passing case wrote: a case of the list prints
+# `body ran <case>` once its child has returned from its body through no `not run` path. The lane fails with the
+# gap `lane-read unheld` prints for MOUNT_CASE, for a case's two lines or for the count where unheld.txt holds a
+# further outcome or body line, and with the command's exit status where it is other than 0. Where the suite
+# runs held, the suite's own run of each case passes without its body; where it runs unheld the suite repeats this
+# run, and the lane makes it all the same: the workspace receipt requires unheld.txt of every completed lane, and
+# the tool `verify-receipts credit` reads each case's passing line there again, so no evidence stands for a suite
+# that ran unheld by lacking the file. The command builds nothing: the lane's build steps built the workspace's
+# test binaries, and each but the library's selects no case. The command starts each of those binaries outside the
+# hold, EVIDENCE theirs to write, so it stands ahead of the suite: run.txt, report.json, exit.txt and peak-rss.txt
+# do not stand yet, the suite writes them afterwards, and unheld.txt stands under the hold from the suite's start.
+# The lane removes what stands at unheld.txt ahead of the command, so the file is this run's and a link left at
+# the name leads the output nowhere. Other files stand by then: pins.txt, which the receipt binds, the output and
+# the peak record of each earlier step, and the listings, list.txt, ignored.txt and selection.json, of which the
+# credit reads the first two. The lane takes the digest of every regular file that stands under EVIDENCE ahead of
+# the command, `standing`'s lines, fails where a listing has none, and fails where one of those lines does not
+# stand behind the command, with the files' names: the run changed the file, removed it or put something else at
+# its name. So the run leaves each file as the step that wrote it left it. A file the run makes at a new name fails
+# nothing: no later step reads one, and the suite writes its own files over what stands at their names. The
+# comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
+# left no regular file to list fails every line.
 unheld_case() {
-  local listed changed name
+  local listed changed name gap code=0 began=$SECONDS
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
-      || fail "the listings are not in the evidence ahead of the run of $MOUNT_CASE outside the hold"
+      || fail "the listings are not in the evidence ahead of the run of the cases that mount outside the hold"
   done
-  step unheld deadline 60s "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact "$MOUNT_CASE"
+  rm -f "$EVIDENCE/unheld.txt"
+  deadline 60s env KESTRIKE_REQUIRE_BODY=1 "${STABLE_CARGO[@]}" test --locked --workspace --lib -- --exact \
+    "${MOUNT_CASE[@]}" --show-output > "$EVIDENCE/unheld.txt" 2>&1 || code=$?
+  echo "unheld took $((SECONDS - began)) s of its 60s deadline"
+  [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
   changed=$(awk 'FILENAME == ARGV[1] { behind[$0]; next }
     !($0 in behind) { sub(/^[^ ]+  \.\//, ""); printf "%s%s", sep, $0; sep = ", " }' \
     <(standing 2>&1) <(printf '%s\n' "$listed"))
   [ -z "$changed" ] \
-    || fail "the run of $MOUNT_CASE outside the hold changed, removed or replaced $changed in the evidence"
-  grep -qxF "test $MOUNT_CASE ... ok" "$EVIDENCE/unheld.txt" \
-    || fail "the case $MOUNT_CASE did not run and pass outside the hold; see unheld.txt in the evidence"
-  summary "- $MOUNT_CASE, the case that mounts, ran outside the hold, through no runner, and passed"
+    || fail "the run of the cases that mount outside the hold changed, removed or replaced $changed in the evidence"
+  gap=$(bash scripts/tool.sh lane-read unheld "$EVIDENCE/unheld.txt") || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "${gap:-the tool lane-read did not read unheld.txt}, in a run that exited $code; see unheld.txt in the evidence"
+  }
+  [ "$code" -eq 0 ] || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
+  }
+  for name in "${MOUNT_CASE[@]}"; do
+    summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
+  done
 }
 
 # Fails the lane when a process that ran the library's unit tests, `kestrike-<hash>`, `net_unit-<hash>` or
@@ -757,8 +797,38 @@ compiler_bound() {
   done
 }
 
+# Writes `cargo tree`'s packages of a selection of `test --workspace`, each with the features the selection
+# gives it, to `<name>-features.txt` in the evidence: the whole selection under the name `workspace`, and under
+# a build step's name the selection less the members that step excludes. Cargo gives a package the features
+# that the members of a selection enable. Where an excluded member alone enables a feature of a package that a
+# step's target reaches, the step builds that target under one hash and the suite needs it under another, so
+# a later step compiles the target again beside its own compilers, two of the lane's largest in one build
+# runner's memory. For a build step, `same_features` fails the lane ahead of every compile where a line of the
+# step's listing is absent from `workspace-features.txt`, with each such package and its features, and where
+# the step's listing names no package. A package's line holds its name, `v` and its version, each note in
+# parentheses and then its features in brackets, as `cargo tree` resolves the package for the host's target,
+# and is read without the mark of a repeated package. Every other line of a listing counts for nothing: the
+# empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
+# the lock on the package cache.
+same_features() {
+  local name=$1 kind differ
+  local -a edges
+  shift
+  for kind in features target-features; do
+    edges=()
+    [ "$kind" = features ] || edges=(-e no-build,no-proc-macro)
+    step "$name-$kind" deadline 5s "${STABLE_CARGO[@]}" tree --locked --workspace --prefix none \
+      --format '{p} [{f}]' "${edges[@]}" "$@"
+    [ "$name" != workspace ] || continue
+    differ=$(bash scripts/tool.sh lane-read other-features "$EVIDENCE/workspace-$kind.txt" "$EVIDENCE/$name-$kind.txt") \
+      || fail "the listing of $name's selection is not compared with the whole selection's: $differ; see $name-$kind.txt in the evidence"
+    [ -z "$differ" ] \
+      || fail "the selection of $name gives these packages other features than \`test --workspace\`: $differ; see $name-$kind.txt in the evidence, and name the features in a member the step keeps, or change the members it excludes"
+  done
+}
+
 workspace() {
-  local built record began status=0
+  local built library tools_library record began status=0
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -770,7 +840,7 @@ workspace() {
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 6m "${STABLE_CARGO[@]}" check --locked --workspace
+  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
   # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
   # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
   began=$SECONDS
@@ -787,20 +857,28 @@ workspace() {
   step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
-  # `failover_unit` and the library's test target each compile Kestrike's whole module tree, and two of
-  # those compilers at once pass a build runner's memory, as the library's does beside the compiler of the tools
-  # crate's library test target. Separate steps keep the four memory-heavy targets from compiling together, and
-  # `build` then compiles the tools crate's two test targets and the remaining workspace units. `clippy` checks
-  # the same four targets, two of them at once on two jobs, which passes that memory too: `clippy` uses one job
-  # to keep concurrent checks within runner memory.
+  # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
+  # the tools crate's library test target holds that crate's unit tests. Two of those six compilers at once pass
+  # a build runner's memory: the tools library's test compiler beside the compiler of the `tools` test executable
+  # read 12,432 MiB where the kernel ended the step. Separate steps keep the six memory-heavy targets from
+  # compiling together, and `build` then compiles the `tools` test executable and the remaining workspace units,
+  # whose two largest compilers together read 5,304 MiB. `clippy` checks the five whole-tree targets, two of
+  # them at once on two jobs, which passes that memory too: `clippy` uses one job to keep concurrent checks
+  # within runner memory.
   # The build steps name the listing's selection, `test --workspace`, so they build the units the listings and
   # the suite run. Listings reuse those artifacts. `--lib` selects the library test target of every member, so
   # `build-library` excludes each member whose absence keeps every unit of the selection a unit of
   # `test --workspace`. `campaign-monitor` and `kestrike-reconciler` stay in it: with either excluded, units
   # the kernel library depends on take other features and another hash. `build-library` so also builds those
-  # two members' library test targets. A manifest change that makes
-  # an excluded member the only one to enable a feature of a dependency the kernel library shares moves the
-  # step's hashes, and `build` then compiles the library's test target again. Each step's Cargo starts through
+  # two members' library test targets. The tools crate's tests enable `process` of `rustix`, which the kernel
+  # library's tests reach through `quint-connect`, and the dev-dependencies of `campaign-monitor` name that
+  # feature, so the step's selection has it with `kestrike-tools` excluded. `build-tools-library` names `--lib`
+  # with `kestrike-tools` and `source-anchors` in its selection, whose dependencies give the tools crate's
+  # packages their features, finds the kernel library's test target built and compiles the tools library's.
+  # A manifest change that makes an excluded member the only one to enable a feature of a package one of the
+  # two selections holds moves that step's hashes, and a later step would compile the target again beside its
+  # own compilers. `same_features` fails the lane ahead of the build steps where a selection's packages or
+  # features differ from those of `test --workspace`. Each step's Cargo starts through
   # the peak runner, which records the step's largest process. `compiler_bound` enforces `COMPILER_PEAK_MIB`
   # when `CARGO_BUILD_JOBS` is `2`; at other job counts it reports the result.
   # A listing still compiles the workspace's doctests: rustdoc builds a crate's doctests each time it lists
@@ -811,11 +889,18 @@ workspace() {
   # (Neoverse V2, 16 CPUs) at two Cargo jobs, the workflow's count for this lane's step, from an empty target
   # directory, in a cgroup with a runner service's four-CPU quota and 12 GiB memory maximum, each listing took
   # under 8 s. On an aarch64 host of 32 CPUs at two Cargo jobs, from an empty target directory, in such a cgroup
-  # with no swap, `check` took 37 s, `clippy` on its one job 451 s and the five build steps 200 s, 427 s, 200 s,
-  # 639 s and 618 s. Each build step's deadline holds twice its build and at most three times it, and the
-  # deadlines of `check` and `clippy` hold above four times theirs. The lane's
-  # deadlines, the 60 s of the unheld case's step and the 30 s of the probe of the suite's hold among them, sum
-  # to 215.5 minutes, leaving 7.5 minutes in the workflow's 223-minute step.
+  # with no swap, `check` took 37 s and `clippy` on its one job 451 s. On such a host and in such a cgroup on
+  # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
+  # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
+  # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
+  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. On such a host
+  # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
+  # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
+  # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
+  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 140 minutes holds twice the suite's
+  # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
+  # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
+  # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -828,17 +913,26 @@ workspace() {
   # passes it as `--record`. Where the
   # `build` step fails, the 40 lines `step` prints may hold message lines, and build.txt holds the compiler's errors.
   built=(bash scripts/tool.sh peak-rss run "${STABLE_CARGO[@]}" test --locked --workspace --no-run)
+  library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools
+    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute)
+  tools_library=(--exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude sim-host
+    --exclude spdk-sys --exclude unit-test-attribute)
+  same_features workspace
+  same_features build-library "${library[@]}"
+  same_features build-tools-library "${tools_library[@]}"
   rm -f "$EVIDENCE/build-worker-peak.txt" "$EVIDENCE/build-net-peak.txt" "$EVIDENCE/build-failover-peak.txt" \
-    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-peak.txt"
+    "$EVIDENCE/build-storage-peak.txt" "$EVIDENCE/build-library-peak.txt" "$EVIDENCE/build-tools-library-peak.txt" \
+    "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
   step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
-  step build-library deadline 22m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
-    --exclude campaign-supervisor --exclude kept-threads --exclude kestrike-aws --exclude kestrike-tools \
-    --exclude sim-host --exclude source-anchors --exclude spdk-sys --exclude unit-test-attribute
-  step build deadline 28m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
-  compiler_bound build-worker build-net build-failover build-storage build-library build
+  step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
+    "${library[@]}"
+  step build-tools-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-tools-library-peak.txt" "${built[@]}" \
+    --lib "${tools_library[@]}"
+  step build deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-peak.txt" "${built[@]}" --message-format=json-render-diagnostics
+  compiler_bound build-worker build-net build-failover build-storage build-library build-tools-library build
   record=$(bash scripts/tool.sh lane-read build-record "$EVIDENCE/build.txt") \
     || fail "the build step names no build record for the suite: $record; see build.txt in the evidence"
   cp -p --remove-destination "$record" "$EVIDENCE/build-record.d" \
@@ -861,7 +955,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 60m --cfg ordinary
+  judge 140m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
@@ -1593,7 +1687,7 @@ kani_setup() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 opened started
+  local index count stem remaining begun left listed=1 opened started recorded
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
@@ -1647,7 +1741,8 @@ kani() {
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
-  (cd crates/kestrike && cargo "+$NIGHTLY" -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
+  judged recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
+    --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
   rm -f crates/kestrike/kani-list.json
@@ -1765,8 +1860,9 @@ kani_compare() {
 # exit record of a full-profile run from its evidence directory, since it
 # replaces the case outputs that judgment read.
 genmc() {
-  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member
+  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
+  rm -f "$EVIDENCE/cargo-config.json"
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
@@ -1798,15 +1894,15 @@ genmc() {
   # the ancestors of its working directory. RUSTC names the identified
   # toolchain's compiler and the empty wrappers disable a configured one,
   # both ahead of any config file; GenMC's own `cargo build` inherits them.
-  # The merged file configuration is recorded for the judge, which refuses
-  # entries that shape the build.
+  # `cargo-config record` writes a projection of Cargo's merged file
+  # configuration for the judge, which refuses entries that shape the build.
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
     CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
   survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_)' || true; } \
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
-  (cd "$package/kernels" && cargo -Zunstable-options config get --format json) > "$EVIDENCE/cargo-config.json"
+  judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
@@ -2023,7 +2119,8 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
-  local -a argv identity=() artifact=() sources=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a argv identity=() artifact=() sources=() inputs=() built own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR)
+  local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt)
   export GIT_NO_REPLACE_OBJECTS=1
   if [ "$shard" = join ]; then
@@ -2098,6 +2195,10 @@ quint() {
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
   fi
+  # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
+  export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
+  target_dir
+  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   prefix=$(quint_prefix)
   step quinttools quint_tools
   if [ -n "$shard" ]; then
@@ -2107,9 +2208,6 @@ quint() {
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
-  # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
-  export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  target_dir
   head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \
@@ -2135,6 +2233,7 @@ quint() {
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
   cp "$EVIDENCE/quint/results.json" "$EVIDENCE/results.json" 2>/dev/null || true

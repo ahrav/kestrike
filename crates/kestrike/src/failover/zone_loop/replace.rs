@@ -7,7 +7,10 @@
 //!   naming and the flip each require `plan::complete_loss` to admit the survey's `VolumeJudgement`; the hold's start
 //!   needs the loss `confirmed`. The check runs on every tick, so a receipt that opened on earlier evidence advances
 //!   only while the loss still reads. A lost replacement is retired only on a complete view that ends a run of
-//!   `loss_run` complete views, so each listing of the run that reads it lost is a complete one.
+//!   `loss_run` complete views, so each listing of the run that reads it lost is a complete one. The settling
+//!   read of an issued receipt (SETTLE-AFTER-REFUSAL) sends read requests alone, so its step needs no such
+//!   admission; on a survey `plan::complete_loss` does not admit, `Sent::create` answers
+//!   `CreateError::Unknown` with no provider call, so that step sends no create.
 //! - CORRELATED-HOLD: with `others > 0`, the active volume's confirmed loss and an unreleased receipt, the step's one
 //!   write is the hold, made by `Reconciler::replacement` for a new receipt or `Reconciler::latch` over a pending
 //!   receipt of any phase that is neither held nor released. The operator's `Reconciler::release_hold` clears a hold,
@@ -22,6 +25,7 @@
 //!   retry of the same request and attempt waits `create_settle_us` after the loop's previous call for that pair; a
 //!   create of a later attempt waits `backoff_us(create_backoff_us, create_backoff_max_us, failures - 1)` over the
 //!   request's failed creates. A create spends one write and one call of the tick's budget.
+//!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
 //! - SETTLE-AFTER-REFUSAL (`failover::loss`): for an issued receipt whose layout `Provider::admits` refuses,
@@ -31,12 +35,27 @@
 //!   `Ok(None)` waits `Reason::Settling` with the receipt issued (`SettleError::Unconfirmed`); a second empty
 //!   read of the same attempt, from the same loop process, raises the attempt and waits `Reason::Settling`. The
 //!   second read runs on a survey `create_settle_us` or more after the first survey that followed the first read
-//!   (`Create::stamp`). When `Provider::admits` rejects a pending `Created` receipt's layout, the step raises
-//!   `Reason::Step` with `ReconcileError::Layout` before recording or requesting attachment, naming the
-//!   replacement, or flipping the shard. When the replacement holds an attach event, a retiring attachment
-//!   mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING). `SettleError::Unread`,
-//!   `SettleError::Ambiguous` and an `Unconfirmed` that the provider itself returns raise the alarm
-//!   `Reason::Step` with `ReconcileError::Settle` on each tick that reads, and the receipt stays issued.
+//!   (`Create::stamp`). `SettleError::Unread`, `SettleError::Ambiguous` and an `Unconfirmed` that the provider
+//!   itself returns raise the alarm `Reason::Step` with `ReconcileError::Settle` on each tick that reads, and the
+//!   receipt stays issued. The read needs no admission by `plan::complete_loss`: a volume with no record beside
+//!   another shard's issued receipt leaves each such shard's view incomplete (`Lookup::unknown` in
+//!   `zone_loop::observe`), and the read that records the volume ends that state, so each issued token of a
+//!   refused layout settles whatever other issued receipts and unrecorded volumes stand. Such a step passes the
+//!   create step the count of other impaired volumes only while the shard's own loss reads confirmed, so it
+//!   latches no hold over a volume that reads recovered (CORRELATED-HOLD), and the `Replace` steps of issued
+//!   receipts take the tick's calls in turn (CALL-ROTATION in `zone_loop::actuate`).
+//! - LAYOUT-LISTED (`failover::records`): the attach record, the attach request, the spare naming and the flip of
+//!   a created replacement each follow, in the same step, `Layout::check_listed` of the receipt's layout on the
+//!   volume's row of the survey's zone listing: the row's capacity holds the layout, and its layout tag states
+//!   it. The check reads the listed volume alone and asks no `Provider::admits`, so a replacement created under
+//!   an earlier provider configuration advances while its own row holds its layout. A refusal raises
+//!   `Reason::Step` with `ReconcileError::Layout` on each tick, ahead of those four effects; a survey whose
+//!   listing holds no row of the volume waits `Reason::Unhealthy`. When the replacement holds an attach event, a
+//!   retiring attachment mismatch takes precedence over the layout alarm (VERIFY-BEFORE-NAMING). A receipt the
+//!   check refuses holds no unit of `replacements_inflight_max`, and its step names no host, so it takes no
+//!   host's attachment headroom and reads as no designation to the deploy phase (REPLACE in `zone_loop::plan`);
+//!   this step reads the attaching host from the replacement's attach event. The step runs on a tick whose
+//!   budgets are spent.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
@@ -114,7 +133,9 @@ use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
-use crate::failover::zone_loop::plan::{complete_loss, hold_due, pending, unissuable};
+use crate::failover::zone_loop::plan::{
+    complete_loss, hold_due, listed_layout, pending, unissuable,
+};
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Store, StoreError, WatermarkLog};
@@ -134,6 +155,12 @@ pub(crate) struct Create {
 }
 
 impl Create {
+    /// The time of this call when it was made for `receipt`'s request and attempt.
+    pub(super) fn made_for(&self, receipt: &Receipt) -> Option<u64> {
+        let same = (self.request, self.attempt) == (receipt.request, receipt.attempt);
+        same.then_some(self.last_us)
+    }
+
     /// The first survey after the call sets `returned_us` to the later of its survey time and `last_us`.
     pub(super) fn stamp(&mut self, now_us: u64) {
         self.returned_us.get_or_insert(now_us.max(self.last_us));
@@ -186,10 +213,18 @@ struct Sent<'a, P> {
     reply: Option<Result<(), CreateError>>,
     settled: Option<Result<Option<VolumeId>, SettleError>>,
     confirms: bool,
+    /// Whether `complete_loss` admitted the step's survey (LOSS-NEEDS-EVIDENCE).
+    evidenced: bool,
 }
 
 impl<P: Provider> Provider for Sent<'_, P> {
+    /// Passes the create on for a step whose survey `complete_loss` admitted. For any other step it returns
+    /// `CreateError::Unknown` with no provider call and no reply kept, so a step admitted for its settling read
+    /// alone sends no create (LOSS-NEEDS-EVIDENCE).
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        if !self.evidenced {
+            return Err(CreateError::Unknown);
+        }
         let created = self.provider.create(token, layout);
         self.reply = Some(created.map(|_| ()));
         created
@@ -247,15 +282,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let volume = match receipt.phase {
             Phase::Created(volume) => volume,
-            Phase::Open | Phase::Issued if !admitted => {
-                return (Verdict::Wait(Reason::Unconfirmed), None);
-            }
             Phase::Open | Phase::Issued => {
+                let issued = receipt.phase == Phase::Issued;
+                if !admitted && !(issued && effects.admits(&receipt.layout).is_err()) {
+                    return (Verdict::Wait(Reason::Unconfirmed), None);
+                }
+                // CORRELATED-HOLD: the create step latches on the peers it is passed, so a step whose survey reads
+                // no loss of this shard's own volume passes none.
+                let beside = if admitted || lost { others } else { 0 };
                 return self.create(
                     gate,
                     (tick.now_us, tick.surveyed_us),
-                    (shard, &receipt, others),
-                    budget,
+                    (shard, &receipt, beside),
+                    (budget, admitted),
                     effects,
                 );
             }
@@ -274,11 +313,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return self.reject((shard, target), volume, trigger, budget);
         }
-        if !admitted {
-            return (Verdict::Wait(Reason::Unconfirmed), None);
-        }
-        if health != Some(Health::Available) {
-            return (Verdict::Wait(Reason::Unhealthy), None);
+        let listed = listed_layout(&receipt, tick.view);
+        let refused = listed.and_then(Result::err).map(ReconcileError::Layout);
+        if !admitted || health != Some(Health::Available) {
+            if refused.is_some()
+                && let Err(verdict) = self.unmoved(shard, &receipt)
+            {
+                return (verdict, None);
+            }
+            let reason = match admitted {
+                true => Reason::Unhealthy,
+                false => Reason::Unconfirmed,
+            };
+            return (self.idle(refused, reason), None);
         }
         if let Err(verdict) = self.unmoved(shard, &receipt) {
             return (verdict, None);
@@ -293,7 +340,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return (Verdict::Alarm(Reason::Foreign), None);
         }
-        let refused = (effects.admits(&receipt.layout).err()).map(ReconcileError::Layout);
+        if listed.is_none() {
+            return (Verdict::Wait(Reason::Unhealthy), None);
+        }
         let event = (held.events.first()).filter(|event| event.kind == EventKind::Attach);
         if let (Some(refusal), None) = (refused, event) {
             return (self.failed(refusal), None);
@@ -311,10 +360,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (self.conflicted(), None);
         };
         if let Some(verdict) = admits(tick.view, &record, attacher) {
+            let verdict = match verdict {
+                Verdict::Wait(reason) => self.idle(refused, reason),
+                alarm => alarm,
+            };
             return (verdict, None);
         }
         let Some(entry) = tick.view.directory.host(attacher) else {
-            return (Verdict::Wait(Reason::Unreported), None);
+            return (self.idle(refused, Reason::Unreported), None);
         };
         let instance = entry.instance;
         if record
@@ -373,6 +426,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         )
     }
 
+    /// A layout listing refusal takes precedence over a wait verdict.
+    fn idle(&mut self, refused: Option<ReconcileError>, reason: Reason) -> Verdict {
+        match refused {
+            Some(refusal) => self.failed(refusal),
+            None => Verdict::Wait(reason),
+        }
+    }
+
     fn decide(
         &mut self,
         gate: &StandbyGate,
@@ -420,7 +481,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (now_us, surveyed_us): (u64, u64),
         (shard, receipt, others): (Shard, &Receipt, usize),
-        budget: &mut Budget,
+        (budget, evidenced): (&mut Budget, bool),
         effects: &mut impl Provider,
     ) -> (Verdict, Option<Replaced>) {
         let config = self.bounds.config();
@@ -457,10 +518,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             reply: None,
             settled: None,
             confirms: last.is_some_and(|last| last.attempt == receipt.attempt && last.empty),
+            evidenced,
         };
         let admitted = (receipt.request, receipt.attempt);
         let created = (self.reconciler).create_attempt(gate, admitted, others, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
+        if reply.is_none() && settled.is_none() {
+            budget.return_call();
+        }
         match created {
             Err(ReconcileError::Layout(refusal))
                 if reply.is_none() && receipt.phase == Phase::Open =>

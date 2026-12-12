@@ -401,11 +401,11 @@ pub(crate) fn held_entry<'e>(
 }
 
 fn one_form(listed: &[ListedVolume]) -> bool {
-    let mut forms: BTreeMap<VolumeId, (VolumeCondition, Vec<&str>)> = BTreeMap::new();
+    let mut forms = BTreeMap::new();
     listed.iter().all(|row| {
         let mut attachments: Vec<&str> = row.attachments.iter().map(String::as_str).collect();
         attachments.sort_unstable();
-        let form = (row.condition, attachments);
+        let form = (row.condition, attachments, row.units, row.layout);
         match forms.get(&row.volume) {
             Some(seen) => *seen == form,
             None => forms.insert(row.volume, form).is_none(),
@@ -415,12 +415,16 @@ fn one_form(listed: &[ListedVolume]) -> bool {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The caller supplies its fleet directory snapshot for the tick as `directory`.
+    ///
+    /// TICK-ORDER: `observe` revokes the latest survey identity on entry, even when the tick stays unchanged.
+    /// `ZoneLoop::survey` issues the next survey identity after `observe` returns.
     pub fn observe(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,
         sources: &mut (impl ReportSource + InstanceSource + VolumeSource),
         now_us: u64,
     ) -> Observation {
+        self.survey.revoke();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);

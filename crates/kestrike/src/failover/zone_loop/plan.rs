@@ -159,7 +159,12 @@
 //!   of `replacements_inflight_max` units, also when a release puts the count above the limit; an open receipt over
 //!   a loss `complete_loss` admits and a new start take a free unit; an open receipt over any other reading gets its
 //!   step with no unit, as does an open receipt above `create_attempts_max`, whose step raises its alarm and calls
-//!   no provider; and the hold's start or latch takes none. A created replacement's host is the one its record's attach event names,
+//!   no provider; and the hold's start or latch takes none. A created receipt whose volume's row of the tick's
+//!   listing `Layout::check_listed` refuses (LAYOUT-LISTED in `failover::records`) holds no unit either: it keeps
+//!   its step, which raises the refusal, and that step names no host, so it charges no host's tally and the
+//!   deploy phase reads no designation from it; `ZoneLoop::replace` takes the attaching host of a recorded attach
+//!   from the replacement's record. A listing that failed or holds no row of the volume refuses nothing, and
+//!   that receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
 //!   the plan's reservations and earlier replacement hosts charged to the same tally. A host a pending replacement's
@@ -266,7 +271,9 @@ pub enum Step {
     },
     /// One effect of the replacement of the shard's lost active volume at `target`. `host` is `None` until the
     /// receipt records a created volume; from then on it is the host that volume's attach event names, else the
-    /// host the plan chose to attach it, else `None` when no host qualifies.
+    /// host the plan chose to attach it, else `None` when no host qualifies. It is `None` as well for a created
+    /// receipt whose volume's row of the listing refuses its layout (`listed_layout`), with or without an attach
+    /// event; a failed listing and one with no row of the volume refuse nothing and leave the host as above.
     Replace {
         shard: Shard,
         target: Target,
@@ -1604,7 +1611,8 @@ impl<'a> Zone<'a> {
 
     /// One `Replace` step per shard whose replacement advances on this tick, in shard order, under REPLACE and HOLDS.
     /// A receipt of a later generation that records an issued or created attempt holds one of the
-    /// `replacements_inflight_max` units; an open receipt over a loss that `complete_loss` admits, and a shard with no
+    /// `replacements_inflight_max` units, except a created one that `listed_layout` refuses, which keeps its step
+    /// with no unit and no host; an open receipt over a loss that `complete_loss` admits, and a shard with no
     /// receipt that provisions, take a free unit in shard order and wait with no step while none is free. A step whose
     /// one write is the hold takes no unit: the start of a held receipt, and the latch over a pending receipt of any
     /// phase that is neither held nor released beside another impaired volume. An open receipt above
@@ -1625,7 +1633,9 @@ impl<'a> Zone<'a> {
                 .iter()
                 .filter_map(|shard| shard.records.as_ref().ok()?.as_ref())
         };
-        let unit = |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open;
+        let stopped = |receipt: &Receipt| matches!(listed_layout(receipt, self.view), Some(Err(_)));
+        let unit =
+            |receipt: &Receipt| !receipt.held && receipt.phase != Phase::Open && !stopped(receipt);
         let mut inflight = read()
             .filter(|records| pending(records).is_some_and(unit))
             .count();
@@ -1649,6 +1659,7 @@ impl<'a> Zone<'a> {
                 (ShardState::Replacing { .. }, Some(_)) if hold_due(records) => true,
                 _ if held => false,
                 (ShardState::Replacing { .. }, Some(receipt)) if unit(receipt) => true,
+                (ShardState::Replacing { .. }, Some(receipt)) if stopped(receipt) => true,
                 (ShardState::Replacing { .. }, Some(_)) if !complete_loss(judged, needed) => true,
                 (ShardState::Replacing { .. }, Some(receipt))
                     if receipt.attempt > config.create_attempts_max =>
@@ -1670,12 +1681,14 @@ impl<'a> Zone<'a> {
                 continue;
             }
             let created = receipt.is_some_and(|receipt| matches!(receipt.phase, Phase::Created(_)));
+            let host = match receipt.is_some_and(stopped) {
+                false if created => self.replacement_host(records, &mut picked),
+                _ => None,
+            };
             replaces.push(Step::Replace {
                 shard: shard.shard,
                 target: Target::of(&records.record),
-                host: created
-                    .then(|| self.replacement_host(records, &mut picked))
-                    .flatten(),
+                host,
             });
         }
         replaces
@@ -2031,6 +2044,19 @@ pub(super) fn unissuable(
     refused.or(kept.map(|kept| kept.2))
 }
 
+/// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the
+/// receipt's layout on that volume's row of `view`'s volume listing. `None` for a receipt that records no volume,
+/// and while the listing failed or holds no row of the volume, which leaves the volume's capacity and tag unread.
+pub(super) fn listed_layout(
+    receipt: &Receipt,
+    view: &ZoneView,
+) -> Option<Result<(), LayoutRefusal>> {
+    let volume = receipt.phase.volume()?;
+    let rows = view.volumes.as_ref().ok()?;
+    let row = rows.iter().find(|row| row.volume == volume)?;
+    Some(receipt.layout.check_listed(row.units, row.layout))
+}
+
 fn reserves(step: &Step) -> bool {
     matches!(step, Step::Reserve { .. })
 }
@@ -2374,7 +2400,8 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
-    pub(super) issued: Option<Arc<()>>,
+    /// The identity the loop issued its last survey under, until [`Memory::revoke`] withdraws it.
+    issued: Option<Arc<()>>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2386,19 +2413,118 @@ pub(crate) struct Memory {
     pub(super) units: Vec<(Shard, Host, Target)>,
 }
 
+/// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
+/// reading of the moves the plan was made under and the identity the loop issued the survey under.
+///
+/// ISSUED-WHOLE: a survey's parts are private to this module and [`ZoneLoop::survey`] is their one writer, so the
+/// plan a caller hands to `ZoneLoop::actuate` is the plan the loop made over that observation. A clone shares the
+/// identity and holds equal parts. `Survey::edit`, the one way to change a part, is compiled into test builds
+/// alone.
+///
+/// A caller outside the crate reads each part through its accessor:
+///
+/// ```
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn steps(survey: &Survey) -> usize {
+///     let _ = (survey.observation(), survey.status());
+///     survey.plan().steps.len()
+/// }
+/// ```
+///
+/// It borrows no part as a field, and it finds no editor:
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.plan;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.observation;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.status;
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = survey.edit();
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct Survey {
-    pub observation: Observation,
-    pub plan: Plan,
-    pub status: ZoneStatus,
-    pub(super) moves: Moves,
-    pub(super) issued: Arc<()>,
+    observation: Observation,
+    plan: Plan,
+    status: ZoneStatus,
+    moves: Moves,
+    issued: Arc<()>,
+}
+
+impl Survey {
+    pub fn observation(&self) -> &Observation {
+        &self.observation
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub fn status(&self) -> &ZoneStatus {
+        &self.status
+    }
+
+    /// The reading of the moves outside the gate the plan was made under (SERVED in `zone_loop::deploy`).
+    pub(super) fn moves(&self) -> &Moves {
+        &self.moves
+    }
+
+    /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
+    /// of the moves, so `ZoneLoop::actuate` admits it as it admits the survey the loop issued. The method is public
+    /// under `cfg(test)`, so the doctest of [`Survey`] that calls it compiles only where a build outside the
+    /// crate's tests holds it.
+    #[cfg(test)]
+    pub fn edit(&mut self) -> Edit<'_> {
+        Edit {
+            observation: &mut self.observation,
+            plan: &mut self.plan,
+            status: &mut self.status,
+        }
+    }
+}
+
+/// The parts of a [`Survey`] that a case changes through [`Survey::edit`].
+#[cfg(test)]
+pub struct Edit<'a> {
+    pub(crate) observation: &'a mut Observation,
+    pub(crate) plan: &'a mut Plan,
+    pub(crate) status: &'a mut ZoneStatus,
 }
 
 impl Memory {
     pub(crate) fn times(&self) -> Option<(u64, u64, u64)> {
         let (started_us, last_us) = self.started_us.zip(self.last_us)?;
         Some((self.tick, started_us, last_us))
+    }
+
+    /// Whether `survey` carries the identity the loop issued its last survey under and no
+    /// [`Memory::revoke`] followed that survey (TICK-ORDER in `zone_loop::actuate`).
+    pub(super) fn issued(&self, survey: &Survey) -> bool {
+        (self.issued.as_ref()).is_some_and(|issued| Arc::ptr_eq(issued, &survey.issued))
+    }
+
+    /// Withdraws the identity of the loop's last survey, as the loop's next survey does, so
+    /// `ZoneLoop::actuate` refuses that survey `Superseded`.
+    pub(super) fn revoke(&mut self) {
+        self.issued = None;
     }
 
     /// Keeps the exposure clocks of the shards `directory` lists and drops every other clock.

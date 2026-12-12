@@ -168,3 +168,165 @@ fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entr
         .collect();
     assert_eq!(names, ["kind"]);
 }
+
+#[test]
+fn a_refusal_that_names_a_kind_whose_name_ends_at_a_line_end_is_one_line() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.0.join("kind\n")).unwrap();
+    assert_eq!(
+        ran(&scratch.0, "022", &["check", "kind\n"]),
+        refused("kind\\n.seed is no regular file")
+    );
+    let digest = hexdigest(b"x");
+    assert_eq!(
+        ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind\n", COMMIT, &digest, &digest]
+        ),
+        passed(),
+        "the tool takes the name with its line end"
+    );
+    assert!(scratch.0.join("kind\n.seed").is_file());
+    assert_eq!(
+        ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind\n", COMMIT, &digest, &digest]
+        ),
+        refused("kind\\n.seed stands, the receipt of an earlier seeding")
+    );
+}
+
+#[test]
+fn a_seeding_under_a_file_size_limit_of_no_byte_ends_with_exit_1_and_one_line() {
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top)
+        .arg("kind-receipt")
+        .args(["seed", "kind", COMMIT, &lock, &listing])
+        .current_dir(&scratch.0);
+    crate::pre_push_checks::file_size::started(&mut command, libc::SIG_DFL, Some(0));
+    let output = command.output().expect("the tool starts");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            String::from_utf8_lossy(&output.stderr).as_ref()
+        ),
+        (Some(1), "", "kind-receipt: kind.seed: FileTooLarge\n"),
+        "the tool started with SIGXFSZ at its default action"
+    );
+    assert!(
+        fs::symlink_metadata(scratch.0.join("kind.seed")).is_err(),
+        "the refused seeding links no receipt"
+    );
+    let names: Vec<_> = (fs::read_dir(&scratch.0).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["kind"], "the refused seeding leaves no staged file");
+    assert_eq!(
+        ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind", COMMIT, &lock, &listing]
+        ),
+        passed(),
+        "the same seeding with no file size limit"
+    );
+}
+
+#[test]
+fn a_refusal_or_a_usage_line_that_cannot_be_written_ends_with_exit_120() {
+    let scratch = Scratch::new();
+    scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rows: [(&[&str], i32); 2] = [(&["check", "kind"], 1), (&["verify", "kind"], 2)];
+    for (args, written) in rows {
+        let started = |full: bool| {
+            let mut command = Command::new(BINARY);
+            command
+                .arg(&top)
+                .arg("kind-receipt")
+                .args(args)
+                .current_dir(&scratch.0);
+            if full {
+                let sink = fs::OpenOptions::new().write(true).open("/dev/full");
+                command.stderr(sink.expect("/dev/full opens for writing"));
+            }
+            command.output().expect("the tool starts").status.code()
+        };
+        assert_eq!(started(false), Some(written), "{args:?}: its line written");
+        assert_eq!(started(true), Some(120), "{args:?}: standard error is full");
+    }
+}
+
+#[test]
+fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let mut starts: Vec<&str> = (recipe.lines())
+        .map(str::trim)
+        .filter(|line| line.contains("scripts/tool.sh\" kind-receipt "))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let seeds = |line: &&str| line.contains(" kind-receipt seed ");
+    let (seeding, checks): (Vec<&str>, Vec<&str>) = starts.into_iter().partition(seeds);
+    assert_eq!(seeding.len(), 1, "the recipe's one form of a seeding");
+    assert_eq!(
+        checks.len(),
+        2,
+        "a publishing block's form of a check and the reader's: {checks:?}"
+    );
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    fs::create_dir(scratch.0.join("scripts")).unwrap();
+    let launcher = "#!/bin/bash\nexec \"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\"\n";
+    fs::write(scratch.0.join("scripts/tool.sh"), launcher).unwrap();
+    let kind = scratch.0.join("kind");
+    let started = |line: &str| {
+        let named = "root=\"$ROOT\" kind=\"$KIND\" held=\"$KIND\" head=\"$HEAD\"\n";
+        let summed = "whole=\"$LOCK  -\" listed=\"$LISTING  -\"\n";
+        let output = Command::new("bash")
+            .args(["-c", &["set -e\n", named, summed, line, "\n"].concat()])
+            .env("BUILT_TOOLS", BINARY)
+            .env("TOP_LEVEL", &top)
+            .env("ROOT", &scratch.0)
+            .env("KIND", &kind)
+            .env("HEAD", COMMIT)
+            .env("LOCK", &lock)
+            .env("LISTING", &listing)
+            .env("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock")
+            .current_dir(&scratch.0)
+            .output()
+            .expect("bash starts");
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes text");
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    assert_eq!(started(seeding[0]), passed(), "{}", seeding[0]);
+    assert_eq!(
+        fs::read_to_string(scratch.0.join("kind.seed")).unwrap(),
+        format!("seeded {COMMIT}\n{lock}  start-form.lock\n{listing}  closure.txt\n")
+    );
+    for check in &checks {
+        assert_eq!(started(check), passed(), "{check}");
+    }
+    fs::write(kind.join("closure.txt"), "a v1\nc v2\n").unwrap();
+    let refusal = format!(
+        "{} is not the receipt of start-form.lock and closure.txt in {}",
+        scratch.0.join("kind.seed").display(),
+        kind.display()
+    );
+    for check in &checks {
+        assert_eq!(started(check), refused(&refusal), "{check}");
+    }
+}

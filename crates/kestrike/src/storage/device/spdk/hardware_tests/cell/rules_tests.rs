@@ -2060,9 +2060,10 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
         peer: None,
         ..successor
     };
+    let lone = "the takeover boundary marks a line, and the case holds no former's ledger";
     assert_eq!(
         alone.judged(&misses()),
-        Err(mark.to_owned()),
+        Err(lone.to_owned()),
         "a lone successor holds no former ledger for the boundary's mark"
     );
     let unmarked = Scene {
@@ -2086,7 +2087,7 @@ fn a_mark_past_the_former_ledgers_last_line_is_refused_ahead_of_rule_6() {
     };
     assert_eq!(
         holding.judged(&misses()),
-        Err(mark.to_owned()),
+        Err(lone.to_owned()),
         "a lone successor whose own ledger holds a line at the mark's sequence number"
     );
 }
@@ -3524,11 +3525,14 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
         let untenured = "the takeover boundary names a session no tenure activated";
         for pair in [
             (session(0, 2), named.1),
+            (named.0, session(0, 6)),
             (named.0, session(u64::from(u32::MAX), 6)),
+            (session(u64::from(u32::MAX), 2), named.1),
             (session(3, 0), named.1),
             (session(3, 1), named.1),
             (named.0, session(3, 7)),
             (named.0, session(3, 0xFFFF_FFFE)),
+            (session(3, 0xFFFF_FFFE), named.1),
             (session(3, 9), named.1),
             (named.1, session(3, 0)),
         ] {
@@ -3555,26 +3559,43 @@ fn the_boundarys_pair_is_checked_where_rule_6_elects_a_former() {
             "two accepted opens under distinct sessions, ahead of the pair's refusal: {pair:?}"
         );
     }
-    let marked = Case {
-        pattern: &based,
-        ledger: &own,
-        open: &after,
-        clean: false,
-        answers: &answers,
-        event: Event::Successor,
-        peer: None,
-        boundary: Some(observed(&former, named, false)),
+    let alone = |pair| {
+        let marked = Case {
+            pattern: &based,
+            ledger: &own,
+            open: &after,
+            clean: false,
+            answers: &answers,
+            event: Event::Successor,
+            peer: None,
+            boundary: Some(observed(&former, pair, false)),
+        };
+        (marked.history(), marked.successor(), marked.verdict())
     };
-    let mark = "the takeover boundary marks a line the former's ledger does not hold";
+    let each = |refusal: &str| {
+        let refused = || refusal.to_owned();
+        (Err(refused()), Err(refused()), Err(refused()))
+    };
+    let mark = "the takeover boundary marks a line, and the case holds no former's ledger";
     assert_eq!(
-        (marked.history(), marked.successor(), marked.verdict()),
-        (
-            Err(mark.to_owned()),
-            Err(mark.to_owned()),
-            Err(mark.to_owned())
-        ),
+        alone(named),
+        each(mark),
         "a lone successor under a boundary that marks a line"
     );
+    for pair in [(named.1, named.0), (named.1, named.1)] {
+        assert_eq!(
+            alone(pair),
+            each(&pair_refusal(pair)),
+            "a lone successor under a boundary that marks a line, the pair's refusal ahead of the mark's: {pair:?}"
+        );
+    }
+    for pair in [(session(3, 1), named.1), (named.0, session(3, 7))] {
+        assert_eq!(
+            alone(pair),
+            each("the takeover boundary names a session no tenure activated"),
+            "a lone successor under a boundary that marks a line, the activation's refusal ahead of the mark's: {pair:?}"
+        );
+    }
     let closed = opening(Opened::Refused, session(3, 6));
     let own_refused = judged(&closed, Some(&before), unrelated);
     assert_eq!(

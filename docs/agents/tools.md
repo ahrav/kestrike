@@ -344,6 +344,15 @@ lane's unheld fallback after the tool's own timeout.
 `rust_lane_build.rs` also starts the `cargo` of the host's `PATH` on the pinned stable, which starts
 that binary as its runner; the case prints a `skipped:` line and passes where no executable
 `cargo` stands on `PATH` or `rustc` of that release does not answer.
+Two more cases of that file start that `cargo` on the pinned stable for `cargo tree`, under the same
+skip: `the_pinned_cargo_s_listings_fail_a_selection_whose_excluded_member_alone_enables_a_feature`
+lists two fixture workspaces the case writes, and
+`each_build_step_that_excludes_members_selects_packages_with_the_workspace_s_features` lists this
+checkout with `--locked`. Those two and
+`a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_package` start the tool
+`lane-read` through the launcher for the comparison, the fixture workspaces through a link to the
+checkout's launcher, and each prints a `skipped:` line and passes where the launcher finds no `rustup`
+or no pinned toolchain.
 The lane script's Rust cases in `crates/kestrike-tools/tests/rust_lane_summary.rs` and
 `crates/kestrike-tools/tests/rust_lane_tsan.rs` that take the declared
 inventory read it through the `select-tests inventory` helper of the `suite_with_selection` cases.
@@ -547,13 +556,17 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/scan_barriers/command.rs` | `scripts/rust-lane.sh` | The four calls of the lane `barriers` and what it reads of them: `limits` (its lines, into the step summary), `select --cargo-json FILE` (the one line it prints, the executable the lane runs and scans, and a nonzero exit as a failed lane), `identity --cargo-json FILE --target-features LIST --pins FILE --output FILE` (a nonzero exit as a failed lane) and `scan --executable PATH --output FILE --demangler CMD --identity FILE --extents FILE` (the exit, and the report's `credited`, `executable`, `sha256`, `reason`, each entry of `sites` with its `site`, `verdict`, `symbol`, `address`, `size`, `barriers`, `reason` and `calls`, and `identity` with `revision` and `ci`, which the lane's start of `lane-summary barriers` prints from the report: `barriers` of `crates/kestrike-tools/src/tools/lane_summary/scans.rs` reads those members). The cases of `crates/kestrike-tools/src/scan_barriers/command_tests.rs` hold the tool's side of the calls; no test holds the lane's words of them or joins the lane to the built tool. |
 | `crates/kestrike-tools/src/test_run/command.rs` | `scripts/rust-lane.sh` | The quarantine lane's reading of a registry row's recipe: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
-| `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers) and `worker-executables FILE` (paths, of which the lane takes the last). The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
+| `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>` and `check <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check passes them and each refuses a replaced listing. |
+| `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason) and `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
+| `crates/kestrike-tools/src/tools/lane_read/unheld.rs` | `crates/kestrike/src/bind/fixture.rs` | The line a case that mounts prints once its body ran, `body ran <case>`: `body_ran` of the binder's fixture writes it, and `gap` of the tool's module requires it once for each listed case and counts each line that starts with `body ran `. No test holds the pair: the cases of `crates/kestrike-tools/src/tools/lane_read/unheld_tests.rs` and of `crates/kestrike-tools/tests/mount_cases/` write the line themselves, and the workspace lane's own run of the listed cases outside its hold is the one place where the fixture's line meets the tool. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the 30 seconds `stop_group` of the lane gives a stopped session. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, and the root `Cargo.lock`, from which the launcher's `cargo build --locked` resolves the tool's dependencies. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/runner.rs` | `scripts/rust-lane.sh` | The paths the GenMC lane builds from a case's name: the directory `run-<case>` beside the kernel package, which the lane removes and makes, and the evidence files `genmc-<case>.*` and `check-<case>.txt`. `Runner::genmc` in the Rust module holds each name to `is_case_name` of `crates/kestrike-tools/src/genmc/names.rs` before it starts the lane; the lane script takes the name as given. `Runner::genmc` also holds the comparison of roots that the row of `crates/kestrike-tools/src/genmc/evidence.rs` lists. |
+| `crates/kestrike-tools/tests/mount_cases/` | `scripts/rust-lane.sh` | The run of the cases that mount outside the hold. The cases read the list `MOUNT_CASE` from the script's text and cut the functions `deadline`, `fail`, `summary`, `standing` and `unheld_case` from it by name, so the script holds each as `<name>() {` at a line's start with `}` alone on its closing line; `stop_group`, which `deadline` calls past its limit, is a stand-in in the cases' program, and the launcher is one too: it starts the tools binary Cargo built for the cases with the case's directory as the top, where `scripts/rust-lane.sh` holds the case's declaration. Held in both: the lane's one start of `lane-read unheld` on `unheld.txt` of the evidence, behind the run and the comparison of the files and ahead of the run's exit status; the two line forms the tool requires of `unheld.txt`, `test <case> ... ok` and `body ran <case>` (`body` of `mod.rs`, and `output` of `lane.rs`, which writes them as libtest's `--show-output` does); the command's words behind `cargo`, `+$STABLE test --locked --workspace --lib -- --exact`, the listed names and `--show-output`, with `KESTRIKE_REQUIRE_BODY=1` in its environment; the three listings the lane requires in the evidence ahead of the run, `list.txt`, `ignored.txt` and `selection.json` (`LISTINGS`); the line `unheld took <seconds> s of its 60s deadline`; and each failure's sentence, which `lane.rs` writes out, the tool's line with `, in a run that exited <status>; see unheld.txt in the evidence` behind it among them. |
 | `crates/kestrike-tools/tests/rust_lane_text.rs` | `scripts/rust-lane.sh` | `measured_run` and `measured_comment` read the `<LANE>_MEASURED_SECONDS` declaration and the comments directly above it. `tlc_allowance` multiplies the factor of the TLC lane's `allowance` line by the declared measure. The cases of `crates/kestrike-tools/tests/rust_lane_checkers/tlc.rs` read the allowance and comments. |
+| `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable under which a `not run` path fails, `KESTRIKE_REQUIRE_BODY`: `REQUIRE_BODY` in the Rust module, which fails for any value, and the one command of `unheld_case` that sets it. The five names of `MOUNT_CASE` are the names the cases' own `run_body` calls state, which `each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body` of `crates/kestrike-tools/tests/mount_cases/lane.rs` holds. |
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable `KESTRIKE_REPLAY_TOOLS` and the words of a start through it: the function `quint` of the lane script sets the variable to the one binary its fresh build leaves, `<directory>/<host>/debug/kestrike-tools`, and `tools` of the Rust module reads it and starts that binary as `<binary> <top> <tool> <arguments>`, with the checkout's canonical top ahead of the tool's name, as the launcher starts it. A name that differs between the two leaves the replay tests on the launcher's shared build. `the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one` in `crates/kestrike-tools/tests/rust_lane_quint.rs` holds the lane's side under stand-ins; `a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top` in `crates/kestrike/src/failover/detect_route_replay_tests.rs` starts a writer under the variable in a child process and reads the stand-in binary's record of its words and working directory; `a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_none_is_named` in `crates/kestrike/src/bind/fixture_tests.rs` holds the words of both starts. |
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 
@@ -785,12 +798,13 @@ file; it opens no entry it passes over. The case
 `the_report_names_each_recorder_each_reader_and_each_form_it_cannot_read` plants each form of the
 report. On Linux, the case
 `the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_the_rest` plants each
-form of the walk in a tree, and the case
-`the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` starts the
-built `chaos-run-scenario` through `restart::bounded`, which needs a kernel with `pidfd_open` and
-`waitid` with `P_PIDFD`: it requires the help on standard error where descriptor 1 started closed, and
-output that begins with the usage line on standard output, behind a refused argument, where descriptor 2
-started closed.
+form of the walk in a tree, and two cases start the built `chaos-run-scenario` through
+`restart::bounded`, which needs a kernel with `pidfd_open` and `waitid` with `P_PIDFD`. The case
+`the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output` requires the
+help on standard error where descriptor 1 started closed. The case
+`the_harness_writes_its_usage_on_standard_output_where_it_started_without_standard_error` requires,
+behind a refused argument where descriptor 2 started closed, standard output that equals the usage
+block of the help byte for byte, the lines ahead of the help's first blank line.
 `chaos-validate-contract` starts on
 every target, and off Linux it also keeps UTF-8 for names, arguments and output whatever the locale,
 where on Linux it takes the codec of the locale's codeset
@@ -802,7 +816,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments exceed the limit. To see every literal difference
+own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -813,6 +827,52 @@ cargo test -p kestrike-tools --test tools -- --ignored --nocapture --exact \
 ```
 
 The strict replays compare each start only with its own recording and fail on a mismatch.
+
+Each limited start of the judges' replays runs under a limit moved by the size of the built image.
+The rule covers the rows of
+`crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json`, the planted-sources
+row of `judges_hasher_rows.json` and the 23 panel cases. The validator's limited starts
+(`contract_child.rs`) and the stream limits run under their limits as recorded. An address space
+limit applies to two extents of the image. At `execve` the kernel maps the first segment of a
+position-independent image over the span from the first segment's page to the end of the furthest
+segment's page, and then unmaps what lies past that segment. After `execve` the image keeps the
+pages of its `LOAD` segments at the host's page size: a page two segments share counts once and the
+pages between segments count as none. A segment of no memory size covers no page on Linux from 6.7
+on, from 6.6.92 on in the 6.6 series and from 6.1.140 on in the 6.1 series, and in every other
+release the page that holds its start where it starts inside a page; the image's read takes the
+running kernel's release from `/proc/sys/kernel/osrelease` and counts as that kernel maps. The
+cutoffs are read from the kernel's stable tags: the loader that maps file bytes only where a segment
+has some stands in 6.7, 6.6.92 and 6.1.140, and in no release of 5.4, 5.10, 5.15 or 6.2 to 6.5 up to
+5.4.302, 5.10.276, 5.15.227, 6.2.16, 6.3.13, 6.4.16 and 6.5.13. The other releases' rule was run on
+no such kernel, and a vendor kernel that carries the loader under another number is counted by its
+number. That file's
+`tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
+counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
+on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
+limit is the row's limit plus the larger of two differences: the image's kept pages less
+`base_kept_kib`, and its span less `base_span_kib`. A binary that gains a tool, or a build under
+another profile, then has at least the room above each extent that each row had on that image, and
+exactly that room above the extent that grew more; an image of another size is no reason to change
+a base. Where the span grows more than the kept pages, a start has that difference more above its
+kept pages than its row had. The witness case
+`chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
+prints the image's two extents and both bases as its first line under `--nocapture`.
+
+`tool_room` also names `headroom_kib`. The case
+`the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
+starts nearest the image's size under their limits and again with that much less, and requires the
+same class. A start with no class under its own limit is reported apart, and the witness case
+reports it too. When a start loses its class only with the headroom less, the tool's start needs
+more address space above its image than the rows leave to spare. The failure alone does not name the
+cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
+judge's own among them, or a host whose loader, C library or page size differs from the measured
+one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
+Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
+start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
+image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
+record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
+bases differ from the measured extents by what was granted.
 
 ## The Kani judge
 
@@ -1844,7 +1904,20 @@ its keys, and an empty list one empty line. `lane-read` serves one word for each
 row of `crates/kestrike-tools/src/tools/lane_read/command.rs` under [Rules held twice](#rules-held-twice)
 lists with what the lane reads of it. The words `loom-modules`, `qualified`, `isa`, `loom-crate`,
 `miri-controls` and `fuzz-seconds` read `scripts/test-inventory.json` from the working directory, and
-the words that take a `FILE` read that file.
+the words that take a `FILE` read that file. The word `other-features WHOLE PART` reads two listings that
+`cargo tree --prefix none --format '{p} [{f}]'` printed over the same edges and prints, on one line and
+joined by `; `, each package line of `PART` that `WHOLE` lacks, once and in `PART`'s order: an empty line
+where `WHOLE` holds them all. A package line holds a name, `v` and a version, each note in parentheses
+and the features in brackets, and is read without the mark ` (*)` of a repeated package; every other line
+of a listing counts for nothing.
+The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists five
+tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
+every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
+It holds a listed name to the form of a test's path, two or more words of ASCII
+letters, digits and `_` joined by `::`. The word shares the parse of the declaration, the reading of a case's
+line and the count of a passing line with the
+credit of a workspace receipt (`crates/kestrike-tools/src/verify_receipts/unheld.rs`).
 
 | Exit | Cause | Output |
 | --- | --- | --- |
@@ -1853,10 +1926,12 @@ the words that take a `FILE` read that file.
 | 1 | `lane-read build-record`: the messages name none or several library artifacts | `the build reported N kestrike library artifacts` on standard output |
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
+| 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not five`; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
-Each word gives the bytes and the exit code of its inline program on the same input; the cases
+Each word but `other-features` and `unheld`, which replace no inline program, gives the bytes and the exit code of its inline program on the same input; the cases
 `tools::json_field::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` and
 `tools::lane_read::tests::each_recorded_read_gives_the_program_s_output_and_exit_code` replay the rows of
 `recorded.json` beside each tool, which hold what the program at the recorded commit printed under Python
@@ -1904,3 +1979,47 @@ stream exits 120. The cases `tools::fuzz_credit::tests::each_recorded_judgment_e
 and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 78 and 84 rows
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
 program left. The differences of [The lane's reads](#the-lanes-reads) hold here too.
+
+## The tool cargo-config
+
+```sh
+bash scripts/tool.sh cargo-config record --directory DIR --output FILE [--toolchain NAME]
+bash scripts/tool.sh cargo-config check --directory DIR [--toolchain NAME] [--assigned NAME]...
+```
+
+The Kani, GenMC and `quint` lanes read Cargo's merged configuration through this tool, so no lane
+writes what `cargo config get` prints. Both words start
+`cargo [+NAME] -Zunstable-options config get --format json` in `DIR`, with `RUSTC_BOOTSTRAP=1` set for
+that child and the null device as its standard error, under a bound of 60 seconds, and read its standard
+output in the tool's own process. The
+configuration holds every value Cargo merged from the files above `DIR` and under `CARGO_HOME`, a
+registry token and a proxy URL with credentials included, and Cargo's standard error lists the
+`CARGO_*` variables with their values. The tool writes none of it: a Cargo that fails ends the tool with
+exit 1 and one line that holds `DIR` and Cargo's exit code or signal. The tool runs on Linux; on another
+system it exits 2 with `cargo-config: error: the run needs Linux`.
+
+`record` writes the projection of the configuration to `FILE` as one line of JSON with sorted keys and
+prints nothing at exit 0. The projection is `projected` of
+`crates/kestrike-tools/src/genmc/configuration.rs`: the members and keys that the lanes' rules read,
+each with `null` in the place of its value, and the repository's aarch64 LSE `target` table where the
+configuration holds exactly that table. `shaping` of that file names the same entries for a
+configuration and for its projection, so `judge-genmc config`, the GenMC and Kani judgments and the
+receipt verifier read `cargo-config.json` by the rule they held. `FILE` is written through
+`hit_gate::write_receipt`: an entry at `FILE` that is no regular file, a link included, ends the tool
+and stays as it is.
+
+`check` writes nothing. It exits 1 with one line, `cargo-config: the environment sets <names>, ...`, for
+each variable of its environment that `shapes_as_variable` of the same file matches and no `--assigned`
+names, and starts no Cargo then. Otherwise it exits 1 with `cargo-config: the cargo configuration sets
+<entries>` for each entry `shaping` names in the projection and for every other `[env]` name, and 0 with
+nothing printed where it finds neither. A name that holds a quote, a backslash or a nonprintable code
+point stands in either line as Python's `repr` writes it. `--assigned NAME` names a variable the caller assigned itself
+ahead of the start; a name that `shapes_as_variable` does not match is a usage fault. The `quint` lane
+names its two profile variables and `CARGO_TARGET_DIR`. A command line of another form exits 2 with the
+usage.
+
+The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary over a stand-in `cargo`,
+and one case over the host's Cargo with a configuration file above the directory and one under a
+scratch `CARGO_HOME`. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
+`crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
+`STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error.

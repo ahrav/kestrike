@@ -1,0 +1,1419 @@
+//! The module runs one cache-owner tenure on a cell rig.
+//!
+//! Invariants:
+//!
+//! - CAP-RETURNS: On a clean stop, the rig receives the capped driver back from [`Inside`] and calls `stop_driver`
+//!   once.
+//! - BOUND-BEFORE-WRITE: The tenure writes a store record or starts a driver only after the adapter confirms that
+//!   the rig's device is the volume the host-local record binds, the host-local record holds the caller's whole
+//!   pair, the adapter's driver issues as that pair, the store stands outside a published retirement and the storage
+//!   over the layout to be seeded initializes.
+//! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
+//!   whole pair and the adapter's driver issues as that pair.
+//! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
+//! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
+//!   result.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
+use serde_json::{Value, json};
+
+use super::super::super::disk::SpdkDisk;
+use super::super::cell::cap::Capped;
+use super::super::cell::commands;
+use super::super::cell::device::Spdk;
+use super::super::cell::measure::Stopped;
+use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, variant};
+use super::super::cell::shape::Planner;
+use super::super::cell::state;
+use super::sizing::{self, INTERVALS, Pattern, Sized};
+use crate::bind::FreshRecords;
+use crate::failover::admission::AdmissionError;
+use crate::failover::attachments::InstanceId;
+use crate::failover::bounds::Bounds;
+use crate::failover::evidence::Pair;
+use crate::failover::fresh::Refusals;
+use crate::failover::poll::Holder;
+use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::{
+    Ancestry, AttachmentEvent, CoveragePage, CreationSource, ERA, EXECUTION, EventKind, Execution,
+    Lineage, Namespace, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+};
+use crate::failover::report::RecoveryStatus;
+use crate::failover::restart::LocalSource;
+use crate::failover::single_reach::SingleReachCheck;
+use crate::host::duties::{Open, Periods, Records};
+use crate::host::fencer::{Fencer, Release};
+use crate::host::recover::{Reached, Recovery, Role, Sources};
+use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrought, teardown};
+use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal};
+use crate::net::link::Faults;
+use crate::net::ownership::{Shard, ShardGeneration};
+use crate::net::{Keys, OwnerConfig, PacketPool};
+use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::device::spdk::connect::ConnectError;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::recovery::suffix::SuffixLimits;
+use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
+use crate::storage::{
+    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, EngineBudget, OpenReason,
+    PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock, SpdkAttachError,
+    Storage,
+};
+
+const START_FORM: u64 = 1;
+pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
+                              commit can build; the gated owner runs the cache's own sequences for the other exercises";
+const PLAYED: [&str; 1] = ["attachment-listing"];
+pub(crate) const WINDOW_US: u64 = 10_000_000;
+const REPORT_PERIOD_US: u64 = 100_000;
+const VIEW_US: u64 = 50_000;
+const LISTING_US: u64 = 1_000_000;
+const STORE_DEADLINE_US: u64 = 5_000;
+const LISTING_DEADLINE_US: u64 = 5_000;
+const TIME_CEILING_NS: u64 = 1_000_000;
+const PACED_UNIT_NS: u64 = 100_000;
+/// The least report and preempt timeout the tenure admits, in microseconds of the turn clock. A tenure over a driver
+/// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
+pub(crate) const DEADLINE_FLOOR_US: u64 = 100_000;
+
+const CAPTURE: CaptureConfig = CaptureConfig {
+    n_max: sizing::CAPTURE_SLOTS,
+    slot_bound: sizing::CAPTURE_SLOTS,
+    byte_trigger: u64::MAX,
+    time_ceiling_ns: TIME_CEILING_NS,
+    paced_unit_ns: PACED_UNIT_NS,
+    fast_unit_ns: PACED_UNIT_NS,
+    decision_ns: 1,
+    max_removals_per_second: 1,
+    q_cap: 1 << 12,
+    extent_words: 1 << 12,
+};
+
+thread_local! {
+    pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
+    pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
+    limits: SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+    },
+    step: 2,
+    margin: 1,
+};
+
+/// `Inside` adapts the rig's capped driver for the cache and reports the reservation pair, volume binding, and stop
+/// status.
+pub(crate) trait Inside<'a, R: CellRig<'a>> {
+    type Disk: Disk;
+
+    /// Both timeouts are microseconds of the turn clock.
+    fn limits(&self) -> ReservationLimits;
+
+    /// `issued` returns the pair under which the driver from `wrap(rig.driver(), caller)` issues reservation
+    /// commands. The device adapter reads it from `rig`.
+    fn issued(&self, rig: &R, caller: Pair) -> Pair;
+
+    /// `binds` returns `Ok(())` when it verifies that `rig`'s device matches `local`'s bound volume. On failure, it
+    /// returns the reason in `Err`.
+    fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String>;
+
+    /// `unproven` returns true when `rig` records a driver stop it could not prove.
+    fn unproven(&self, rig: &R) -> bool;
+
+    fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Self::Disk;
+
+    fn unwrap(&mut self, disk: Self::Disk) -> R::Disk;
+}
+
+/// The device rig's adapter hands the rig's capped driver to the cache unchanged.
+pub(crate) struct Direct {
+    limits: ReservationLimits,
+}
+
+impl Direct {
+    pub(crate) fn new() -> Result<Self, Refused> {
+        let limits = super::super::cell::device::limits()?;
+        Ok(Self { limits })
+    }
+}
+
+impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
+    type Disk = Capped<SpdkDisk<'l>>;
+
+    fn limits(&self) -> ReservationLimits {
+        self.limits
+    }
+
+    fn issued(&self, rig: &Spdk<'a, 'l>, _: Pair) -> Pair {
+        rig.pair
+    }
+
+    /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
+    /// `local`'s instance and volume.
+    fn binds(&self, rig: &Spdk<'a, 'l>, local: &FreshRecords<'_>) -> Result<(), String> {
+        if !std::ptr::eq(&rig.lock.0, local.lock) {
+            return Err("the rig attaches through another owner lock".to_owned());
+        }
+        let mappings = (rig.lock.0.mappings()).map_err(|error| format!("mappings {error:?}"))?;
+        let volume = mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str());
+        if mappings.instance != local.binding.instance || volume != Some(&local.binding.volume) {
+            return Err(format!(
+                "the locked mappings name instance {} and volume {volume:?}",
+                mappings.instance
+            ));
+        }
+        Ok(())
+    }
+
+    fn unproven(&self, rig: &Spdk<'a, 'l>) -> bool {
+        rig.unstopped || rig.registration.is_some()
+    }
+
+    fn wrap(&mut self, capped: Self::Disk, _: Pair) -> Self::Disk {
+        capped
+    }
+
+    fn unwrap(&mut self, disk: Self::Disk) -> Self::Disk {
+        disk
+    }
+}
+
+pub(crate) fn admitted(authority: &ServingAuthority, pair: Pair) -> Result<Pair, Refused> {
+    match crate::storage::gate_fixture::fenced_pair(authority) {
+        Some(fenced) if fenced == pair => Ok(pair),
+        _ => Err(Refused::new("pair")),
+    }
+}
+
+/// Like `state::publish`, a `Publisher` writes a named record in the supplied directory.
+pub(crate) type Publisher<'p> = dyn Fn(&Path, &str, &[u8]) -> io::Result<()> + Sync + 'p;
+
+/// `boot_ticks` reads `CLOCK_BOOTTIME` in nanoseconds.
+pub(crate) fn boot_ticks() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME)
+}
+
+pub(crate) struct Gated<'g> {
+    pub(crate) ordinal: u64,
+    pub(crate) pair: Pair,
+    pub(crate) local: FreshRecords<'g>,
+    pub(crate) shape: &'g Shape,
+    pub(crate) pattern: Pattern,
+    pub(crate) stop: &'g AtomicBool,
+    pub(crate) patience_us: u64,
+    pub(crate) opened: &'g dyn Fn(),
+    pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
+    pub(crate) publish: &'g Publisher<'g>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Tenured {
+    pub(crate) open: Opened,
+    pub(crate) code: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) ended: Option<String>,
+    pub(crate) stopped: Stopped,
+    pub(crate) installed: u64,
+    pub(crate) record: Recorded,
+    pub(crate) start_unsettled: bool,
+}
+
+/// The state of `cell-open.<ordinal>` when the tenure returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recorded {
+    /// The line that matches `Tenured::open` stands.
+    Written,
+    /// The refused line's write failed and the entry's removal succeeded.
+    Removed,
+    /// The last write and its removal both failed, so the entry may read `cold` or `warm` beside
+    /// `Opened::Refused`.
+    Unresolved,
+}
+
+struct Ending {
+    code: String,
+    reason: Option<String>,
+    stopped: Stopped,
+    record: Option<String>,
+}
+
+impl Ending {
+    fn clean(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            reason: None,
+            stopped: Stopped::Clean,
+            record: None,
+        }
+    }
+
+    fn named(code: &str) -> impl FnOnce(String) -> Self {
+        move |reason| Self {
+            reason: Some(reason),
+            ..Self::clean(code)
+        }
+    }
+
+    fn behind(code: impl Into<String>, stop: Result<(), Cut>) -> Self {
+        Self {
+            stopped: stopped(stop),
+            ..Self::clean(code)
+        }
+    }
+}
+
+fn stopped(stop: Result<(), Cut>) -> Stopped {
+    match stop {
+        Ok(()) => Stopped::Clean,
+        Err(cut) if cut.unproven => Stopped::Unproven(cut.what),
+        Err(cut) => Stopped::Unfinished(cut.what),
+    }
+}
+
+fn record_error(error: &io::Error) -> String {
+    format!("open record {:?}", error.kind())
+}
+
+pub(super) struct Turns<'r, 'm, R> {
+    rig: &'r RefCell<&'m mut R>,
+    platform: &'r TestPlatform,
+    ticks_ns: &'r dyn Fn() -> Option<u64>,
+    patience: u64,
+    last: Cell<u64>,
+    failed: Cell<bool>,
+    stop: &'r AtomicBool,
+}
+
+impl<'r, 'm, 'a, R: CellRig<'a>> Turns<'r, 'm, R> {
+    pub(super) fn new(
+        rig: &'r RefCell<&'m mut R>,
+        platform: &'r TestPlatform,
+        ticks_ns: &'r dyn Fn() -> Option<u64>,
+        patience: u64,
+        stop: &'r AtomicBool,
+    ) -> Self {
+        Self {
+            rig,
+            platform,
+            ticks_ns,
+            patience,
+            last: Cell::new(0),
+            failed: Cell::new(false),
+            stop,
+        }
+    }
+
+    pub(super) fn read(&self) -> Option<u64> {
+        if let Ok(mut rig) = self.rig.try_borrow_mut() {
+            rig.service();
+        }
+        let sample = match self.failed.get() {
+            true => None,
+            false => crate::storage::contain(self.ticks_ns).unwrap_or(None),
+        };
+        let Some(ticks) = sample else {
+            self.failed.set(true);
+            self.stop.store(true, Ordering::Release);
+            let past = (self.last.get())
+                .saturating_add(self.patience)
+                .saturating_add(1);
+            self.last.set(past);
+            return None;
+        };
+        self.platform.ticks(&[Some(ticks)]);
+        let now = (ticks / 1_000).max(self.last.get());
+        self.last.set(now);
+        Some(now)
+    }
+
+    pub(super) fn now(&self) -> u64 {
+        self.read().unwrap_or_else(|| self.last.get())
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        self.failed.get()
+    }
+}
+
+impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
+    fn now_us(&self) -> Option<u64> {
+        self.read()
+    }
+}
+
+struct Scope<'d> {
+    dir: &'d Path,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    publish: &'d Publisher<'d>,
+    kept: [AtomicBool; 2],
+    unsettled: AtomicBool,
+}
+
+impl Scope<'_> {
+    fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let start = name == self.start_name();
+        let kept = &self.kept[usize::from(start)];
+        if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let publish = || (self.publish)(self.dir, name, bytes);
+        let written =
+            crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
+        if written.is_err() && state::staged(self.dir, name) {
+            kept.store(true, Ordering::Release);
+        }
+        if start {
+            self.unsettled.store(written.is_err(), Ordering::Release);
+        }
+        written
+    }
+
+    fn failure(&self, name: &str, error: &io::Error) -> String {
+        let start = name == self.start_name();
+        let why = match start {
+            true => format!("start record {:?}", error.kind()),
+            false => record_error(error),
+        };
+        match self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name)
+        {
+            true => {
+                format!("{why}; {name} left unwritten: another entry stands at its staging name")
+            }
+            false => why,
+        }
+    }
+
+    fn start_name(&self) -> String {
+        format!("cell-gated.{}", self.ordinal)
+    }
+
+    fn start(&self, named: bool, seeded: &[String], first: Value) -> Result<(), String> {
+        let value = json!({
+            "form": START_FORM,
+            "run": self.run,
+            "cycle": self.cycle,
+            "ordinal": self.ordinal,
+            "owner": "gated",
+            "why": WHY,
+            "checkpoint_named": named,
+            "seeded": seeded,
+            "played": PLAYED,
+            "first_publish": first,
+        });
+        let name = self.start_name();
+        (self.written(&name, format!("{value}\n").as_bytes()))
+            .map_err(|error| self.failure(&name, &error))
+    }
+
+    fn name(&self) -> String {
+        format!("cell-open.{}", self.ordinal)
+    }
+
+    fn line(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> String {
+        let value = json!({
+            "open": open.word(),
+            "reason_code": code,
+            "format_version": crate::storage::recovery::BLOCK_VERSION,
+            "generation": session.map(|(generation, _)| generation),
+            "session": session.map(|(_, session)| session),
+            "owner_file": false,
+            "fallback": Value::Null,
+            "authority": "gated",
+            "coverage": "store",
+            "form": FORM,
+            "run": self.run,
+            "cycle": self.cycle,
+            "ordinal": self.ordinal,
+        });
+        format!("{value}\n")
+    }
+
+    fn accepted(&self, open: Opened, code: &str, session: (u64, u64)) -> Result<(), String> {
+        let line = self.line(open, code, Some(session));
+        let spare = self.line(Opened::Refused, "record", None);
+        let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
+        let mut notes = Vec::new();
+        let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
+        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
+            let why = self.failure(&name, &error);
+            (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
+        })
+    }
+
+    fn refused(&self, code: &str) -> (Recorded, Option<String>) {
+        let name = self.name();
+        let line = self.line(Opened::Refused, code, None);
+        let Err(error) = self.written(&name, line.as_bytes()) else {
+            return (Recorded::Written, None);
+        };
+        let why = self.failure(&name, &error);
+        match state::remove(self.dir, &name) {
+            Ok(()) => (Recorded::Removed, Some(why)),
+            Err(kept) => {
+                let why = format!("{why}, its removal {:?}", kept.kind());
+                (Recorded::Unresolved, Some(why))
+            }
+        }
+    }
+}
+
+fn store_code(error: &StoreError) -> String {
+    format!("StoreError::{}", variant(error))
+}
+
+fn exit_code(exit: &Exit) -> String {
+    match exit {
+        Exit::Refused(refusal) => format!("Exit::Refused {refusal:?}"),
+        exit => format!("Exit::{}", variant(exit)),
+    }
+}
+
+fn exit_reason(exit: &Exit) -> Option<String> {
+    match exit {
+        Exit::Fault(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+pub(super) fn records(
+    (shard, holder, namespace): (Shard, &Holder, Namespace),
+    sized: &Sized,
+) -> (ShardRecord, VolumeRecord) {
+    let record = ShardRecord {
+        shard,
+        generation: ShardGeneration::new(1).expect("generation 1"),
+        active: holder.volume,
+        owner: holder.host,
+        attempts: 0,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: sized.pages,
+        page_cap: sized.page_cap,
+        namespace,
+        ancestry: Ancestry::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    };
+    let volume = VolumeRecord {
+        volume: holder.volume,
+        state: VolumeState::Active,
+        source: CreationSource::Provisioned,
+        lineage: Lineage::None,
+        modification: None,
+        layout: sized.layout,
+        next: 1,
+        forced: false,
+        fence: 0,
+        pairs: Vec::new(),
+        events: vec![AttachmentEvent {
+            seq: 0,
+            kind: EventKind::Attach,
+            host: holder.host,
+            era: ERA,
+            instance: Some(holder.instance),
+        }],
+        shard: None,
+    };
+    (record, volume)
+}
+
+fn seed<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    (record, volume): (ShardRecord, VolumeRecord),
+) -> Result<Vec<String>, Ending> {
+    let refused = |error: StoreError| Ending::clean(store_code(&error));
+    let shard = record.shard.get();
+    let pages = (0..record.pages.get()).map(|page| format!("page-{shard}-{page}"));
+    let seeded = (pages.chain([format!("shard-{shard}")]))
+        .chain([format!("volume-{}", volume.volume.as_str())])
+        .collect();
+    client.create_shard(record).map_err(refused)?;
+    client
+        .create(Key::Volume(volume.volume), volume)
+        .map_err(refused)?;
+    Ok(seeded)
+}
+
+pub(crate) fn tenure<'a, R, W>(rig: &mut R, inside: &mut W, gated: Gated<'_>) -> Tenured
+where
+    R: CellRig<'a>,
+    W: Inside<'a, R>,
+{
+    let (run, cycle) = rig.scope();
+    let scope = Scope {
+        dir: gated.local.lock.state_dir(),
+        run: run.to_owned(),
+        cycle,
+        ordinal: gated.ordinal,
+        publish: gated.publish,
+        kept: [AtomicBool::new(false), AtomicBool::new(false)],
+        unsettled: AtomicBool::new(false),
+    };
+    let mut tenured = match opened(rig, inside, gated, &scope) {
+        Ok(tenured) => tenured,
+        Err(ending) => {
+            let (record, written) = scope.refused(&ending.code);
+            Tenured {
+                open: Opened::Refused,
+                code: ending.code,
+                reason: ending.reason,
+                ended: joined(ending.record, written),
+                stopped: ending.stopped,
+                installed: 0,
+                record,
+                start_unsettled: false,
+            }
+        }
+    };
+    tenured.start_unsettled = scope.unsettled.load(Ordering::Acquire);
+    if inside.unproven(rig) {
+        tenured.stopped = match tenured.stopped {
+            Stopped::Clean => Stopped::Unproven("rig-unstopped".to_owned()),
+            Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
+        };
+    }
+    tenured
+}
+
+pub(super) fn turned(exit: Option<Exit>, why: String) -> Exit {
+    exit.unwrap_or(Exit::Fault(why))
+}
+
+pub(super) fn refusal(
+    written: Option<Result<(), String>>,
+    exit: &Exit,
+) -> (String, Option<String>) {
+    match written {
+        Some(Err(why)) => {
+            let beside = match exit {
+                Exit::Stopped => None,
+                Exit::Fault(text) if *text == why => None,
+                exit => Some(format!("{exit:?}")),
+            };
+            ("Exit::Fault".to_owned(), joined(Some(why), beside))
+        }
+        _ => (exit_code(exit), exit_reason(exit)),
+    }
+}
+
+fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
+    match (first, then) {
+        (Some(first), Some(then)) => Some(format!("{first}; {then}")),
+        (first, then) => first.or(then),
+    }
+}
+
+struct Prepared<S, L> {
+    client: Client<S, L>,
+    holder: Holder,
+    shard: Shard,
+    inputs: Inputs,
+    role: Role,
+    reached: Reached,
+    recorded: VolumeRecord,
+    named: bool,
+    seeded: Vec<String>,
+    storage: Result<Storage<TestPlatform>, Ending>,
+}
+
+fn pooled(
+    arena: &BufferArena<TestPlatform>,
+    storage: &Storage<TestPlatform>,
+) -> Result<(), Ending> {
+    let (pools, chunk) = (arena.config(), storage.record.chunk_len());
+    let receive = pools.pool(PoolKind::ReceiveWrite);
+    if !receive.buffer_len.is_multiple_of(chunk) {
+        let why = format!(
+            "the arena's receive-write buffers of {} bytes hold no whole record chunks of {chunk}",
+            receive.buffer_len
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    let response = pools.pool(PoolKind::ReadResponse).buffer_len;
+    let header = storage.pool.image.largest.header_bytes(0);
+    let read = crate::storage::volume::ReadSpan::new(chunk, response, u32::MAX, header);
+    if !read.holds_header() {
+        let why = format!(
+            "the arena's read-response buffers of {response} bytes fall below the {} a record's \
+             header and first chunk take",
+            read.needed()
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    let retired = arena.report(PoolKind::ReceiveWrite).retired;
+    let buffers = receive.count.saturating_sub(retired);
+    let needed = storage.fill_records.saturating_add(1);
+    if (buffers as usize) < needed {
+        let why = format!(
+            "the arena's {buffers} receive-write buffers fall below the {needed} the storage's fills need"
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    Ok(())
+}
+
+fn prepared(
+    gated: &Gated<'_>,
+    scope: &Scope<'_>,
+    sized: &Sized,
+    (bounds, limits, arena): (Bounds, ReservationLimits, &BufferArena<TestPlatform>),
+) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
+    let lock = gated.local.lock;
+    match super::super::cell::owner::condemned(lock.state_dir()) {
+        Ok(false) => {}
+        Ok(true) => {
+            let why = "the retirement marker names the soak store".to_owned();
+            return Err(Ending::named("store")(why));
+        }
+        Err(cut) => return Err(Ending::named("store")(cut.what)),
+    }
+    let (mut client, (shard, host, namespace)) =
+        crate::soak::gated_client(lock).map_err(Ending::named("store"))?;
+    let binding = &gated.local.binding;
+    let volume = VolumeId::new(&binding.volume).ok_or_else(|| Ending::clean("binding"))?;
+    let instance = InstanceId::new(&binding.instance).ok_or_else(|| Ending::clean("binding"))?;
+    let holder = Holder {
+        volume,
+        host,
+        instance,
+    };
+    let inputs = Inputs::new(shard, holder, bounds, limits, INTERVALS)
+        .ok_or_else(|| Ending::named("bounds")("the limits disagree with the bounds".to_owned()))?;
+    let started = |seeded: &[String], named: bool| {
+        (scope.start(named, seeded, Value::Null)).map_err(Ending::named("record"))
+    };
+    let carried =
+        |layout| sizing::storage(gated.shape, layout).map_err(Ending::named("sizing-storage"));
+    let (named, seeded, built) = match client.read::<ShardRecord>(Key::Shard(shard)) {
+        Ok(read) => {
+            let named = read.value().checkpoint.is_some();
+            started(&[], named)?;
+            (named, Vec::new(), None)
+        }
+        Err(StoreError::Absent) => {
+            match client.read::<VolumeRecord>(Key::Volume(holder.volume)) {
+                Err(StoreError::Absent) => {}
+                Ok(_) => {
+                    let why = "the bound volume's record stands with no shard record".to_owned();
+                    return Err(Ending::named("store")(why));
+                }
+                Err(error) => return Err(Ending::clean(store_code(&error))),
+            }
+            started(&[], false)?;
+            let storage = carried(&sized.layout)?;
+            pooled(arena, &storage)?;
+            let seeded = seed(&mut client, records((shard, &holder, namespace), sized))?;
+            started(&seeded, false)?;
+            (false, seeded, Some(storage))
+        }
+        Err(error) => return Err(Ending::clean(store_code(&error))),
+    };
+    let (role, recorded, record) = crate::host::survey(&mut client, shard, &holder)
+        .map_err(|error| Ending::clean(store_code(&error)))?;
+    let ours = matches!(role, Role::Fresh | Role::Restart);
+    if ours && record.reach != Reach::Shared {
+        let check = SingleReachCheck::Reach(record.reach);
+        let refused = Exit::Refused(Refusal::SingleReach(check));
+        return Err(Ending::clean(exit_code(&refused)));
+    }
+    if ours {
+        sizing::carried(&recorded.layout, &sized.layout)
+            .map_err(Ending::named("sizing-carried"))?;
+    }
+    if ours && record.page_cap.get() as usize > ITEM_LIMIT {
+        let why = format!(
+            "pattern: the shard record's page cap of {} bytes passes the store's item limit of {ITEM_LIMIT}",
+            record.page_cap
+        );
+        return Err(Ending::named("sizing-pages")(why));
+    }
+    if ours && (record.pages != sized.pages || record.page_cap < sized.page_cap) {
+        let why = format!(
+            "pattern: the shard record's {} pages of {} bytes carry no tenure that needs {} of {}",
+            record.pages, record.page_cap, sized.pages, sized.page_cap
+        );
+        return Err(Ending::named("sizing-pages")(why));
+    }
+    if ours {
+        pages_hold(&mut client, &record)?;
+    }
+    let storage = match (built, ours) {
+        (Some(storage), _) => Ok(storage),
+        (None, true) => {
+            let storage = carried(&recorded.layout)?;
+            pooled(arena, &storage)?;
+            Ok(storage)
+        }
+        (None, false) => carried(&sized.layout),
+    };
+    Ok(Prepared {
+        client,
+        holder,
+        shard,
+        inputs,
+        role,
+        reached: Reached::of(&record, Execution::new([0; EXECUTION])),
+        recorded,
+        named,
+        seeded,
+        storage,
+    })
+}
+
+fn pages_hold<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+) -> Result<(), Ending> {
+    let cap = record.page_cap.get() as usize;
+    for page in 0..record.pages.get() {
+        let read = (client.read::<CoveragePage>(Key::Page(record.shard, page)))
+            .map_err(|error| Ending::clean(store_code(&error)))?;
+        let held = read.value();
+        if held.saturated || held.encoded_len() > cap {
+            let why = format!(
+                "pattern: coverage page {page} holds {} bytes of a {cap}-byte cap, saturated {}",
+                held.encoded_len(),
+                held.saturated
+            );
+            return Err(Ending::named("sizing-pages")(why));
+        }
+    }
+    Ok(())
+}
+
+struct Checked<'a> {
+    limits: ReservationLimits,
+    planner: Planner,
+    arena: &'a BufferArena<TestPlatform>,
+}
+
+fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Result<(), Cut> {
+    rig.borrow_mut().contain(held);
+    Err(Cut::unproven(what))
+}
+
+fn preflight<'a, R, W>(rig: &R, inside: &W, gated: &Gated<'_>) -> Result<Checked<'a>, Ending>
+where
+    R: CellRig<'a>,
+    W: Inside<'a, R>,
+{
+    if inside.unproven(rig) {
+        return Err(Ending {
+            stopped: Stopped::Unproven("rig-unstopped".to_owned()),
+            ..Ending::clean("rig-unstopped")
+        });
+    }
+    inside
+        .binds(rig, &gated.local)
+        .map_err(Ending::named("binding"))?;
+    let held = LocalSource::local(&gated.local)
+        .map_err(|error| Ending::named("local")(format!("{error:?}")))?;
+    if held.pair() != gated.pair || inside.issued(rig, gated.pair) != gated.pair {
+        return Err(Ending::clean("pair"));
+    }
+    if gated.shape.bytes > rig.cap() {
+        let why = format!(
+            "bytes: the shape's {} bytes pass the rig's cap of {}",
+            gated.shape.bytes,
+            rig.cap()
+        );
+        return Err(Ending::named("sizing-pattern")(why));
+    }
+    let limits = inside.limits();
+    let (report, preempt) = (limits.report_timeout(), limits.preempt_timeout());
+    if report.min(preempt) < DEADLINE_FLOOR_US {
+        let why = format!(
+            "the limits' timeouts of {report} and {preempt} us fall below {DEADLINE_FLOOR_US} us"
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    if preempt > WINDOW_US {
+        let why = format!(
+            "the limits' preempt timeout of {preempt} us passes the window of {WINDOW_US} us"
+        );
+        return Err(Ending::named("bounds")(why));
+    }
+    let (planner, arena) = (rig.planner(), rig.arena());
+    carried((&planner, arena), limits, gated.shape).map_err(Ending::named("bounds"))?;
+    Ok(Checked {
+        limits,
+        planner,
+        arena,
+    })
+}
+
+fn carried(
+    (planner, arena): (&Planner, &BufferArena<TestPlatform>),
+    limits: ReservationLimits,
+    shape: &Shape,
+) -> Result<(), String> {
+    let depth = u32::from(planner.table_depth);
+    let burst = planner.tick.submit_burst.max(planner.tick.terminal_burst);
+    if burst > depth {
+        return Err(format!(
+            "the tick's burst of {burst} commands passes the rig's table depth of {depth}"
+        ));
+    }
+    let values = shape.values();
+    let commands = limits.commands();
+    let shares =
+        u64::from(values.read_commands) + u64::from(values.metadata_commands) + u64::from(commands);
+    if shares >= u64::from(depth) {
+        return Err(format!(
+            "the read, metadata and reservation commands, {shares} in all, leave no slot of the rig's table \
+             depth of {depth}"
+        ));
+    }
+    let pools = arena.config();
+    if let Some(kind) = (PoolKind::STORAGE.into_iter()).find(|kind| pools.pool(*kind).count == 0) {
+        return Err(format!("the arena holds no {kind:?} pool"));
+    }
+    let maintenance = arena.report(PoolKind::Maintenance).free;
+    if values.metadata_commands > maintenance {
+        let needed = values.metadata_commands;
+        return Err(format!(
+            "the shape's {needed} metadata commands pass the arena's {maintenance} free maintenance buffers"
+        ));
+    }
+    let pool = arena.report(PoolKind::Reservation);
+    if commands > pool.free {
+        let free = pool.free;
+        return Err(format!(
+            "the limits' {commands} reservation commands pass the arena's {free} free reservation buffers"
+        ));
+    }
+    let (bytes, held) = (limits.report_bytes(), pool.buffer_len);
+    if bytes > held {
+        let registrants = limits.registrants();
+        return Err(format!(
+            "a Report of {registrants} registrants takes {bytes} bytes, above the arena's reservation \
+             buffers of {held} bytes"
+        ));
+    }
+    Ok(())
+}
+
+fn endpoint(storage: &Storage<TestPlatform>, read_ops: u32) -> OwnerConfig {
+    let mut config = crate::net::owner_tests::OWNER;
+    config.request_slots = config.request_slots.min(read_ops).max(1);
+    config.peer_requests = config.peer_requests.min(config.request_slots);
+    let fills = u32::try_from(storage.fill_capacity()).unwrap_or(u32::MAX);
+    let room = config.request_slots.saturating_sub(config.get_reserve);
+    config.put.puts = config.put.puts.min(fills).min(room);
+    let peer_room = config.peer_requests.saturating_sub(config.peer_get_reserve);
+    config.put.peer_puts = config.put.peer_puts.min(config.put.puts).min(peer_room);
+    config.put.run_waiters = config.put.run_waiters.min(config.put.puts);
+    config
+}
+
+fn opened<'a, R, W>(
+    rig: &mut R,
+    inside: &mut W,
+    mut gated: Gated<'_>,
+    scope: &Scope<'_>,
+) -> Result<Tenured, Ending>
+where
+    R: CellRig<'a>,
+    W: Inside<'a, R>,
+{
+    let gate = HostGate::qualified();
+    let Checked {
+        limits,
+        planner,
+        arena,
+    } = preflight(rig, inside, &gated)?;
+    let bounded = |error: &dyn std::fmt::Debug| Ending::named("bounds")(format!("{error:?}"));
+    let bounds = Bounds::new(
+        limits.registrants(),
+        1,
+        WINDOW_US,
+        limits.report_timeout(),
+        REPORT_PERIOD_US,
+        0,
+    )
+    .map_err(|error| bounded(&error))?;
+    let periods = Periods::new(
+        &bounds,
+        VIEW_US,
+        LISTING_US,
+        (STORE_DEADLINE_US, LISTING_DEADLINE_US),
+    )
+    .map_err(|error| bounded(&error))?;
+    let packets = crate::net::owner_tests::packet_arena(32, 16_384);
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, 8)
+        .map_err(|error| Ending::named("packets")(format!("{error:?}")))?;
+    let sized = sizing::sized(gated.shape, gated.pattern, &BOUNDS)
+        .map_err(Ending::named("sizing-pattern"))?;
+    if crate::storage::contain(gated.ticks_ns)
+        .unwrap_or(None)
+        .is_none()
+    {
+        gated.stop.store(true, Ordering::Release);
+        return Err(Ending::clean("clock"));
+    }
+    let Prepared {
+        mut client,
+        holder,
+        shard,
+        inputs,
+        role,
+        reached,
+        recorded,
+        named,
+        seeded,
+        storage,
+    } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    let peers = crate::host::inputs::peers(&holder, &recorded, |_| None).unwrap_or_default();
+    let rig = RefCell::new(rig);
+    let inside = RefCell::new(inside);
+    let unplanned = TestPlatform::heap(4096);
+    let platform = storage
+        .as_ref()
+        .map_or(&unplanned, |storage| &storage.platform);
+    let turns = Turns::new(
+        &rig,
+        platform,
+        gated.ticks_ns,
+        gated.patience_us,
+        gated.stop,
+    );
+    let clocked = |ending: Ending| match turns.failed() {
+        true => Ending {
+            reason: joined(Some(ending.code), ending.reason),
+            code: "clock".to_owned(),
+            ..ending
+        },
+        false => ending,
+    };
+    let entries = crate::net::owner_tests::entries();
+    let (_near, owner_end, _net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let principals = &crate::net::owner_tests::PRINCIPALS[..1];
+    let barred: RefCell<Option<Ending>> = RefCell::new(None);
+    let (pair, lock) = (gated.pair, gated.local.lock);
+    let connect = || {
+        let issued = inside.borrow().issued(&**rig.borrow(), pair);
+        let barring = match LocalSource::local(lock).map(|record| record.pair()) {
+            Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
+            Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
+            Ok(_) => None,
+        };
+        if let Some(barring) = barring {
+            *barred.borrow_mut() = Some(barring);
+            let refused = SpdkAttachError::Authority(AdmissionError::Key);
+            return Err(ConnectError::Attach(refused));
+        }
+        match rig.borrow_mut().driver() {
+            Ok(capped) => Ok((inside.borrow_mut().wrap(capped, pair), pair)),
+            Err(refused) => {
+                let stop = match (refused.unproven, refused.stop) {
+                    (true, what) => {
+                        Err(Cut::unproven(what.unwrap_or_else(|| refused.code.clone())))
+                    }
+                    (false, Some(what)) => Err(Cut::new(what)),
+                    (false, None) => Ok(()),
+                };
+                *barred.borrow_mut() = Some(Ending {
+                    reason: refused.reason,
+                    ..Ending::behind(refused.code, stop)
+                });
+                Err(ConnectError::Attach(SpdkAttachError::Connect))
+            }
+        }
+    };
+    let fencer = Fencer::new(&gate, connect, limits, arena, &turns);
+    let mut plane = crate::failover::sim::Plane {
+        listed: BTreeMap::from([(holder.volume, vec![holder.instance.as_str().to_owned()])]),
+        down: 0,
+    };
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let Some(started) = turns.read() else {
+        return Err(Ending::clean("clock"));
+    };
+    let sources = Sources {
+        client: &mut client,
+        local: &mut gated.local,
+        plane: &mut plane,
+        refusals: &mut Refusals::default(),
+    };
+    let recovered = crate::host::recover(
+        &gate,
+        (role, reached),
+        (&inputs, &peers),
+        sources,
+        fencer,
+        Box::new(BootClock::default()),
+        (&mut status, started),
+    );
+    let stop = |disk| {
+        let capped = inside.borrow_mut().unwrap(disk);
+        rig.borrow_mut().stop_driver(capped)
+    };
+    let tenure = match recovered {
+        Recovery::Tenure(tenure) => tenure,
+        Recovery::Waits => return Err(clocked(Ending::clean("Recovery::Waits"))),
+        Recovery::Ended(ended) => {
+            let released = match ended.device {
+                Release::Driver(disk) => stop(disk),
+                Release::Outstanding(table) => kept(&rig, table, "fencer-table"),
+                Release::Unconnected => Ok(()),
+            };
+            let ending = barred.borrow_mut().take().unwrap_or_else(|| Ending {
+                reason: (exit_reason(&ended.exit))
+                    .or_else(|| ended.refusal.map(|refusal| format!("{refusal:?}"))),
+                ..Ending::clean(exit_code(&ended.exit))
+            });
+            let stopped = match (released, ending.stopped) {
+                (Ok(()), stopped) => stopped,
+                (released, _) => self::stopped(released),
+            };
+            return Err(clocked(Ending { stopped, ..ending }));
+        }
+    };
+    let storage = match &storage {
+        Ok(storage) => storage,
+        Err(ending) => {
+            let released = kept(&rig, tenure, "tenure");
+            return Err(clocked(Ending {
+                code: ending.code.clone(),
+                reason: ending.reason.clone(),
+                ..Ending::behind("", released)
+            }));
+        }
+    };
+    let endpoint = Endpoint {
+        config: endpoint(storage, gated.shape.values().read_ops),
+        keys: Keys {
+            principals,
+            entries: &entries[..1],
+            epoch: 1,
+            put: principals,
+        },
+        transport: owner_end,
+        receive: &receive,
+    };
+    let warm = tenure.warm().is_some();
+    let link = crate::host::link::Link::default();
+    let handover = Handover {
+        holder,
+        shard,
+        run: crate::host::link::tests::run(std::process::id()),
+        status: &link.status,
+        recovery: status,
+        tries: 1,
+    };
+    let attachment = Attachment {
+        storage,
+        clock: ScriptedClock::trusted(),
+        depth: planner.table_depth,
+        tick: planner.tick,
+    };
+    let mut budget = EngineBudget::new(planner.budget);
+    let withdrawn = Cell::new(false);
+    let brought = crate::host::bring_up(
+        &gate,
+        *tenure,
+        attachment,
+        endpoint,
+        &mut budget,
+        None,
+        || {
+            if gated.stop.load(Ordering::Acquire) && !withdrawn.replace(true) {
+                storage.withdraw();
+            }
+            turns.now()
+        },
+        handover,
+    );
+    let owner = match brought {
+        Ok(owner) => owner,
+        Err(unbrought) => {
+            let Unbrought { exit, custody, .. } = *unbrought;
+            let coded = |outcome| Ending {
+                reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),
+                ..match exit {
+                    Exit::Fault(_) => Ending::clean(exit_code(&exit)),
+                    _ => Ending::clean(OpenReason::Metadata(outcome).to_string()),
+                }
+            };
+            let (ending, released) = match custody {
+                Custody::Driver { disk, .. } => {
+                    let ending = Ending {
+                        reason: exit_reason(&exit),
+                        ..Ending::clean(exit_code(&exit))
+                    };
+                    (ending, stop(disk))
+                }
+                Custody::Volume { volume, .. } => {
+                    let ending = coded(volume.metadata_outcome());
+                    let patience = gated.patience_us;
+                    (ending, released(&rig, &turns, *volume, &stop, patience))
+                }
+                Custody::Owner(owner) => {
+                    let ending = coded(owner.volume_metadata_outcome());
+                    let ended = teardown(&gate, *owner, || turns.now(), gated.patience_us);
+                    let released = match ended {
+                        Ok(shutdown) => stop(shutdown.disk),
+                        Err(owner) => kept(&rig, owner, "shutdown"),
+                    };
+                    (ending, released)
+                }
+            };
+            return Err(clocked(Ending {
+                stopped: self::stopped(released),
+                ..ending
+            }));
+        }
+    };
+    let (open, code) = match (warm, role) {
+        (true, _) => (Opened::Warm, OpenReason::OpenedWarm),
+        (false, Role::Fresh) => (Opened::Cold, OpenReason::OpenedFresh),
+        (false, _) => (Opened::Cold, OpenReason::OpenedCold),
+    };
+    let code = code.to_string();
+    let installed = owner.recovery_report().warm.installed;
+    let session = (owner.tenure().generation().get(), owner.tenure().get());
+    let named_here = |client: Option<Client<_, _>>| {
+        let Some(mut client) = client else {
+            return Ok(false);
+        };
+        let read = (client.read::<ShardRecord>(Key::Shard(shard)))
+            .map_err(|error| format!("first publish read {}", store_code(&error)))?;
+        let checkpoint = read.value().checkpoint;
+        Ok(checkpoint.is_some_and(|checkpoint| checkpoint.session == session.1))
+    };
+    let mut observed: Option<u64> = None;
+    let (exit, released, write, named_at_end) = std::thread::scope(|threads| {
+        let (submit, submitted) = mpsc::channel::<u64>();
+        let (report, reported) = mpsc::channel::<Result<(), String>>();
+        let (seeded_here, code_here) = (&seeded, &code);
+        let writer = move || {
+            let Ok(turn_us) = submitted.recv() else {
+                return;
+            };
+            let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
+            let written = crate::storage::contain(|| {
+                (scope.start(named, seeded_here, first))
+                    .and_then(|()| scope.accepted(open, code_here, session))
+            });
+            let panicked = || "open record writer panicked".to_owned();
+            let written = written.unwrap_or_else(|_| Err(panicked()));
+            drop(report.send(written));
+        };
+        let spawned = match WRITER_REFUSED.with(|refused| refused.replace(false)) {
+            true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            false => std::thread::Builder::new()
+                .name("open-record-writer".to_owned())
+                .spawn_scoped(threads, writer)
+                .map(drop),
+        };
+        let mut write = match spawned {
+            Ok(()) => Write::Idle,
+            Err(error) => Write::Done(Err(format!("open record writer {:?}", error.kind()))),
+        };
+        let lane = CpuSet::current()
+            .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
+            .map_err(|error| format!("lane {:?}", error.kind()));
+        let mut duties = lane.and_then(|lane| {
+            let read = turns.read().ok_or_else(|| "capture clock".to_owned())?;
+            let policy = CapturePolicy::new(
+                CAPTURE,
+                read.saturating_mul(1_000),
+                &mut EngineBudget::unlimited(),
+            )
+            .map_err(|error| format!("capture {error:?}"))?;
+            let records = Records {
+                holder,
+                instance: &|_| None,
+            };
+            let standby = StandbyGate::qualified();
+            Duties::new((&gate, standby), lane, records, None, BOUNDS, periods)
+                .capturing(policy, EngineBudget::unlimited())
+                .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
+        });
+        let mut recovery = Vec::new();
+        let served = crate::host::serve(
+            &gate,
+            owner,
+            gated.stop,
+            || turns.now(),
+            |owner, now| {
+                let duties = match &mut duties {
+                    Ok(duties) => duties,
+                    Err(why) => return Some(Exit::Fault(why.clone())),
+                };
+                if let Write::Done(Err(why)) = &write {
+                    return Some(Exit::Fault(why.clone()));
+                }
+                let exit = duties.turn(owner, now);
+                match write {
+                    Write::Idle => {
+                        let checkpoint = (duties.open() == Open::Opened)
+                            .then(|| owner.report_entry(now, &duties.observed()))
+                            .flatten()
+                            .and_then(|entry| entry.checkpoint);
+                        let named = checkpoint.is_some_and(|named| named.session == session.1);
+                        if named && !turns.failed() {
+                            observed = Some(now);
+                            write = match submit.send(now) {
+                                Ok(()) => Write::Running,
+                                Err(_) => Write::Done(Err("open record writer".to_owned())),
+                            };
+                        }
+                    }
+                    Write::Running => {
+                        if let Some(done) = polled(&reported) {
+                            let faulted = done.as_ref().err().cloned();
+                            write = Write::Done(done);
+                            if let Some(why) = faulted {
+                                return Some(turned(exit, why));
+                            }
+                            (gated.opened)();
+                        }
+                    }
+                    Write::Done(_) => {}
+                }
+                exit
+            },
+            &mut recovery,
+            gated.patience_us,
+        );
+        drop(submit);
+        let (exit, released) = match served {
+            Served::Ended { exit, shutdown } => {
+                let crate::net::Shutdown { disk, .. } = *shutdown;
+                (exit, stop(disk))
+            }
+            Served::Kept {
+                ending,
+                kept: owner,
+            } => (ending, kept(&rig, owner, "shutdown")),
+        };
+        let client = duties.ok().map(|duties| {
+            LANE_ENDS.with(|ends| {
+                if let Some(ends) = ends.borrow_mut().as_mut() {
+                    ends();
+                }
+            });
+            duties.end()
+        });
+        if let Write::Running = write {
+            let lost = |_| Err("open record writer".to_owned());
+            write = Write::Done(reported.recv().unwrap_or_else(lost));
+        }
+        let named_at_end = match write {
+            Write::Done(Ok(())) => Ok(false),
+            _ => named_here(client),
+        };
+        (exit, released, write, named_at_end)
+    });
+    let written = match write {
+        Write::Done(done) => Some(done),
+        Write::Idle | Write::Running => None,
+    };
+    if !matches!(written, Some(Ok(()))) {
+        let record = match named_at_end {
+            Ok(true) => {
+                let turn_us = observed.or_else(|| turns.read());
+                let first = json!({"cause": "time-ceiling", "turn_us": turn_us});
+                scope.start(named, &seeded, first).err()
+            }
+            Ok(false) => None,
+            Err(why) => Some(why),
+        };
+        let (code, reason) = refusal(written, &exit);
+        return Err(clocked(Ending {
+            reason,
+            record,
+            ..Ending::behind(code, released)
+        }));
+    }
+    let detail = |exit: &Exit| match exit {
+        Exit::Fault(reason) => format!("Exit::Fault: {reason}"),
+        exit => format!("Exit::{exit:?}"),
+    };
+    let ended = match (&exit, turns.failed()) {
+        (Exit::Stopped, true) => Some("clock".to_owned()),
+        (exit, true) => Some(format!("clock, {}", detail(exit))),
+        (Exit::Stopped, false) => None,
+        (exit, false) => Some(detail(exit)),
+    };
+    Ok(Tenured {
+        open,
+        code,
+        reason: None,
+        ended,
+        stopped: self::stopped(released),
+        installed,
+        record: Recorded::Written,
+        start_unsettled: false,
+    })
+}
+
+enum Write {
+    Idle,
+    Running,
+    Done(Result<(), String>),
+}
+
+fn polled(reported: &mpsc::Receiver<Result<(), String>>) -> Option<Result<(), String>> {
+    match reported.try_recv() {
+        Ok(written) => Some(written),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err("open record writer".to_owned())),
+    }
+}
+
+fn released<'a, R, D, P>(
+    rig: &RefCell<&mut R>,
+    turns: &Turns<'_, '_, R>,
+    mut volume: crate::storage::Volume<'_, '_, P, D>,
+    stop: &dyn Fn(D) -> Result<(), Cut>,
+    patience_us: u64,
+) -> Result<(), Cut>
+where
+    R: CellRig<'a>,
+    D: Disk,
+    P: crate::storage::Platform,
+{
+    let mut out = Vec::with_capacity(16);
+    let first = turns.now();
+    let mut progress = volume.close();
+    while !matches!(progress, QuiesceProgress::Quiesced(_)) {
+        let Some(now) = turns.read() else {
+            break;
+        };
+        if now.saturating_sub(first) > patience_us {
+            break;
+        }
+        let _ = volume.poll_storage(now, &mut out);
+        out.clear();
+        progress = volume.close();
+    }
+    if !matches!(progress, QuiesceProgress::Quiesced(_)) {
+        let what = format!("close {progress:?}");
+        return kept(rig, volume, &what);
+    }
+    match volume.release_driver() {
+        Ok((_, disk)) => stop(disk),
+        Err(held) => {
+            let what = format!("release-driver {:?}", held.1);
+            kept(rig, held, &what)
+        }
+    }
+}

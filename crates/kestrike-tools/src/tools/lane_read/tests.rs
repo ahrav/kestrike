@@ -15,7 +15,7 @@ fn each_recorded_read_gives_the_program_s_output_and_exit_code() {
     });
 }
 
-/// The lane script starts the tool by seventeen lines, each `bash scripts/tool.sh lane-read`,
+/// The lane script invokes the tool with `bash scripts/tool.sh lane-read`,
 /// a word and the word's operands. A word outside the tool's table, or a start with another
 /// count of operands, would end its lane line with the usage.
 #[test]
@@ -48,6 +48,7 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
         "loom-crate",
         "loom-modules",
         "miri-controls",
+        "other-features",
         "qualified",
         "quint-apalache",
         "quint-archives",
@@ -56,6 +57,7 @@ fn each_word_the_lane_script_starts_is_one_the_tool_serves() {
         "tlc-digests",
         "tlc-prefix",
         "tlc-urls",
+        "unheld",
         "verus",
         "worker-executables",
     ];
@@ -73,6 +75,10 @@ fn a_word_the_tool_does_not_serve_or_one_with_other_operands_is_refused_with_the
         &["tlc-prefix"],
         &["build-record", "a", "b"],
         &["worker-executables"],
+        &["other-features", "whole"],
+        &["other-features", "whole", "part", "more"],
+        &["unheld"],
+        &["unheld", "unheld.txt", "more"],
     ] {
         let args: Vec<OsString> = words.iter().map(OsString::from).collect();
         let refused = answer(&args, OsStr::new("absent.json"));

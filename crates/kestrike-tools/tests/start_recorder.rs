@@ -20,8 +20,9 @@
 //! diagnostic makes the output differ from [`RECORDED`].
 //!
 //! The comparison checks source tokens, so it covers the registrations spelled in the selected
-//! sources. The runtime test starts the harness under the deadline of `restart::bounded` and
-//! checks that the harness writes help to standard error when standard output starts closed.
+//! sources. Two runtime tests start the harness: one checks that the harness writes help to
+//! standard error when standard output starts closed, the other that it writes the usage to
+//! standard output when standard error starts closed.
 
 use std::fs;
 use std::io::Read as _;
@@ -846,22 +847,21 @@ fn the_walk_refuses_each_entry_that_could_hold_an_unread_source_and_passes_over_
 }
 
 #[cfg(target_os = "linux")]
+fn started(closed: &str, argument: &str) -> std::process::Output {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", &format!("exec \"$@\"{closed}"), "sh"])
+        .arg(env!("CARGO_BIN_EXE_kestrike-tools"))
+        .arg(&top)
+        .args(["chaos-run-scenario", argument])
+        .env_clear();
+    crate::restart::bounded(command, std::time::Duration::from_secs(60))
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn the_harness_writes_its_help_on_standard_error_where_it_started_without_standard_output() {
-    use std::process::Command;
-    use std::time::Duration;
-
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let started = |closed: &str, argument: &str| {
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", &format!("exec \"$@\"{closed}"), "sh"])
-            .arg(env!("CARGO_BIN_EXE_kestrike-tools"))
-            .arg(&top)
-            .args(["chaos-run-scenario", argument])
-            .env_clear();
-        crate::restart::bounded(command, Duration::from_secs(60))
-    };
     let open = started("", "--help");
     assert_eq!(open.status.code(), Some(2), "{open:?}");
     assert!(
@@ -881,14 +881,30 @@ fn the_harness_writes_its_help_on_standard_error_where_it_started_without_standa
         (Some(2), &Vec::new(), &Vec::new()),
         "the harness exits 2 where descriptors 1 and 2 were closed at the start"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_harness_writes_its_usage_on_standard_output_where_it_started_without_standard_error() {
+    let help = started("", "--help").stdout;
+    let block = help.windows(2).position(|pair| pair == b"\n\n");
+    let usage = &help[..=block.expect("a blank line ends the usage block of the help")];
+    assert!(usage.starts_with(b"usage: chaos-run-scenario "), "{help:?}");
     let refused = started("", "--no-such-option");
     assert_eq!(refused.status.code(), Some(2), "{refused:?}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
-    assert!(!refused.stderr.is_empty(), "{refused:?}");
-    let unheard = started(" 2>&-", "--no-such-option");
-    assert_eq!(unheard.status.code(), Some(2), "{unheard:?}");
     assert!(
-        unheard.stdout.starts_with(b"usage: chaos-run-scenario ") && unheard.stderr.is_empty(),
-        "the usage goes to standard output where descriptor 2 was closed at the start: {unheard:?}"
+        refused.stderr.starts_with(usage) && refused.stderr.len() > usage.len(),
+        "the usage and the refusal go to standard error: {refused:?}"
+    );
+    let unheard = started(" 2>&-", "--no-such-option");
+    assert_eq!(
+        (
+            unheard.status.code(),
+            &unheard.stdout[..],
+            &unheard.stderr[..]
+        ),
+        (Some(2), usage, &[][..]),
+        "the usage goes to standard output where descriptor 2 was closed at the start"
     );
 }

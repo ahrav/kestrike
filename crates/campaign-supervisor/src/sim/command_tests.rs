@@ -565,6 +565,138 @@ fn a_symlink_in_the_given_artifact_prefix_is_refused() {
     assert!(!elsewhere.join("missing").exists());
 }
 
+/// The artifact store opens over the directory the command made and
+/// holds. The test renames another empty directory onto the artifact
+/// directory's path once the creation's checks are done; the command
+/// ends incomplete and leaves that directory in place and empty.
+#[test]
+fn an_artifact_store_opens_no_directory_that_takes_its_path_behind_the_creation() {
+    a_substitute_behind_the_creation_stays_in_place(0o700, false);
+}
+
+#[test]
+fn an_artifact_store_leaves_a_substitute_of_another_mode_in_place() {
+    a_substitute_behind_the_creation_stays_in_place(0o755, false);
+}
+
+#[test]
+fn an_artifact_store_leaves_a_substitute_whose_lock_is_held_in_place() {
+    a_substitute_behind_the_creation_stays_in_place(0o700, true);
+}
+
+#[test]
+fn an_artifact_store_leaves_a_substitute_it_cannot_open_in_place() {
+    if crate::sys::euid() == 0 {
+        return;
+    }
+    a_substitute_behind_the_creation_stays_in_place(0o300, false);
+}
+
+fn a_substitute_behind_the_creation_stays_in_place(mode: u32, locked: bool) {
+    use crate::step::Step;
+    use crate::store::fixture::{Case, observed, scripted, snapshot};
+    use std::os::unix::fs::PermissionsExt;
+    let leg = format!("a substitute of mode {mode:o}, lock held: {locked}");
+    let case = Case::new();
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir(&artifacts).expect("the artifacts directory");
+    let options = Options {
+        artifacts: artifacts.clone(),
+        run_id: Some("fixed".to_owned()),
+        watchdog: None,
+    };
+    let (clean, steps) = scripted([], || open(&options).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed command opens its artifact store"
+    );
+    let directory = artifacts.join("fixed");
+    std::fs::remove_dir_all(&directory).expect("the probe's directory is removed");
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the command makes its artifact directory");
+    let changes = steps[made..].iter().enumerate();
+    let mut changes = changes.filter(|(_, step)| **step == Step::Chmod);
+    let (last, _) = changes
+        .nth(1)
+        .expect("premise: the creation changes two permissions");
+    let behind = made + last + 1;
+    let substitute = case.root.join("substitute");
+    std::fs::create_dir(&substitute).expect("the substitute is made");
+    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(mode))
+        .expect("the substitute takes its mode");
+    let held = locked.then(|| {
+        let held = std::fs::File::open(&substitute).expect("the substitute opens");
+        held.try_lock()
+            .expect("premise: the test locks the substitute");
+        held
+    });
+    let mut reached = 0_usize;
+    let (from, onto) = (substitute, directory.clone());
+    let result = observed(
+        move |_| {
+            if reached == behind {
+                std::fs::rename(&from, &onto).expect("the substitute takes the made path");
+            }
+            reached += 1;
+        },
+        || open(&options).map(drop),
+    );
+    let Stop(class, reason) = result.expect_err("a store opens over the substitute");
+    assert_eq!(class, Sim::Incomplete, "{leg}: {reason}");
+    assert!(
+        directory.is_dir(),
+        "{leg}: the command removed the substitute"
+    );
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .expect("the substitute takes a mode its entries list under");
+    assert!(
+        snapshot(&directory).is_empty(),
+        "{leg}: the command wrote into a directory it did not make"
+    );
+    drop(held);
+}
+
+#[test]
+fn a_refused_artifact_directory_stays_in_place_and_the_reason_names_it() {
+    use crate::store::fixture::{Case, snapshot};
+    let case = Case::new();
+    let artifacts = case.root.join("artifacts");
+    std::fs::create_dir(&artifacts).expect("the artifacts directory");
+    let options = Options {
+        artifacts: artifacts.clone(),
+        run_id: Some("fixed".to_owned()),
+        watchdog: None,
+    };
+    let directory = artifacts.join("fixed");
+    let Stop(class, reason) = std::thread::scope(|scope| {
+        let masked = scope.spawn(|| {
+            crate::sys::private_fs(0o277).expect("premise: the thread takes its own umask");
+            open(&options).map(drop)
+        });
+        masked.join().expect("the thread finishes")
+    })
+    .expect_err("premise: the store refuses a directory made under the umask 0277");
+    assert_eq!(class, Sim::Rejected, "{reason}");
+    assert!(
+        reason.contains("Mode("),
+        "premise: a mode refusal: {reason}"
+    );
+    assert!(
+        directory.is_dir(),
+        "the command removed the directory the store refused: {reason}"
+    );
+    assert!(
+        reason.contains(&directory.display().to_string()),
+        "the reason names no directory: {reason}"
+    );
+    std::fs::set_permissions(
+        &directory,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .expect("the directory takes a mode its entries list under");
+    assert!(snapshot(&directory).is_empty());
+}
+
 fn partial_command(bytes: usize) -> (crate::store::fixture::Case, Command) {
     let case = crate::store::fixture::Case::new();
     let store = Store::open(&case.state).unwrap();

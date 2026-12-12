@@ -103,6 +103,33 @@ impl Args {
     }
 }
 
+/// Opens the hardware store of the state directory at `state` with a view
+/// of that directory, making both when `initialize` is set.
+///
+/// The view holds the state directory whose marker this call read through
+/// the view's handle. The store's locked directory is the entry `hardware`
+/// beneath that handle: the directory this call made there, held from its
+/// creation's checks on, or, for an entry that stood before the call, the
+/// directory this call opened by that name. The store opens by its path
+/// through [`Store::open_as`], which compares the locked directory's device
+/// and inode with that directory's ahead of its first write, and a store that
+/// marks an unmarked state directory opens the same way against the view's
+/// root. Behind the store's lock the call requires that the view's path
+/// still names the view's root and that the entry `hardware` beneath it is
+/// still the store's directory; a move behind that check is outside it.
+/// Without `initialize`, the entry's marker is read through the entry's
+/// handle before the store opens. An entry `hardware` that exists before
+/// the call keeps its mode and its default ACL.
+///
+/// # Errors
+///
+/// [`crate::store::Error::Replaced`] when the store's path names another
+/// directory than the one this call made or opened beneath the checked
+/// parent, or when an entry that stood at the creation is absent at the
+/// open; [`Error::Rejected`] for a path
+/// with a noncanonical component, a file-size limit below the marker's
+/// length, or, without `initialize`, an absent hardware store; and each
+/// error of the view's and the store's opens and of the marker reads.
 fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, View), Error> {
     let limit = crate::sys::controller_file_limit()?;
     let minimum = crate::store::MARKER_BYTES.len() as u64;
@@ -129,26 +156,38 @@ fn hardware_store(state: &std::path::Path, initialize: bool) -> Result<(Store, V
     match view.require_state_marker() {
         Ok(()) => {}
         Err(crate::store::Error::Refused(crate::store::Refusal::Unmarked)) if initialize => {
-            drop(Store::open(state)?);
+            drop(Store::open_as(state, view.root().identity())?);
+            view.require_state_marker()?;
         }
         Err(error) => return Err(error.into()),
     }
     let hardware = view.path().join("hardware");
-    if initialize {
-        match crate::store::create_dir(&hardware) {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            result => result?,
+    let made = if initialize {
+        match crate::store::create_dir_beneath(view.root(), &super::name("hardware")) {
+            Ok(made) => Some(made),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(error) => return Err(error.into()),
         }
     } else {
-        if view
-            .open_dir(view.root(), &super::name("hardware"))?
-            .is_none()
-        {
-            return Err(Error::Rejected("hardware run absent".into()));
-        }
-        crate::store::View::open(&hardware)?.require_state_marker()?;
+        None
+    };
+    let child = match made {
+        Some(made) => made,
+        None => match view.open_dir(view.root(), &super::name("hardware"))? {
+            Some(child) => child,
+            None if initialize => return Err(crate::store::Error::Replaced.into()),
+            None => return Err(Error::Rejected("hardware run absent".into())),
+        },
+    };
+    if !initialize {
+        view.require_marker(&child)?;
     }
-    Ok((Store::open(&hardware)?, view))
+    let store = Store::open_as(&hardware, child.identity())?;
+    let entry = view.open_dir(view.root(), &super::name("hardware"))?;
+    if !view.current()? || entry.is_none_or(|entry| entry.identity() != child.identity()) {
+        return Err(crate::store::Error::Replaced.into());
+    }
+    Ok((store, view))
 }
 
 fn execute(args: &[OsString]) -> Result<(serde_json::Value, Supervisor), Error> {
@@ -191,3 +230,7 @@ fn execute(args: &[OsString]) -> Result<(serde_json::Value, Supervisor), Error> 
     };
     Ok((serde_json::json!(record), exit))
 }
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;

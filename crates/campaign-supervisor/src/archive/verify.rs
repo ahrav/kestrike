@@ -143,10 +143,21 @@ impl Archive {
     /// table cannot be read or the build record or the archive's directory
     /// fails its `fsync`.
     pub fn load(path: &Path) -> Result<Self, Invalid> {
+        Self::load_checked(path, None)
+    }
+
+    pub(super) fn load_as(path: &Path, expected: (u64, u64)) -> Result<Self, Invalid> {
+        Self::load_checked(path, Some(expected))
+    }
+
+    fn load_checked(path: &Path, expected: Option<(u64, u64)>) -> Result<Self, Invalid> {
         let view = View::open(path).map_err(|error| match error {
             store::Error::Unreadable(why) => Invalid::Unreadable(path.display().to_string(), why),
             error => Invalid::store(error),
         })?;
+        if expected.is_some_and(|expected| view.root().identity() != expected) {
+            return Err(Invalid::Changed);
+        }
         searchable(view.path())?;
         let verified = view
             .read_record::<Build>(view.root(), &name(RECORD))

@@ -120,6 +120,8 @@ static ARMED: AtomicPtr<Armed> = AtomicPtr::new(std::ptr::null_mut());
 thread_local! {
     /// The number of [`fallible`] calls the thread is inside.
     static EXEMPT: Cell<usize> = const { Cell::new(0) };
+    /// The number of [`unyielding`] calls the thread is inside.
+    static KEEPING: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The record of the first [`arm`] call, which `arm` stores without asking the allocator.
@@ -264,6 +266,23 @@ pub fn fallible<T>(work: impl FnOnce() -> T) -> T {
     EXEMPT.with(|depth| depth.set(depth.get().saturating_add(1)));
     let _leave = Leave;
     work()
+}
+
+/// `unyielding` runs `work` inside [`fallible`] and keeps the decision reserve of [`reserve`]
+/// on the calling thread. When the inner allocator refuses an allocation inside `work`,
+/// [`Refusing`] returns null after one attempt, preserves the reserve's mapping and leaves the
+/// flag read by [`short`] unchanged. Calls nest.
+pub fn unyielding<T>(work: impl FnOnce() -> T) -> T {
+    /// `Leave` releases one level when `work` returns or unwinds.
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            let _ = KEEPING.try_with(|depth| depth.set(depth.get().saturating_sub(1)));
+        }
+    }
+    KEEPING.with(|depth| depth.set(depth.get().saturating_add(1)));
+    let _leave = Leave;
+    fallible(work)
 }
 
 /// `whole` writes `rest` on `fd` until it is complete and retries `EINTR`.
@@ -427,13 +446,39 @@ pub fn short() -> bool {
 }
 
 /// `yielded` releases the decision reserve once and records the refusal. A fallible
-/// caller receives the second refusal as an allocation error.
+/// caller receives the second refusal as an allocation error. On a thread inside
+/// [`unyielding`], `yielded` preserves the reserve's mapping and the refusal flag and returns
+/// `false`.
 fn yielded() -> bool {
-    if !released() {
+    if KEEPING.try_with(Cell::get).is_ok_and(|depth| depth > 0) || !released() {
         return false;
     }
     SHORT.store(true, Ordering::Release);
     true
+}
+
+/// `yielded_to_stack` releases the decision reserve when the soft `RLIMIT_AS` limit is finite
+/// or `getrlimit` fails, and records the release for [`short`]. The decision reserve and stack
+/// growth share the soft `RLIMIT_AS` budget. A soft limit of `RLIM_INFINITY` preserves the
+/// reserve.
+///
+/// After the reserve is released, [`yielded`] returns `false`, and the allocator passes
+/// each null allocation result to [`refused`]. A judge that reads `true` from [`short`]
+/// replaces its decision's verdict, a decode diagnostic included, with a judge fault. Both
+/// effects fail closed: the stage ends as [`refused`] ends it or with a judge fault, which
+/// reads `INVALID`.
+pub fn yielded_to_stack() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit` for the
+    // length of the call.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_AS, &raw mut limit) } == 0;
+    let unlimited = read && limit.rlim_cur == libc::RLIM_INFINITY;
+    if !unlimited && released() {
+        SHORT.store(true, Ordering::Release);
+    }
 }
 
 /// `Refusing` passes each call to the allocator it holds and returns that allocator's result. At
@@ -449,7 +494,8 @@ pub struct Refusing<A>(pub A);
 // allocator's result, so the contract a caller must keep and the blocks a caller gets are the
 // inner allocator's. The wrapper retries with the same arguments only if the result is null
 // and `yielded()` returns `true`; a null `realloc` leaves its block valid for the retry.
-// `yielded` allocates nothing and does not unwind: it reads the thread's `EXEMPT`, swaps one
+// `yielded` allocates nothing and does not unwind: it reads the thread's `KEEPING`, a
+// thread-local `Cell` with a constant initializer and no destructor, swaps one
 // atomic pointer and calls `munmap` on the mapping `reserve` made. `refused`
 // allocates nothing and does not unwind. `refused` returns
 // immediately if `ARMED` is null or the thread's `EXEMPT`, a thread-local `Cell` with a constant

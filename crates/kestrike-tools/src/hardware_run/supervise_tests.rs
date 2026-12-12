@@ -131,29 +131,14 @@ fn role_of_the_supervised_cases() {
 /// The C library's `syscall` takes each operand as a long word.
 type Word = libc::c_long;
 
+/// `pidfd_open` opens a pidfd for the process that holds `pid` through the test support's checked
+/// open, which owns the value the kernel's `pidfd_open` returns once `/proc` shows it as a pidfd of
+/// that process, a child of the caller or not.
 fn pidfd_open(pid: u32) -> OwnedFd {
-    let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
-    // SAFETY: the number selects `pidfd_open(pid, flags)`, which takes two integers and reads no
-    // memory of the caller. The kernel's `pidfd_open` reads the first two of the six long words.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_open,
-            Word::from(pid),
-            0 as Word,
-            0 as Word,
-            0 as Word,
-            0 as Word,
-            0 as Word,
-        )
-    };
-    let fd = i32::try_from(fd).expect("a descriptor fits i32");
-    assert!(
-        fd >= 0,
-        "pidfd_open({pid}): {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: `fd` is the descriptor `pidfd_open` returned, owned by no other value.
-    unsafe { OwnedFd::from_raw_fd(fd) }
+    let id = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    let opened = crate::process_support::opened(id);
+    assert!(opened.is_ok(), "pidfd_open({pid}): {opened:?}");
+    opened.expect("the open's descriptor")
 }
 
 /// `pidfd_send_signal` asks the kernel to send `signal` to the process that the pidfd `fd` names

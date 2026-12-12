@@ -115,7 +115,24 @@ impl View {
     }
 
     pub(crate) fn require_state_marker(&self) -> Result<(), Error> {
-        match bounded(&self.root, super::MARKER, super::MARKER_BYTES.len() as u64) {
+        self.require_marker(&self.root)
+    }
+
+    /// Requires the state marker in `dir`, a directory this view opened
+    /// beneath its root, read through `dir`'s own handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] holding [`Refusal::Unmarked`] for a directory
+    /// without the marker and [`Refusal::Marker`] for a marker of other
+    /// bytes; [`Error::Unreadable`] for a marker that fails to read.
+    ///
+    /// # Panics
+    ///
+    /// When `dir` lies under another view.
+    pub(crate) fn require_marker(&self, dir: &Dir) -> Result<(), Error> {
+        self.owns(dir);
+        match bounded(dir, super::MARKER, super::MARKER_BYTES.len() as u64) {
             Ok(Some(marker)) if marker.bytes() == super::MARKER_BYTES => Ok(()),
             Ok(None) => Err(Refusal::Unmarked.into()),
             Ok(Some(_)) | Err(Unreadable::Oversize) => Err(Refusal::Marker.into()),
