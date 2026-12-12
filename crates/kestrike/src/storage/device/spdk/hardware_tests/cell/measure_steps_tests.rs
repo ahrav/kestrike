@@ -496,7 +496,7 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         .map(|tools| tools.sha256());
     assert_eq!(kept, held.as_ref().ok().map(|tools| tools.sha256()));
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let at = |call: &str| command.find(call).unwrap();
     let image = at("runnable(&tools, device.step)?");
     assert!(
@@ -1506,14 +1506,17 @@ fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting
     assert_eq!((end.unstopped, end.unproven), (false, false));
 
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let tail = concat!(
-        "    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());\n",
-        "    if unproven {\n",
-        "        let boot = || Some(device.boot.clone());\n",
-        "        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
-        "    }\n",
+        "    let hold = || {\n",
+        "        if unproven {\n",
+        "            let boot = || Some(device.boot.clone());\n",
+        "            mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
+        "        }\n",
+        "    };\n",
+        "    let out = &mut std::io::stdout().lock();\n",
+        "    let exit = finished_held(&sealed_in, ended, locked, out, hold);\n",
         "    parted(sealing, unstopped);\n",
     );
     assert!(command.contains(tail), "{command}");
@@ -3021,7 +3024,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
 #[test]
 fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_each_tool() {
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     let sized = "let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;";
     let head = "{
@@ -3574,53 +3577,113 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     }
 }
 
-/// `read_within` hands back each answer of a read that returns inside the time, runs the read on another thread than its caller's, and starts no read with no time left. A read that is still running when the time passes is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own.
+/// `read_within` hands back each answer of a read that returns inside the time and runs the read on another thread than its caller's. With no time left, behind a start that is refused, and on a thread that first runs behind the wait's end, it runs no read. A read with no answer when the wait ends is refused with the time named while it stays blocked, and a read that ends with no answer is refused in words of its own. The wait behind the thread's start takes what the caller has left then: a start that spends the caller's time leaves the wait none, or the rest.
 #[test]
 fn a_node_read_apart_answers_inside_its_caller_s_time_or_is_refused_at_its_end() {
+    use super::measure::read_started;
+    use super::tools::Reading;
     use std::sync::mpsc;
     use std::time::Duration;
-    const AMPLE: Duration = Duration::from_secs(30);
+    const AMPLE: Duration = Duration::from_secs(10);
+    let ample = || AMPLE;
     let own = std::thread::current().id();
     let (ran, reader) = mpsc::channel();
     let read = move || {
         ran.send(std::thread::current().id()).unwrap();
         Some("Short 512".to_owned())
     };
-    let answered = read_within(Box::new(read), AMPLE);
+    let answered = read_within(Box::new(read), &ample);
     assert_eq!(answered, Ok(Some("Short 512".to_owned())));
     assert_ne!(reader.recv().unwrap(), own, "the read ran on its caller");
-    assert_eq!(read_within(Box::new(|| None), AMPLE), Ok(None));
+    assert_eq!(read_within(Box::new(|| None), &ample), Ok(None));
 
-    let unstarted = read_within(
-        Box::new(|| panic!("a read with no time left")),
-        Duration::ZERO,
-    );
+    // Each read below holds its channel's one sender: a receive that ends disconnected with no message shows a read that was dropped and never ran.
+    let (ran, unrun) = mpsc::channel::<()>();
+    let read = move || ran.send(()).ok().map(|()| String::new());
+    let unstarted = read_within(Box::new(read), &|| Duration::ZERO);
     let no_time = "the block node's read has no time left and is not started";
     assert_eq!(unstarted, Err(no_time.to_owned()));
+    assert!(unrun.recv().is_err(), "a read with no time left ran");
 
-    let (go, held) = mpsc::channel::<()>();
-    let (returned, ended) = mpsc::channel();
-    let blocked = move || {
-        let _ = held.recv_timeout(AMPLE);
-        let _ = returned.send(());
-        Some("ok".to_owned())
+    let (ran, unrun) = mpsc::channel::<()>();
+    let read = move || ran.send(()).ok().map(|()| String::new());
+    let refusing = |_: Reading| Err(io::Error::from(io::ErrorKind::WouldBlock));
+    let refused = read_started(Box::new(read), &ample, refusing);
+    let no_thread = "the block node's read: its thread: WouldBlock";
+    assert_eq!(refused, Err(no_thread.to_owned()));
+    assert!(unrun.recv().is_err(), "a read behind a refused start ran");
+
+    let (ran, unrun) = mpsc::channel::<()>();
+    let read = move || ran.send(()).ok().map(|()| String::new());
+    let kept = std::cell::RefCell::new(None);
+    let late_start = |reading: Reading| {
+        kept.replace(Some(reading));
+        Ok(())
     };
-    let opened = std::time::Instant::now();
-    let late = read_within(Box::new(blocked), Duration::from_millis(50));
-    let waited = opened.elapsed();
-    let named = "the block node's read gave no answer inside the 50 ms its caller had left";
-    assert_eq!(late, Err(named.to_owned()));
-    assert!(
-        waited >= Duration::from_millis(50) && waited < AMPLE / 2,
-        "{waited:?}"
-    );
-    assert!(ended.try_recv().is_err(), "the read is still blocked");
-    go.send(()).unwrap();
-    ended
-        .recv_timeout(AMPLE)
-        .expect("the read returns once let go");
+    let asked = Cell::new(0);
+    let spent = || match asked.replace(asked.get() + 1) {
+        0 => AMPLE,
+        _ => Duration::ZERO,
+    };
+    let unscheduled = read_started(Box::new(read), &spent, late_start);
+    let named = "the block node's read gave no answer inside the 10000 ms its caller had left";
+    assert_eq!(unscheduled, Err(named.to_owned()));
+    (kept.take().expect("the start was asked"))();
+    assert!(unrun.recv().is_err(), "a thread behind the wait's end read");
 
-    let ended = read_within(Box::new(|| std::panic::resume_unwind(Box::new(()))), AMPLE);
+    let rows = [
+        (
+            "a wait of its whole time",
+            Duration::from_millis(50),
+            50,
+            50,
+        ),
+        ("a start that spends all the time", AMPLE, 0, 10_000),
+        ("a start that spends a part", AMPLE, 50, 10_000),
+    ];
+    for (row, ahead, behind_ms, named_ms) in rows {
+        let behind = Duration::from_millis(behind_ms);
+        let (go, held) = mpsc::channel::<()>();
+        let (begun, began) = mpsc::channel();
+        let (returned, ended) = mpsc::channel();
+        let blocked = move || {
+            let _ = begun.send(());
+            let _ = held.recv_timeout(AMPLE);
+            let _ = returned.send(());
+            Some("ok".to_owned())
+        };
+        let asked = Cell::new(0);
+        // `left` waits up to `AMPLE` for the read's start signal before it returns `behind`, so `read_within` opens its wait after the read begins.
+        let left = || {
+            asked.set(asked.get() + 1);
+            match asked.get() {
+                1 => ahead,
+                _ => {
+                    let begins = began.recv_timeout(AMPLE);
+                    begins.expect("the read begins ahead of the wait");
+                    behind
+                }
+            }
+        };
+        let opened = std::time::Instant::now();
+        let late = read_within(Box::new(blocked), &left);
+        let waited = opened.elapsed();
+        let named = format!(
+            "the block node's read gave no answer inside the {named_ms} ms its caller had left"
+        );
+        assert_eq!(late, Err(named), "{row}");
+        assert_eq!(asked.get(), 2, "{row}: ahead of the start and behind it");
+        assert!(waited >= behind && waited < AMPLE / 2, "{row}: {waited:?}");
+        assert!(
+            ended.try_recv().is_err(),
+            "{row}: the read is still blocked"
+        );
+        go.send(()).expect("the read is running");
+        let returns = ended.recv_timeout(AMPLE);
+        returns.unwrap_or_else(|_| panic!("{row}: the read returns once let go"));
+    }
+
+    let ended = read_within(Box::new(|| std::panic::resume_unwind(Box::new(()))), &ample);
     let unanswered = "the block node's read ended with no answer";
     assert_eq!(ended, Err(unanswered.to_owned()));
 }
@@ -3732,7 +3795,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
             assert!(!tokens.contains(&name), "{place} names {name}");
         }
     }
-    let command = tokens(body("pub(crate) fn command("));
+    let command = tokens(body("fn measured("));
     let staged = ["let", "ran", "=", "staged", "("];
     let from = command.windows(staged.len()).position(|at| at == staged);
     let behind = &command[from.unwrap()..];
@@ -3783,7 +3846,7 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
 fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_write_of_state() {
     use crate::oracle::guard_tests::tokens;
     let source = include_str!("measure.rs");
-    let command = &source[source.find("pub(crate) fn command(").unwrap()..];
+    let command = &source[source.find("fn measured(").unwrap()..];
     let command = tokens(&command[..command.find("\n}\n").unwrap()]).concat();
     let at = |text: &str| {
         assert_eq!(command.matches(text).count(), 1, "{text}");

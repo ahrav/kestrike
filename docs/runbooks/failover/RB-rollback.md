@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest or cannot read one of its two lists, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or step 1's list of the builds that attached a device of the zone shows a build that declares writes of recovery block version `0x8005` while `0x8005` lies outside the earlier artifact's declared recovery block read range, or a retained shard record is stored in format 4 while shard format 4 lies outside the earlier artifact's declared shard record read range, or a shard record's format cannot be read, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made and any wave an earlier send of the rollback installed stopped by [RB-emergency-stop](RB-emergency-stop.md); or a check ahead of a host's move outside the gate in step 3 stops the installed wave by [RB-emergency-stop](RB-emergency-stop.md) with that host not moved; or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -516,6 +516,31 @@ generations only rise across it.
   restart for a host of that color (`Gate::advance`, `Gate::candidates`): record the host and the shard it gained and escalate to `{escalation_owner}`. The read of the installed color, of the colors recorded done and of the colors still to run is `TBD - BLOCKS EXECUTION`: the `gate` field of `status.json` holds `state` and `reason` alone. A `Rollback` for a later color of the release waits for that
   escalation's answer. A restart in place moves that shard's owner to the earlier artifact only through a
   `Rollback` of another release id under step 2. Where the shard's record names an enrolled standby whose host runs the earlier artifact or belongs to a color whose wave of the release is still to run, a handoff of the shard by [RB-handoff](RB-handoff.md), under that runbook's own checks, is the escalation owner's other path, and a send for a later color waits until that transfer has settled onto that standby. The read of the build that the standby's host runs, and that its supervisor would start, for the process that takes the shard: `TBD - BLOCKS EXECUTION`. The condition is read on the transfer's target, which the gate takes from the record's standby at the tick that admits the handoff (`Gate::handoff`), and RB-handoff step 2 marks a handoff that must reach a named standby `TBD - BLOCKS EXECUTION`, a mark this path carries: read the admitted action's target, and where it is another standby than the one read here, the path ends there and the escalation stands, with that target recorded. Where the admitted handoff ends with no transfer, at a refusal, an `Abandon` or an outcome unresolved at RB-handoff's bound, the path ends there the same way, with the shard and the action's state recorded.
+  The order at the controller's start is that of [RB-wave](RB-wave.md) step 3: a controller that finds the loop
+  it serves with no open phase, a loop in a new process or one never opened, first opens the deploy phase and
+  rebuilds it from its action log and its standing moves (`ZoneLoop::open_deploy`, then
+  `ZoneLoop::rebuild_deploy` until it succeeds), and only then sends a command or moves a host outside the
+  gate. A controller that restarts and finds the loop's phase still open does not open it again: an open
+  replaces the gate and its latched halt, which a rebuild does not restore; it keeps the live gate and
+  reconciles its own log with it. The controller passes that open a `started_s` strictly above every one an earlier loop of the zone opened
+  with, and leaves the successor closed and escalates where it cannot establish such a value. The controller reads whether the phase is open from its own record and from no
+  published status, sends no command and no rebuild as a probe, opens no phase on a successor of a gate that its record reads `Halted`, or reads `Held` with `rebuilding`
+  with no record that it held no halt, or whose last state
+  its record does not hold, takes each action that the lost halt withheld out of the log it gives that
+  successor's rebuild or records why it sends it again, and rebuilds an open phase that its record holds no successful rebuild of
+  before any command or move,
+  each as [RB-wave](RB-wave.md) step 3 states. A controller that keeps running reopens no phase whose gate
+  reads `Halted`, or whose state it holds no reading of, until the halt's cause is repaired and `{approver}`
+  agrees, and before that reopen it takes each action that the halt withheld out of the log it gives the
+  rebuild or records why it sends it again, as that step states: a reopen installs a new gate that holds no
+  halt of the gate it replaces. A loop whose configuration names the controller gives no host a new role and flips no replacement
+  from its own start until that rebuild has succeeded, and a loop whose configuration names no controller
+  refuses the open `Unserved`: the controller serves no such loop and moves no host of its zone outside the
+  gate. From that refusal the loop gives no host a new role and flips no replacement for the rest of its
+  process, which alone holds that state; the remedy is a start of the loop under a configuration that names
+  the controller, and a zone leaves that configuration only while the controller's record holds no standing
+  move ([RB-wave](RB-wave.md) step 3). The evidence that the loop's
+  configuration names the controller is `TBD - BLOCKS EXECUTION`.
 - **Expected invariant:** no generation, attempt or fence goes back; no volume is created.
 - **Timeout:** as that runbook.
 - **Deviation:** as that runbook.
