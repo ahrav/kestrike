@@ -660,6 +660,37 @@ fn a_run_s_outcome_lines_name_the_identity_s_tests() {
     all("run", "outcomes", mismatch("alpha "));
 }
 
+/// The parser credits a standalone `ok` line to the pending case.
+#[test]
+fn text_that_joins_a_case_s_outcome_refuses_the_run_and_a_whole_line_ahead_of_it_does_not() {
+    let row = row("run", "a run of every crate");
+    let run = run_text(row);
+    let whole = "test core::control ... ok\n";
+    let line = "cell: the owner of start 1 has ended with status 0\n";
+    let judged = |planted: &str| {
+        let text = run.replace(&Text::from(whole), &Text::from(planted));
+        assert_ne!(text, run, "premise: the run holds the outcome line");
+        let (report, identities) = judged_of(row);
+        let summaries = parse_summaries(&text).expect("the planted run parses");
+        let exit = integer(at(row, "exit"));
+        written(
+            judge_run(report, &identities, &summaries, exit, true),
+            Value::Object,
+        )
+    };
+    let ahead = judged(&format!("test core::control ... {line}ok\n"));
+    assert_eq!(
+        ahead,
+        *at(row, "script"),
+        "a whole line ahead of the outcome"
+    );
+    let short = "alpha reports 3 executed outcomes for a summary of 4";
+    let joined = judged(&format!("test core::control ... {line}okcell: \n"));
+    mismatch(short)(&joined);
+    let within = judged(&format!("cell: test core::control ... ok\n{line}"));
+    mismatch(short)(&within);
+}
+
 #[test]
 fn a_run_s_exit_code_is_judged_behind_its_targets() {
     all("run", "exit", mismatch(""));
