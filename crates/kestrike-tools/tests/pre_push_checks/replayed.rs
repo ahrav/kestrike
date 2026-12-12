@@ -970,3 +970,235 @@ fn a_directory_or_evidence_outside_the_commit_s_chaos_refuses_the_replay() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+const LINKED: &str = "chaos/receipts: chaos is a symbolic link, and the hook reads, removes and \
+                      writes a judged source only below directories of the worktree's own; ";
+
+/// A checkout filter of the clone replaces a worktree's `chaos` with a link to a directory
+/// outside the repository once the checkout has written the files below it, so the commit holds
+/// the ledger and the worktree's `chaos/ledger.json` resolves through the link. The row decides
+/// the ledger's presence from the commits and refuses each arm in the check of the checkout: at
+/// the tip before the replay starts, and at a base whichever entries the directory outside
+/// holds, a directory without a ledger included.
+#[test]
+fn a_checkout_whose_chaos_is_a_link_refuses_the_replay_at_either_arm_unfollowed() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let filtered = fx.commit(&[(".gitattributes", "scripts/tool.sh filter=linked\n")]);
+    let plain = fx.commit(&[(".gitattributes", "\n"), ("chaos/survey.md", "s\n\n")]);
+    let again = fx.commit(&[
+        (".gitattributes", "scripts/tool.sh filter=linked\n"),
+        ("chaos/survey.md", "s\n\n\n"),
+    ]);
+    let (with, without) = (fx.temp.join("with"), fx.temp.join("without"));
+    for outside in [&with, &without] {
+        fs::create_dir(outside).expect("the directory is made");
+    }
+    fs::write(with.join("ledger.json"), "{}\n").expect("the ledger is written");
+    let smudge = fx.temp.join("smudge");
+    let path = smudge.to_str().expect("the fixture's path is UTF-8");
+    fx.git(&["config", "filter.linked.smudge", path]);
+    let at_base = format!(
+        "refs/heads/x: remote base {}: {DIFFERS}{LINKED}",
+        &filtered[..12]
+    );
+    let arms = [
+        (
+            &with,
+            &again,
+            &plain,
+            format!("tip {}: {DIFFERS}{LINKED}", &again[..12]),
+        ),
+        (&with, &plain, &filtered, at_base.clone()),
+        (&without, &plain, &filtered, at_base),
+    ];
+    let mut wrong = Vec::new();
+    for (outside, tip, base, start) in arms {
+        let outside = outside.to_str().expect("the fixture's path is UTF-8");
+        let linked = format!("#!/bin/sh\nrm -rf chaos && ln -s '{outside}' chaos\nexec cat\n");
+        executable(&smudge, &linked);
+        let run = fx.push(&[(tip, base)]);
+        let failures = refused(&run);
+        if run.code != Some(1) || failures.len() != 1 || !failures[0].starts_with(&start) {
+            wrong.push(format!("no refusal as {start}\n{}", run.stderr));
+        }
+        if run.stderr.contains("diagnostics: tip ") && start.starts_with("tip ") {
+            wrong.push(format!("the tip was replayed\n{}", run.stderr));
+        }
+        assert_eq!(fx.worktrees(), 1);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(!without.join("ledger.json").exists());
+}
+
+/// A base's commit holds `chaos` as a link to a directory outside the repository. Git lists no
+/// entry below a link, so the base's tree holds no ledger, and the row refuses the base with
+/// that sentence whether or not the directory outside holds a ledger: the worktree's link is
+/// followed by no lookup.
+#[test]
+fn a_base_whose_commit_holds_chaos_as_a_link_is_a_base_without_the_ledger() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let (with, without) = (fx.temp.join("with"), fx.temp.join("without"));
+    for outside in [&with, &without] {
+        fs::create_dir(outside).expect("the directory is made");
+    }
+    fs::write(with.join("ledger.json"), "{}\n").expect("the ledger is written");
+    let linked = [&with, &without].map(|outside| {
+        fx.link(
+            "chaos",
+            outside.to_str().expect("the fixture's path is UTF-8"),
+        )
+    });
+    fx.git(&["rm", "-q", "--", "chaos"]);
+    let tip = contract(&fx);
+    for base in &linked {
+        let run = fx.push(&[(&tip, base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert_eq!(
+            refused(&run),
+            [format!(
+                "refs/heads/x: remote base {}: the tip adds chaos/ledger.json to this commit's \
+                 tree, so the base has no receipt replay to compare the tip's with",
+                &base[..12]
+            )],
+            "{}",
+            run.stderr
+        );
+        assert_eq!(fx.worktrees(), 1);
+    }
+}
+
+/// A ledger whose row's judge reaches the evidence, and a receipt that names a run with no
+/// record.
+const SECTIONS: &str = "{\"fences\": [], \"invariants\": [{\"id\": \"row-a\", \"judge\": \
+                        \"chaos-judge-invariant row-a\"}], \"scenarios\": []}\n";
+
+/// The judge of the stored receipt finds no record of the run, writes a receipt with the outcome
+/// `incomplete` and exits 3, so the replay names the fields in which the stored receipt differs
+/// from that receipt, at the tip and at the base alike. A judge that ends without a verdict
+/// decided nothing, and the hook rejects the push although the base prints an equal diagnostic.
+#[test]
+fn a_judge_that_writes_a_receipt_and_gives_no_verdict_refuses_beside_an_equal_base_diagnostic() {
+    let fx = Fixture::new();
+    executable(&fx.bin.join("bash"), &format!("#!/bin/sh\nshift\n{TOOL}"));
+    contract(&fx);
+    let sources = judged_sources();
+    let mut files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let receipt = RECEIPT.replace("\"run_id\": \"run\"", "\"run_id\": \"gone\"");
+    files.push(("chaos/ledger.json", SECTIONS));
+    files.push(("chaos/receipts/run/row.json", &receipt));
+    let stored = fx.commit(&files);
+    let tip = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let run = fx.push(&[(&tip, &stored)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&counted(&stored, 1, 1)),
+        "{}",
+        run.stderr
+    );
+    let expected = format!(
+        "refs/heads/x: remote base {}: incomplete replay: chaos/receipts/run/row.json differs \
+         in key.command, key.defect, key.detail, key.evidence, key.harness, key.judge, \
+         key.mode, key.outcome, key.rows, key.scenario, key.system_build, run.run_id, \
+         run.started from the receipt its judge writes on chaos/runs/gone; the judge exits 3 \
+         with 'row-a: incomplete: the run wrote no run.json, so it stopped before campaign \
+         started'",
+        &stored[..12]
+    );
+    assert_eq!(refused(&run), [expected], "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+/// `git mktree` reads `listing`, one tree's records, and returns the tree it writes.
+fn tree_of(fx: &Fixture, listing: &str) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = fx
+        .command("git")
+        .arg("mktree")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("git starts");
+    let mut input = child.stdin.take().expect("the input is piped");
+    input
+        .write_all(listing.as_bytes())
+        .expect("the listing is written");
+    drop(input);
+    let made = child.wait_with_output().expect("git ends");
+    assert!(made.status.success(), "git mktree");
+    String::from_utf8(made.stdout)
+        .expect("git writes UTF-8")
+        .trim()
+        .to_owned()
+}
+
+/// The tip's tree differs from the base's in one directory alone: `chaos/empty`, a tree with no
+/// entry, which no file's path names, so the paths that differ between the two commits are none.
+/// The plan reads the entry at `chaos` of both trees and selects the replay's row, which refuses
+/// the tip: a checkout holds no directory for a tree without files, and the row replays only a
+/// checkout that holds its commit's inventory. With the directory at the base and gone at the
+/// tip the row is selected as well, and refuses the base.
+#[test]
+fn a_directory_alone_that_differs_between_the_trees_selects_the_replay() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let differing = fx.git(&["diff", "--name-only", &clean]);
+    assert_eq!(differing, "");
+    let empty = tree_of(&fx, "");
+    let chaos = fx.git(&["ls-tree", &format!("{clean}:chaos")]);
+    let chaos = tree_of(&fx, &format!("{chaos}\n040000 tree {empty}\tempty\n"));
+    let top: Vec<String> = fx
+        .git(&["ls-tree", &clean])
+        .lines()
+        .filter(|record| !record.ends_with("\tchaos"))
+        .map(str::to_owned)
+        .collect();
+    let top = tree_of(
+        &fx,
+        &format!("{}\n040000 tree {chaos}\tchaos\n", top.join("\n")),
+    );
+    let deeper = fx.git(&["commit-tree", "-p", &clean, "-m", "a directory", &top]);
+    let files = fx.git(&["diff", "--name-only", &clean, &deeper]);
+    assert_eq!(files, "", "no file's path differs");
+    let kept = fx.git(&["rev-parse", &format!("{deeper}:chaos/empty")]);
+    assert_eq!(kept, empty, "the tip's tree holds the directory");
+    let lacks = |commit: &str| {
+        format!(
+            "{DIFFERS}the checkout holds no directory at chaos/empty, and the commit {} holds \
+             one there; ",
+            &commit[..12]
+        )
+    };
+    let arms = [
+        (
+            &deeper,
+            &clean,
+            format!("tip {}: {}", &deeper[..12], lacks(&deeper)),
+        ),
+        (
+            &clean,
+            &deeper,
+            format!(
+                "refs/heads/x: remote base {}: {}",
+                &deeper[..12],
+                lacks(&deeper)
+            ),
+        ),
+    ];
+    for (tip, base, start) in arms {
+        let run = fx.push(&[(tip, base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let announced = format!("pre-push: {}: {REPLAY}\n", &tip[..12]);
+        assert!(run.stderr.contains(&announced), "{}", run.stderr);
+        let [failure] = refused(&run)[..] else {
+            panic!("one failure names the replay: {}", run.stderr);
+        };
+        assert!(failure.starts_with(&start), "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+    }
+}

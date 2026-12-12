@@ -159,6 +159,51 @@ pub(super) fn holds_check(reads: Reads<'_>, commit: &Text, check: Check) -> Resu
     holds(reads, commit, path)
 }
 
+/// `chaos_entry` returns the record of the entry at `chaos` in the tree of `commit`, as one
+/// `git ls-tree` writes it: the entry's mode, its kind and its object id. It returns `None` where
+/// the tree holds no entry there. A tree's id covers each entry below it, a directory with no
+/// file below it included, so two commits with equal records hold the same inventory at and
+/// below `chaos`, and two with different records differ there, in a file or in a directory alone.
+///
+/// # Errors
+///
+/// A listing that exits nonzero is [`Failure::Git`]. A listing is [`Failure::Form`] unless it is
+/// empty or one record of a mode, a kind and a full object id, a tab, `chaos` and a NUL, the
+/// mode and the kind those of a blob, a link, a tree or a submodule.
+pub(super) fn chaos_entry(reads: Reads<'_>, commit: &Text) -> Result<Option<String>, Failure> {
+    let mut args: Vec<OsString> = AS_WRITTEN.map(OsString::from).to_vec();
+    args.extend([
+        "ls-tree".into(),
+        "-z".into(),
+        "--full-tree".into(),
+        argument(commit),
+        "--".into(),
+        format!("{LITERAL}chaos").into(),
+    ]);
+    let shown = output(reads, &args)?;
+    if !shown.status.success() {
+        return Err(library::failed(&args, &shown.stderr).into());
+    }
+    let listed = String::from_utf8_lossy(&shown.stdout);
+    if listed.is_empty() {
+        return Ok(None);
+    }
+    let record = listed.strip_suffix("\tchaos\0").filter(|meta| {
+        let fields: Vec<&str> = meta.split(' ').collect();
+        matches!(
+            fields.as_slice(),
+            ["100644" | "100755" | "120000", "blob", id]
+            | ["040000", "tree", id]
+            | ["160000", "commit", id]
+                if is_object_id(id)
+        )
+    });
+    match record {
+        Some(record) => Ok(Some(record.to_owned())),
+        None => Err(form("ls-tree", commit, &listed)),
+    }
+}
+
 /// `comparison_base` returns the commit a tip's changes are read against: `remote` when this clone holds it
 /// as a commit, else [`main_base`] of `local`.
 pub(super) fn comparison_base(

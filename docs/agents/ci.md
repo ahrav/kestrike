@@ -4111,7 +4111,13 @@ as `incomplete replay: ` whatever the base prints, and at the base as
 tip that prints no diagnostic included: one that starts with
 `cannot read chaos/project.yaml, chaos/ledger.json or chaos/: ` or
 `cannot list the receipts or the runs: `, or that holds ` cannot be replayed: `,
-` has no receipt of its judge to compare with on ` or ` cannot be read: `.
+` has no receipt of its judge to compare with on ` or ` cannot be read: `,
+or that states a judge's exit other than 0, 1 or 2 behind
+`; the judge exits ` or `: its judge exits `. A judge gives its verdict
+with exit 0, 1 or 2. Exit 3 is the outcome `incomplete`, as where the judge
+could not read an evidence file, and every other status is of a judge that a
+signal or a fault ended, so such a judge decided nothing, a judge that wrote
+its receipt before it ended included.
 Such a line can come from the host, the image or the scratch tree, which
 both replays share, so an equal line at the base shows nothing about the
 tip's receipt, and a base whose receipt, run or tree went unjudged is no
@@ -4128,7 +4134,12 @@ push, as above. The hook replays a base outside the tip's history as it
 replays any other, since the base's replay starts the hook's own image and
 its judge tools and no launcher, Cargo or build script of that commit. A
 base whose tree lacks `chaos/ledger.json` where the tip's holds it refuses
-the row, a tip with no diagnostic included. For a new ref the row first asks
+the row, a tip with no diagnostic included. The row reads the ledger's
+presence from each arm's commit with `git ls-tree -z --full-tree` and looks
+the ledger up in no worktree, so a `chaos` that is a symbolic link in the
+base's commit or in its checkout is followed by no read: the commit's link
+holds no ledger, and the checkout's link refuses in the check of the
+checkout below. For a new ref the row first asks
 the remote `origin` for its `refs/heads/main` with
 `git ls-remote --refs -- origin refs/heads/main` and reads
 `git merge-base` of the listed commit and the tip. It compares only where
@@ -4145,11 +4156,18 @@ holds the ledger, where the paths that differ from the recorded base hold
 no chaos change, the plan reads the remote's `main` with the same
 `git ls-remote` and the merge base of the listed commit and the tip. Where
 that merge base is the recorded base, the row stays unselected. Where it is
-another commit, the row is selected when the paths that differ between that
-commit and the tip hold a chaos change. Where the listing or the merge base
+another commit, the row is selected when that commit's tree and the tip's
+hold different entries at `chaos`. Where the listing or the merge base
 gives no commit, the row is selected. A row selected this way runs at the
 tip and then refuses its comparison as above, so a record of `origin/main`
-that stands behind the remote cannot drop the row. Before the hook gives the base's checkout the tip's entry
+that stands behind the remote cannot drop the row. The row is also
+selected by a directory alone. The paths that differ between two commits
+name files, so they leave out a directory that one tree holds with no file
+below it. For a ref with a base, at a tip that holds the ledger, where
+those paths selected no replay, the plan reads the entry at `chaos` of the
+base's tree and of the tip's with `git ls-tree -z --full-tree` and selects
+the row where the two records differ in the kind or in the object id, or
+where one tree alone holds the entry. Before the hook gives the base's checkout the tip's entry
 at a path the judges' digest covers, it refuses the row where a directory
 above that path is a symbolic link in the tip's worktree or in the base's,
 so each read, removal and write stays inside its worktree.
@@ -4187,8 +4205,11 @@ a missing receipt directory never replays as an empty one and a made one
 never replays as a commit's.
 A tip or a base whose commit holds no receipt, or holds a link below
 `chaos/`, refuses the row for the same reasons.
-One limit stands. A receipt the tip changes passes where its diagnostic stays equal
-byte for byte.
+Two limits stand. A receipt the tip changes passes where its diagnostic stays equal
+byte for byte. A stored receipt whose outcome is `incomplete` and that its
+judge writes again at exit 3 prints no diagnostic, so the row reads no
+unjudged line for it: the replay compares receipts, and that receipt states
+itself that its judge decided nothing.
 
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start

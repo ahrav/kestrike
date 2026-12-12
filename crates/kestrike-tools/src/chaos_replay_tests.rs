@@ -366,6 +366,24 @@ fn a_field_that_differs_from_the_judge_s_receipt_is_refused_with_its_standard_ou
     );
 }
 
+/// A judge writes its receipt and a signal ends it before it reports a verdict. The replay
+/// states the signal as the judge's exit, which the pre-push row reads as a judge that decided
+/// nothing: its case `a_diagnostic_of_a_receipt_the_replay_did_not_judge_refuses_beside_an_equal_one_at_the_base`
+/// holds this line's words.
+#[test]
+fn a_judge_that_a_signal_ends_behind_its_receipt_is_named_with_the_signal() {
+    let tree = Tree::new("replay-killed");
+    tree.stored(&held());
+    tree.judge(&format!("{COPY}kill -KILL $$\n"));
+    assert_eq!(
+        lines_of(&tree),
+        [path_of(&format!(
+            ": its judge exits -9 and writes the outcome 'held' on chaos/runs/{RUN}, which is not the outcome of that exit"
+        ))]
+    );
+    assert_eq!(tree.calls(), 1, "the judge ran and wrote its receipt");
+}
+
 #[test]
 fn an_exit_that_is_not_the_written_outcome_s_is_refused() {
     let tree = Tree::new("replay-exit");

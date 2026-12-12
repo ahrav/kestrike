@@ -106,6 +106,33 @@ fn listed(
     Ok(git_read(environ, tree, &args)?.and_then(|listing| entries(&listing)))
 }
 
+/// `held` holds where the tree of `commit` holds an entry at `path`, a path of plain names, read
+/// with one `git ls-tree -z --full-tree` whose output goes to an unlinked file in `tree`. Git
+/// reads the commit's trees alone and lists no entry below a symbolic link, so the answer rests
+/// on no entry of a worktree and follows no link of one.
+///
+/// # Errors
+///
+/// The inner error is a reason that refuses the row: a listing Git refuses or that [`entries`]
+/// refuses, and a listing that holds a record of another path than `path`. The outer errors are
+/// those of [`git_read`].
+pub(super) fn held(
+    environ: &Environ,
+    tree: &Path,
+    commit: &Text,
+    path: &str,
+) -> Result<Result<bool, String>, Ended> {
+    let commit = argument(commit);
+    let args = ["ls-tree", "-z", "--full-tree"].map(OsStr::new);
+    let args = [&args[..], &[&commit, OsStr::new("--"), OsStr::new(path)]].concat();
+    Ok(git_read(environ, tree, &args)?
+        .and_then(|listing| entries(&listing))
+        .and_then(|found| match found.keys().find(|name| *name != path) {
+            Some(name) => Err(format!("unexpected git ls-tree record of {name}")),
+            None => Ok(!found.is_empty()),
+        }))
+}
+
 /// `entries` reads `listing`, the whole standard output of `git ls-tree -r -z`, into each path's
 /// mode and object id.
 ///

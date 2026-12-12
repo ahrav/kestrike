@@ -5,7 +5,8 @@
 //! each case's name with its [`Outcome`]. [`Report::refusals`] compares the tip's report with a
 //! base's. A finding the base lacks refuses the row. A replay diagnostic refuses the row unless the
 //! base's report holds an equal one and every diagnostic of both reports states a judged result:
-//! [`unjudged`] names the diagnostics of a receipt, a run or a tree the replay could not judge, and
+//! [`unjudged`] names the diagnostics of a receipt, a run or a tree the replay could not judge and
+//! of a receipt whose judge ended with another exit than a verdict's, and
 //! one of them in the tip's report or in the base's refuses the row ahead of the comparison. A case
 //! that fails at the tip refuses the row unless the base's report holds the same
 //! case as failed: a base pass makes the failure new, and a case the base ignored or did not run
@@ -208,14 +209,46 @@ const UNJUDGED_RECORD: [&str; 3] = [
     " cannot be read: ",
 ];
 
+/// The words on each side of a judge's exit status in a replay diagnostic: of a stored receipt
+/// that differs from the one its judge wrote, and of a written outcome that is not the exit's.
+const JUDGE_EXIT: [(&str, &str); 2] = [
+    ("; the judge exits ", " with "),
+    (": its judge exits ", " and writes the outcome "),
+];
+
+/// The exits with which a judge gives a verdict: held, broken and invalid. Every other status is
+/// of a judge that decided nothing: 3, the exit of the outcome `incomplete`, as where the judge
+/// could not read an evidence file, and the status of a judge that a signal or a fault ended.
+const VERDICT_EXITS: [&str; 3] = ["0", "1", "2"];
+
+/// `undecided` holds for a replay diagnostic that states a judge's exit outside
+/// [`VERDICT_EXITS`]. The judge may have written its receipt before it ended, so the diagnostic
+/// reads like a judged one and names the fields of a receipt no verdict stands behind. Each
+/// place where the line holds the first words of [`JUDGE_EXIT`] is read, so a path or a judge's
+/// quoted output that holds them beside a verdict's exit hides no later exit.
+fn undecided(line: &str) -> bool {
+    JUDGE_EXIT.iter().any(|(ahead, behind)| {
+        line.match_indices(ahead).any(|(at, _)| {
+            let status = &line[at + ahead.len()..];
+            !VERDICT_EXITS.iter().any(|exit| {
+                status
+                    .strip_prefix(exit)
+                    .is_some_and(|rest| rest.starts_with(behind))
+            })
+        })
+    })
+}
+
 /// `unjudged` holds for a replay diagnostic that states no judged result: one that starts with a
-/// sentence of [`UNJUDGED_TREE`] or holds one of [`UNJUDGED_RECORD`]. The cause can lie in the
+/// sentence of [`UNJUDGED_TREE`] or holds one of [`UNJUDGED_RECORD`], and one for which
+/// [`undecided`] holds. The cause can lie in the
 /// replay's host, its image or its scratch tree, where it shows equally at the tip and at the base,
 /// so an equal diagnostic at the base is no evidence that the tip's receipt is as it was. A judged
 /// diagnostic whose path or quoted judge output holds one of those sentences reads as unjudged too.
 pub(super) fn unjudged(line: &str) -> bool {
     UNJUDGED_TREE.iter().any(|words| line.starts_with(words))
         || UNJUDGED_RECORD.iter().any(|words| line.contains(words))
+        || undecided(line)
 }
 
 /// `diagnostics` reads `data`, the replay's whole standard output, with the replay's exit `code`.
@@ -630,6 +663,22 @@ mod tests {
              cannot read the judge: ValueError: the judge was not built from the sources its tree \
              holds'",
             "chaos/runs/run/run.json cannot be read: No such file or directory (os error 2)",
+            // A judge that wrote a receipt and gave no verdict: the outcome incomplete at exit
+            // 3, a signal behind the receipt, and a status of no outcome.
+            "chaos/receipts/run/row.json differs in key.detail, key.outcome from the receipt its \
+             judge writes on chaos/runs/run; the judge exits 3 with 'row: incomplete: an evidence \
+             file could not be read for the receipt's digest: Input/output error'",
+            "chaos/receipts/run/row.json: its judge exits -9 and writes the outcome 'held' on \
+             chaos/runs/run, which is not the outcome of that exit",
+            "chaos/receipts/run/row.json: its judge exits 3 and writes the outcome 'held' on \
+             chaos/runs/run, which is not the outcome of that exit",
+            "chaos/receipts/run/row.json differs in key.judge from the receipt its judge writes \
+             on chaos/runs/run; the judge exits 10 with ''",
+            "chaos/receipts/run/row.json differs in key.judge from the receipt its judge writes \
+             on chaos/runs/run; the judge exits  with ''",
+            // A verdict's exit in the receipt's path hides no later exit.
+            "chaos/receipts/; the judge exits 0 with /row.json differs in key.judge from the \
+             receipt its judge writes on chaos/runs/run; the judge exits 3 with ''",
         ];
         for line in unjudged_lines {
             assert!(unjudged(line), "{line}");
@@ -645,6 +694,12 @@ mod tests {
             "chaos/receipts/run/row.json is broken and its detail holds no rule text the row \
              expects of a control: 'rule'",
             "chaos/receipts/cannot read chaos/project.yaml, chaos/ledger.json or chaos/: differs",
+            "chaos/receipts/run/row.json differs in key.detail from the receipt its judge writes \
+             on chaos/runs/run; the judge exits 1 with 'row: broken: d'",
+            "chaos/receipts/run/row.json differs in key.detail from the receipt its judge writes \
+             on chaos/runs/run; the judge exits 2 with 'row: invalid: d'",
+            "chaos/receipts/run/row.json: its judge exits 2 and writes the outcome 'held' on \
+             chaos/runs/run, which is not the outcome of that exit",
         ] {
             assert!(!unjudged(line), "{line}");
         }

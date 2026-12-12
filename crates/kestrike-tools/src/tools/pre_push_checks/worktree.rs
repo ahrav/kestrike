@@ -1150,7 +1150,21 @@ fn base_results(
             .row()
             .held
             .expect("each compared row names its marker file");
-        let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?));
+        let added = if check == Check::Replay {
+            // The replay's row reads the marker from each arm's commit with Git, so the base's
+            // worktree is first read by the fidelity check, which follows no link.
+            let held = |commit: &Text| fidelity::held(environ, &tree, commit, marker);
+            match held(head)? {
+                Ok(true) => match held(base)? {
+                    Ok(held) => Ok(!held),
+                    Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+                },
+                Ok(false) => Ok(false),
+                Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
+            }
+        } else {
+            holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?))
+        };
         match added {
             Ok(false) => (),
             Ok(true) if check == Check::Replay => {

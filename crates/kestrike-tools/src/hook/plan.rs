@@ -14,7 +14,7 @@ use crate::text::{Text, words};
 
 use super::guard::{pushed_records, read_accounts, record_pathspecs, tip_records};
 use super::reads::{
-    Probe, Reads, admission_base, changes_ignore, comparison_base, contract_paths,
+    Probe, Reads, admission_base, changes_ignore, chaos_entry, comparison_base, contract_paths,
     destination_refs, git, holds_check, holds_links_registry, links, null_id, remote_main_base,
     sent_commits, sources,
 };
@@ -213,8 +213,11 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
-    /// before its pushed commits. A line that makes a new ref at a tip that holds the ledger, and
-    /// whose base selected no receipt replay, asks the remote `origin` for its `main` before the
+    /// before its pushed commits. A line with a base, at a tip that holds the ledger, whose
+    /// changed files selected no receipt replay reads the entry at `chaos` of both trees, as
+    /// [`chaos_differs`] states, and selects the replay where the two differ, as they do in a
+    /// directory alone. A line that makes a new ref and still selected no receipt replay asks the
+    /// remote `origin` for its `main` before the
     /// admission's base, as [`fresh_replay`] states, and selects the replay where that commit's
     /// merge base with the tip shows a chaos change or stays unknown. `line` reads the commits
     /// it sends last, in up to five Git reads. If any of these reads fails or refuses the line, `line` leaves the plan
@@ -278,11 +281,11 @@ impl Plan {
                 checks.push(Check::Judges);
             }
         }
-        if null_id(&remote)
-            && ledger
+        if ledger
             && !checks.contains(&Check::Replay)
             && let Some(base) = &base
-            && fresh_replay(reads, base, &local)?
+            && (chaos_differs(reads, base, &local)?
+                || (null_id(&remote) && fresh_replay(reads, base, &local)?))
         {
             checks.push(Check::Replay);
         }
@@ -429,17 +432,25 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
         .collect())
 }
 
+/// `chaos_differs` holds where the trees of `base` and `local` hold different entries at `chaos`,
+/// by [`chaos_entry`]: another kind of entry, another object id, or an entry in one tree alone.
+/// The paths of [`changed_paths`] name files, so they leave out a directory that one tree holds
+/// with no file below it, and the entry's object id covers it.
+fn chaos_differs(reads: Reads<'_>, base: &Text, local: &Text) -> Result<bool, Failure> {
+    Ok(chaos_entry(reads, base)? != chaos_entry(reads, local)?)
+}
+
 /// `fresh_replay` holds where the replay's row is needed at the base the remote gives a new ref
 /// now, while `base`, the merge base with this clone's record of `origin/main`, selected none.
 /// It asks [`remote_main_base`] for the merge base of `local` and the remote's `main`. Where
 /// that commit is `base` the record is fresh and the row stays unselected. Where it is another
-/// commit, the row is selected when the paths that differ between it and `local` hold a chaos
-/// change. Where it is unknown the row is selected. The selected row then refuses its comparison
+/// commit, the row is selected when [`chaos_differs`] holds for it and `local`. Where it is
+/// unknown the row is selected. The selected row then refuses its comparison
 /// with `base`, which the hook reads against the remote again before the base's replay.
 fn fresh_replay(reads: Reads<'_>, base: &Text, local: &Text) -> Result<bool, Failure> {
     Ok(match remote_main_base(reads, local)? {
         Some(fresh) if fresh == *base => false,
-        Some(fresh) => chaos_change(&changed_paths(reads, &fresh, local)?),
+        Some(fresh) => chaos_differs(reads, &fresh, local)?,
         None => true,
     })
 }
