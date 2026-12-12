@@ -8,7 +8,7 @@ use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler};
 use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
-use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::ShardState;
@@ -1742,4 +1742,130 @@ fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_w
     assert_eq!(ended, Some(4), "{turns:?}");
     assert_eq!(turns[..4], [vec![1], vec![2], vec![], vec![]], "{turns:?}");
     assert!(turns[4..].iter().flatten().count() >= 2, "{turns:?}");
+}
+
+/// `spare_host` selects a listed host free of shard assignments and active-volume entries.
+fn spare_host(cell: &Cell) -> Host {
+    let numbers = 1..=cell.fixture.shards;
+    let used = |host: &Host| {
+        let named = |number: u32| {
+            let record = cell.shard(number);
+            let entered = super::actuate::hosts_of(&cell.volume(number)).contains(host);
+            record.owner == *host || record.standby == Some(*host) || entered
+        };
+        cell.silent.contains(&host.get()) || numbers.clone().any(named)
+    };
+    let mut hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+    hosts.find(|host| !used(host)).unwrap()
+}
+
+/// Shard 2's `End` can return `Wait(Unknown)` on a tick when the same shard sends its retry. Shard 3's survey
+/// sees the requested attachment identifier; its detach sees `"bogus"` during actuation.
+#[test]
+fn a_fresh_need_s_retry_that_runs_behind_its_shard_s_failing_end_still_sends_its_request() {
+    let mut cell = two_fresh_retries_with_no_unit(1, 2);
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
+    cell.drops = true;
+    let requested = (0..40).any(|_| retried_tick(&mut cell).0 == [3]);
+    assert!(requested, "shard 3's detach sends its first request");
+    let mut turns = cell.zone.detach_turns.keys();
+    let entry = *turns.find(|(of, _)| *of == volume(3)).unwrap();
+    let third = record_on(&cell, 2, spare_host(&cell));
+    cell.lose(third.get());
+    (cell.faults.borrow_mut().unwritten).push(Key::Volume(volume(2)));
+    let end = Step::End {
+        shard: shard(2),
+        host: third,
+    };
+    let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(3));
+    let list = |cell: &mut Cell, shown: bool| {
+        let rows = &mut cell.fixture.world.volumes;
+        let row = rows.iter_mut().find(|row| row.volume == entry.0).unwrap();
+        let id = entry.1.as_str();
+        row.attachments.retain(|held| held != id && held != "bogus");
+        let listed = if shown { id } else { "bogus" };
+        row.attachments.push(listed.to_owned());
+    };
+    let mut turns = Vec::new();
+    for _ in 0..60 {
+        list(&mut cell, true);
+        let survey = cell.survey();
+        list(&mut cell, false);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let verdict = |wanted: &dyn Fn(&Step) -> bool| {
+            let found = outcomes.iter().find(|outcome| wanted(&outcome.step));
+            found.map(|outcome| outcome.verdict)
+        };
+        let ended = verdict(&|step| *step == end);
+        if ended.is_none() && turns.is_empty() {
+            continue;
+        }
+        let sends = [sent(&outcomes, 1), sent(&outcomes, 2)];
+        turns.push((ended, verdict(&detaches), sends));
+        if turns.len() == 6 {
+            break;
+        }
+    }
+    let unknown = Some(Verdict::Wait(Reason::Unknown));
+    let unlisted = Some(Verdict::Wait(Reason::Unlisted));
+    assert_eq!(turns, vec![(unknown, unlisted, [1, 1]); 6]);
+}
+
+/// Shard 1's `End` commits on the same tick that its detach returns `Wait(Unknown)`. At two calls a tick,
+/// shard 1's two detaches and shard 2's attach are each due on every tick.
+#[test]
+fn a_detach_that_returns_unknown_ahead_of_its_shard_s_end_leaves_the_end_its_write() {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    config.attach_settle_us = config.tick_us;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(14, 2, true, bounds.with_calls(2));
+    spread_partitions(&mut cell);
+    cell.run_until(400, Cell::designated);
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 256]);
+    for _ in 0..2 {
+        let lost = cell.shard(1).standby.unwrap();
+        cell.lose(lost.get());
+        cell.run_until(300, |cell| {
+            let named = cell.shard(1).standby;
+            let replaced = named.is_some_and(|named| !cell.silent.contains(&named.get()));
+            replaced && cell.volume(1).ended(lost) && cell.designated()
+        });
+    }
+    cell.run_until(20, |cell| cell.zone.detach_turns.len() == 2);
+    cell.drops = false;
+    let left = cell.shard(2).standby.unwrap();
+    cell.lose(left.get());
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 256]);
+    cell.run_until(60, |cell| {
+        let calls = cell.attach_calls();
+        calls.iter().filter(|(of, _)| *of == volume(2)).count() >= 2
+    });
+    let third = record_entry(&cell, spare_host(&cell));
+    cell.lose(third.get());
+    cell.fixture.world.faults.detach.clear();
+    let unknown = DetachFault::Unknown { detached: false };
+    (cell.fixture.world.faults.detach).extend([unknown; 256]);
+    let end = Step::End {
+        shard: shard(1),
+        host: third,
+    };
+    let mut read = None;
+    for _ in 0..60 {
+        let (_, outcomes) = cell.tick();
+        let Some(ended) = outcomes.iter().find(|outcome| outcome.step == end) else {
+            continue;
+        };
+        let unknown = |outcome: &&Outcome| {
+            matches!(outcome.step, Step::Detach { .. })
+                && outcome.verdict == Verdict::Wait(Reason::Unknown)
+        };
+        let detaches = outcomes.iter().filter(unknown).count();
+        read = Some((ended.verdict, ended.reclaim, detaches));
+        break;
+    }
+    let ended = (Verdict::Advance, Some(Reclaim::Ended), 1);
+    assert_eq!(read, Some(ended));
+    assert!(cell.volume(1).ended(third));
 }

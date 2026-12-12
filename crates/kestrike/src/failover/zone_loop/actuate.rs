@@ -114,7 +114,9 @@
 //!   included. Outcomes keep plan order.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
-//!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
+//!   shard that follow that step in both plan order and execution order wait for the next tick's survey. A step
+//!   that CALL-ROTATION or WRITE-YIELD runs behind a step that follows it in plan order acts on its own reads
+//!   from the same call. The next tick's survey rereads the records and listings
 //!   first. A `Replace` step's outcome holds none of them back: the plan orders every other step of the shard
 //!   ahead of it, and each of those makes its own reads of the records it writes.
 //! - STANDBY-WRITE-ORDER: `record_standby` follows a census read, made in the same step, that lists the slot for the
@@ -259,8 +261,8 @@ pub enum Reason {
 }
 
 /// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
-/// shard's later steps in this tick. The `Alarm` of an `End` the plan refused (`Plan::refused`) is no step's and
-/// stops none.
+/// steps of the shard that follow it in plan order and run later in this tick. The `Alarm` of an `End` the plan
+/// refused (`Plan::refused`) is no step's and stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// The step produced or observed its effect. The next survey plans the next phase.
@@ -733,7 +735,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             calls: config.calls_per_tick,
             kept: 0,
         };
-        let mut stopped = BTreeSet::new();
+        // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
+        // excluding `Step::Replace`.
+        let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan.steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -791,8 +795,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 _ => budget.calls == 0,
             };
             let (left, calls) = (budget.writes, budget.calls);
-            let ran = !stopped.contains(&shard) && !spent;
-            let (verdict, reply, reclaim, replaced) = if stopped.contains(&shard) {
+            let held = stopped.get(&shard).is_some_and(|&first| first < at);
+            let ran = !held && !spent;
+            let (verdict, reply, reclaim, replaced) = if held {
                 (Verdict::Wait(Reason::Moved), None, None, None)
             } else if spent {
                 (Verdict::Wait(Reason::Budget), None, None, None)
@@ -836,7 +841,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             // A shard's yielding steps can run after its `Replace` step. Each makes its own reads of the records
             // it writes, so the `Replace` step's verdict stops none of them.
             if stops && !matches!(step, Step::Replace { .. }) {
-                stopped.insert(shard);
+                let first = stopped.entry(shard).or_insert(at);
+                *first = at.min(*first);
             }
             outcomes[at] = Some(Outcome {
                 step,
