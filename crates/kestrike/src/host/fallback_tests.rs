@@ -2692,3 +2692,76 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
         }
     }
 }
+
+#[test]
+fn on_an_atomic_area_a_withdrawal_that_wins_ahead_of_the_refusal_keeps_the_checkpoint_named() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let gate = HostGate::qualified();
+    let withdrawn_at = |at: usize| {
+        let (store, media, _) = warm_volume_with(true);
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let world = (&store, &registry, &media);
+        let readings = Arc::new(AtomicUsize::new(0));
+        let run = Run {
+            health_at_reading: Some((at, &readings)),
+            ..Run::owner()
+        };
+        let ended = incarnation_through(world, &mut client(&store), run, |brought, _, _, _| {
+            let Err(unbrought) = brought else {
+                panic!("reading {at}: the damaged load reached Live");
+            };
+            let verdict = unbrought.verdict();
+            let at = commits(&store);
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), &mut {
+                crate::failover::report::RecoveryStatus::NO_ATTEMPT
+            });
+            let committed = commits(&store) - at;
+            let owner = owner(unbrought);
+            let report = owner.recovery_report().warm;
+            let outcome = owner.volume_metadata_outcome();
+            (verdict, fallen, committed, report.cold_root, outcome)
+        });
+        (
+            ended,
+            readings.load(Ordering::SeqCst),
+            before,
+            shard_now(&store),
+        )
+    };
+    let ((verdict, fallen, committed, _, outcome), total, _, _) = withdrawn_at(0);
+    assert!(
+        verdict == Some(Verdict::Drop) && matches!(fallen, Fallback::Dropped(_)) && committed == 1,
+        "control: with no withdrawal the refusal drops once: {verdict:?} {fallen:?} {committed}"
+    );
+    assert_eq!(outcome, UNLOADABLE, "control");
+    assert!(total > 0, "premise: the load reads the physical clock");
+    let mut ahead_of_the_refusal = 0;
+    for at in 1..=total {
+        let row = format!("the readiness withdrawn inside reading {at} of {total}");
+        let ((verdict, fallen, committed, answer, outcome), taken, before, now) = withdrawn_at(at);
+        assert!(taken >= at, "premise: {row}: {taken} readings");
+        let bumped = ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        };
+        assert_eq!(
+            (committed, now),
+            (0, bumped),
+            "{row}: no clear, and the checkpoint, cut and ancestry stay: {verdict:?} {fallen:?}"
+        );
+        assert!(
+            matches!(verdict, Some(Verdict::Hold(_))) && matches!(fallen, Fallback::Held(_)),
+            "{row}: the verdict and the fallback hold: {verdict:?} {fallen:?}"
+        );
+        if outcome != UNLOADABLE {
+            assert!(!answer, "{row}: an attach that stopped stores no answer");
+            ahead_of_the_refusal += 1;
+        }
+    }
+    assert!(
+        ahead_of_the_refusal > 0,
+        "premise: a withdrawal landed ahead of the refusal's publication"
+    );
+}

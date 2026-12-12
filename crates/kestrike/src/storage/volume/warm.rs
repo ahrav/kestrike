@@ -1192,6 +1192,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.cold_root_owed() {
             return self.await_cold_root(refusal);
         }
+        if self.recovery.warm_droppable() && !self.storage.readiness.withhold_loading() {
+            self.recovery.warm_rooted(false);
+            return self.stop();
+        }
         self.end(MetadataOutcome::Unloadable(refusal));
     }
 
