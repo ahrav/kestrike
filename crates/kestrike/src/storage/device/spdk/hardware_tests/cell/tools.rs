@@ -67,11 +67,14 @@ pub(crate) fn children_awaited() -> Result<(), String> {
     }
 }
 
-/// `Printed` writes directly to descriptor 1, so `flush` returns `Ok(())`. `Printed::write` propagates kernel errors, including `EBADF` when descriptor 1 is open read-only.
+/// `Printed` writes directly to descriptor 1, so `flush` returns `Ok(())`. `Printed::write` propagates kernel errors, including `EBADF` when descriptor 1 is open read-only. In a harness, where descriptor 1 carries libtest's writes alone, the bytes go to libtest's capture and the write returns their count.
 pub(crate) struct Printed;
 
 impl Write for Printed {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if super::said::kept(format_args!("{}", String::from_utf8_lossy(bytes))) {
+            return Ok(bytes.len());
+        }
         // SAFETY: `bytes` is readable for `bytes.len()` bytes through the call, and `write` reads that range alone.
         let written =
             unsafe { libc::write(libc::STDOUT_FILENO, bytes.as_ptr().cast(), bytes.len()) };
@@ -604,7 +607,8 @@ fn captured(
                 .arg(&inputs.top)
                 .args(words)
                 .stdin(Stdio::null())
-                .stdout(out);
+                .stdout(out)
+                .stderr(super::said::child_error());
             let quiet = super::binding::spawn_quiet();
             let spawned = match cloexec_above_stderr() {
                 Ok(()) => command.spawn(),

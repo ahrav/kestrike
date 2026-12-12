@@ -175,11 +175,13 @@ const CASE: &str = concat!(
     "an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
 );
 
-/// `Manager` launches `CASE` as the unit's main process.
+/// `Manager` launches `CASE` as the unit's main process. The owner's standard output and error are pipes of the
+/// manager's own, so the owner writes to no stream of the harness.
 struct Manager {
     unit: String,
     main: Child,
     said: Listing,
+    erred: Listing,
     socket: UnixDatagram,
     timeout: Duration,
     notified: bool,
@@ -206,14 +208,17 @@ impl Manager {
             owner.env(NOTIFY_SOCKET, &path);
         }
         let quiet = spawn_quiet();
-        let spawned = owner.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        owner.stdin(Stdio::piped()).stderr(Stdio::piped());
+        let spawned = owner.stdout(Stdio::piped()).spawn();
         drop(quiet);
         let mut main = spawned.unwrap();
         let said = Listing::over(main.stdout.take().unwrap()).unwrap();
+        let erred = Listing::over(main.stderr.take().unwrap()).unwrap();
         Self {
             unit,
             main,
             said,
+            erred,
             socket,
             timeout: Duration::from_millis(timeout),
             notified,
@@ -224,8 +229,10 @@ impl Manager {
     fn awaited(&mut self, mut reached: impl FnMut(&mut Self) -> bool, what: &str) {
         let began = Instant::now();
         while !reached(self) {
+            let _ = self.erred.read(Duration::ZERO);
             let said = String::from_utf8_lossy(&self.said.text).into_owned();
-            assert!(began.elapsed() < PATIENCE, "{what}: {said}");
+            let erred = String::from_utf8_lossy(&self.erred.text).into_owned();
+            assert!(began.elapsed() < PATIENCE, "{what}: {said}\n{erred}");
             let _ = self.said.read(TICK);
         }
     }

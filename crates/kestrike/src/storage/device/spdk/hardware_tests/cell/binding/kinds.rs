@@ -897,6 +897,9 @@ release's wait, or with none where the unit's stop is already requested, and rea
 one whole limit.";
 
 fn told(line: std::fmt::Arguments<'_>) {
+    if super::super::said::kept(line) {
+        return;
+    }
     let mut err = io::stderr().lock();
     let _ = err.write_fmt(line).and_then(|()| err.flush());
 }
@@ -909,6 +912,7 @@ fn noted(status: i32, case: &str) -> i32 {
 }
 
 fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
+    super::super::said::entered();
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => {
@@ -922,6 +926,7 @@ fn run(case: &str, command: fn(Var<'_>) -> i32) -> ! {
 #[test]
 #[ignore = "needs a cell: root, a disposable local NVMe disk or st1 volume that is bound or bindable, a state directory of this cell alone, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_VOLUME, with KESTRIKE_CELL_SERIAL for nvme"]
 fn measure() {
+    super::super::said::entered();
     let status = measure_command(&|name| std::env::var_os(name));
     std::process::exit(noted(status, "measure"));
 }

@@ -2908,6 +2908,7 @@ pub(crate) fn checked<C: Call>(
 
 /// If `limits_as_errors` or `children_awaited` fails to set its signal disposition, `run` exits with the usage status. Otherwise, `run` passes `command` a lookup for process environment variables and exits with the status `command` returns.
 pub(crate) fn run(command: fn(Var<'_>) -> i32) -> ! {
+    super::said::entered();
     let status = match limits_as_errors().and_then(|()| children_awaited()) {
         Ok(()) => command(&|name| std::env::var_os(name)),
         Err(reason) => usage(&reason),
