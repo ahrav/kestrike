@@ -181,7 +181,26 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
-/// Returns `Ok(Some(path))` when `cited` resolves to `path` under `root`.
+/// `resolved_under` resolves `cited` under `root` with each link followed and returns
+/// `Ok(Some(path))` when the resolved `path` lies under `root`. The walk keeps a component whose
+/// lookup fails as a plain name, so `path` is a candidate under `root` and can name no file;
+/// [`anchor`] looks the cited name up itself before it opens `path`.
+///
+/// It returns `Ok(None)`, which [`anchor`] refuses as no file of the tree, when:
+///
+/// - `cited` holds a surrogate that [`Text::to_os`] has no bytes for, or a NUL;
+/// - the walk stops at a link whose target leads back to a link still being resolved;
+/// - [`crate::paths::walks_whole`] or [`crate::paths::resolve`] returns an error of `ENOENT`,
+///   `ENOTDIR`, `ELOOP` or `ENAMETOOLONG`, or the [`crate::paths::Loop`] that `resolve` returns
+///   where the status lookup of the resolved path fails with `ELOOP`;
+/// - the resolved path lies outside `root`, or exactly two slashes lead one of the two paths and
+///   not the other.
+///
+/// # Errors
+///
+/// `resolved_under` returns every other error of those two calls, among them a link that `lstat`
+/// reports and `readlink` fails to read with another error number, and links that nest more than
+/// [`crate::paths::DEPTH`] deep. [`anchor`] ends the check at each of them.
 pub(super) fn resolved_under(root: &Path, cited: &Text) -> io::Result<Option<PathBuf>> {
     let Some(file) = cited.to_os().filter(|file| !file.as_bytes().contains(&0)) else {
         return Ok(None);
@@ -231,11 +250,7 @@ fn source<'a>(
             unread(
                 label,
                 cited,
-                &text!(
-                    line_path(&Text::from_os(refusal.path().as_os_str())),
-                    " is not UTF-8: ",
-                    words
-                ),
+                &text!(refusal.path(), " is not UTF-8: ", words),
             )
         })?;
         let code = rust_text::code_text(&text, resolved).map_err(|open| {
@@ -243,7 +258,7 @@ fn source<'a>(
                 label,
                 cited,
                 &text!(
-                    line_path(cited),
+                    cited,
                     ":",
                     open.line(),
                     " opens a block comment that never closes"
@@ -280,21 +295,7 @@ fn bytes_of(
 /// `unread` is the line that ends the check at a cited file whose bytes or text the check cannot
 /// take.
 fn unread(label: &Text, cited: &Text, reason: &(impl crate::text::Piece + ?Sized)) -> End {
-    End::Line(text!(
-        line_path(label),
-        ": ",
-        line_path(cited),
-        " cannot be read: ",
-        reason
-    ))
-}
-
-pub(super) fn line_path(path: &Text) -> Text {
-    if path.code_points().any(|point| matches!(point, 10 | 13)) {
-        Text::from(path.repr())
-    } else {
-        path.clone()
-    }
+    End::Line(text!(label, ": ", cited, " cannot be read: ", reason))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -345,6 +346,17 @@ pub(super) enum Step {
 /// gives the lease up or the kernel removes it at the system's lease-break time. The retry has no
 /// bound of its own: where a holder takes its write lease again inside each pause, `opened` retries
 /// until `stop` returns `true`.
+///
+/// A status lookup of the name, or an open, that fails with `ENOENT`, `ENOTDIR`, `ELOOP` or
+/// `ENAMETOOLONG` is [`Opened::NoFile`]. A status lookup of the name that fails with any other
+/// error is [`Opened::Failed`] with that error, as where a directory above the name may not be
+/// searched. After an open that fails with any other error, `EWOULDBLOCK` included, `opened`
+/// looks the name up again, and that lookup decides first: a name that is no regular file, or
+/// that fails with one of the four errors, is [`Opened::NoFile`], and a lookup that fails
+/// otherwise is [`Opened::Failed`] with the lookup's error. The open's own error decides only
+/// while the name still identifies a regular file: `EWOULDBLOCK` takes the lease rule above, and
+/// every other error is [`Opened::Failed`] with it. For the opened file, a nonregular status is
+/// [`Opened::NoFile`], and a failed status lookup, flag change or read is [`Opened::Failed`].
 pub(super) fn opened(
     resolved: &Path,
     stop: &mut dyn FnMut() -> bool,

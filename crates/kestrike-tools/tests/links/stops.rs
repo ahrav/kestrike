@@ -31,6 +31,24 @@ fn a_model_without_next_before_one_that_is_no_utf8_gives_the_second_line_alone()
     );
 }
 
+/// The line that ends the check at a model that is no UTF-8 holds the enrolled path as the
+/// registry writes it, a line feed or a carriage return included, with no quotes around it.
+#[test]
+fn an_unread_model_whose_name_holds_a_line_break_ends_the_check_with_the_name_as_written() {
+    for split in ['\n', '\r'] {
+        let tree = Tree::new("model-break");
+        let path = format!("tla/Bro{split}ken.tla");
+        fs::write(tree.path(&path), b"\xff").expect("the model is written");
+        tree.enroll(string(&path), true);
+        assert_eq!(
+            tree.check(),
+            ended(&format!(
+                "{path} cannot be read: invalid utf-8 sequence of 1 bytes from index 0"
+            ))
+        );
+    }
+}
+
 fn cited_file(label: &str) -> (Tree, String) {
     let mut tree = Tree::new(label);
     tree.file("file-unclosed");

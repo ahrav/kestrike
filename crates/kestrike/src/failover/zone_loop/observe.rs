@@ -415,12 +415,16 @@ fn one_form(listed: &[ListedVolume]) -> bool {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// The caller supplies its fleet directory snapshot for the tick as `directory`.
+    ///
+    /// TICK-ORDER: `observe` revokes the latest survey identity on entry, even when the tick stays unchanged.
+    /// `ZoneLoop::survey` issues the next survey identity after `observe` returns.
     pub fn observe(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,
         sources: &mut (impl ReportSource + InstanceSource + VolumeSource),
         now_us: u64,
     ) -> Observation {
+        self.survey.revoke();
         let floor_us = self.bounds.config().tick_us.div_ceil(2);
         let advanced = (self.counted_us)
             .is_none_or(|counted_us| now_us.saturating_sub(counted_us) >= floor_us);
