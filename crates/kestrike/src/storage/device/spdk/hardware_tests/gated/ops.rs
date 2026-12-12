@@ -123,7 +123,7 @@ struct Flight {
     id: u64,
     request: Request,
     end_us: u64,
-    stage: Stage,
+    doing: Stage,
 }
 
 enum Stage {
@@ -541,7 +541,7 @@ impl<'m, 'c> Wire<'m, 'c> {
         while let Some(invalidated) = self.client.take_invalidated() {
             let acked = match &self.flight {
                 Some(Flight {
-                    stage: Stage::Invalidate(asked),
+                    doing: Stage::Invalidate(asked),
                     ..
                 }) => acknowledges(&asked.key, asked.high, &asked.sent, &invalidated),
                 _ => false,
@@ -574,7 +574,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             now_us: self.now_us,
             end_us: flight.end_us,
         };
-        let step = match &mut flight.stage {
+        let step = match &mut flight.doing {
             Stage::Fill(filling) => filling.step(client, flight.request, at, deadline_past),
             Stage::Invalidate(asked) => asked.step(client, past, at),
             Stage::Get(getting) => getting.step(client, flight.request, at, deadline_past),
@@ -599,7 +599,7 @@ impl Ops for Wire<'_, '_> {
         let end_us = self.now_us.saturating_add(self.wait_us);
         let class = self.classes.get(request.class).copied();
         let shaped = class.and_then(|class| Some((class, lengths(class)?)));
-        let stage = match (request.op, class, shaped) {
+        let doing = match (request.op, class, shaped) {
             (Op::Invalidate, Some(_), _) => Stage::Invalidate(Invalidating {
                 key: key_bytes(request.key),
                 high: request.version,
@@ -628,7 +628,7 @@ impl Ops for Wire<'_, '_> {
             id,
             request,
             end_us,
-            stage,
+            doing,
         });
         None
     }
