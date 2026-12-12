@@ -17,9 +17,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, inotify_premise, output_quiet, quiet_noting, quiet_within,
-    spawn_quiet, status_quiet, tools_from,
+    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, inotify_premise, not_run, output_quiet,
+    quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet, tools_from,
 };
+use crate::exact_child::{self, ExactChild, Outcome};
 
 /// How long a test holds its state before it reads what the other thread
 /// did. A child started at once makes its directory, and a membership let in
@@ -1029,4 +1030,53 @@ fn a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_no
     let launcher = fs::canonicalize(launcher).unwrap();
     assert_eq!(launcher, top.join("scripts/tool.sh"));
     assert_eq!(tool, "binder_fixtures");
+}
+
+#[test]
+fn a_not_run_path_fails_the_case_s_child_where_the_body_is_required() {
+    const ID: &str =
+        "bind::fixture_tests::a_not_run_path_fails_the_case_s_child_where_the_body_is_required";
+    const WITHHELD: &str = "KESTRIKE_TEST_WITHHELD_PREMISE";
+    if exact_child::is_child(ID) {
+        run_body(ID, Duration::ZERO, || {
+            if std::env::var_os(WITHHELD).is_some() {
+                not_run("the premise this case withholds");
+            }
+        });
+        return;
+    }
+    let child = |required: bool, withheld: bool| {
+        let withheld = withheld.then_some((WITHHELD, "1"));
+        let child = if required {
+            let env: Vec<_> = withheld.into_iter().chain([(REQUIRE_BODY, "1")]).collect();
+            ExactChild::spawn(ID, &env)
+        } else {
+            ExactChild::spawn_under("env", &["-u", REQUIRE_BODY], ID, withheld.as_slice())
+        };
+        child
+            .unwrap_or_else(|error| panic!("spawn {ID}: {error}"))
+            .finish_observed(Instant::now() + Duration::from_secs(60))
+    };
+    let (outcome, _) = child(true, true);
+    let refusal = format!(
+        "not run where {REQUIRE_BODY} requires the case's body: the premise this case withholds"
+    );
+    assert!(
+        matches!(&outcome, Outcome::Failed { stderr, .. } if stderr.contains(&refusal)),
+        "a `not run` path under {REQUIRE_BODY}: {outcome:?}"
+    );
+    let (outcome, stderr) = child(false, true);
+    assert!(
+        matches!(&outcome, Outcome::Completed { reports } if *reports == [exact_child::entered(ID)])
+            && stderr.contains(&"not run: the premise this case withholds".to_owned()),
+        "control: the same path with {REQUIRE_BODY} unset passes with no report of its body's \
+         end: {outcome:?}, {stderr:?}"
+    );
+    let (outcome, _) = child(true, false);
+    assert!(
+        matches!(&outcome, Outcome::Completed { reports }
+            if *reports == [exact_child::entered(ID), body_ran(ID)]),
+        "control: a body that returns with no `not run` path reports its end under \
+         {REQUIRE_BODY}: {outcome:?}"
+    );
 }
