@@ -141,8 +141,8 @@ fn a_malformed_record_is_rejected_before_any_work() {
         ),
         (
             "p-badfix",
-            ("fix", r#"{"pull_request": 0, "commit": "c"}"#),
-            "fix holds a positive pull_request",
+            ("fix", r#"{"commit": 7}"#),
+            "fix holds a commit",
         ),
     ];
     for (name, field, rule) in cases {

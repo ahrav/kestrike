@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 2558,
     "regression": {
       "path": "crates/kestrike/src/bind/entering_task_tests.rs",
       "tests": [

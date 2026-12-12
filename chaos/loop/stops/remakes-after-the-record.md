@@ -1,19 +1,19 @@
 # Stop: the frozen paths changed after the rehearsal of record, and its seven runs were made again twice under their run ids
 
-Rehearsal of record of #304, under the rehearsal freeze
+Rehearsal of record of registered-escape-enrolled-chaos, under the rehearsal freeze
 `1a76d225bcf1aa0c3145755138f577716bfae5d1`. Request: confirm the retirement of fourteen run
 and receipt pairs, made after the contract changed under that freeze. Found by the review
-of pull request blotter pull request 2126 at 2026-11-24T19:39Z, after the campaign's end and after both
+of the escape-chaos-scenario-rehearsal change at 2026-11-24T19:39Z, after the campaign's end and after both
 retirements.
 
 ## The finding
 
-After the rehearsal of record ended, the review loops of #302 and blotter pull request 2116 changed three
+After the rehearsal of record ended, the review loops of harness-run-turns-campaign and the scenario-harness-core-judges change changed three
 files under `frozen_paths`, and `main` changed a fourth. Two things follow.
 
 **The contract changed after the rehearsal freeze.** `chaos/harness/run_scenario.py`,
-`chaos/judges/core/common.py` and `chaos/judges/core/validity.py` changed at #302's commit
-`dc6fc3ba0` and blotter pull request 2116's commit `fd691f4a7`; `chaos/project.yaml` changed at `main`'s blotter pull request 2165
+`chaos/judges/core/common.py` and `chaos/judges/core/validity.py` changed at harness-run-turns-campaign's commit
+`dc6fc3ba0` and the scenario-harness-core-judges change's commit `fd691f4a7`; `chaos/project.yaml` changed at `main`'s the history-catches-ivk-byte change
 (the atomic-unit line of `differs_from_production`). The hold audits pin the first three at
 the freeze (`chaos/loop/audits/hold-ks-cluster-link-faults.md`, check 3), and every receipt
 in the tree now names their later digests. At commit `6cffb0a49`, the contract check with
@@ -32,8 +32,8 @@ receipts of `record-escape-live`, `record-escape-judged-open`, `record-loop-1`,
 
 | Made again | Decision of the workstream's lead | Merge | Runs (UTC, 2026-11-24) | Commit | Build | Retired pairs stand at |
 | --- | --- | --- | --- | --- | --- | --- |
-| first | L166 | `e15750fc4` (#302's `316efc5a8`) | 07:38:36Z to 07:52:58Z | `e908959ed` | `43209a6be9d4` | `caded992b`, build `3b9e5e9f1598` |
-| second | L195 | `4f693c6e6` (blotter pull request 2116's `111b017f7`) and `1c668a88a` | 13:46:08Z to 14:00:29Z | `73c936f73` | `7899890b4d5f` | `6703ba74d`, build `43209a6be9d4` |
+| first | L166 | `e15750fc4` (harness-run-turns-campaign's `316efc5a8`) | 07:38:36Z to 07:52:58Z | `e908959ed` | `43209a6be9d4` | `caded992b`, build `3b9e5e9f1598` |
+| second | L195 | `4f693c6e6` (the scenario-harness-core-judges change's `111b017f7`) and `1c668a88a` | 13:46:08Z to 14:00:29Z | `73c936f73` | `7899890b4d5f` | `6703ba74d`, build `43209a6be9d4` |
 
 Each time the seven evidence directories and the seven receipt directories of the earlier
 build left the tree before the runs started, since the harness refuses a run id whose run
@@ -44,7 +44,7 @@ receipt pairs. The runs the audits, the finding and the final report describe, o
 `docs/agents/chaos.md`, "When the receipts of record are made again", asks for a stop
 note pushed before the change, an answer of the owner or of the person a recorded owner
 delegation names, and new run ids. Each step had a decision of the workstream's lead,
-which `chaos/loop/log.md` names in its amendments of 08:05Z and 14:05Z, and #304 says
+which `chaos/loop/log.md` names in its amendments of 08:05Z and 14:05Z, and registered-escape-enrolled-chaos says
 under "Resolved: receipts of record" that this unit's session makes its runs, receipts
 and claim again when a later change to the harness or a judge lands. The repository
 records no owner delegation that names the lead for a retirement, no stop note preceded
@@ -56,7 +56,7 @@ two commits in the table is the one record of the fourteen pairs.
 of a session. The log records none before the sweeps of 07:38Z or of 13:46Z, and the
 worker's records of those two steps hold no probe log. The four credential fence receipts
 in the tree are the probes of 04:42:53Z to 04:42:56Z, on the same worker, and the harness
-fence's receipt is blotter pull request 2116's probe at `fd691f4a7`. A probe made after the fact shows a
+fence's receipt is the scenario-harness-core-judges change's probe at `fd691f4a7`. A probe made after the fact shows a
 refusal at its own time and nothing about 07:38Z or 13:46Z, so this step made none.
 
 The verdicts match at all three builds: `record-escape-live` and `record-loop-1` hold
@@ -88,7 +88,7 @@ Option 1. The audited evidence stays readable at `caded992b`, the verdicts agree
 build, and the receipts in the tree are current against `main`'s harness and judges. The
 answer is the owner's: the validator's messages say to remove or retire a run only with
 the owner. A hold under a freeze needs a freeze at or after `main`'s current harness and
-judges, which is the owner's to name (OQ-1 of #297).
+judges, which is the owner's to name (OQ-1 of chaos-contract).
 
 ## Answer
 

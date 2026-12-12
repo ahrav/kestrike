@@ -433,7 +433,7 @@ fn each_malformed_record_is_refused_by_its_own_rule() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("malformed");
-    assert_eq!(rows.len(), 129);
+    assert_eq!(rows.len(), 128);
     for row in rows {
         let sentence = whole(&mut sources, row, &qualification);
         searched(row, &sentence);
@@ -926,7 +926,7 @@ fn the_earlier_of_two_failing_conditions_words_the_refusal() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("precedence");
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 12);
     for row in rows {
         whole(&mut sources, row, &qualification);
     }
@@ -938,7 +938,7 @@ fn each_condition_of_a_term_and_of_the_frame_refuses_alone() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("conditions");
-    assert_eq!(rows.len(), 40);
+    assert_eq!(rows.len(), 39);
     open(
         checked(&mut sources, committed(), &qualification),
         "the committed records",
@@ -1034,7 +1034,7 @@ fn each_part_of_a_compound_condition_refuses_alone() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("parts");
-    assert_eq!(rows.len(), 76);
+    assert_eq!(rows.len(), 69);
     for row in rows {
         whole(&mut sources, row, &qualification);
     }
@@ -1050,7 +1050,7 @@ fn keys_compared_as_a_set_pass_in_another_order() {
         "the committed records",
     );
     let rows = rows("reordered");
-    assert_eq!(rows.len(), 16);
+    assert_eq!(rows.len(), 14);
     for row in rows {
         let built = records(row);
         let found = open(

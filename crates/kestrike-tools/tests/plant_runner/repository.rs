@@ -52,10 +52,7 @@ pub fn members(id: &str, file: &str) -> Vec<(String, String)> {
     [
         ("id", format!("\"{id}\"")),
         ("row", "7".to_owned()),
-        (
-            "fix",
-            "{\"pull_request\": 12, \"commit\": \"0123abc\"}".to_owned(),
-        ),
+        ("fix", "{\"commit\": \"0123abc\"}".to_owned()),
         ("files", format!("[\"{file}\"]")),
         ("restores", "\"the defect the fix removed\"".to_owned()),
         ("proof", "\"tests::the_proof\"".to_owned()),

@@ -1,7 +1,8 @@
 # Comments
 
 Read this before changing source comments, as `AGENTS.md` directs.
-`scripts/forbid-comment-markers.sh` rejects comment-lint override markers; the
+`scripts/forbid-comment-markers.sh` rejects comment-lint override markers and
+`scripts/forbid-tracker-references.sh` rejects tracker references; the other
 rules below need judgment.
 
 ## A comment describes the code and nothing else
@@ -15,7 +16,7 @@ Never write these:
 | Category | Example |
 | --- | --- |
 | Tracking IDs | `// F-011: BatchValidation error variant` |
-| PR or review references | `// PR blotter pull request 124`, `// per review feedback` |
+| PR or review references | `// the add-counting-filter-tally change`, `// per review feedback` |
 | Provenance | a file, class, method, or parameter name from the implementation this code was ported from |
 | Parity justification | `// matches the original`, `// same as the reference codec` |
 | Test justification | `// Added to cover finding F7` |
@@ -39,6 +40,46 @@ body under [the issue workflow](issue-tracker.md).
 // BAD (test): decodes the same way as the reference codec
 // GOOD (test): 'W' decodes to nibble 0, so an all-'W' tail yields eight zero bytes.
 ```
+
+## Tracker references
+
+No tracked file names a tracker item or a code review: code, comments,
+documents, records and test fixtures alike. A reference is a number behind `#`,
+a number behind the words issue, ticket, pull request or PR, a link to an
+issue or a pull request, or a record member that holds such a number. A
+reference tells a reader nothing without the tracker, and it goes stale when
+the item closes or the tracker moves.
+
+State the fact the reference stood for. Where a record names the work that
+owns a gap or delivers an input, name that work by what it delivers, in
+lowercase words joined by hyphens, as `store-qualification` or
+`failover-completion`. A tool compares such a name as text and reads no
+tracker.
+
+`bash scripts/forbid-tracker-references.sh` scans the tracked tree, and with
+`--staged` the lines a commit adds. It exits 1 and lists each reference by file
+and line. The pre-commit hook and the `tracker-references` workflow run it. The
+script's header lists the forms it reports and the uses of `#` before a number
+that it passes: an AArch64 immediate operand, a numbered protocol message such
+as `Report #1`, a stack frame or fuzzer log line, a standard's name and a
+numeric character reference.
+
+The check passes two sets of files, which stand as they are until the chaos
+contract changes with its owner:
+
+- the paths the chaos contract freezes (`frozen_paths` of
+  `chaos/project.yaml`), the readiness claim `chaos/READINESS.md` rendered from
+  them, and the ledger, the receipts, the run evidence and the judges' cases
+  (`chaos/ledger.json`, `chaos/receipts/`, `chaos/runs/`, `chaos/tests/`),
+  with the chaos tools' recorded cases
+  (`crates/kestrike-tools/tests/chaos_recorded/` and
+  `crates/kestrike-tools/tests/chaos_contract_streams/`). A receipt binds its
+  ledger row and its evidence by digest, so a changed word there stales the
+  receipt, and only a campaign run makes another.
+- the `issue` member of the campaign supervisor's known-findings rows
+  (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
+  cases, and the example in `crates/campaign-supervisor/README.md`). The sweep
+  status prints it and a frozen chaos judge reads it.
 
 ## What to document
 

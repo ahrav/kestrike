@@ -4,7 +4,7 @@
   "python": "3.9.25",
   "driver_blob": "ba2e33ac1ed35b5a7c63c2ac249deb046bf975b4",
   "inventory_blob": "b584529387e636d55aaaa4bd55920a80e2777327",
-  "recorder": "Recorder section of https://github.com/ahrav/kestrike/pull/2091; run with python3 -I -B at the named commit",
+  "recorder": "the recorder of these rows; run with python3 -I -B at the named commit",
   "recorder_sha256": "484bf5e31926145ae058618d9e9c08f4c916017bfe1470ac9b495b2d03dcf474",
   "fields": "case and mode identify a call. code is the returned outcome or refusal code. The ready, summary, reports and exit fields come from the run record; overflow, cut and reaped are its report overflow, console truncation and leader reap flags. log_bytes and log_sha256 cover the entire console.log. A refused reader start requires a collected QEMU exit, whose exact value depends on scheduling.",
   "rows": [

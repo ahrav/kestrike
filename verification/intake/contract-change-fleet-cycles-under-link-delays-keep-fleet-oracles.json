@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-cycles-under-link-delays-keep-fleet-oracles",
+  "kind": "contract-change",
+  "changed": "The invariant of standby-nomination-starts-one-takeover states, in place of its clause on the takeover's CAS, what its first test compares at the first device call and after the run, and the invariants of fleet-cycles-under-link-delays-keep-fleet-oracles, fleet-cycles-under-device-errors-keep-fleet-oracles and fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles each say of the census cap that it fails in no run in place of saying that it passes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The four records now state what their tests check, and no test, control or credit rule changes. The first test of standby-nomination-starts-one-takeover asserts owner and standby at the first device call and compares the whole shard record and the volume record behind the run, which the new clause states. The cycles scenario is not on the fixed list of Scenario::reserves, so Scenario::judges leaves the census-cap verdict out of a cycles run's credit: a census-cap failure still blocks credit and an unrun verdict does not, which the new clause of each of the three cycles records states."
+  }
+}

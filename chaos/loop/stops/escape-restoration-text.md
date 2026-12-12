@@ -1,10 +1,10 @@
 # Stop: the restoration text of three scenario rows says less than the harness records
 
-Rehearsal of record of #304, under the rehearsal freeze
+Rehearsal of record of registered-escape-enrolled-chaos, under the rehearsal freeze
 `1a76d225bcf1aa0c3145755138f577716bfae5d1`. Request: amend three scenario rows, one
 sentence of an invariant row and one docstring clause of a judge, which makes receipts
 stale. Found for the row `ks-escape-2075`
-by the review of pull request blotter pull request 2126 at 2026-11-24T19:39Z, after the campaign's end. Written
+by the review of the escape-chaos-scenario-rehearsal change at 2026-11-24T19:39Z, after the campaign's end. Written
 again on 2026-11-25 to name the rows `ks-reach-required-events` and `ks-ordering-figure`,
 which carry the same sentence, the docstring clause and the control sentence of
 `ks-required-events-reached` that go with them, the seven runs the change makes stale, and
@@ -25,7 +25,7 @@ counts the processes in the worker groups the run's sweep made, adds the groups
 cgroup root: "So left_a_process counts every cgroup under the root". The rows
 `ks-upload-no-fault` and `ks-cluster-link-faults` state that count, and they state how
 `archive_verified` is read: `campaign sweep`'s return with exit 0, or with its verdict
-exit 1 for alarm, no_pass or unreached. blotter pull request 2116 gave those two rows that text with its
+exit 1 for alarm, no_pass or unreached. the scenario-harness-core-judges change gave those two rows that text with its
 harness change `fd691f4a7`; these three rows carry the wording from before it.
 
 The verdicts stand. Each family's validity judge reads `restored.left_a_process` and

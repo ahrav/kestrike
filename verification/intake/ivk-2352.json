@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 1902,
     "regression": {
       "path": "crates/kestrike/src/net/takeover_history_tests/hold_order.rs",
       "tests": [
@@ -23,7 +22,7 @@
       ]
     }
   },
-  "note": "Cause and evidence set by M1b-1 (#332); the catch by its second pull request. Also agreed at the obligation record warm-takeover-retains-s-across-host-loss. The regressions are library tests; the catch is the listed history `wl5-burst-held-in-order-served` of `net/world_tests/histories/warm_loads.rs` and its control `wl5-burst-reversed-lost`, which reverses the held entries of key 2's page through `Owner::reverse_held_on_page` of `net/owner_tenure_tests.rs` one step before the page writes. With `sort_unstable_by_key` put back in `Owner::cover_begin` in a local build under rustc 1.99.0 (not committed), the passing history ended in the rule text under root 1.",
+  "note": "Cause and evidence set by M1b-1; the catch by its second pull request. Also agreed at the obligation record warm-takeover-retains-s-across-host-loss. The regressions are library tests; the catch is the listed history `wl5-burst-held-in-order-served` of `net/world_tests/histories/warm_loads.rs` and its control `wl5-burst-reversed-lost`, which reverses the held entries of key 2's page through `Owner::reverse_held_on_page` of `net/owner_tenure_tests.rs` one step before the page writes. With `sort_unstable_by_key` put back in `Owner::cover_begin` in a local build under rustc 1.99.0 (not committed), the passing history ended in the rule text under root 1.",
   "cause": "workload",
   "evidence": {
     "steps": "The trigger needs a tenure with fenced coverage whose held list is longer than 20 entries, the length from which the unfixed unstable sort could reorder it, two of them of one key at versions on either side of a version it then publishes that key at, writes the page, and a successor that loads warm under the stored pages. At 12d4fd315, before the catch, no world ran those steps: `rg -ln 'invalidate_interval|cover_pending' crates/kestrike/src/net/world_tests crates/kestrike/src/sim` listed `net/world_tests/cluster.rs` and `histories/covered_successors.rs`, and lists `histories/warm_loads.rs` beside them at the catch's head. The cluster world's versioned INVALIDATE of a key covers the versions from 1 to the newest the key has taken (`request_invalidation`), so the entries one key holds before a page write are nested intervals that all start at 1: their hull is an interval some INVALIDATE named, and in no order do they cover a published version that lies between two of the key's intervals and outside both. No cluster run loads a successor warm under the stored pages; `covered_successors.rs` holds one INVALIDATE at a time and writes its page in the same step, and its relaunch is cold. At 12d4fd315 the warm relaunch of `histories/warm_loads.rs` attached under an empty coverage. `wl5-burst-held-in-order-served` of that file now runs the steps above.",

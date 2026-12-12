@@ -595,7 +595,7 @@ fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
     );
     assert_eq!(
         label("store"),
-        word("Conditional: #123 records no ST1 to ST8 qualification")
+        word("Conditional: no ST1 to ST8 store qualification is recorded")
     );
     assert_eq!(
         (label("model"), label("simulation")),
@@ -651,7 +651,7 @@ fn the_four_columns_label_hardware_and_store_and_list_every_required_row() {
             at(sizing, "owner").clone(),
             identity_values(text(sized)).get("field").cloned()
         ),
-        (word("#141"), Some(word("store_requests")))
+        (word("shared-volume-sizing"), Some(word("store_requests")))
     );
     let receipt = run_report(&mut campaign, records, log, None);
     assert_eq!(hardware_label(&receipt), &Value::Null);

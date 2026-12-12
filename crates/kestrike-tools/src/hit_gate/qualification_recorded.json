@@ -1,5 +1,5 @@
 {
- "recorded": "scripts/hit-gate.py and scripts/test-hit-gate.py as of their last change, commit 5419a78fbacf882bb0781f554d8c97ad45ae2370, Python 3.9.25, over scripts/hardware-profiles.json blob 939154371143db0b9a543d999f5b7e5fae65ef62 and verification/obligations.json blob 8208e18eeba7fa45eac8437ba2f778e24350f332",
+ "recorded": "scripts/hit-gate.py and scripts/test-hit-gate.py as of their last change, commit 5419a78fbacf882bb0781f554d8c97ad45ae2370, Python 3.9.25, over scripts/hardware-profiles.json blob b922314db5a23014e5c243d64d05993221945c25 and verification/obligations.json blob 8208e18eeba7fa45eac8437ba2f778e24350f332",
  "cases": {
   "the_committed_manifest_validates_and_lists_what_blocks_a_pass": {
    "committed": {

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-declared-hold-nominates-on-the-ordinary-quorum",
+  "kind": "contract-change",
+  "changed": "The invariants of fleet records name each rule by its name in the code where a decision identifier stood, and correct counts and sentences: the zone-loss record names the zone loop's release of an ended entry (ZoneLog::down_releases) beside the end of a non-role entry among a down zone's admitted commits; the hold-ends record names its pinned down_releases 0 and the lane of each zone-return control; the alarm-sets record totals 146; the stuck enrollment's two records name its long-run roots; the restart-store-faults record says its refused-restart report fails the rerun rule; the two retake records name the lost-swap cell's pinned root-2 run. Five property slugs lose their identifier parts. The record declared-hold-nominates-on-the-ordinary-quorum lists the five Rust tests that keep-machine-local-text added, three of the unobserved-close rule, one of the sequence order of the declared count and one of the prober's reply after a healthy heartbeat, and states that rule, that order and the prober's replies in its invariant; declared-hold-one-class-nomination-verified lists the window module's gap harness and states its clause.",
+  "property_action": {
+    "action": "none",
+    "reason": "Each change states what the code and its runs already do: no rule text, judgment or test outcome changes, and the one added assertion, zones.down_releases == 0 in the zone-paused case, holds on the run that the hold-ends record already describes."
+  }
+}

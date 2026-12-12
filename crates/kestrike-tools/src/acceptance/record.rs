@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use crate::hit_gate::Refusal;
 use crate::json::{Object, Value};
-use crate::measurement_frame::{self as mf, EVIDENCE, RecordKind, Records, TICKET};
+use crate::measurement_frame::{self as mf, EVIDENCE, OWNER, RecordKind, Records};
 use crate::python::{equal, iterated, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -53,29 +53,29 @@ pub const JOBS: [(&str, &[&str]); 2] = [
     ("simulation", &["workspace", "long-run"]),
 ];
 
-/// The issue that owns store evidence.
-pub const STORE: &str = "#123";
+/// The origin that owns store evidence.
+pub const STORE: &str = "store-qualification";
 
 /// The keys every source holds, a set. An `obligation` source holds `records` beside them, and a
 /// `model` obligation source `families` too.
-pub const SOURCE_KEYS: [&str; 6] = ["issue", "kind", "judge", "evidence", "classes", "columns"];
+pub const SOURCE_KEYS: [&str; 6] = ["origin", "kind", "judge", "evidence", "classes", "columns"];
 
 /// The keys of a class, a set.
 pub const CLASS_KEYS: [&str; 6] = ["frame", "cold", "package", "meaning", "evidence", "unrun"];
 
-/// Each issue with the evidence kind it is quoted under, a set. [`check_source`] reads the issue of
+/// Each origin with the evidence kind it is quoted under, a set. [`check_source`] reads the origin of
 /// each pair.
-pub const ISSUES: [(&str, &str); 7] = [
-    ("blotter issue 1193", "simulation"),
-    ("#122", "model"),
-    ("#136", "simulation"),
-    ("#140", "simulation"),
-    ("#140", "hardware"),
-    ("#134", "simulation"),
-    ("#139", "hardware"),
+pub const ORIGINS: [(&str, &str); 7] = [
+    ("warm-cycle-histories", "simulation"),
+    ("cross-model-invariants", "model"),
+    ("history-evidence", "simulation"),
+    ("reset-and-reboot-packages", "simulation"),
+    ("reset-and-reboot-packages", "hardware"),
+    ("volume-loss-separation", "simulation"),
+    ("takeover-comparison", "hardware"),
 ];
 
-/// The Quint case families the source that quotes `#122` binds.
+/// The Quint case families the source that quotes `cross-model-invariants` binds.
 pub const FAMILIES: [&str; 3] = [
     "join-capture-suffix-",
     "join-coverage-preserve-",
@@ -321,8 +321,8 @@ fn cold(class: &Object) -> Result<bool, Refusal> {
 }
 
 /// `check_source` applies the source rules in order and refuses at the first failure. After the
-/// common rules pass, a source with a judge other than `obligation` succeeds if its issue is other
-/// than `#122`. For an `obligation` source that passes the common rules, `check_source` reads the
+/// common rules pass, a source with a judge other than `obligation` succeeds if its origin is other
+/// than `cross-model-invariants`. For an `obligation` source that passes the common rules, `check_source` reads the
 /// Quint manifest's `tests` as a set before the records rule, and faults where the manifest holds no
 /// `tests`, where they cannot be iterated or where one of them is an array or an object; the rules
 /// over that set run for a `model` source alone. Once the records list and the unknown-record check
@@ -356,8 +356,8 @@ pub fn check_source(
         text!("source ", name, " keys are not ", listed(sorted))
     })?;
     let held = |key: &str| s.get(key).expect("keys_are holds each key of keys in s");
-    let (issue, kind, judge) = (held("issue"), held("kind"), held("judge"));
-    let quoted = TICKET.fullmatch(&str_of(issue)) || ISSUES.iter().any(|&(at, _)| is(issue, at));
+    let (origin, kind, judge) = (held("origin"), held("kind"), held("judge"));
+    let quoted = OWNER.fullmatch(&str_of(origin)) || ORIGINS.iter().any(|&(at, _)| is(origin, at));
     refuse(
         quoted && EVIDENCE.iter().any(|&evidence| is(kind, evidence)) && mf::text(held("evidence")),
         || text!("source ", name),
@@ -395,21 +395,21 @@ pub fn check_source(
     refuse(texts_in(held("columns"), &COLUMNS), || {
         text!("source ", name, " columns")
     })?;
-    refuse(!is(kind, "store") || is(issue, STORE), || {
+    refuse(!is(kind, "store") || is(origin, STORE), || {
         text!("source ", name, ": store evidence belongs to ", STORE)
     })?;
     if !is(judge, "obligation") {
-        return refuse(!is(issue, "#122"), || {
+        return refuse(!is(origin, "cross-model-invariants"), || {
             text!(
                 "source ",
                 name,
-                " quotes #122, whose join records only an obligation source binds"
+                " quotes cross-model-invariants, whose join records only an obligation source binds"
             )
         });
     }
     obligation(name, s, kind, ctx, owner)?;
     refuse(
-        !is(issue, "#122")
+        !is(origin, "cross-model-invariants")
             || s.get("families").is_some_and(|families| {
                 equal(families, &Value::Array(FAMILIES.map(word).to_vec()))
             }),

@@ -1,6 +1,6 @@
 {
   "id": "slot-load-size",
-  "reason": "On the code before #2331 a checkpoint slot load of about 7.7 million rows routed to one destination held more heap at its peak than the reader charged (#328); #2331 removed the excess and its regression holds the guards' buffers within the charge in every routing. No world the simulation draws writes a slot of that size (a cluster world draws at most 8 keys and a mixed world's storage holds at most 512 units), and no rule text of the simulation judges a heap peak against the reader's charge. A rule text for the reader's charge and a world of that size lie outside #297.",
+  "reason": "On the code before remove-another-writers-bytes a checkpoint slot load of about 7.7 million rows routed to one destination held more heap at its peak than the reader charged; remove-another-writers-bytes removed the excess and its regression holds the guards' buffers within the charge in every routing. No world the simulation draws writes a slot of that size (a cluster world draws at most 8 keys and a mixed world's storage holds at most 512 units), and no rule text of the simulation judges a heap peak against the reader's charge. A rule text for the reader's charge and a world of that size lie outside chaos-contract.",
   "covers": [
     "ivk-2314"
   ]

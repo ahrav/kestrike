@@ -531,7 +531,7 @@ fn a_float_floor_equal_to_the_value_passes_and_a_null_value_under_a_floor_stays_
         "a value below a float floor",
         "a null value under its floor",
     ]);
-    let unrecorded = "owner input checkpoint_slots is unrecorded (fleet owners (#91 Q11))";
+    let unrecorded = "owner input checkpoint_slots is unrecorded (fleet owners)";
     assert!(!open_of(&found[0]).iter().any(|item| item == unrecorded));
     assert!(members(&found[1]).get("refused").is_some());
     assert!(open_of(&found[2]).iter().any(|item| item == unrecorded));

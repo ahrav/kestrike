@@ -441,7 +441,7 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
 const SPANNED: [(&str, &str); 29] = [
     (
         "docs/runbooks/failover/RB-activation.md",
-        "0ea57e2143e6b3458bf0f8383afc34382cb05c31ea7e467dc4680a07775a01a6",
+        "52bf2e3519ffd33f443e8078baa5e6f59d7edccc5eea2b45ff514f46fa738f29",
     ),
     (
         "docs/runbooks/failover/RB-attach-slots.md",
@@ -449,7 +449,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-blocker.md",
-        "44f8a0cbc8dca1c6449e2f3bcaed3ef264d196de26972ead6e4a7bddd59c64c6",
+        "c22b80f627634d9fcb69f60e30fbd7d4d69cbd129574091b694b8f6bdc0ceeff",
     ),
     (
         "docs/runbooks/failover/RB-census.md",
@@ -465,7 +465,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-emergency-stop.md",
-        "c865a448d923f0371ae934443207309cc36cf04ce757589769c6eb03988d6611",
+        "31671fe482b17b01f11f97ef2dcc49d68c429e3afbb61126ca6ab2d57ddd3a00",
     ),
     (
         "docs/runbooks/failover/RB-handoff.md",
@@ -473,15 +473,15 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-hold-device.md",
-        "1f93ddb5d02f6a065807a28dc4df28aca5c6e9abbd1664c7ab0e03127d527224",
+        "27cf25fb2f0ff5de0a275d980acaf1e591ad8deca27a35f146a7ffcf82a2cf95",
     ),
     (
         "docs/runbooks/failover/RB-host-replacement.md",
-        "e861ba0e84963638b8311d1a41c3e58392a8f10cb1f8b4ff4b32decb812e87aa",
+        "eb6a0c8ba69d90afa5372623c00d2c2d034cf60ce4c682b6d4ba3a79a0c34ccc",
     ),
     (
         "docs/runbooks/failover/RB-orphan-cleanup.md",
-        "81ffc9318a82663730067eca2a7c6c4db97054d51d4f1a423ba2964d5baa8774",
+        "c28c2ae155216e9d7373ff97f374c9a26a7c88387cc50872898b38e820d73f38",
     ),
     (
         "docs/runbooks/failover/RB-retirement.md",
@@ -497,7 +497,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-route-deploy.md",
-        "4b1254650af2499a762cfc872cf862280f04808f967d947e7b2d5e05bc1e00ff",
+        "1a7a255ea58b44b77c6cd0e7956d0e1344c40ed8e6987119a5159590bfb88a71",
     ),
     (
         "docs/runbooks/failover/RB-route-device.md",
@@ -529,7 +529,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-store-degraded.md",
-        "9e62d193987ae08bcc69ccb10404f1d83c7515e628d17059ca36a334fa815cea",
+        "6327489bcc6cc4262b66196f64bc98f745b5106dc6d6cac40aec6f600e18ed96",
     ),
     (
         "docs/runbooks/failover/RB-unknown-write.md",
@@ -537,7 +537,7 @@ const SPANNED: [(&str, &str); 29] = [
     ),
     (
         "docs/runbooks/failover/RB-volume-unnamed.md",
-        "fd38353ef59daec170664a50bfee3c501305a6c13336645b0cd9a8946c5c6fec",
+        "7524866252d52a98cb909da2ca8b6f4856d5518a9735e75e64fd1d60066419cb",
     ),
     (
         "docs/runbooks/failover/RB-wave.md",

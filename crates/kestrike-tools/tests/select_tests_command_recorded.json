@@ -341,7 +341,7 @@
    "files": {
     "list.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\ncore::control: test\ncore::one: test\nguest::one: test\n\n3 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\ncustom::c1: test\n\n1 test, 0 benchmarks\n",
     "ignored.txt": "     Running unittests src/lib.rs (target/debug/deps/alpha-0123abcd)\nguest::one: test\n\n1 tests, 0 benchmarks\n     Running tests/alpha_custom.rs (target/debug/deps/alpha_custom-4567cdef)\n\n0 tests, 0 benchmarks\n",
-    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"flaky-quarantine\",\n      \"cause\": \"flaky under load\",\n      \"ticket\": \"#1\",\n      \"date\": \"2026-09-01\",\n      \"expiry\": \"2026-10-01\",\n      \"recipe\": \"cargo test\",\n      \"first_failure\": \"a timeout\"\n    }\n  ]\n}\n"
+    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"flaky-quarantine\",\n      \"cause\": \"flaky under load\",\n      \"ticket\": \"item-1\",\n      \"date\": \"2026-09-01\",\n      \"expiry\": \"2026-10-01\",\n      \"recipe\": \"cargo test\",\n      \"first_failure\": \"a timeout\"\n    }\n  ]\n}\n"
    },
    "argv": [
     "listing",
@@ -513,7 +513,7 @@
    "subcommand": "registry",
    "tree": "small",
    "files": {
-    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    },\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"core::flaky\",\n      \"class\": \"flaky-quarantine\",\n      \"cause\": \"flaky under load\",\n      \"ticket\": \"#1\",\n      \"date\": \"2026-09-01\",\n      \"expiry\": \"2026-10-01\",\n      \"recipe\": \"cargo test\",\n      \"first_failure\": \"a timeout\"\n    }\n  ]\n}\n"
+    "scripts/test-registry.json": "{\n  \"baseline\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"rows\": [\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"guest::one\",\n      \"class\": \"guest-privileged\",\n      \"cause\": \"runs in the guest\"\n    },\n    {\n      \"cfg\": \"ordinary\",\n      \"target\": \"alpha\",\n      \"id\": \"core::flaky\",\n      \"class\": \"flaky-quarantine\",\n      \"cause\": \"flaky under load\",\n      \"ticket\": \"item-1\",\n      \"date\": \"2026-09-01\",\n      \"expiry\": \"2026-10-01\",\n      \"recipe\": \"cargo test\",\n      \"first_failure\": \"a timeout\"\n    }\n  ]\n}\n"
    },
    "argv": [
     "registry",
@@ -521,7 +521,7 @@
     "2026-12-01"
    ],
    "frozen": "loader",
-   "stdout": "{\"rows\": [{\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"guest::one\", \"class\": \"guest-privileged\", \"cause\": \"runs in the guest\"}, {\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"core::flaky\", \"class\": \"flaky-quarantine\", \"cause\": \"flaky under load\", \"ticket\": \"#1\", \"date\": \"2026-09-01\", \"expiry\": \"2026-10-01\", \"recipe\": \"cargo test\", \"first_failure\": \"a timeout\"}], \"policy_gaps\": [{\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"core::flaky\", \"gap\": \"core::flaky expired on 2026-10-01\"}]}\n",
+   "stdout": "{\"rows\": [{\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"guest::one\", \"class\": \"guest-privileged\", \"cause\": \"runs in the guest\"}, {\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"core::flaky\", \"class\": \"flaky-quarantine\", \"cause\": \"flaky under load\", \"ticket\": \"item-1\", \"date\": \"2026-09-01\", \"expiry\": \"2026-10-01\", \"recipe\": \"cargo test\", \"first_failure\": \"a timeout\"}], \"policy_gaps\": [{\"cfg\": \"ordinary\", \"target\": \"alpha\", \"id\": \"core::flaky\", \"gap\": \"core::flaky expired on 2026-10-01\"}]}\n",
    "stderr": "",
    "exit": 0,
    "written": {}

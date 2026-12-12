@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-capture-membership-serialization-and-poisoning",
+  "kind": "contract-change",
+  "changed": "The invariant of capture-counter-triggers-and-handles gains a release and a refusal, and `install` of crates/kestrike/src/storage/publication.rs, which three rows of verification/models/links.json cite, gains the call that makes them. A cold tenure's suffix is unrequired until its first proof, so a fill acknowledged while its first capture pass was in flight committed above the pass's t0 with no suffix record, and Storage::cut_intact still granted the proof of a cut that omits it. A fill publication that commits with no suffix record now marks the pass in flight released (Capture::joined), as an unrecorded removal of a snapshot member does, so that pass refuses Released at its proof. Once an unrecorded change released a pass, each later pass that starts with the suffix unrequired holds it required until the pass ends (SuffixLog::hold): a fill or a removal attempted while it runs refuses History before its acknowledgment, through the existing refusal of a required and unopened log, and the pass publishes. A poisoned capture mutex ends that hold with the pass it abandons, since no pass starts or proves after it, which the invariant of capture-membership-serialization-and-poisoning now states.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "capture-counter-triggers-and-handles",
+    "reason": "Its invariant states that a pass in flight when a fill publication commits with no suffix record refuses Released at its proof, that each later pass holds an unrequired suffix required until it ends so that a fill or removal attempted meanwhile refuses History before its acknowledgment, and that a first pass raced past the layout's entry cap leaves no pass that publishes without the fill; its tests list the regression and its three siblings."
+  }
+}

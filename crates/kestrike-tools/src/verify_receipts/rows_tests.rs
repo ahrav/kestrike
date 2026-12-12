@@ -325,7 +325,7 @@ fn a_disagreement_without_both_sources_is_refused() {
     assert!(gaps(&format!("{{{cited}}}")).is_empty());
     assert!(
         gaps(&format!(
-            r#"{{{cited}, "holds": "the spec", "corrected": 12}}"#
+            r#"{{{cited}, "holds": "the spec", "corrected": true}}"#
         ))
         .is_empty()
     );
@@ -345,18 +345,20 @@ fn a_disagreement_without_both_sources_is_refused() {
         );
     }
     assert_eq!(
-        gaps(&format!(r#"{{{cited}, "holds": " ", "corrected": true}}"#)),
+        gaps(&format!(r#"{{{cited}, "holds": " ", "corrected": 12}}"#)),
         [
             "holds, when present, states the owner's answer",
-            "holds and no corrected pull request by number"
+            "holds and no corrected that reads true"
         ]
     );
     assert_eq!(
-        gaps(&format!(r#"{{{cited}, "holds": ["x"], "corrected": 3}}"#)),
+        gaps(&format!(
+            r#"{{{cited}, "holds": ["x"], "corrected": true}}"#
+        )),
         ["holds, when present, states the owner's answer"]
     );
     assert_eq!(
-        gaps(&format!(r#"{{{cited}, "corrected": 3}}"#)),
+        gaps(&format!(r#"{{{cited}, "corrected": true}}"#)),
         ["holds corrected and no holds"]
     );
 }

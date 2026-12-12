@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-metadata-retries",
+  "kind": "contract-change",
+  "changed": "Volume::apply_metadata in crates/kestrike/src/storage/volume/metadata.rs, the item the PersistFence row of tla/Recovery.tla cites in verification/models/links.json. The arm for a RESET root write's Failed terminal changed: the command's count of failed terminals rises only while it is below metadata_retries, and a Failed terminal that finds the count equal to metadata_retries ends the metadata MetadataFailed, so the largest retry count ends the write on its failed terminal number metadata_retries + 1 where the count overflowed before. For every smaller retry count the arm stages and ends the write on the same terminals as before. The arm for a Written terminal, which turns a root write's completion into persistence evidence through Persisted::of, is unchanged, and so is every other arm.",
+  "property_action": {
+    "action": "none",
+    "reason": "PersistFence pairs the model's step with the persistence evidence apply_metadata records for a root write's Written terminal. The change touches the Failed arm's retry count alone, which the model does not describe: the model lands a write with no failure. The row's pairing and its note stand as written, and the anchor's digest is recorded anew."
+  }
+}

@@ -1,6 +1,6 @@
 # Chaos finding audit: ks-cluster-link-faults, hold at build 3b9e5e9f1598
 
-Note of 2026-11-24T20:00Z, added after the review of pull request blotter pull request 2126 and no part of
+Note of 2026-11-24T20:00Z, added after the review of the escape-chaos-scenario-rehearsal change and no part of
 the auditor's report: the run figures, digests and receipts in this record are those of
 build `3b9e5e9f1598`, which stand at commit `caded992b`. `chaos/runs/` and
 `chaos/receipts/` then held runs of build `7899890b4d5f` under the same ids, with the same
@@ -8,7 +8,7 @@ verdicts (`chaos/loop/log.md`, amendment of 2026-11-24T14:05Z;
 `chaos/loop/stops/remakes-after-the-record.md`). The control receipts that check 3 cites,
 of `upload-corrupted` and `cluster-stale-read`, and the runs `upload-live` and
 `cluster-live` are those of build `3689c1ea48e9` at that commit too; the tree now holds
-blotter issue 2080's runs of build `9277dc4c7c8f` under those four ids, with the same verdicts and
+invariant-first-ledger-has's runs of build `9277dc4c7c8f` under those four ids, with the same verdicts and
 other counts (`chaos/loop/final-report.md`, "After the campaign"). The hold this report checks counts for
 the records at `caded992b` only: at commit `6cffb0a49` the contract check with the
 rehearsal freeze id exits 1, as that stop note states.
@@ -43,7 +43,7 @@ freeze. The contract check passes with `--freeze-commit 1a76d225b...`, but that 
 a rehearsal freeze that the campaign recorded under a rule of the owner's, and the
 workstream's lead has still to confirm it at review. The skill says that a freeze commit
 the campaign chose freezes nothing, and the approval policy lists the freeze as a stop
-for the owner. When the owner (or the lead, under the owner's rule for #304) confirms
+for the owner. When the owner (or the lead, under the owner's rule for registered-escape-enrolled-chaos) confirms
 `1a76d225bcf1aa0c3145755138f577716bfae5d1` as the freeze this hold is quoted under, the
 verdict becomes accept with no further run. When the owner names another freeze, the
 contract command of check 1 runs again with that id.
@@ -116,13 +116,13 @@ Cause: n/a, since a hold states no cause.
 
 - The freeze. Confirm `1a76d225bcf1aa0c3145755138f577716bfae5d1` as the freeze for this
   hold, or name the owner's freeze and have check 1 run again with that id. On the files,
-  the commit meets the words of the owner's rule for #304, "the first commit of this
+  the commit meets the words of the owner's rule for registered-escape-enrolled-chaos, "the first commit of this
   branch that holds the enrolled escape and at which the first gate command prints
   nothing", as far as two commits show. The gate command of `AGENTS.md`
   (`validate_contract.py ... --check-claim chaos/READINESS.md`) printed nothing at
   `1a76d225b` (exit 0). At its parent `f69ee42b5`, which has the escape's rows but no
   escape runs, it printed `witness-missing`, `control-missing` and
-  `status-without-receipts` (exit 1). The earlier rehearsal freeze of #304's first pass,
+  `status-without-receipts` (exit 1). The earlier rehearsal freeze of registered-escape-enrolled-chaos's first pass,
   `4626ec2457a1ce6fe2b376216a0503b2f917043c`, also stands on this branch. The choice of
   the later commit rests on the lead's decisions L056 and L067, which `chaos/loop/log.md`
   quotes. They are claims here, and the lead confirms them at review.

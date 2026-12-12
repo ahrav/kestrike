@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-cycles-keep-fleet-oracles-under-legal-faults-sixth",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of fleet-cycles-keep-fleet-oracles-under-legal-faults in verification/obligations.json, text alone. Among the altered copies of root 1's report, the clause listed a report short of one shard of the shape with that shard's boundary entries beside three copies that read unrun by the boundary witness. The invariant now says that such a report misses the boundary witness in the cycles' witness list. The three copies that stay in the clause are a boundary missing a shard's sample, a boundary sampled after its round's episode and a report whose first episodes of rounds one and two fired in each other's places.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause is restated to what the case's control computes, and adds no property: no rule text, witness, oracle, test, test list or control changes, and no run's verdict changes. The control of fleet::cycles takes a passing report less its last shard, with that shard's samples and unserved entries, and requires that cycles::witnesses lists the boundary witness unreached. boundaries_complete takes its shard range from the run's shape, so the copy leaves one shard unnamed at every boundary. The control computes no verdict for the copy: hosts::outcome indexes the report's shard list by the shard number of each history, and the histories hold one entry a cell. With the control reading hosts::expected of the copy, both tests of fleet::cycles::tests panic at that index (`index out of bounds: the len is 15 but the index is 15`). With boundaries_complete ranging over the report's shard list, both fail on the control's `a report short of one shard reached the boundary witness`. The three copies that stay in the clause compare hosts::expected with Unrun of the boundary witness, as they did."
+  }
+}

@@ -14,14 +14,14 @@ use std::collections::BTreeSet;
 
 use super::record::{listed, pinned_bytes};
 use super::{
-    Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PARENT_KEYS, PINS,
-    PLAN_KEYS, PLATFORM, STANDING, STANDING_PINS, SUBJECT, check_alarms, check_classes, check_fis,
+    Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PINS, PLATFORM,
+    STANDING, STANDING_PINS, SUBJECT, check_alarms, check_classes, check_fis,
     check_gameday_catalog, check_gamedays, check_items, check_launch, check_pins, check_runbooks,
     filled, monitors, need,
 };
 use crate::hit_gate::{self, Refusal};
 use crate::json::{Integer, Object, Value};
-use crate::measurement_frame::{self, COLUMNS, Sources};
+use crate::measurement_frame::{COLUMNS, Sources};
 use crate::python;
 use crate::text::{Text, text};
 
@@ -612,41 +612,6 @@ fn texts_of(names: &[&str]) -> Value {
     )
 }
 
-/// `parented` requires `parent` to be an object with exactly the keys in [`PARENT_KEYS`] whose
-/// `digest` and `specification` equal the acceptance record's parent's `digest` and `contract`, and
-/// whose `plan` is an object of [`PLAN_KEYS`] naming `#255` at a body SHA-256.
-fn parented(record: &Object, ctx: &Committed) -> Result<(), Refusal> {
-    let parent = field(record, "parent")?;
-    let pinned = member(&ctx.context.acceptance, "parent", "the acceptance record")?;
-    let parent = needed(object_of(parent, &PARENT_KEYS), || {
-        text!("parent keys are not ", listed(PARENT_KEYS))
-    })?;
-    let what = "the acceptance record's parent";
-    let same = python::equal(field(parent, "digest")?, member(pinned, "digest", what)?) && {
-        let specification = field(parent, "specification")?;
-        python::equal(specification, member(pinned, "contract", what)?)
-    };
-    need(
-        same,
-        || {
-            text!(
-                "parent specification is not #120 at the acceptance record's contract pin, or its ",
-                "digest description differs"
-            )
-        },
-        SUBJECT,
-    )?;
-    let plan = needed(object_of(field(parent, "plan")?, &PLAN_KEYS), || {
-        text!("parent plan keys are not ", listed(PLAN_KEYS))
-    })?;
-    need(
-        python::equal(field(plan, "issue")?, &Value::String(Text::from("#255")))
-            && measurement_frame::digest(field(plan, "body_sha256")?),
-        || text!("parent plan is not #255 at a body SHA-256"),
-        SUBJECT,
-    )
-}
-
 /// `check` first compares `sources.root()` with `ctx.context.root` as given and returns a fault
 /// naming both paths if they differ.
 ///
@@ -703,7 +668,6 @@ pub fn check(
         || text!("record kind and version"),
         SUBJECT,
     )?;
-    parented(record, ctx)?;
     check_pins(record, &ctx.context)?;
     need(
         python::equal(field(record, "kinds")?, &texts_of(&KINDS)),

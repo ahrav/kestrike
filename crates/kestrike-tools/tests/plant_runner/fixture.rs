@@ -438,13 +438,7 @@ pub fn write_plant(
     let mut members: Vec<(String, String)> = [
         ("id", json_text(name)),
         ("row", "1".to_owned()),
-        (
-            "fix",
-            format!(
-                "{{\"pull_request\": 1, \"commit\": \"{}\"}}",
-                "0".repeat(40)
-            ),
-        ),
+        ("fix", format!("{{\"commit\": \"{}\"}}", "0".repeat(40))),
         ("files", "[\"mode\"]".to_owned()),
         ("restores", "\"A defect.\"".to_owned()),
         ("proof", "\"a::test\"".to_owned()),

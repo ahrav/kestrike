@@ -1,9 +1,9 @@
 # Stop: the merge of start-c05 changed the frozen paths, and three runs were made again under their run ids
 
-Rehearsal campaign of #304, under the rehearsal freeze
+Rehearsal campaign of registered-escape-enrolled-chaos, under the rehearsal freeze
 `4626ec2457a1ce6fe2b376216a0503b2f917043c`. Request: confirm the retirement of three run
 and receipt pairs, made after the contract changed under that freeze. Found by the review
-of pull request blotter pull request 2126 at 2026-11-24T04:15Z, after the campaign's run and after the
+of the escape-chaos-scenario-rehearsal change at 2026-11-24T04:15Z, after the campaign's run and after the
 retirement.
 
 ## The finding
@@ -37,7 +37,7 @@ propose: the three runs again with the same ids at the merge head as interim cop
 dated note in `chaos/loop/log.md` that the audit, the finding and the final report
 describe the earlier runs at build `9e1936bceaef` (evidence in the branch's history at
 `74b137023`), the claim rendered, the short checks, the push. `2082-record` makes the
-rehearsal of record on blotter issue 2080's final head. Make them once here and not again in this
+rehearsal of record on invariant-first-ledger-has's final head. Make them once here and not again in this
 step." The repository records no owner delegation that names the lead for a retirement,
 and no stop note preceded commit `a50b03fce`.
 

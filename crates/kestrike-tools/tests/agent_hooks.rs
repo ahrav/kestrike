@@ -1,4 +1,5 @@
-//! Cases for the checkout's comment-marker scan, its commit hook, its ignore rules and its pre-push hook.
+//! Cases for the checkout's comment-marker scan, its tracker-reference scan, its commit hook, its
+//! ignore rules and its pre-push hook.
 //! A pre-push case runs a copy of `.githooks/pre-push` beside a stand-in `scripts/tool.sh` that writes its
 //! arguments to `tool.args` and its standard input to `tool.input` in the repository, or beside the
 //! stand-in the case names. A stand-in of the global hook stands in the directory `shared hooks` of the
@@ -25,6 +26,53 @@ use crate::pre_push_checks::push::{
 /// The override marker the cases plant. Splitting its literal keeps the scan from matching this
 /// definition in the case file.
 const MARKER: &str = concat!("commentlin", "t: allow(JUDGE)");
+
+/// The two checks `.githooks/pre-commit` starts, by their names under `scripts/`.
+const CHECKS: [&str; 2] = ["forbid-comment-markers.sh", "forbid-tracker-references.sh"];
+
+/// `reference` writes a tracker reference to item `number`. Building it here keeps the scan from
+/// matching the case file.
+fn reference(number: u32) -> String {
+    format!("{}{number}", '#')
+}
+
+/// One tracker or review reference a line, each in another of the forms the scan reports.
+fn references() -> Vec<String> {
+    let hash = reference(1193);
+    vec![
+        format!("// fixed in {hash}"),
+        format!("  \"owner\": \"{hash}\","),
+        format!("the rows of M0-5 ({hash}) cite it"),
+        ["see iss", "ue 1193 for the cause"].concat(),
+        ["as pull req", "uest 2117 lists"].concat(),
+        ["merged with P", "R 12"].concat(),
+        ["the tic", "ket 813 unit"].concat(),
+        ["blotter iss", "ue of the earlier tracker"].concat(),
+        format!("owner/repository{hash} build 12"),
+        ["https://github.com/owner/repository/iss", "ues/31"].concat(),
+        ["https://github.com/owner/repository/pu", "ll/31"].concat(),
+        ["  \"pull_req", "uest\": 2327,"].concat(),
+        format!("x, {hash} and y"),
+    ]
+}
+
+/// Lines that hold a `#` before a number and no tracker reference.
+const PLAIN: [&str; 14] = [
+    "    \"ext v8.16b, v8.16b, v8.16b, #8\\n\",",
+    "    \"add {pair}, {data}, #992\",",
+    "    gather_a!(\"[{data}, #32]\", \"[{keys}, #64]\", \"\"),",
+    "    \"orr v0.4s, #0x1, lsl #8\"",
+    "    \"ccmp x4, #0, #0, al\"",
+    "takes Report #1 and bumps; Reports #1 and #2 repeat the check",
+    "    \"#0 std::sync::poison::mutex::Mutex::lock\"",
+    "    \"#2 NEW cov: 3\"",
+    "its Ed25519 key in PKCS #8",
+    "<R>&amp;lt; &#38;amp; &amp;#65; &#x26;#x41;</R>",
+    "| page | x | [#91;x |",
+    "    \"#10.0.1.5/24\",",
+    "path+file:///work/other#0.1.0",
+    "the 12 issues below own the work, and 3 tickets wait",
+];
 
 /// A Git repository in a fresh owner-only directory under `CARGO_TARGET_TMPDIR`, removed when the
 /// value drops.
@@ -211,6 +259,12 @@ impl Repo {
         command.arg(top().join("scripts/forbid-comment-markers.sh"));
         command
     }
+
+    fn tracker_scan(&self) -> Command {
+        let mut command = self.command("bash");
+        command.arg(top().join("scripts/forbid-tracker-references.sh"));
+        command
+    }
 }
 
 impl Drop for Repo {
@@ -378,11 +432,124 @@ fn pre_commit_runs_repository_check() {
     let repo = Repo::new("pre-commit");
     let scripts = repo.path.join("scripts");
     fs::create_dir(&scripts).expect("the directory is made");
-    let script = top().join("scripts/forbid-comment-markers.sh");
-    symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    for name in CHECKS {
+        symlink(top().join("scripts").join(name), scripts.join(name)).expect("the link is made");
+    }
     repo.stage("a.rs", &format!("// {MARKER}\n"));
     let done = run(repo.command("bash").arg(top().join(".githooks/pre-commit")));
     assert_eq!(done.code, Some(1), "{done}");
+}
+
+#[test]
+fn pre_commit_runs_the_tracker_reference_check_behind_a_clean_marker_scan() {
+    let repo = Repo::new("pre-commit-tracker");
+    let scripts = repo.path.join("scripts");
+    fs::create_dir(&scripts).expect("the directory is made");
+    for name in CHECKS {
+        symlink(top().join("scripts").join(name), scripts.join(name)).expect("the link is made");
+    }
+    executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");
+    repo.stage("a.rs", "// states the rule\n");
+    let done = run(repo.command("bash").arg(top().join(".githooks/pre-commit")));
+    assert_eq!(done.code, Some(0), "{done}");
+    repo.stage("b.rs", &format!("// see {}\n", reference(12)));
+    let done = run(repo.command("bash").arg(top().join(".githooks/pre-commit")));
+    assert_eq!(done.code, Some(1), "{done}");
+}
+
+/// Each line of `REFERENCES` holds one tracker or review reference, and each line of `PLAIN` holds
+/// a `#` before a number that names something else. The full scan and the staged scan report each
+/// line of the first by its file and line number and report no line of the second.
+#[test]
+fn the_tracker_scan_reports_each_reference_and_passes_each_other_number() {
+    let references = references();
+    for (staged, name) in [(false, "tracker-full"), (true, "tracker-staged")] {
+        let repo = Repo::new(name);
+        repo.stage("plain.txt", &PLAIN.join("\n"));
+        let scan = |repo: &Repo| {
+            let mut command = repo.tracker_scan();
+            if staged {
+                command.arg("--staged");
+            }
+            run(&mut command)
+        };
+        let done = scan(&repo);
+        assert_eq!(done.code, Some(0), "{staged}: {done}");
+        repo.stage("refs.txt", &references.join("\n"));
+        let done = scan(&repo);
+        assert_eq!(done.code, Some(1), "{staged}: {done}");
+        for at in 1..=references.len() {
+            assert!(
+                done.stdout.contains(&format!("refs.txt:{at}: ")),
+                "{staged}: line {at}, {:?}, is reported in {done}",
+                references[at - 1]
+            );
+        }
+        assert!(!done.stdout.contains("plain.txt"), "{staged}: {done}");
+    }
+}
+
+/// A reference whose word ends one line and whose number starts the next is reported at the second
+/// line; the same two lines with a line between them are not.
+#[test]
+fn the_tracker_scan_reports_a_reference_split_over_two_lines() {
+    let repo = Repo::new("tracker-split");
+    repo.stage("apart.txt", "as the pull request\n\n12 rows hold\n");
+    let done = run(&mut repo.tracker_scan());
+    assert_eq!(done.code, Some(0), "{done}");
+    repo.stage(
+        "split.rs",
+        "    \"the body of pull \\\n     request 12, which\"\n",
+    );
+    for staged in [false, true] {
+        let mut command = repo.tracker_scan();
+        if staged {
+            command.arg("--staged");
+        }
+        let done = run(&mut command);
+        assert_eq!(done.code, Some(1), "{staged}: {done}");
+        assert!(done.stdout.contains("split.rs:2: "), "{staged}: {done}");
+    }
+}
+
+/// The scan skips each path the chaos contract freezes and reports the same line elsewhere.
+#[test]
+fn the_tracker_scan_skips_the_frozen_chaos_paths() {
+    let repo = Repo::new("tracker-frozen");
+    let line = format!("set at {}\n", reference(297));
+    for name in ["chaos/harness", "chaos/judges/core", "chaos/tools"] {
+        fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
+    }
+    let project = format!(
+        "frozen_paths:\n  - chaos/harness/\n  - chaos/judges/\n  - chaos/project.yaml\n  \
+         - chaos/approval-policy.md\n  - chaos/tools/validate_contract.py\nnote: {line}"
+    );
+    repo.stage("chaos/project.yaml", &project);
+    for name in [
+        "chaos/harness/run.py",
+        "chaos/judges/core/validity.py",
+        "chaos/approval-policy.md",
+        "chaos/tools/validate_contract.py",
+        "chaos/READINESS.md",
+    ] {
+        repo.stage(name, &line);
+    }
+    let done = run(&mut repo.tracker_scan());
+    assert_eq!(done.code, Some(0), "{done}");
+    repo.stage("chaos/survey.md", &line);
+    let done = run(&mut repo.tracker_scan());
+    assert_eq!(done.code, Some(1), "{done}");
+    assert!(done.stdout.starts_with("chaos/survey.md:1: "), "{done}");
+}
+
+#[test]
+fn a_git_failure_of_the_tracker_scan_does_not_pass() {
+    let repo = Repo::new("tracker-missing");
+    let missing = repo.path.join("missing");
+    let done = run(repo.tracker_scan().arg("--staged").env("GIT_DIR", &missing));
+    assert_eq!(done.code, Some(2), "{done}");
+    let done = run(repo.tracker_scan().env("GIT_DIR", &missing));
+    assert_eq!(done.code, Some(2), "{done}");
 }
 
 /// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.
@@ -493,8 +660,9 @@ fn a_refused_commit_leaves_the_index_and_the_worktree_as_they_were() {
     };
     let scripts = repo.path.join("scripts");
     fs::create_dir(&scripts).expect("the directory is made");
-    let script = top().join("scripts/forbid-comment-markers.sh");
-    symlink(script, scripts.join("forbid-comment-markers.sh")).expect("the link is made");
+    for name in CHECKS {
+        symlink(top().join("scripts").join(name), scripts.join(name)).expect("the link is made");
+    }
     // The repository's files are the push fixtures', a Python stub among them, so the launcher's
     // stand-in passes the index; the cases of `no_python` hold the hook to the rule.
     executable(&scripts.join("tool.sh"), "#!/bin/sh\nexit 0\n");

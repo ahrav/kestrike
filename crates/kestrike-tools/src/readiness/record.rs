@@ -22,14 +22,13 @@ use crate::text::{Piece, Text, is_space, text};
 /// The subject a refusal of the readiness record names, as [`need`]'s `what`.
 pub const SUBJECT: &str = "readiness record";
 
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 12] = [
     "authority",
     "classes",
     "floors",
     "gates",
     "items",
     "kinds",
-    "parent",
     "pins",
     "record",
     "sources",
@@ -37,8 +36,6 @@ pub const KEYS: [&str; 13] = [
     "version",
     "waves",
 ];
-
-pub const PARENT_KEYS: [&str; 3] = ["digest", "plan", "specification"];
 
 const _: () = assert!(EVIDENCE.len() == 4);
 
@@ -51,8 +48,6 @@ pub const KINDS: [&str; 7] = [
     "rehearsal",
     "review",
 ];
-
-pub const PLAN_KEYS: [&str; 2] = ["body_sha256", "issue"];
 
 pub const GATE_KEYS: [&str; 3] = ["lifted", "lifts_when", "owner"];
 
@@ -117,11 +112,11 @@ pub const END: &str = "preserve-p4-retention-proposed";
 pub const DEFERRED: [(&str, &str); 2] = [
     (
         "hardware-multi-shard",
-        "#255 defers the multi-shard hardware cells and this check holds no rule that judges them",
+        "the multi-shard hardware cells are deferred and this check holds no rule that judges them",
     ),
     (
         "fis-multi-attach",
-        "#255 defers the two-role fault-injection episode and this check holds no rule that judges it",
+        "the two-role fault-injection episode is deferred and this check holds no rule that judges it",
     ),
 ];
 
@@ -494,7 +489,7 @@ pub struct Index {
 }
 
 static REQUIREMENT: LazyLock<Regex> =
-    LazyLock::new(|| classes::compiled(r"\A(?:(#120 )?R([1-9]|1[0-2]))\z"));
+    LazyLock::new(|| classes::compiled(r"\A(?:(takeover )?R([1-9]|1[0-2]))\z"));
 
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\A(?:[a-z0-9]+(-[a-z0-9]+)*)\z"));
@@ -507,7 +502,7 @@ fn whole(pattern: &Regex, text: &Text) -> bool {
     text.to_str().is_some_and(|text| pattern.is_match(text))
 }
 
-/// Whether `text` is a requirement: `R1` to `R12`, alone or behind `#120 `.
+/// Whether `text` is a requirement: `R1` to `R12`, alone or behind `takeover `.
 pub fn is_requirement(text: &Text) -> bool {
     whole(&REQUIREMENT, text)
 }

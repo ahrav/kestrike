@@ -1392,7 +1392,7 @@
     "legs": null
    },
    "credit": null,
-   "owner": "#30 supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it",
+   "owner": "native-recovery-qualification supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it",
    "packages": {
     "CR-1": {
      "class": "controller-reset",
@@ -1422,9 +1422,9 @@
     }
    },
    "excluded": {
-    "host-failure": "#30: a host-failure witness must survive on another host or failure domain",
+    "host-failure": "native-recovery-qualification: a host-failure witness must survive on another host or failure domain",
     "planned-handoff": "the Step 8 planned-handoff owner",
-    "physical-hot-removal": "#30",
+    "physical-hot-removal": "native-recovery-qualification",
     "fis": "the fis-read, fis-write and fis-stop profiles, judged by scripts/fis-controller.py"
    }
   },
@@ -1564,31 +1564,12 @@
    }
   }
  },
- "manifest_sha256": "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12",
+ "manifest_sha256": "29d8c7a64bfe6eec6e27800887ae416b85d435bc4d19aa3ecd4f982be623973c",
  "records": {
   "frame": [
    {
     "record": "frame",
     "version": 4,
-    "parent": {
-     "digest": "the SHA-256 of the UTF-8 bytes of the issue's body field as the GitHub REST API returns it",
-     "specification": {
-      "issue": "#91",
-      "body_sha256": "e83c0becc0459e39bb6f81b2cf3e0f2ac4882bf02af4c4b91c0f28ea8b8e9865"
-     },
-     "ticket": {
-      "issue": "#92",
-      "body_sha256": "50ef1a7122be56a73315c251c33290cc0063e43e68361b79b27e390f5beb7039"
-     },
-     "contract": {
-      "issue": "#120",
-      "body_sha256": "2d87d3b8cf5dd187208efdca970e696e5a1356fde3b191ce280b81fa490dfdf9"
-     },
-     "comparison": {
-      "issue": "#139",
-      "body_sha256": "0bb2eab1d4f9ce1de148a39c1f33fecf95334b0b1c813252783a58fe382ed712"
-     }
-    },
     "evidence": {
      "model": "a finite-bound model check of a projection of the accepted protocol, with its bounds",
      "simulation": "seeded runs of the production simulation world: counts, work and ticks, never hardware latency",
@@ -1901,7 +1882,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#139",
+        "owner": "takeover-comparison",
         "draft": "A FILL-acknowledgment cell drives open-loop FILLs and records each from its intended send to the acknowledgment at insert, with the device write reported apart and no store call on the acknowledgment path."
        }
       }
@@ -1916,7 +1897,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#139",
+        "owner": "takeover-comparison",
         "draft": "Each hit and FILL cell reports the device read and write histograms apart from the client timing."
        }
       }
@@ -1932,12 +1913,12 @@
       "sources": {
        "store": {
         "kind": "ticket",
-        "owner": "#123",
+        "owner": "store-qualification",
         "draft": "The store client counts requests by kind (Confirm, Publish, fence, coverage add, flip, attempt-counter bump) and item, with C_page in these rows only."
        },
        "hardware": {
         "kind": "ticket",
-        "owner": "#123",
+        "owner": "store-qualification",
         "draft": "The host reports the store client's per-kind request counts after a driven scenario."
        }
       }
@@ -2035,7 +2016,7 @@
        },
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds lists the members of S the warm load installed and those it omitted, by cause."
        }
       }
@@ -2093,7 +2074,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds counts the S members that left S only through a recorded eviction, acknowledged invalidation, expiry or successful replacement, by cause."
        },
        "simulation": {
@@ -2115,7 +2096,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds lists each damaged physical unit with the entries and dependencies it affects."
        },
        "simulation": {
@@ -2141,7 +2122,7 @@
        },
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds counts the bytes of installed S members the client then hit."
        }
       }
@@ -2172,7 +2153,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds lists the ancestry an interrupted takeover chain leaves and the lineage the successor preempts."
        },
        "simulation": {
@@ -2191,7 +2172,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The client reports its FetchReport get_retries counter at the start and the end of each measured interval beside the interval's original request count."
        }
       }
@@ -2220,7 +2201,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#132",
+        "owner": "bulk-warm-activation",
         "draft": "The warm activation reports the time it spends validating candidates, apart from the reads and the install."
        }
       }
@@ -2236,7 +2217,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#123",
+        "owner": "store-qualification",
         "draft": "The host reports the store client's fence request count per activation after a driven scenario."
        },
        "simulation": {
@@ -2403,7 +2384,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#134",
+        "owner": "volume-loss-separation",
         "draft": "The reconciler's fresh-host path records the attach request and the controller-ready time of the designated host."
        }
       }
@@ -2417,7 +2398,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds stamps the acknowledged takeover CAS."
        }
       }
@@ -2431,7 +2412,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds stamps the fence of the last coverage page."
        }
       }
@@ -2445,7 +2426,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds stamps the start of the warm load's reads and the install commit of its last verified candidate on one clock."
        }
       }
@@ -2459,7 +2440,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds stamps the fence of the last coverage page and the first verified client hit on an installed S member on one clock."
        }
       }
@@ -2473,7 +2454,7 @@
       "sources": {
        "hardware": {
         "kind": "ticket",
-        "owner": "#137",
+        "owner": "real-path-qualification",
         "draft": "The recovery record a credited receipt binds stamps the fence of the last coverage page, and the client names the first sample window at full offered load that meets the H ceilings, on one clock."
        }
       }
@@ -2681,7 +2662,7 @@
      },
      "columns": {
       "hardware": "Inconclusive: platform row unsupported",
-      "store": "Conditional: #123 records no ST1 to ST8 qualification"
+      "store": "Conditional: no ST1 to ST8 store qualification is recorded"
      },
      "verdicts": [
       "PASS",
@@ -2689,10 +2670,10 @@
       "INCONCLUSIVE"
      ],
      "requalification": [
-      "rerun the scheduled long-run rows of blotter issue 1193 with sustained-load tapes",
+      "rerun the scheduled long-run rows of warm-cycle-histories with sustained-load tapes",
       "rerun the leak, always-miss, retention and attribution controls",
-      "rerun the touched model cases of #136 and the components of #122",
-      "rerun the goldens of #125 when a history row field changes",
+      "rerun the touched model cases of history-evidence and the components of cross-model-invariants",
+      "rerun the goldens of tenure-order-checker when a history row field changes",
       "run python3 scripts/judge-verus.py reconcile with a Verus receipt when a Verus-included file changes",
       "run python3 scripts/test-classify-atomics.py for a changed shared atomic site"
      ],
@@ -2704,7 +2685,7 @@
       "the INVALIDATE serving gate"
      ],
      "sizing": {
-      "owner": "#141",
+      "owner": "shared-volume-sizing",
       "fields": [
        "store_requests",
        "checkpoint_units"
@@ -2790,22 +2771,22 @@
      "P-N-341": {
       "name": "evidence-columns-name-their-own-identity",
       "maps": [
-       "#120 P4",
-       "#120 P8"
+       "takeover P4",
+       "takeover P8"
       ],
       "falsifier": "a hardware cell passing from a simulator campaign"
      },
      "P-N-343": {
       "name": "frame-fixes-units-directions-floors-and-controls",
       "maps": [
-       "#120 P8"
+       "takeover P8"
       ],
       "falsifier": "a 4,000-request stratum reporting p99.9"
      },
      "P-N-344": {
       "name": "optimization-carries-one-measured-target",
       "maps": [
-       "#120 P8"
+       "takeover P8"
       ],
       "falsifier": "an INCONCLUSIVE bound verdict merged as a performance change"
      }
@@ -2815,7 +2796,7 @@
      "qualification_sha256": "c9e86155983d44d7c332919d2aed3528b5aaaa22db12f38b5903405c614eb377"
     }
    },
-   "6c7adc17e55f0cea33e38a5036662268342cf4339b491599348ee12443042b35"
+   "31152c99f4a838ea92e776117bd2b08d0653d31b2ab777daf114045480eb3d0e"
   ],
   "statistics": [
    {
@@ -2871,7 +2852,7 @@
     "version": 4,
     "frame": {
      "version": 4,
-     "sha256": "6c7adc17e55f0cea33e38a5036662268342cf4339b491599348ee12443042b35"
+     "sha256": "31152c99f4a838ea92e776117bd2b08d0653d31b2ab777daf114045480eb3d0e"
     },
     "statistics": {
      "version": 2,
@@ -3043,14 +3024,14 @@
      }
     },
     "counted_by": [
-     "#139",
-     "#140",
-     "#142"
+     "takeover-comparison",
+     "reset-and-reboot-packages",
+     "warm-recovery-acceptance"
     ],
     "foreground_reservation": null,
     "campaign_authority": null
    },
-   "9d3b4c9d2929fac72fc9652b8375c84a0161effb3eb82befb39d50f524586751"
+   "53980fe4176afe8535717289d596fe48b2255cf45effa2c1a7fd9bb530e502e9"
   ]
  },
  "open": [
@@ -3142,7 +3123,7 @@
   "package CR-1's profile cr1-controller-reset is pending on platform row aarch64-r8gb-8xlarge-ebs",
   "the package interface declares no repeat count",
   "the package interface declares no qualified authority and coverage legs, so a repeat recovered under a fixture authority and harness-built coverage earns no credit",
-  "no native class and credit interface: #30 supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it",
+  "no native class and credit interface: native-recovery-qualification supplies the native class and credit interface; the platform owner approves each package's injection authority and the repeat count; the qualified recovery path's owner declares the authority and coverage legs once a package case runs it",
   "package CR-1 declares no injection authority",
   "package CR-1 binds no record of each repeat's restoration outcome",
   "no repeat binds the host's reservation and a clear custody check at its start, so a direct lane run establishes no host exclusion",
@@ -3156,7 +3137,7 @@
  "catalog": {
   "remote-put-publishes-only-complete-current-bytes": {
    "id": "remote-put-publishes-only-complete-current-bytes",
-   "property": "#8 P-N-148",
+   "property": "P-N-148",
    "transition": "remote receipt, write completion, publication and RESULT in the lifecycle model",
    "invariant": "publication by the PUT's serial needs every fragment credited once, every write range written, no conflicting duplicate and current authority, and carries the bytes the client sent; a differing copy that reaches the owner after its credited copy fails the upload; a client Published needs that publication, a known failure means the serial never published, and a cancel alone fixes no outcome: a cancelled upload may still learn Published from the retained row, and close releases the upload, so a closed client's outcome is final",
    "job": "tlc",
@@ -3210,7 +3191,7 @@
   },
   "no-more-work-means-clean-coverage": {
    "id": "no-more-work-means-clean-coverage",
-   "property": "blotter issue 918 adm-n-08-maintenance-done-promise",
+   "property": "adm-n-08-maintenance-done-promise",
    "transition": "maintenance calls on a healthy storage, with a poisoned pool gate, with a poisoned shard gate on a short volume, and with a missing clock sample",
    "invariant": "more_work clears once consecutive clean calls cover every shard's fill table; a clean report has every stage done except stages its observations name as skipped, expiry under clock_unavailable and gate-blocked stages under a positive contended; a missing clock sample leaves more_work clear and the owner rests",
    "job": "workspace",
@@ -3221,11 +3202,11 @@
     "net::attribution_tests::a_clock_outage_during_expiry_shows_in_the_owner_report_and_expiry_resumes_when_the_clock_returns"
    ],
    "controls": [],
-   "reference": "the maintenance module contract's clean-coverage meaning of more_work; blotter issue 918 adm-e-10 (a) refined under D6 option A to every stage done unless contended or clock_unavailable names the skip, since a poisoned pool gate leaves Reclaim and Headroom undone in a clean report"
+   "reference": "the maintenance module contract's clean-coverage meaning of more_work; adm-e-10 (a) refined under D6 option A to every stage done unless contended or clock_unavailable names the skip, since a poisoned pool gate leaves Reclaim and Headroom undone in a clean report"
   },
   "volume-loss-provisions-only-on-isolated-permanent-loss": {
    "id": "volume-loss-provisions-only-on-isolated-permanent-loss",
-   "property": "#120 u10-p9-r8-ktd8-actual-volume-loss-separation",
+   "property": "u10-p9-r8-ktd8-actual-volume-loss-separation",
    "transition": "the reconciler's volume-loss decision over the active volume's control-plane health and the count of other impaired or lost volumes in the AZ, the provisioning request token, and the cold activation of the replacement through Reconciler::provision, record_attach, add_spare and flip, each step after an unknown outcome retried by a restarted reconciler",
    "invariant": "an available or impaired active volume is retained whatever the AZ shows, and loss evidence about a volume other than the record's active one, one a flip displaced included, retains the shard; Reconciler::replacement reads the shard record and decides itself, so a caller supplies only evidence; a lost active volume alone in its AZ decides the replacement of generation g + 1 below 2^32 - 1; a loss beside another impaired or lost volume holds for that replacement, and a loss whose next generation no session activates holds with none, for which Reconciler::replacement returns Exhausted with no write; CORRELATED-HOLD latches: the hold marks the receipt held at its phase, an open receipt a later hold reaches latches whatever layout the deciding reconciler passes, and a receipt that records the created volume latches keeping the volume, so the create returns Held and no volume record, add_spare and flip refuse Held for that volume with the shard record unchanged, and an abandon under the hold refuses Held, until the release clears the hold and the spare naming and the flip proceed; a create passed another impaired or lost volume over an unreleased receipt latches the hold itself before any provider call; while a later Provision keeps a held receipt held and the create refuses Held with no provider call; a hold that latches while an attempt is issued keeps the receipt issued, makes that create's attempt raise or volume write fail its condition and the next create refuse Held with no provider call, and after the release the attempt repeats its token, so the provider holds one volume; the operator's release_hold, under its own OperatorRelease witness, clears a held receipt's hold, keeps its phase and marks it released, so a later hold of that replacement with the AZ still impaired leaves it open and the create makes the one volume, and returns a receipt that is not held as it is, so a later hold still latches it; a decision for a later generation starts its own receipt from its evidence, and one for an earlier generation refuses the successor write; CREATE-AFTER-ISSUE: the create step reads the receipt, refuses a layout below the floor and an open receipt that does not name the generation after the shard record's with no write and no provider call, refuses Stale for a receipt that records its volume once the shard record holds its generation, again with no write and no provider call, and commits Issued by an exact-version write before the provider call, so a hold latched between another process's read and the issue write fails that write's condition and the provider receives no create; IDEMPOTENT-PROVISIONING: the receipt keyed by the shard names the replacement, its layout and its attempt before the create and the volume after it, the token is a function of namespace, shard, generation and attempt, 59 ASCII bytes, and a caller layout other than the receipt's refuses Conflict; after a lost create response a restarted reconciler repeats the issued attempt's token and the provider returns the one volume; a receipt that records the volume and names the generation after the shard record's calls no provider and returns the volume record, so a restart after record_attach passes; a create refused for good with no volume made raises the attempt and the next token creates the volume, while a volume a token made is always recorded, failed or not; abandon, given the caller's read of the created receipt and the Retired witness of its volume for this shard, opens the next attempt, held beside another impaired volume unless released, a retry after it committed returns the receipt as it is, a volume, attempt or replacement the receipt does not record refuses Stale, a shard past the receipt's generation refuses Stale with the receipt unchanged, a spare removed by retire_spare is abandoned and the next attempt's volume becomes the spare and the active volume while a stale add_spare of the retired one refuses, and the active replacement after the flip refuses retirement, so no abandon moves its receipt; a loss at generation 2^32 - 2 refuses Exhausted with no receipt write; a receipt of an earlier generation recording a volume the shard names in no role is superseded only after that volume is retired; an attempt issued before another spare's flip reached its generation, after a lost create response or a hold latched during the create and released, refuses a later generation's receipt with Conflict and the receipt unchanged until the create step repeats its token, records the one volume it made and refuses Stale, a repeat of the create over that recorded volume refuses Stale again with no provider call, and the later receipt starts after that volume is retired; an attempt at u32::MAX refuses Conflict on a refused create and on abandon with the receipt unchanged; the receipt create, the issue write and the volume write each converge after unknown outcomes with one receipt and one volume; the attach record, spare naming and flip converge and the shard flips once to the replacement at g + 1 and E = 0 with no standby; a volume record of another value under the created volume's name refuses Conflict on every repeat, since the receipt records the volume only after its volume record is provisioned, and after that Conflict the step reads the receipt again, so a duplicate of a create another reconciler finished, its caller having run record_attach, returns the recorded volume's record, and a receipt that moved otherwise, as under a hold latched during the create, refuses Stale; the receipt codec decodes exactly its encodings with a volume field exactly in the created phase, held or not, and refuses a held and released receipt and a generation of 2^32 - 1, and its successor rule keeps namespace and shard, never lowers the generation, and within a generation keeps the layout and a release, never lowers the attempt or replaces a recorded volume, within an attempt advances the phase from open to issued to created and never back, and clears the hold only in the write that marks the receipt released; the token of the fixture receipt is a known answer; the receipt names its namespace, so the store client's NAMESPACE guard refuses a receipt of another store instance on read and before a create",
    "job": "workspace",
@@ -3256,7 +3237,7 @@
   },
   "tenure-takeover-retains-volume-model": {
    "id": "tenure-takeover-retains-volume-model",
-   "property": "#120 p1-p9-r1-ktd1-standby-takeover-model; InterruptedTakeoverRetainsVolume; StalePreemptRetainsVolume; NamedStandbyTakesOver; TakeoverCasBeforeDevice; NoEpochReuse; RecordsBeforeDevice; OwnBumpBeforeFB",
+   "property": "p1-p9-r1-ktd1-standby-takeover-model; InterruptedTakeoverRetainsVolume; StalePreemptRetainsVolume; NamedStandbyTakesOver; TakeoverCasBeforeDevice; NoEpochReuse; RecordsBeforeDevice; OwnBumpBeforeFB",
    "transition": "standby designations, takeover compare-and-swaps by named and unnamed hosts, their Reports and superseded-holder preempts, the owner's fresh activation, a mid-tenure event and the owner's restart sequence, with the store deciding requests in any order, in the tenure model under takeoverStep",
    "invariant": "every committed takeover's successor is the standby the record named at the commit (NamedStandbyTakesOver), and the takeover-unnamed-standby variant, whose start and CAS ignore the standby, breaks it; every takeover process that issued a device command activated through its own acknowledged CAS (TakeoverCasBeforeDevice), and the takeover-device-before-cas variant, whose Report #1 runs while the CAS reply is outstanding, breaks it; every committed takeover keeps the generation and the active volume of the record it conditioned on, and no takeover's volume is retired while a recorded host holds the reservation or nobody holds it, so a successor that stops after its CAS leaves the volume retained; no two processes activate one (g, n) when takeovers, bumps and restarts race; every takeover that issued a device command read records that passed; every takeover that reached FB activated through its own committed CAS; the staleStandbyDesignation run refuses the CAS after the designation moved with no device command, the twoAttachedOneNamed run refuses the unnamed host with no request and reaches the named standby's FB, and the takeoverUnknownThenRestart run leaves the committed successor no device command until its restart, whose Report #1 takes the lineage arm over the recorded predecessor (tenure-restart-lineage-arm-model); the interruptedTakeoverFreshHostRecovers run (P9) stops the successor after its CAS, and the host designated over its tenure commits its CAS, admits at Report #1 the earlier owner whose tenure the stopped successor's takeover deposed, preempts that key and reaches FB with the volume unretired at its generation; the pausedSuccessorRefusesLaterHolder run keeps the middle successor alive, and its Report #1 after the later host holds refuses with no preempt; the restartTakeoverRace and takeoverLosesToRestart runs resolve both orders of a restart racing the takeover, and the takeoverLosesToRestart-ignores-e variant breaks NoEpochReuse; the takeover-flips and interrupted-takeover-retires variants break InterruptedTakeoverRetainsVolume, takeover-unnamed-reaches-device, whose admission lets an unnamed host submit the CAS and reach Report #1, breaks RecordsBeforeDevice, and takeover-report-before-cas breaks OwnBumpBeforeFB; restart Report #1 with a recorded pair of another host holding takes the lineage arm without retirement, which restart-retires-recorded-holder, turning the arm into the retirement request, breaks, and restart Report #1 with nobody holding refuses refusedUnheld without retirement (NO-HOLDER-HOLD), which restart-retires-unheld, turning that refusal into the retirement request, breaks; the unheldTakeoverRestartHolds run takes over between the owner's bump and its fresh Report, the successor's Report #1 refuses with no preempt and its restart refuses refusedUnheld with v1 retained; a host whose restart refused at Report #1 starts another restart, after nobody holding (witnessRerunAfterUnheldRefusal) and after an unrecorded holder (witnessRerunAfterForeignRefusal), the takeover schedules at BOUND 12 reaching the rerun after an unrecorded holder through its Report #1, and a host whose lineage arm's bump committed with its reply lost starts another restart (witnessRerunAfterRecordedRefusal, on the recordedRefusalRerun recipe, since that rerun lies past BOUND 12), whose Report #1 takes the arm again with the volume retained; the serving owner's reportPoll keeps serving while the own pair holds, withdraws with no retirement when a recorded pair holds, and retires only on an unrecorded holder, and statusDeposition withdraws the deposed owner's attempts and requests nothing; after any issued preempt with admitted key evidence the active volume is unretired unless UNRECORDED holds the reservation (StalePreemptRetainsVolume), which the reusedAttachmentKey run's poll-retires and status-retires controls break; NoPredecessorEffectAfterFB constrains the restart and fresh FBs of the attempt holding the record's current tenure, since a takeover's FB drains no predecessor (KTD2), which witnessLandAfterTakeoverFb reaches, the takeoverPredecessorLanding run shows with the deposed owner's card-held write landing after the successor's FB, and the takeoverSuccessorLanding run passes through; the model's held and queued writes are global, so the model claims no cross-host drain for a successor's restart; takeoverStart does not require a holder, so the takeover schedules reach a takeover with nobody holding before the owner's fresh Report, an abstract witness since Rust enrolls a standby only after the owner's fresh Report fenced page 0, and the owner's own restart after a timed-out fresh bump reaches nobody holding as well, which stands for a Rust fresh process that stopped after its bump, since a Rust fresh bump of unknown outcome refuses its restart at the local-record step with the flip; the model checks the no-holder retention only through InterruptedTakeoverRetainsVolume, on the takeover schedule; restartReport1's no-holder branch tests holding alone, and registrant membership, own-host-ID aliases, counts and a serving Report with nobody holding are Rust test boundaries under no-holder-hold-retains-volume; they keep a registration once it holds, since their mid-tenure event is an Abort that keeps it and their self preempt keeps its caller, and end no attach, so a registration that ends by a detach or a reset and a holder of an ended attach are Rust test boundaries (a_holder_recorded_for_an_ended_attach_is_preempted_by_the_lineage_arm), and the reclaim schedule of tenure-ended-attach-slot-reuse-model models a holder of an ended attach; the takeover CAS is a field-conditioned abstraction of the exact-version CAS, and versions are a Rust test boundary",
    "job": "quint",
@@ -3342,7 +3323,7 @@
   },
   "takeover-reservation-provider-premises": {
    "id": "takeover-reservation-provider-premises",
-   "property": "#120 ktd2-takeover-reservation-provider-premises",
+   "property": "ktd2-takeover-reservation-provider-premises",
    "transition": "the reservation double's Preempt-and-Abort and Register across the takeover, restart and poll tests",
    "invariant": "the double transfers the type-2 reservation to the issuer only when PRKEY equals the holder's key, removes the matching registration otherwise and keeps the holder, completes a Preempt-and-Abort whose PRKEY matches no registrant with success, and keeps a registration across a crash; these are the provider behaviours the hardware cell checks, and a PRKEY that matches no registrant may complete as Reservation Conflict on the device, which the sequence refuses as Check::Preempt",
    "job": "workspace",
@@ -3352,11 +3333,11 @@
     "failover::takeover::tests::a_fresh_host_recovers_the_volume_after_a_successor_stops_before_its_preempt"
    ],
    "controls": [],
-   "reference": "the Card double in failover/takeover_tests.rs and the RestartCard in failover/sim.rs; the hardware cell of blotter issue 1183 and U13 qualify the controller behaviours; a Preempt-and-Abort whose PRKEY matches no registrant is a Reservation Conflict under NVMe 2.0 section 8.19, and the double's success in that case is the permissive arm, so a sequence that passes the double also refuses the conflicting device; the tenure model's ended-key preempt carries a no-effect arm whose next Report is its only receipt (D17), and its removal arm rests on E-3 (tenure-ended-attach-slot-reuse-model); the Card double implements Preempt-and-Abort only, so the units that write the ended-key preempt need a double with the removal and the no-effect arms of a Preempt with no abort"
+   "reference": "the Card double in failover/takeover_tests.rs and the RestartCard in failover/sim.rs; the hardware cell and U13 qualify the controller behaviours; a Preempt-and-Abort whose PRKEY matches no registrant is a Reservation Conflict under NVMe 2.0 section 8.19, and the double's success in that case is the permissive arm, so a sequence that passes the double also refuses the conflicting device; the tenure model's ended-key preempt carries a no-effect arm whose next Report is its only receipt (D17), and its removal arm rests on E-3 (tenure-ended-attach-slot-reuse-model); the Card double implements Preempt-and-Abort only, so the units that write the ended-key preempt need a double with the removal and the no-effect arms of a Preempt with no abort"
   },
   "takeover-history-preserves-the-retained-set": {
    "id": "takeover-history-preserves-the-retained-set",
-   "property": "#120 u12-p1-p3-p5-p9-r1-r4-and-p10-on-medium-commands-and-routes-and-r3-on-checkpoint-units-and-p4-r2-on-the-witnessed-runs-without-end; NamedStandbyTakesOver; RouteMonotonic; HistoryNotReused",
+   "property": "u12-p1-p3-p5-p9-r1-r4-and-p10-on-medium-commands-and-routes-and-r3-on-checkpoint-units-and-p4-r2-on-the-witnessed-runs-without-end; NamedStandbyTakesOver; RouteMonotonic; HistoryNotReused",
    "transition": "one shard across host loss, recorded as a history and judged by the oracle: a tenure publishes objects whose bytes the oracle generates, captures them and writes its checkpoint through its own unit commands, and its volume drops without quiesce; a successor runs Takeover::run over the store double and a scripted reservation card, or the same-host restart a refused takeover names, attaches the same simulated media through Volume::attach with the capability and the warm source the record names, starts a net::Owner over that volume, brings it to Live by begin_replay and complete_replay, and serves a net::Client that shares one ShardRoutes across tenures; a fresh host is attached, enrolled and designated by Reconciler::reserve, record_standby, enroll_standby and designate; every host's card and every tenure's medium commands share one reservation table, and a tenure's device completes a read or write it has not executed with Reservation Conflict once a takeover's preempt removed the tenure's registration (only the no-fence control clears that scripted status, after its takeover and preempt), the NEW-EXCLUSION premise for a command issued after the preempt, and each test asserts that a tenure it keeps stepping holds no waiting command when a takeover preempts it, while the device's Reservation Report is answered from a table of the tenure's own, which takes the shared reservation's registrants once the tenure is deposed; the owner the record names records its suffix by checkpoint::reserve_suffix, appends removal records through SuffixLog and certifies by checkpoint::certify; faults are injected on device units: flipped payload and row units before the takeover and a payload unit after Live, a repeated landing of the tenure's own recorded write, a unit of an earlier checkpoint under its own capture identity, and a payload unit holding another key's record with no removal record on the media",
    "invariant": "each history holds the publications and captures before the host loss, one damage row per injected unit, the activation of each attach, from the cut when the attach wrote no device unit, a restore for each resident slot, and every client GET with the route's high-water and the bytes the client received; oracle::check_clients judges the client's acceptances over the whole history, and oracle::preserved passes it only when the tenure-ordered checker passes, no captured entry leaves a retained set only through an unknown outcome (acknowledged effects that remove an entry in only some legal orders remove it from the set unreported, a limit of this judgment), and every member of the activation's retained set was served by a hit with a complete delivery the client admitted or lies on an injected unit that no later evidence before the activation, or for a restore in the activated tenure, showed read whole: a restore of the member from a cut that captured it on that row unit, a complete delivery whose lookup began after the damage for its payload unit; each tenure's reads lie outside every damage row, and a tenure that read before a damage row had by then read every object an earlier event names, both of which World::judged asserts so each group's judgment equals the whole history's. WITNESSES: a warm takeover serves every captured object its exact bytes at the successor's tenure, which the client's route binds, with no device write and the record's generation, volume, checkpoint, cut and ancestry kept, and an object invalidated before the loss misses and is no member; a flipped payload unit, row unit or both, and a payload unit flipped after Live, lose exactly the objects on those units, the other objects' bytes are delivered whole, the successor's report counts the injected row unit, and a repeated landing of the tenure's own write repairs the unit; after owner and standby loss, after a successor that stops between its takeover write and its preempt, and after one that stops after its preempt before it attaches, the designated fresh host registers, preempts the recorded holder and serves the cut, at the next tenure in the two successor cases, with the stopped successor's tenure never activated and the first owner's restart refusing with no flip; a standby designation the reconciler replaced before the takeover's record reads refuses Stale at the reread before any write, one replaced between those reads and the compare-and-swap fails the write's version condition, and an attached host the record does not name refuses Stale at its record read before any write and the store client refuses its compare-and-swap before any request, each with no write and no device command, and a takeover write of unknown outcome issues no device command and continues only by the same-host restart, which, the write having committed, bumps the successor's tenure, preempts the recorded holder through its lineage arm and serves the retained set at the bumped tenure; a deposed successor's reply that was read before the preempt and waits on the link reaches the client, whose shard route refuses its frames at receive once the route binds the later tenure, and the GET is recorded as a response the client rejected, and the deposed successor's fill after the preempt reaches the device, completes with Reservation Conflict, lands nothing and withdraws its authority; a takeover replays the checkpoint and the recorded suffixes, serving a replaced object's later label and omitting an evicted object whose removal record is on the media, certified or not, and a removal record that never reached the media leaves its object in the retained set and served. CONTROLS THAT PLANT AN IMPLEMENTATION RULE, each beside an unplanted arm that passes: NO_ROUTE_CHECK in Client::routable and Inbox::routed admits the deposed reply's frames, which unplanted the receive gate refuses, and surfaces the reply; SHRINKS in page_coverage::merge, which every coverage write runs, Fencing::cover_page included, drops an acknowledged entry at the next coverage write; HOLD_SKIPS_RESTORE in the warm bootstrap's hold skips restoring the restored extents into the allocator, the state a fill admitted before the allocator's commit would find, while the rest of the hold and the readiness order run unchanged; Plant::CaptureReuse in PossiblyNamed::placement admits a stage under the named capture identity, on another slot than the named one, which unplanted refuses ReserveRefusal::Capture before any unit; Plant::Floorless in checkpoint::reserve_suffix and FLOORLESS in SuffixLog::covered together admit a suffix reservation and an append whose block takes a unit at or above the floor: unplanted, and with the log's plant alone, the store refuses the reservation Chain before any request, and with the reservation's plant alone the log refuses the append Capacity before any change; Plant::AllOrNothing in SlotReader::finish refuses the whole slot on one damaged unit; ServingAuthority::take_warm starts the attach cold. INJECTED END STATES, which vary no implementation rule and are listed with the tests: the landing of an earlier checkpoint's unit, and the landing over the named slot of a unit the stage CaptureReuse admitted placed on another slot, a misdirected write as a hostile device profile injects it; a record created without its oldest suffix, the state the chain cap and the successor rule exclude, beside an arm planting Plant::ChainDropsOldest in checkpoint::rewrite_chain that the store client's successor rule refuses before any request, so that plant reaches no fault; a payload unit reused with no removal record on the media, the state the owner's hold-until-durable rule excludes, which this crate's owner does not run; HOST COMPOSITION LIMITS: the host::agent_composed_tests cases run an owner and its named standby through host::recover, host::serve, host::Duties and host::Agent over the warm volume fixture and judge the successor's served bytes against the fixture's known objects with no oracle judgment: the successor serves every retained object its exact bytes, the lost owner's next role read is Unnamed, and an isolated live owner exits Deposed and sends its client no datagram after the successor's preempt, judged by the network's send order through a drain past the owner's teardown with nothing left in flight, so the GET open at the preempt and the GET for an object the successor serves that reached the owner after it receive no byte sent after the preempt; a control whose successor preempts on a copy of the reservation table leaves the owner reading the device, and an object is then served by both tenures after the preempt",
    "job": "workspace",
@@ -3411,11 +3392,11 @@
      "violation": "the control serves an object from both tenures after the preempt"
     }
    ],
-   "reference": "the oracle's content generator, activation log and retained-set judgment, which import nothing from the cache; the units the test injected, against which the successor's loss report is compared; PRODUCTION REACH: Takeover::run, Restart::run, the Reconciler's reserve, record_standby and designate with enroll_standby, Volume::attach with a warm source, Owner::poll, begin_replay, complete_replay, receive_fill, publish_fill, Client::get, ShardRoutes, checkpoint::reserve_suffix and certify and SuffixLog are the production code, entered from the test with no shipped caller of a takeover, a restart, a designation or a suffix; SEAM GAPS: the capturing tenure's capture and checkpoint units are driven from the test through Storage::start_capture and Volume::stage_unit_write; the earlier tenure's suffix block, the unwritten suffixes of the tenures between and the first record are placed by the test, and the blocks SuffixLog sealed are landed by the test, because this crate's owner runs no capture, checkpoint or suffix writer; an acknowledged INVALIDATE before the loss is a coverage page write by the store client; the reservation's effect on medium commands is the test's check on the simulated device, which ends a command not yet executed and no command already executed, so END is not modeled; the device's Reservation Report is answered from a table of the tenure's own, which shows the tenure holding until a takeover deposes it and then takes the shared reservation's registrants, and each tenure's serving clock is frozen under the fixture bounds unless a history sets a moving clock with a finite window, so the histories of this record other than the route control, which also runs under the moving clocks, submit no periodic Report after the first; deposition observed through a Report naming the successor as holder is witnessed by stale-owner-histories-hold-under-every-clock-strategy and at the volume by same-generation-deposition-withdraws-without-retirement; the first tenure serves no client; the oracle judges MAX_KEYS keys a history, so after oracle::check_clients judges the client over the whole history each history is judged once per group of objects with every group beside the activations and damage rows; in every suffix case the owner the record names runs no volume: the test appends removal records to a bare SuffixLog, takes the sealed blocks, marks them written with no device write and copies their bytes onto the media; MODEL CASES WITNESSED to their outcome by hand-written tests, with no ITF trace, model digest or registry entry binding a test to its case, so they carry no trace-replay credit and registered trace replay of these cases stays open, and with no reliance on END: preserve runs warmTakeover, chainABC, fencedCrash, faultLocal, faultLocalRow, faultLocalTwo, faultRepaired, tombCompleted, tombLanded and tombLost, the -no-end twins of warmTakeover, chainABC, fencedCrash, faultLocal, faultLocalRow, faultLocalTwo and faultRepaired, the mutant all-or-nothing-load-row, and suffix runs tombLost and wrapRefused with the mutant wrap-before-floor, which plants both the store's reservation bound and the log's capacity; NO WITNESS: invisibleAttempt and bothCopiesHit rest on attempts the in-tenure barrier ended, END-self, which each run checks mid-run after payload or slot reuse behind that barrier, which no tenure on this base performs, and each ends on a recovery; takeoverBeforePreempt, chainABCevict and deposedWrites end on an attempt a successor's fence ended, END-foreign, and the deposed fill test runs under NEW-EXCLUSION, which the harness supplies by completing a command issued after the fence with Reservation Conflict, and checks the owner's reaction to the conflict and the order of the ownership steps the harness records, neither it nor its no-fence control establishing END for a command queued before the fence; so P4 and R2 are witnessed here only on the witnessed runs; replaceRefused, releaseReuse, journalWrap, slotsExhausted, logFull, payloadFull, exhaustedTakeover and damageRepairedByCapture need the owner's suffix and capture writer; damageRepairedByFill was tried and the allocator placed the refill on another free unit; storeRollback and rollbackPastReuse need the store restoration gate; the suffix runs replaceOther, splitCut and replaceWhole need a record split across two blocks, with one landed or both, and every record the test appends or places seals one block, so the replacement test witnesses a one-block REPLACE only; frontierBehindHole needs a hole inside a landed suffix, which no test builds; midRegion, logFull, chainABC, ringReuse, exhaustedSuccessor and staleUnit need a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer; the suffix mutant release-before-durable varies a rule of that writer, so its state is the injected end state of a payload unit reused with no removal record; the suffix-damage runs removeLostInsertRetained, sameLevelDamage and crossLevelDamage have their outcomes unreached, as takeover-history-suffix-damage-qualification-failure records; the tenure model's takeover compare-and-swap is the standby's own, with no grant, and tenure-takeover-retains-volume-model holds the runs staleStandbyDesignation, twoAttachedOneNamed, takeoverUnknownThenRestart and interruptedTakeoverFreshHostRecovers and the control tenure-mutant-takeover-unnamed-standby, which admits an attached host the record does not name and breaks NamedStandbyTakesOver; that mutant has no workspace control here, since an exclusive compare-and-swap by a wrongly admitted host leaves one activation and no client history differs; ACTIVATION BLOCKER: standby enrollment and retained-volume takeover stay closed to production, and missing evidence for these items is not a pass: the control skip a removal dependency runs only as an injected end state and the control drop an ancestor reaches its fault only through an injected record, the capturing tenure's capture and checkpoint and both tenures' suffix blocks are driven or placed by the test, and the suffix runs above need a writer, and the successor of the HOLD_SKIPS_RESTORE control opens its suffix through checkpoint::open_suffix called from the test, since a warm load requires the log before the fill publishes, all of which wait on an owner turn that runs the capture, the checkpoint and the suffix writer: #1446c (PR blotter pull request 1521), which is on this base, gives open_suffix and suffix_step no production caller and adds no owner turn that starts a capture or stages a checkpoint; END is not modeled and the suffix-damage qualification failure needs a decision of the parent's qualification frontier, both of which belong to the U0 handoff tracker #148; registered trace replay of the witnessed model cases, which #136's acceptance requires, is open, so these witnesses carry outcome credit only"
+   "reference": "the oracle's content generator, activation log and retained-set judgment, which import nothing from the cache; the units the test injected, against which the successor's loss report is compared; PRODUCTION REACH: Takeover::run, Restart::run, the Reconciler's reserve, record_standby and designate with enroll_standby, Volume::attach with a warm source, Owner::poll, begin_replay, complete_replay, receive_fill, publish_fill, Client::get, ShardRoutes, checkpoint::reserve_suffix and certify and SuffixLog are the production code, entered from the test with no shipped caller of a takeover, a restart, a designation or a suffix; SEAM GAPS: the capturing tenure's capture and checkpoint units are driven from the test through Storage::start_capture and Volume::stage_unit_write; the earlier tenure's suffix block, the unwritten suffixes of the tenures between and the first record are placed by the test, and the blocks SuffixLog sealed are landed by the test, because this crate's owner runs no capture, checkpoint or suffix writer; an acknowledged INVALIDATE before the loss is a coverage page write by the store client; the reservation's effect on medium commands is the test's check on the simulated device, which ends a command not yet executed and no command already executed, so END is not modeled; the device's Reservation Report is answered from a table of the tenure's own, which shows the tenure holding until a takeover deposes it and then takes the shared reservation's registrants, and each tenure's serving clock is frozen under the fixture bounds unless a history sets a moving clock with a finite window, so the histories of this record other than the route control, which also runs under the moving clocks, submit no periodic Report after the first; deposition observed through a Report naming the successor as holder is witnessed by stale-owner-histories-hold-under-every-clock-strategy and at the volume by same-generation-deposition-withdraws-without-retirement; the first tenure serves no client; the oracle judges MAX_KEYS keys a history, so after oracle::check_clients judges the client over the whole history each history is judged once per group of objects with every group beside the activations and damage rows; in every suffix case the owner the record names runs no volume: the test appends removal records to a bare SuffixLog, takes the sealed blocks, marks them written with no device write and copies their bytes onto the media; MODEL CASES WITNESSED to their outcome by hand-written tests, with no ITF trace, model digest or registry entry binding a test to its case, so they carry no trace-replay credit and registered trace replay of these cases stays open, and with no reliance on END: preserve runs warmTakeover, chainABC, fencedCrash, faultLocal, faultLocalRow, faultLocalTwo, faultRepaired, tombCompleted, tombLanded and tombLost, the -no-end twins of warmTakeover, chainABC, fencedCrash, faultLocal, faultLocalRow, faultLocalTwo and faultRepaired, the mutant all-or-nothing-load-row, and suffix runs tombLost and wrapRefused with the mutant wrap-before-floor, which plants both the store's reservation bound and the log's capacity; NO WITNESS: invisibleAttempt and bothCopiesHit rest on attempts the in-tenure barrier ended, END-self, which each run checks mid-run after payload or slot reuse behind that barrier, which no tenure on this base performs, and each ends on a recovery; takeoverBeforePreempt, chainABCevict and deposedWrites end on an attempt a successor's fence ended, END-foreign, and the deposed fill test runs under NEW-EXCLUSION, which the harness supplies by completing a command issued after the fence with Reservation Conflict, and checks the owner's reaction to the conflict and the order of the ownership steps the harness records, neither it nor its no-fence control establishing END for a command queued before the fence; so P4 and R2 are witnessed here only on the witnessed runs; replaceRefused, releaseReuse, journalWrap, slotsExhausted, logFull, payloadFull, exhaustedTakeover and damageRepairedByCapture need the owner's suffix and capture writer; damageRepairedByFill was tried and the allocator placed the refill on another free unit; storeRollback and rollbackPastReuse need the store restoration gate; the suffix runs replaceOther, splitCut and replaceWhole need a record split across two blocks, with one landed or both, and every record the test appends or places seals one block, so the replacement test witnesses a one-block REPLACE only; frontierBehindHole needs a hole inside a landed suffix, which no test builds; midRegion, logFull, chainABC, ringReuse, exhaustedSuccessor and staleUnit need a checkpoint publish, an extension or a successor's own suffix appends, which belong to the owner's capture and suffix writer; the suffix mutant release-before-durable varies a rule of that writer, so its state is the injected end state of a payload unit reused with no removal record; the suffix-damage runs removeLostInsertRetained, sameLevelDamage and crossLevelDamage have their outcomes unreached, as takeover-history-suffix-damage-qualification-failure records; the tenure model's takeover compare-and-swap is the standby's own, with no grant, and tenure-takeover-retains-volume-model holds the runs staleStandbyDesignation, twoAttachedOneNamed, takeoverUnknownThenRestart and interruptedTakeoverFreshHostRecovers and the control tenure-mutant-takeover-unnamed-standby, which admits an attached host the record does not name and breaks NamedStandbyTakesOver; that mutant has no workspace control here, since an exclusive compare-and-swap by a wrongly admitted host leaves one activation and no client history differs; ACTIVATION BLOCKER: standby enrollment and retained-volume takeover stay closed to production, and missing evidence for these items is not a pass: the control skip a removal dependency runs only as an injected end state and the control drop an ancestor reaches its fault only through an injected record, the capturing tenure's capture and checkpoint and both tenures' suffix blocks are driven or placed by the test, and the suffix runs above need a writer, and the successor of the HOLD_SKIPS_RESTORE control opens its suffix through checkpoint::open_suffix called from the test, since a warm load requires the log before the fill publishes, all of which wait on an owner turn that runs the capture, the checkpoint and the suffix writer: #1446c, which is on this base, gives open_suffix and suffix_step no production caller and adds no owner turn that starts a capture or stages a checkpoint; END is not modeled and the suffix-damage qualification failure needs a decision of the parent's qualification frontier, both of which belong to the U0 handoff tracker provider-contract-handoff; registered trace replay of the witnessed model cases, which history-evidence's acceptance requires, is open, so these witnesses carry outcome credit only"
   },
   "history-oracle-judges-positive-preservation": {
    "id": "history-oracle-judges-positive-preservation",
-   "property": "#120 u12-p4-r2-r3-positive-preservation-judgment",
+   "property": "u12-p4-r2-r3-positive-preservation-judgment",
    "transition": "scripted histories of two captured entries on one row unit and two payload units: an activation from the cut, restores of none, one or both, a hit with a complete delivery or a miss of each key, damage rows on a payload unit, the row unit, the whole volume or none, recorded before the captures, before the activation, after the tenure's lookups, between two misses of a key, or in a later tenure after or before the tenure's lookups, a hit of a member before the activation or from a lower tenure after it, a refill of a member's key under a new label, a key never looked up, a recovery-ledger lookup of that key after the damage, a timed-out lookup before the damage, a later cut-naming tenure that serves the cut, a member served whole after damage and lost in a later tenure, a hit and delivery the client rejected, a timed-out or acknowledged invalidation or replacement of a captured entry, a lookup answered with another key's colliding candidate before the damage, asked of the member's key or holding the member as the candidate, a restore of a member from a second cut that captured it on another row unit or on the damaged one, a captured entry whose own publication timed out before an acknowledged or a timed-out invalidation of its version, an acknowledged invalidation, a recorded eviction or a publication of another label applied to a restored member before the first lookup of its key, that invalidation after a hit of the member, an acknowledged invalidation after a miss in a tenure that never restores the entry, a client's answers across three keys, one label published under two keys of one group and of two groups, and a client's observed rejection followed by a scripted answer",
    "invariant": "oracle::preserved returns one account per cut-naming activation: its retained set's members, the members served by a hit with a complete delivery at or above the activated tenure and after the activation with the bytes delivered, and the unserved members a damage row on their own row or payload unit excuses; a member restored and answered only by misses, which the tenure-ordered checker passes, fails; damage on another entry's unit, damage recorded before the capture or after the key's first lookup, so a miss before the damage stays unexcused by a later miss, as does an answer holding a colliding candidate, which counts as a lookup of the key it asked for and of the candidate's key, damage tagged in a later tenure wherever it is recorded, and a damage row naming the whole volume excuse nothing; a hit before the activation or from a lower tenure serves no member; a damaged member that is served counts as served; a hit of another label of the member's key serves nothing; a recovery-ledger lookup serves no member and sets no damage bound, so one of a never-read key after the damage leaves the tenure's first live lookup as the bound; the damage bound is the key's first answered lookup after the activation, or the tenure's first answered lookup for a key never looked up, and a later tenure's hits serve an earlier activation's members; a complete delivery of a member's label whose lookup began after a payload damage row, or a restore of the member after a row-unit damage row, retires that row in both the retention and the preservation judgment for activations it precedes and, for a restore, for the activation of its own tenure, a delivery retires no row-unit damage, a restore retires it only from a cut that captured the member on the damaged row unit, and fresh damage after the delivery excuses again; a Restart violation is the verdict before an unknown exclusion; a hit or delivery the client rejected serves nothing; a captured entry that leaves the set only through a timed-out invalidation or replacement makes the judgment Inconclusive UnknownExclusion, and an acknowledged one removes it; a captured entry whose own publication timed out keeps that publication's version, so an acknowledged invalidation of the version removes it and a timed-out one is Inconclusive UnknownExclusion; PREMISE: an effect of the activated tenure on a member after the member's restore removes nothing from the retained set, so a member that an acknowledged invalidation, a recorded eviction or a publication of another label ends before a lookup serves it fails the unserved rule though the tenure-ordered checker passes the history, and a history that applies such an effect to a member serves the member first; the same invalidation after a hit of the member leaves it served, and in a tenure that never restores the entry an acknowledged invalidation after a miss of its key removes it; oracle::check_clients fails a client high-water that falls across keys though every key passes alone, and admits the whole history under the domain rules of the checker with the key bound alone lifted, so one label under keys of two groups is Inconclusive Malformed Label there though each group's check passes; the script keeps a high-water a live client reported on a rejected answer; a failure of the checker is the verdict; an activation naming no cut has no account",
    "job": "workspace",
@@ -3440,7 +3421,7 @@
   },
   "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary": {
    "id": "warm-cycle-histories-judge-four-verdicts-and-conserve-at-the-boundary",
-   "property": "#120 p1-p3-p4-p7-p9; #91 P-N-329; P-N-330; P-N-332; P-N-333; P-N-334; P-N-336; P-N-337; P-N-340; HostLossKeepsVolume; NamedStandbyTakesOver; LossIsFaultLocal",
+   "property": "p1-p3-p4-p7-p9; P-N-329; P-N-330; P-N-332; P-N-333; P-N-334; P-N-336; P-N-337; P-N-340; HostLossKeepsVolume; NamedStandbyTakesOver; LossIsFaultLocal",
    "transition": "seeded cycles of one shard in the takeover history world: each cycle recovers the shard by the tape's draw, a same-host Restart::run after a process crash, the named standby's Takeover::run after owner loss, a takeover by a host Reconciler::reserve and designate name after owner and standby loss (the fresh host enrolled by record_standby and enroll_standby, classed a replacement attach at its first recovery whichever cycle enrolled it), a takeover stopped after its compare-and-swap before its preempt, one whose compare-and-swap outcome is unknown and continues by the restart alone, a successor lost after its preempt before it attaches, and a takeover under a replaced designation, with an attached host the record does not name trying a takeover; the recovered tenure attaches the same media warm under a net::Owner, opens its suffix through checkpoint::open_suffix, serves an open-loop integer tape of client GETs, owner FILLs and INVALIDATEs acknowledged by Owner::cover_pending, runs a capture pass that must walk every entry resident at its start, drains to the quiescent boundary, samples the boundary ledger from the pool report, owner census, device and store, sends the cut's GETs and drops without quiesce once the owner holds one, the others settling interrupted; at rest the tape flips a device unit, leaving one checkpoint row unit intact, lands one of the capturing tenure's own writes again, or both",
    "invariant": "four separate verdicts: safety is oracle::check_clients over the whole history, the tenure-ordered checker's rules outside the Restart obligation, no covered version served and, when the oracle's judgment raised no violation and was conclusive, the ownership monitor's verdict over the run's steps, whose Restart-tagged rules fail safety and whose inconclusive judgment reads safety inconclusive; containment is that every refusal before the compare-and-swap, an unnamed host's takeover and a stale designation's, leaves the record's manifest, the media prefix and the record's commit count as they were, and that an interrupted or unknown-outcome takeover, which may commit its compare-and-swap, leaves the manifest and the media prefix as they were, the generation, volume and named checkpoint never change, the recovery's loss report counts exactly the injected row units and the damage rows, whole-volume rows included, name exactly the injected units; retention is oracle::preserved per tenure and the harness's own retained set S, every captured entry and every FILL acknowledged before an earlier boundary that no acknowledged INVALIDATE covers and no injected unit holds, served its exact bytes at every recovered tenure, warm takeovers and same-host restarts alike on the surviving volume, plus every acknowledged FILL served in its own tenure and the oracle's account of each tenure holding at least the entries the harness expects and served, with a verdict whose oracle judgment did not run for a group of keys inconclusive; progress is every recovery Live, every GET drain and boundary reached within its round or tick bound, every capture pass whole, a suffix refused only at the chain cap, every INVALIDATE and every FILL of the run's fill range a tenure with an open suffix was offered acknowledged, a FILL past the range refused under no progress rule, every tenure starting a capture pass, and every offered request settled in exactly one bucket with dropped, offered less the bucket sum, zero; the ledger requires at the quiescent boundary every INVALIDATE published, every transient zero and no object slot quarantined on an exhausted incarnation counter, recording retired slots, retired bytes and waste unjudged, resident slots equal to restores plus fills less removals, the suffix chain equal to the recorded suffixes, coverage entries at least the acknowledged INVALIDATEs and at most epsilon past them, the chain, page and attachment caps, and, after each sample's quantities, the storage tables' conservation reading (conservation-holds-after-every-turn), a violated reading failing by its rule text and an unreadable one reading inconclusive by its reason unless a boundary fails, with a run shorter than floor(epsilon/slope)+1 boundaries or a missing sample inconclusive, a run ending at its first missed boundary, the plateau inconclusive with no declared band or within a declared band and failing when a declared band is left, and the publish-aligned judgment inconclusive since no sample follows a checkpoint or frontier publication unless the quiescent judgment fails, whose failure it carries; the census lists every site under every class as covered, gap, undecided or not-required, credits Response only from a cut whose owner held a GET at the drop, and refuses a descriptor that requires an undecided site or two reports of one run identity; a report is keyed by its configuration's identity, a versioned fixed-width encoding of every field, a second report of one identity is refused, and one configuration replays to an equal report; the actual-volume-loss control provisions cold with retention unrun and earns no credit, and the same cold start with no recorded loss fails retention. LIMITS: the owner runs no checkpoint or frontier writer, so the cut stays the capturing tenure's checkpoint, every sample is a quiescent sample between checkpoints and P-N-331's publish-aligned boundary is unreached; the suffix chain caps after four recovered tenures, after which FILLs and resident-entry INVALIDATEs refuse; each tenure certifies no predecessor suffix, so FILL retention is witnessed on landed, uncertified suffix blocks; every cut falls after its boundary, so the persistence and publication sites read gap; a stale designation and an unknown compare-and-swap are witnessed at the takeover's reads and in the committed resolution, and no superseded tenure acts after its successor's fence; a repeated landing rewrites bytes the unit holds or repairs a flip and overwrites no reused unit; arrivals due during a mutation or its GET drain are offered when it completes, keeping their tape ticks; the run output lists as unscored successor checkpoint publication and consolidation, duplicate extents, both roots affected, log-full and quarantine-full, missing REMOVE and REPLACE dependencies (covered only by the directed suffix histories), a delayed old-tenure write after its successor's fence, a second fresh host, a GET racing a mutation (excluded by the harness's drain before each mutation), every checkpoint row unit damaged and an INVALIDATE or a flip of a FILL the cycles published; NO CONTROL, so no credit for their negative path: the ownership monitor's wiring into safety, a refused step changing the record, media prefix or commit count, an interrupted or unknown takeover changing the manifest or media, an unauthorized or stale takeover admitted, a below-cap suffix refusal, a GET drain exhausting its bound, a capture pass that did not start or did not walk the resident entries, an INVALIDATE or in-range FILL refused or unacknowledged under an open suffix, the oracle account shortfall, the retained-versus-uncaptured Restart routing and the quarantined-slot rule, which only edited ledger samples exercise, and the inconclusive verdict of an unreadable conservation reading, which only edited ledger samples exercise",
    "job": "workspace",
@@ -3516,7 +3497,7 @@
   },
   "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery": {
    "id": "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery",
-   "property": "#120 p1-p3-p4-p7-p9; #91 P-N-329; P-N-330; P-N-332; P-N-333; P-N-334; P-N-336; P-N-337; P-N-340; HostLossKeepsVolume; NamedStandbyTakesOver; LossIsFaultLocal",
+   "property": "p1-p3-p4-p7-p9; P-N-329; P-N-330; P-N-332; P-N-333; P-N-334; P-N-336; P-N-337; P-N-340; HostLossKeepsVolume; NamedStandbyTakesOver; LossIsFaultLocal",
    "transition": "the long-run case: seeds 1 to 16 at 32 cycles each of the warm-cycle composition, one process, serial",
    "invariant": "every run passes its four verdicts and its quiescent conservation with the publish-aligned judgment inconclusive and the plateau inconclusive under no declared band, and prints its lines and their digest; the census over the runs covers Response and RecoveryMutation where required and reads exactly the persistence and publication sites under process death and host loss as gaps; the summed compositions reach every recovery kind, a fresh host's first attach in each run, an unauthorized takeover, injected damage, repaired units, chain-full tenures, fills, INVALIDATEs and one whole capture pass a cycle; the output lists the unscored cases; credit needs the case executed ok by exact ID with every seed's line once; 32 cycles on seeds 1 to 16 are unpowered discovery, past the leak crossing floor of 5 boundaries at a tolerance of 4, and no confirmation",
    "job": "long-run",
@@ -3528,7 +3509,7 @@
   },
   "warm-cycle-packages-keep-the-retained-set-across-a-controller-reset-and-a-process-kill": {
    "id": "warm-cycle-packages-keep-the-retained-set-across-a-controller-reset-and-a-process-kill",
-   "property": "#120 u10-p2-p6-same-host-warm-cycle-packages; #91 P-N-337; P-N-341; P-N-342; RetainedSetServed; DisjointAllocation",
+   "property": "u10-p2-p6-same-host-warm-cycle-packages; P-N-337; P-N-341; P-N-342; RetainedSetServed; DisjointAllocation",
    "transition": "one warm recovery cycle of each class-bound package through storage::warm_cycle over the simulated device, on one host and one medium: tenure one attaches cold under a fixture authority, fills and reads back 24 objects, captures them and writes checkpoint 9 through Volume::stage_unit_write; the controller-reset package closes the volume, asserts the close quiesced with every command returned, and then proves the driver's disable, the process-kill control drops the volume without quiesce; tenure two attaches a new storage over the same media under a later fixture session with a harness-built shard record whose WarmSource names that checkpoint and a harness-built coverage copy holding an INVALIDATE of object 5, loads, reaches Live, reads every object and takes fill reservations until the payload fills; each wait is bounded by the rig's patience, a step count on the simulated device and wall time on the SPDK driver; once its reservations drop, tenure two samples its pool's signed residual inventory, and the cases print the retained line with S's eligible, unaffected and affected bytes, the residual line and the persisted line naming the checkpoint written before the fault",
    "invariant": "S is the captured objects other than object 5, the object the fixture's INVALIDATE names, fixed by the workload whatever coverage copy a treatment builds; tenure two serves every member of S its exact bytes, the covered object misses, the load omits exactly one entry and installs every member of S (LoadCounts; omitted also counts entries whose portable deadline lies at or below the earliest bound of the load's reading, less one second on a stepped scale, any other entry the load reads expired counts as installed, and the covered object's miss names which entry), and every fill reservation at Live takes units disjoint from the served objects' units (DisjointAllocation), and every residual (filling slots, reserved bytes, pending marks, escrowed units, quarantined slots, resident slots less the installed entries, and retired slots less the fill reservations dropped before the inventory) reads +0 (ResidualsZero), the retired bytes and the pool-wide waste printed beside them and unjudged, with S's bytes all unaffected and served, the byte split printed unmeasured once the load reports a damaged unit since its report names no entry the unit holds; a cold attach after the fault serves nothing and fails RetainedSetServed, a coverage copy without the INVALIDATE serves the covered object and fails CoveredObjectMisses, a record header byte flipped on the medium between the tenures ends the read other than complete and fails ExactBytes, a valid record of the same identity and lengths with another body reads complete with other bytes and fails ExactBytes, and a warm load whose hold skips restoring the restored extents lets reservations overlap served units and fails DisjointAllocation, and a fill held open across the inventory leaves filling +1 and fails ResidualsZero, the only reached residual control: pending marks, escrowed units, quarantined slots, resident slots and retired slots fail ResidualsZero in edited accounts alone; the formatters print exactly the lines of scripts/recovery-package-lines.json, which the package judge's tests parse; the judge names each rule on an account changed in that rule's quantity alone, with the load's counts above and below the passing pair failing LoadCounts, and the cold and coverage-dropped loads observed at counts (0, 0) and (0, 24); a wait accepts an operation that finishes on its last allowed step and names one still pending then; the PK-1 rig registers its arena only under an IOMMU; the retained-set witness counts only members of S and names its authority as fixture and its coverage as harness-built; each package profile declares exactly the libtest pass line, the fault witness, the retained-set witness, the residual witness and the persisted witness the cycle formats; both faults leave the host running, so the cycles evidence same-host warm recovery and no host loss; the simulated runs are uncredited proxies of the hardware cases and carry no hardware credit",
    "job": "workspace",
@@ -3572,11 +3553,11 @@
      "violation": "ResidualsZero"
     }
    ],
-   "reference": "the objects' bytes the cycle generates from their numbers and the covered object's number; the hardware IDs storage::device::spdk::hardware_tests::warm_cycle::a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm (profile cr1-controller-reset) and storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart (profile pk1-process-kill) run the same cycle through the SPDK driver; both profiles carry the pending disposition on every platform row, so scripts/hardware-lane.py reports them Inconclusive and credits neither: each tenure's authority is a fixture authority and the shard record and coverage copy are harness-built, the restart sequence's record checks, bump and Reports and the INVALIDATE's acknowledgement stay with the takeover history world, and the PK-1 case SIGKILLs a child holding the device outside the lane's kill custody, its rig registering only under an IOMMU; P-N-341 and P-N-342 are witnessed for these profiles by scripts/test-hardware-lane.py Lane.test_the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row, which shows the committed pending disposition leaves a supported row Inconclusive, credit under a runs disposition only once every declared witness printed, a missing fault witness or one member short refused, the process-kill profile unrun without abrupt-death evidence, and the judge refusing a credited receipt once the profile is pending or the row unsupported; the reboot leg of the reboot package runs in no case, and the process-kill control credits no reboot; scripts/recovery-packages.py judges a CR-1 or PK-1 campaign from the lane receipts and raw artifacts against the manifest's packages object into five independent verdicts (safety, containment, retention, progress, residuals), and on this revision every package reads inconclusive: both profiles are pending on every platform row, so the lane credits no repeat and each reads as missing evidence, every platform row is unsupported, the repeat count, the qualified authority and coverage legs and each package's injection authority are null, the judge binds no native class and credit interface of #30, and containment stays inconclusive because no record binds a repeat's restoration outcome, or PK-1's containment of the killed child's DMA, to its run; a repeat is admitted only from its observer log's first start, an unchanged mappings digest, a recorded host and volume, and raw artifacts holding exactly one complete line of each witness equal to the receipt's and the receipt's libtest summary; each hardware case prints its retained, residual and persisted lines only after its own judge passed, so a cycle that breaks a rule fails its case, earns no lane credit and reads as a missing repeat, and a fail verdict marks an admitted repeat whose lines disagree; scripts/test-recovery-packages.py and scripts/test-hardware-lane.py check the judge over synthetic and lane-written receipts, the latter under the committed pending disposition and under a runs disposition, and no hardware run has happened"
+   "reference": "the objects' bytes the cycle generates from their numbers and the covered object's number; the hardware IDs storage::device::spdk::hardware_tests::warm_cycle::a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm (profile cr1-controller-reset) and storage::device::spdk::hardware_tests::warm_cycle::a_killed_owner_keeps_the_retained_set_warm_for_its_restart (profile pk1-process-kill) run the same cycle through the SPDK driver; both profiles carry the pending disposition on every platform row, so scripts/hardware-lane.py reports them Inconclusive and credits neither: each tenure's authority is a fixture authority and the shard record and coverage copy are harness-built, the restart sequence's record checks, bump and Reports and the INVALIDATE's acknowledgement stay with the takeover history world, and the PK-1 case SIGKILLs a child holding the device outside the lane's kill custody, its rig registering only under an IOMMU; P-N-341 and P-N-342 are witnessed for these profiles by scripts/test-hardware-lane.py Lane.test_the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row, which shows the committed pending disposition leaves a supported row Inconclusive, credit under a runs disposition only once every declared witness printed, a missing fault witness or one member short refused, the process-kill profile unrun without abrupt-death evidence, and the judge refusing a credited receipt once the profile is pending or the row unsupported; the reboot leg of the reboot package runs in no case, and the process-kill control credits no reboot; scripts/recovery-packages.py judges a CR-1 or PK-1 campaign from the lane receipts and raw artifacts against the manifest's packages object into five independent verdicts (safety, containment, retention, progress, residuals), and on this revision every package reads inconclusive: both profiles are pending on every platform row, so the lane credits no repeat and each reads as missing evidence, every platform row is unsupported, the repeat count, the qualified authority and coverage legs and each package's injection authority are null, the judge binds no native class and credit interface of native-recovery-qualification, and containment stays inconclusive because no record binds a repeat's restoration outcome, or PK-1's containment of the killed child's DMA, to its run; a repeat is admitted only from its observer log's first start, an unchanged mappings digest, a recorded host and volume, and raw artifacts holding exactly one complete line of each witness equal to the receipt's and the receipt's libtest summary; each hardware case prints its retained, residual and persisted lines only after its own judge passed, so a cycle that breaks a rule fails its case, earns no lane credit and reads as a missing repeat, and a fail verdict marks an admitted repeat whose lines disagree; scripts/test-recovery-packages.py and scripts/test-hardware-lane.py check the judge over synthetic and lane-written receipts, the latter under the committed pending disposition and under a runs disposition, and no hardware run has happened"
   },
   "join-capture-cut-durable-suffix-model": {
    "id": "join-capture-cut-durable-suffix-model",
-   "property": "#120 p3-p5-p7-conditional-on-end; #91 P-N-338; LiveAgrees; CutIsCapture; AllocatorHonorsHold; CheckpointRecovered",
+   "property": "p3-p5-p7-conditional-on-end; P-N-338; LiveAgrees; CutIsCapture; AllocatorHonorsHold; CheckpointRecovered",
    "transition": "the captureSuffix projection of quint/joins.qnt: one suffix tenure runs one multi-step capture pass of the capture model, from two entries whose INSERT blocks are durable, up to BOUND 24 joint steps counted from the initial state and so 16 after the eight-step prefix: capture allocation, publication with its INSERT append, removal, which saves an unvisited snapshot member, with its REMOVE append, release of a unit to the allocator once the suffix holds it no longer, the pass's start with the suffix's cut seal, the scan, completion with the suffix's publication of the pass, refused appends, block seal, landing before and after host loss, completion, certification, extension, host loss mid-pass or after it and the successor's recovery",
    "invariant": "under END, DURABLE and NEW-EXCLUSION, which the suffix model assumes: in every reached state both models' safety holds; while the capturing tenure serves, the capture's live entries are the suffix's by id, key and unit, and no unit the capture's allocator holds free is live in the suffix or held for a REMOVE whose block is not durable; once the pass completed, the suffix's published cut is the head at the pass's start and its membership is the capture's checkpoint, every member removed after t0 included; a recovery after the pass loads every checkpoint member unless a whole tombstone on the medium excludes it or a later incarnation of its key supersedes it; the search reaches depth 25; reach cases show a recovery that loads a nonempty set beside saved members their whole REMOVEs exclude, a recovery that loads a saved member whose REMOVE was recorded and not durable with its own payload, a recovery that loads another entry on a saved member's unit after its REMOVE was durable, a nonempty recovery of a host lost mid-pass, a nonempty recovery after an abandoned pass, and a refused append during the pass; the release-ignores-hold mutant, an allocator that takes back a removed entry's unit before the REMOVE's block is durable, breaks AllocatorHonorsHold, and the pass-published-at-completion mutant, an atomic checkpoint of the suffix's live set at completion, breaks CutIsCapture",
    "job": "quint",
@@ -3600,13 +3581,13 @@
      "violation": "violation CutIsCapture"
     }
    ],
-   "reference": "quint/joins.qnt module captureSuffix, instances of quint/capture.qnt and quint/suffix.qnt at UNCERTIFIED 4, with the prefix and the reduction CAP = 1 that quint/join_check.py declares and quint/check.py projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; capture slot s is suffix key s + 1 over units 1 and 2, split records and damage stay with the suffix model's own cases, and the capture model's crash and load are unused; retention of S rests on END and the lineage-fence premises #148 holds, so this record credits no unconditional P4 or R2 retention, which preserve-p4-retention-proposed holds"
+   "reference": "quint/joins.qnt module captureSuffix, instances of quint/capture.qnt and quint/suffix.qnt at UNCERTIFIED 4, with the prefix and the reduction CAP = 1 that quint/join_check.py declares and quint/check.py projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; capture slot s is suffix key s + 1 over units 1 and 2, split records and damage stay with the suffix model's own cases, and the capture model's crash and load are unused; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention, which preserve-p4-retention-proposed holds"
   },
   "join-coverage-ack-recovered-membership-model": {
    "id": "join-coverage-ack-recovered-membership-model",
-   "property": "#120 p5-conditional-on-end; #91 P-N-338; AcksAgree; InvalidationNotReinstated; ExclusionCovered",
+   "property": "p5-conditional-on-end; P-N-338; AcksAgree; InvalidationNotReinstated; ExclusionCovered",
    "transition": "the coveragePreserve projection of quint/joins.qnt: tenure 1 of the coverage model, with both pages fenced, serves the preservation model's first tenure from the published and settled cut S = {1, 2}, up to BOUND 19 joint steps counted from the initial state and so 14 after the five-step prefix: tenure 1's INVALIDATE page compare-and-swap of key 0, the store's application, failed condition, answer or timeout, the acknowledgment together with preservation's drop by invalidation, re-reads, captures, Publish application and acknowledgment, host loss, takeover, the lineage fence, the successor's page fences and confirms, recovery once the successor fenced every page, and FILLs that coverage admits with preservation's fill or refuses alone",
-   "invariant": "under END, DURABLE and NEW-EXCLUSION, which the preservation model assumes: in every reached state both models' safety holds; preservation's acknowledged invalidations are coverage's acknowledged INVALIDATEs; no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL; every invalidation preservation's recovery excludes is covered by the recovering tenure's coverage; the search reaches depth 20; reach cases show a recovery that loads a nonempty set and excludes an entry of its cut whose INVALIDATE was acknowledged, the recovered successor refusing the FILL of that key, a recovery that loads the entry of a page whose coverage write failed its condition, and a recovery that loads key 1's entry, which no INVALIDATE targets, beside the entry of a page whose coverage write committed while its reply timed out, an entry the recovering tenure's fenced coverage covers: the projection's recovery takes its invalidation exclusions from preservation's acknowledged set alone and checks no exclusion derived from the coverage, so that entry's load is a model outcome, the Rust warm load omits a covered entry, and an implementation replay of the case (#136) differs there; the recover-before-page-fence mutant and the exclusion-at-submission mutant, which takes the invalidation as evidence when its page write is submitted, each break ExclusionCovered",
+   "invariant": "under END, DURABLE and NEW-EXCLUSION, which the preservation model assumes: in every reached state both models' safety holds; preservation's acknowledged invalidations are coverage's acknowledged INVALIDATEs; no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL; every invalidation preservation's recovery excludes is covered by the recovering tenure's coverage; the search reaches depth 20; reach cases show a recovery that loads a nonempty set and excludes an entry of its cut whose INVALIDATE was acknowledged, the recovered successor refusing the FILL of that key, a recovery that loads the entry of a page whose coverage write failed its condition, and a recovery that loads key 1's entry, which no INVALIDATE targets, beside the entry of a page whose coverage write committed while its reply timed out, an entry the recovering tenure's fenced coverage covers: the projection's recovery takes its invalidation exclusions from preservation's acknowledged set alone and checks no exclusion derived from the coverage, so that entry's load is a model outcome, the Rust warm load omits a covered entry, and an implementation replay of the case differs there; the recover-before-page-fence mutant and the exclusion-at-submission mutant, which takes the invalidation as evidence when its page write is submitted, each break ExclusionCovered",
    "job": "quint",
    "tests": [
     "join-typecheck",
@@ -3626,11 +3607,11 @@
      "violation": "violation ExclusionCovered"
     }
    ],
-   "reference": "quint/joins.qnt module coveragePreserve, instances of quint/coverage.qnt at TENURES 2 with FENCED_FIRST and quint/preserve.qnt, with the prefix quint/join_check.py declares and quint/check.py projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; preservation key k is coverage key k + 1 at version 1 on page k, only key 0 is invalidated, a second takeover, attempt landings, barriers, eviction, expiry, rollback, damage, size rejection and the saturated rewrite are outside the joint scheduler and stay with each model's own cases; an entry leaves preservation's live set at its acknowledgment while coverage evicts it at submission; retention of S rests on END and the lineage-fence premises #148 holds, so this record credits no unconditional P4 or R2 retention"
+   "reference": "quint/joins.qnt module coveragePreserve, instances of quint/coverage.qnt at TENURES 2 with FENCED_FIRST and quint/preserve.qnt, with the prefix quint/join_check.py declares and quint/check.py projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; preservation key k is coverage key k + 1 at version 1 on page k, only key 0 is invalidated, a second takeover, attempt landings, barriers, eviction, expiry, rollback, damage, size rejection and the saturated rewrite are outside the joint scheduler and stay with each model's own cases; an entry leaves preservation's live set at its acknowledgment while coverage evicts it at submission; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention"
   },
   "join-named-slots-settled-floor-reuse-model": {
    "id": "join-named-slots-settled-floor-reuse-model",
-   "property": "#120 p6-p7-conditional-on-end; #91 P-N-338; FloorBelowReachable; ReachableHistoryIntact; NoStaleLoad",
+   "property": "p6-p7-conditional-on-end; P-N-338; FloorBelowReachable; ReachableHistoryIntact; NoStaleLoad",
    "transition": "the prefixSaturation projection of quint/joins.qnt: one prefix tenure's captures, each with its cut at the log head, Publish and Confirm applications, learned successes, each with the log floor's rise to the capture's cut exactly when the success shrinks the possibly named set, unresolved outcomes, record reads, stale unit attempts, the saturation log part's suffix record, extension, append and durability, and the takeover together with prefix's recovery read, up to BOUND 11 joint steps from the initial state",
    "invariant": "under END, which the saturation takeover assumes: in every reached state prefix's safety and NoStaleLoad and saturation's safety hold; the floor lies at or below the cut of the named capture and of every write in flight at the record's version; the log head stays within J blocks of every such cut, so no block at or above it is reused; the search reaches depth 12; reach cases show an append after a warm recovery that writes the unit of a block below the settled floor, a Confirm's success that settles the set and raises the floor above 0, a success that settles nothing beside a later write still pending or in flight, and a warm recovery of a named capture whose success the host never learned with the floor below its cut; the floor-on-unknown-outcome mutant, a Publish whose outcome the host never learned raising the floor to its cut, and the floor-at-capture mutant, a floor rise at the capture's submission, each break ReachableHistoryIntact",
    "job": "quint",
@@ -6082,43 +6063,28 @@
    "detect-broken-progress": "AQ-15",
    "detect-declared-progress": "AQ-15",
    "detect-broken-declared-progress": "AQ-15",
-   "preserve-run-invisibleAttempt": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-bothCopiesHit": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-takeoverBeforePreempt": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-chainABCevict": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-deposedWrites": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-faultLocal": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-faultLocalRow": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-faultLocalTwo": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)",
-   "preserve-run-faultRepaired": "END provider contract and holder-only runtime preemption versus all-registrant model fence (#120 U0 handoff)"
+   "preserve-run-invisibleAttempt": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-bothCopiesHit": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-takeoverBeforePreempt": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-chainABCevict": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-deposedWrites": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-faultLocal": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-faultLocalRow": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-faultLocalTwo": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)",
+   "preserve-run-faultRepaired": "END provider contract and holder-only runtime preemption versus all-registrant model fence (the provider-contract handoff)"
   }
  },
  "catalog_sha256": "9eafbc3d4b0cc1ba2246cef51545527f25ee897dae2b3336bc9ea70e9d99b215",
  "quint_sha256": "71dcb847354ac3a1711e03d5589a2980f6d5849ba100932822cc7f2167ab3702",
- "sizing": "{\n \"record\": \"sizing\",\n \"version\": 1,\n \"frame\": {\"version\": 4, \"sha256\": \"6c7adc17e55f0cea33e38a5036662268342cf4339b491599348ee12443042b35\"},\n \"statistics\": {\"version\": 2, \"sha256\": \"f63dd09e006737a43da7dfe66cb7f011b23dd3df32bcd6e21b90ec135279bf64\"},\n \"properties\": {\n  \"R14\": {\"maps\": [\"#120 P8\", \"#120 P9\"], \"falsifier\": \"a row scored from an advertised limit, an unmeasured envelope or a fleet probability\"},\n  \"R17\": {\"maps\": [\"#120 P1\", \"#120 P3\"], \"falsifier\": \"a store-dependent row scored without the #123 condition\"}\n },\n \"assumptions\": {\n  \"store-qualification\": \"Conditional: #123 records no ST1 to ST8 qualification\",\n  \"store-outage\": \"an unavailable store answers no takeover compare-and-swap and no coverage fence, so no takeover proceeds while it lasts; the store steps are sized for an available store\",\n  \"store-restore\": \"after an operator store restore the fleet stays closed until #123 establishes namespace safety and complete acknowledged coverage; no owner input reopens it\",\n  \"host-loss-keeps-volume\": \"host loss keeps the volume at its identity and generation and S at its certified cut; the successor loads warm and no row models a whole-cache refill\",\n  \"actual-volume-loss\": \"only an actual volume loss provisions a replacement volume, which starts cold; correlated impairment holds for diagnosis and never provisions\",\n  \"store-throttle\": \"the store makes one attempt per request and reads a throttled request as an unknown outcome that ends the takeover attempt, so the store steps hold only while the scenario's store load row fits\",\n  \"designated-host-detection\": \"after the designated host's controller is ready its detector nominates the silent owner; the standby's measured fault-to-nomination detection sizes that nomination\",\n  \"cold-refill-concurrency\": \"cold_refill is the refill the campaign measured at its own count of concurrent volume losses against its own origin; concurrent_volume_losses sizes the store and provider rows, and the refill time holds up to the campaign's count\",\n  \"l-data-ratio\": \"the read step's ratio is the campaign's measured recovery time over L_data, the time the C2 rates give for the recovery's work; it scales every row of the step, the owner-rate rows included, as the campaign's own throttles shaped that time\"\n },\n \"inputs\": {\n  \"io_unit\": {\"kind\": \"structural\", \"unit\": \"bytes\", \"path\": \"crates/kestrike/src/storage/layout.rs\", \"symbol\": \"pub const IO_UNIT\", \"value\": 4096},\n  \"unit_entries\": {\"kind\": \"structural\", \"unit\": \"entries\", \"persisted\": true, \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const UNIT_ENTRIES\", \"value\": 41},\n  \"max_attached\": {\"kind\": \"structural\", \"unit\": \"attachments\", \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const MAX_ATTACHED\", \"value\": 3},\n  \"max_slots\": {\"kind\": \"structural\", \"unit\": \"slots\", \"path\": \"crates/kestrike/src/failover/standbys.rs\", \"symbol\": \"pub const MAX_SLOTS\", \"value\": 4096},\n  \"min_slots\": {\"kind\": \"structural\", \"unit\": \"slots\", \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const MIN_SLOTS\", \"value\": 3},\n  \"first_slot_unit\": {\"kind\": \"structural\", \"unit\": \"units\", \"persisted\": true, \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const FIRST_SLOT_UNIT\", \"value\": 9},\n  \"e_max\": {\"kind\": \"envelope\", \"unit\": \"extents\"},\n  \"n_max\": {\"kind\": \"envelope\", \"unit\": \"objects\"},\n  \"volume_size_bytes\": {\"kind\": \"envelope\", \"unit\": \"bytes\"},\n  \"iops\": {\"kind\": \"envelope\", \"unit\": \"ops/s\"},\n  \"detection\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"detection\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\"},\n  \"authority\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"authority\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"store\": true},\n  \"coverage\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"coverage\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"store\": true, \"at\": {\"objects_measured\": \"n_max\"}},\n  \"fresh_host_attachment\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"fresh_host_attachment\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\"},\n  \"l_data_ratio\": {\"kind\": \"measured\", \"unit\": \"ratio\", \"field\": \"l_data_ratio\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"store_requests\": {\"kind\": \"measured\", \"unit\": \"requests\", \"field\": \"store_requests\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"store\": true, \"at\": {\"objects_measured\": \"n_max\"}, \"evidence\": [\"hardware\"]},\n  \"checkpoint_units\": {\"kind\": \"measured\", \"unit\": \"units\", \"field\": \"checkpoint_units\", \"class\": \"warm-takeover\", \"stratum\": \"publication\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"peak_ram\": {\"kind\": \"measured\", \"unit\": \"bytes\", \"field\": \"peak_ram\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"activation_cpu\": {\"kind\": \"measured\", \"unit\": \"cpu-s\", \"field\": \"activation_cpu\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"cold_refill\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"cold_refill\", \"class\": \"volume-loss-control\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"volume_bandwidth\": {\"kind\": \"calibrated\", \"unit\": \"bytes/s\", \"term\": \"volume_bandwidth\"},\n  \"volume_iops\": {\"kind\": \"calibrated\", \"unit\": \"ops/s\", \"term\": \"volume_iops\"},\n  \"host_bandwidth\": {\"kind\": \"calibrated\", \"unit\": \"bytes/s\", \"term\": \"host_bandwidth\"},\n  \"host_iops\": {\"kind\": \"calibrated\", \"unit\": \"ops/s\", \"term\": \"host_iops\"},\n  \"ram_build_rate\": {\"kind\": \"calibrated\", \"unit\": \"bytes/s\", \"term\": \"ram_build_rate\"},\n  \"worker_slots\": {\"kind\": \"calibrated\", \"unit\": \"units\", \"term\": \"worker_slots\"},\n  \"recovery_ops\": {\"kind\": \"handoff\", \"unit\": \"ops\", \"owner\": \"#137\", \"draft\": \"The recovery record a credited receipt binds counts the device operations the warm load issues.\"},\n  \"index_bytes\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"#132\", \"draft\": \"The warm activation reports the index bytes it builds in RAM.\"},\n  \"volume_create_latency\": {\"kind\": \"handoff\", \"unit\": \"s\", \"owner\": \"#134\", \"draft\": \"The reconciler's actual-volume-loss path records the loss judgment, the create request and the replacement volume's attach.\", \"store\": true, \"class\": \"volume-loss-control\"},\n  \"fresh_host_designation\": {\"kind\": \"handoff\", \"unit\": \"s\", \"owner\": \"#134\", \"store\": true, \"draft\": \"The reconciler's fresh-host path records the joint loss of owner and standby and its attach request of the designated host.\"},\n  \"recovery_ram\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"#132\", \"draft\": \"The warm activation reports its peak helper, allocator and buffer bytes above the index it builds.\"},\n  \"shard_ram\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"#132\", \"draft\": \"The warm activation reports a served shard's steady bytes beside its index.\"},\n  \"designation_store_requests\": {\"kind\": \"handoff\", \"unit\": \"requests\", \"owner\": \"#123\", \"store\": true, \"draft\": \"The store clients of the reconciler and of the designated host count every request of one fresh-host designation: the census reservation, the attach event, the pair's enrollment and the designation.\"},\n  \"replacement_store_requests\": {\"kind\": \"handoff\", \"unit\": \"requests\", \"owner\": \"#123\", \"store\": true, \"class\": \"volume-loss-control\", \"draft\": \"The store clients of the reconciler and of the replacement's owner count every request of one replacement: the receipt, volume-record, attach-event, spare and flip writes and the owner's enrollment, bump, Confirm and coverage fences.\"},\n  \"runtime_ram\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"#137\", \"draft\": \"The qualification host report records the RAM in use before the host's first attach.\"},\n  \"shards_per_host\": {\"kind\": \"owner\", \"unit\": \"shards\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"standbys_per_host\": {\"kind\": \"owner\", \"unit\": \"shards\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"handoffs_per_host\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"enrollments_per_host\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"concurrent_recoveries_per_host\": {\"kind\": \"owner\", \"unit\": \"recoveries\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"concurrent_recoveries_per_az\": {\"kind\": \"owner\", \"unit\": \"recoveries\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"shards_per_az\": {\"kind\": \"owner\", \"unit\": \"shards\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"standby_cap_per_az\": {\"kind\": \"owner\", \"unit\": \"slots\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"live_attaches_per_volume\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"checkpoint_slots\": {\"kind\": \"owner\", \"unit\": \"slots\", \"owner\": \"fleet owners (#91 Q11)\", \"floor\": \"min_slots\", \"value\": null},\n  \"delta_blocks\": {\"kind\": \"owner\", \"unit\": \"units\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"extents_per_object\": {\"kind\": \"owner\", \"unit\": \"extents/object\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"mutation_rate\": {\"kind\": \"owner\", \"unit\": \"mutations/s\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"foreground_link_share\": {\"kind\": \"owner\", \"unit\": \"ratio\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"foreground_iops_share\": {\"kind\": \"owner\", \"unit\": \"ratio\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null},\n  \"host_attachment_limit\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"platform owner\", \"value\": null},\n  \"host_ram_bytes\": {\"kind\": \"owner\", \"unit\": \"bytes\", \"owner\": \"platform owner\", \"value\": null},\n  \"recovery_share_rate\": {\"kind\": \"owner\", \"unit\": \"bytes/s\", \"owner\": \"platform owner\", \"value\": null},\n  \"recovery_helpers\": {\"kind\": \"owner\", \"unit\": \"units\", \"owner\": \"platform owner\", \"value\": null},\n  \"store_request_headroom\": {\"kind\": \"owner\", \"unit\": \"requests/s\", \"owner\": \"store owner (#123)\", \"store\": true, \"value\": null},\n  \"store_burst_window\": {\"kind\": \"owner\", \"unit\": \"s\", \"owner\": \"store owner (#123)\", \"store\": true, \"value\": null},\n  \"concurrent_volume_losses\": {\"kind\": \"owner\", \"unit\": \"volumes\", \"owner\": \"fleet owners (#91 Q11)\", \"value\": null, \"class\": \"volume-loss-control\"},\n  \"replacement_attaches_per_host\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners (#91 Q11)\", \"class\": \"volume-loss-control\", \"value\": null},\n  \"volume_create_burst\": {\"kind\": \"owner\", \"unit\": \"volumes\", \"owner\": \"provider quota owner\", \"value\": null, \"class\": \"volume-loss-control\"},\n  \"volume_bytes_headroom\": {\"kind\": \"owner\", \"unit\": \"bytes\", \"owner\": \"provider quota owner\", \"value\": null, \"class\": \"volume-loss-control\"},\n  \"volume_iops_headroom\": {\"kind\": \"owner\", \"unit\": \"ops/s\", \"owner\": \"provider quota owner\", \"value\": null, \"class\": \"volume-loss-control\"}\n },\n \"rows\": {\n  \"detection\": {\"level\": \"host\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"detection\", \"meaning\": \"the standby's detection from the fault to its nomination\"},\n  \"store_steps\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"s\", \"value\": \"authority + coverage\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the takeover compare-and-swap and the coverage fences, measured at the campaign's concurrency\"},\n  \"store_load\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"ratio\", \"value\": \"concurrent_recoveries_per_az * store_requests / (store_burst_window * store_request_headroom)\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the requests of the AZ's concurrent takeovers, each issuing the recovery stratum's measured requests of one takeover (its compare-and-swap, coverage adds and fences and attempt-counter bump), all within one burst window, against the requests the store admits in that window after the region's steady publication, coverage and retry traffic; past 1 the store throttles takeovers\"},\n  \"fresh_host_store_load\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"ratio\", \"value\": \"concurrent_recoveries_per_az * (designation_store_requests + store_requests) / (store_burst_window * store_request_headroom)\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the requests of the AZ's concurrent fresh-host recoveries, each issuing the requests of one fresh-host designation and then the recovery stratum's measured requests of one takeover, all within one burst window, against the requests the store admits in that window; past 1 the store throttles recoveries\"},\n  \"fresh_host_designation\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"fresh_host_designation\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the reconciler's interval from the joint loss of owner and standby to its attach request of the designated host, which reserves the lost standby's census slot and writes the designation\"},\n  \"fresh_host_attachment\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"fresh_host_attachment\", \"meaning\": \"the reconciler's attach of a designated fresh host to the surviving volume until its controller is ready\"},\n  \"volume_read\": {\"level\": \"shared\", \"resource\": \"volume-bandwidth\", \"unit\": \"s\", \"value\": \"(1 + ceil(e_max / unit_entries) + delta_blocks) * io_unit / volume_bandwidth\", \"meaning\": \"the shared volume reads one checkpoint slot at E_max extent rows and at most the delta region's suffix blocks at its calibrated floor\"},\n  \"volume_ops\": {\"level\": \"shared\", \"resource\": \"volume-iops\", \"unit\": \"s\", \"value\": \"recovery_ops / volume_iops\", \"meaning\": \"the shared volume serves the warm load's operations at its calibrated floor\"},\n  \"share_read\": {\"level\": \"host\", \"resource\": \"io-share\", \"unit\": \"s\", \"value\": \"(shards_per_host + concurrent_recoveries_per_host) * (1 + ceil(e_max / unit_entries) + delta_blocks) * io_unit / recovery_share_rate\", \"meaning\": \"each recovering owner reads its slot and suffix blocks within its part of the host's recovery I/O share: the share's bytes per second over every owner the successor runs, its owned shards and its concurrent recoveries\"},\n  \"host_read\": {\"level\": \"host\", \"resource\": \"link\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * (1 + ceil(e_max / unit_entries) + delta_blocks) * io_unit / (host_bandwidth * (1 - foreground_link_share) - 2 * shards_per_host * mutation_rate * checkpoint_units * io_unit)\", \"meaning\": \"the successor's EBS link reads one slot and the suffix blocks per concurrent recovery from the calibrated floor left after the foreground's byte share and its owned shards' publication traffic, a write and a read-back per published unit\"},\n  \"host_ops\": {\"level\": \"host\", \"resource\": \"iops\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * recovery_ops / (host_iops * (1 - foreground_iops_share) - 2 * shards_per_host * mutation_rate * checkpoint_units)\", \"meaning\": \"the successor's EBS operations per concurrent recovery from the calibrated floor left after the foreground's operation share and a write and a read-back per published unit\"},\n  \"index_build\": {\"level\": \"host\", \"resource\": \"ram\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * index_bytes / ram_build_rate\", \"meaning\": \"the successor builds each concurrent recovery's index in RAM at the calibrated rate\"},\n  \"worker_cpu\": {\"level\": \"host\", \"resource\": \"cpu\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * activation_cpu / worker_slots\", \"meaning\": \"the successor's recovery workers spend each concurrent activation's measured CPU\"},\n  \"attempt_cpu\": {\"level\": \"host\", \"resource\": \"cpu\", \"unit\": \"s\", \"value\": \"activation_cpu / recovery_helpers\", \"meaning\": \"one activation's measured CPU spread over the helper threads its attempt runs\"},\n  \"volume_create\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"volume_create_latency\", \"meaning\": \"from the actual volume loss to the replacement volume's attach: the reconciler's loss judgment, the provider's create and the attach\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"]},\n  \"cold_refill\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"cold_refill\", \"meaning\": \"origin refill of the replacement volume until the pre-fault hit share returns\"},\n  \"host_attachments\": {\"level\": \"host\", \"resource\": \"attachments\", \"unit\": \"ratio\", \"value\": \"(shards_per_host + standbys_per_host + handoffs_per_host + enrollments_per_host) / host_attachment_limit\", \"meaning\": \"a host attaches the volumes it owns and those it is the named standby of on the same volume, plus transient replacement-standby attaches of planned handoffs and fresh-host enrollments, against the attachments the instance type leaves to cache volumes after its boot volume and every other attachment it counts\"},\n  \"replacement_attachments\": {\"level\": \"host\", \"resource\": \"attachments\", \"unit\": \"ratio\", \"value\": \"(shards_per_host + standbys_per_host + handoffs_per_host + enrollments_per_host + replacement_attaches_per_host) / host_attachment_limit\", \"meaning\": \"a host attaches the volumes it owns and stands by, the transient replacement-standby attaches of planned handoffs and fresh-host enrollments that a volume loss can overlap, and the replacement volumes it takes, each attached before its lost volume detaches, against the attachments the instance type leaves to cache volumes\"},\n  \"volume_attachments\": {\"level\": \"shared\", \"resource\": \"attachments\", \"unit\": \"ratio\", \"value\": \"live_attaches_per_volume / max_attached\", \"meaning\": \"a volume holds at most MAX_ATTACHED live attaches at one time: the owner's, the named standby's and a replacement standby's or fresh host's; an ended attach leaves the live count at its end write\"},\n  \"host_ram\": {\"level\": \"host\", \"resource\": \"ram\", \"unit\": \"ratio\", \"value\": \"(runtime_ram + (shards_per_host + concurrent_recoveries_per_host) * (index_bytes + shard_ram) + concurrent_recoveries_per_host * recovery_ram) / host_ram_bytes\", \"meaning\": \"the successor's runtime, each owned shard's and each concurrent recovery's index and steady shard bytes, and each recovery's helper, allocator and buffer bytes, against the host's RAM\"},\n  \"campaign_ram\": {\"level\": \"host\", \"resource\": \"ram\", \"unit\": \"ratio\", \"value\": \"peak_ram / host_ram_bytes\", \"meaning\": \"the campaign host's measured peak RAM at N_max objects, with the campaign's own shards and recoveries, against the host's RAM\"},\n  \"protected_history\": {\"level\": \"shared\", \"resource\": \"volume-bytes\", \"unit\": \"ratio\", \"value\": \"(first_slot_unit + checkpoint_slots * (1 + ceil(e_max / unit_entries)) + delta_blocks) * io_unit / volume_size_bytes\", \"meaning\": \"the volume prefix reserves the root area and the activation unit, K checkpoint slots at E_max extent rows and the delta region for protected history, against the whole volume; fits covers the metadata reservation alone\"},\n  \"extent_rows\": {\"level\": \"shared\", \"resource\": \"extents\", \"unit\": \"ratio\", \"value\": \"n_max * extents_per_object / e_max\", \"meaning\": \"the N_max objects' extent rows against the E_max extent rows a slot holds\"},\n  \"standby_census\": {\"level\": \"shared\", \"resource\": \"census\", \"unit\": \"ratio\", \"value\": \"shards_per_az / standby_cap_per_az\", \"meaning\": \"the AZ's shards against its standby cap; past 1, a shard beyond the cap holds no census slot, and while the census is full its owner loss has neither a standby nor a fresh-host designation, which also takes a census slot\"},\n  \"census_encoding\": {\"level\": \"shared\", \"resource\": \"census\", \"unit\": \"ratio\", \"value\": \"standby_cap_per_az / max_slots\", \"meaning\": \"the standby cap against the entries one census record encodes\"},\n  \"replacement_store_load\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses * replacement_store_requests / (store_burst_window * store_request_headroom)\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the requests of the concurrent replacements, each issuing every request the reconciler and the replacement's owner make for one replacement, all taken within one burst window as an upper bound, against the requests the store admits in that window; past 1 the store throttles replacements\"},\n  \"replacement_history\": {\"level\": \"shared\", \"resource\": \"volume-bytes\", \"unit\": \"ratio\", \"value\": \"(first_slot_unit + checkpoint_slots * (1 + ceil(e_max / unit_entries)) + delta_blocks) * io_unit / volume_size_bytes\", \"meaning\": \"the replacement volume's prefix reserves the same root area, activation unit, K checkpoint slots at E_max extent rows and delta region as the lost volume's layout, against the whole volume\"},\n  \"replacement_extent_rows\": {\"level\": \"shared\", \"resource\": \"extents\", \"unit\": \"ratio\", \"value\": \"n_max * extents_per_object / e_max\", \"meaning\": \"the extent rows of the N_max objects the refill restores against the E_max extent rows a slot of the replacement holds\"},\n  \"volume_create_quota\": {\"level\": \"shared\", \"resource\": \"quota\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses / volume_create_burst\", \"meaning\": \"replacement volumes created at once against the CreateVolume requests the provider's request bucket admits in one burst\"},\n  \"volume_bytes_quota\": {\"level\": \"shared\", \"resource\": \"quota\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses * volume_size_bytes / volume_bytes_headroom\", \"meaning\": \"replacement volume bytes provisioned at once against the provisioned-bytes quota the standing fleet and the lost volumes not yet deleted leave unused in the replacement's account, Region and volume type\"},\n  \"volume_iops_quota\": {\"level\": \"shared\", \"resource\": \"quota\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses * iops / volume_iops_headroom\", \"meaning\": \"replacement volumes' provisioned IOPS at once against the provisioned-IOPS quota the standing fleet and the lost volumes not yet deleted leave unused in the replacement's account, Region and volume type\"}\n },\n \"scenarios\": {\n  \"standby-takeover\": {\n   \"class\": \"warm-takeover\",\n   \"trigger\": \"host loss of the owner: the named standby, attached to the same volume, takes it over at its generation\",\n   \"quantile\": null,\n   \"assumptions\": [\"host-loss-keeps-volume\", \"l-data-ratio\"],\n   \"steps\": [{\"rows\": [\"detection\"]},\n             {\"rows\": [\"store_steps\"]},\n             {\"rows\": [\"volume_read\", \"volume_ops\", \"share_read\", \"host_read\", \"host_ops\", \"index_build\", \"worker_cpu\", \"attempt_cpu\"], \"ratio\": \"l_data_ratio\"}],\n   \"capacity\": [\"store_load\", \"host_attachments\", \"volume_attachments\", \"host_ram\", \"campaign_ram\", \"protected_history\", \"extent_rows\", \"standby_census\", \"census_encoding\"]\n  },\n  \"fresh-host-recovery\": {\n   \"class\": \"warm-takeover\",\n   \"trigger\": \"loss of the owner and its standby: the reconciler designates a fresh host in the lost standby's census slot and attaches it to the surviving volume, which loads warm\",\n   \"quantile\": null,\n   \"assumptions\": [\"host-loss-keeps-volume\", \"designated-host-detection\", \"l-data-ratio\"],\n   \"steps\": [{\"rows\": [\"fresh_host_designation\"]},\n             {\"rows\": [\"fresh_host_attachment\"]},\n             {\"rows\": [\"detection\"]},\n             {\"rows\": [\"store_steps\"]},\n             {\"rows\": [\"volume_read\", \"volume_ops\", \"share_read\", \"host_read\", \"host_ops\", \"index_build\", \"worker_cpu\", \"attempt_cpu\"], \"ratio\": \"l_data_ratio\"}],\n   \"capacity\": [\"fresh_host_store_load\", \"host_attachments\", \"volume_attachments\", \"host_ram\", \"campaign_ram\", \"protected_history\", \"extent_rows\", \"standby_census\", \"census_encoding\"]\n  },\n  \"actual-volume-loss\": {\n   \"class\": \"volume-loss-control\",\n   \"trigger\": \"actual volume loss: a replacement volume is created on demand and starts cold\",\n   \"quantile\": null,\n   \"assumptions\": [\"actual-volume-loss\", \"cold-refill-concurrency\"],\n   \"steps\": [{\"rows\": [\"volume_create\"]},\n             {\"rows\": [\"cold_refill\"]}],\n   \"capacity\": [\"replacement_store_load\", \"replacement_attachments\", \"replacement_history\", \"replacement_extent_rows\", \"volume_create_quota\", \"volume_bytes_quota\", \"volume_iops_quota\"]\n  }\n }\n}\n",
- "sizing_sha256": "9f62db6af865f9d18821907da2c8cd4840485d04393b7118085d9e203127756f",
+ "sizing": "{\n \"record\": \"sizing\",\n \"version\": 1,\n \"frame\": {\"version\": 4, \"sha256\": \"31152c99f4a838ea92e776117bd2b08d0653d31b2ab777daf114045480eb3d0e\"},\n \"statistics\": {\"version\": 2, \"sha256\": \"f63dd09e006737a43da7dfe66cb7f011b23dd3df32bcd6e21b90ec135279bf64\"},\n \"properties\": {\n  \"R14\": {\"maps\": [\"takeover P8\", \"takeover P9\"], \"falsifier\": \"a row scored from an advertised limit, an unmeasured envelope or a fleet probability\"},\n  \"R17\": {\"maps\": [\"takeover P1\", \"takeover P3\"], \"falsifier\": \"a store-dependent row scored without the store-qualification condition\"}\n },\n \"assumptions\": {\n  \"store-qualification\": \"Conditional: no ST1 to ST8 store qualification is recorded\",\n  \"store-outage\": \"an unavailable store answers no takeover compare-and-swap and no coverage fence, so no takeover proceeds while it lasts; the store steps are sized for an available store\",\n  \"store-restore\": \"after an operator store restore the fleet stays closed until store-qualification establishes namespace safety and complete acknowledged coverage; no owner input reopens it\",\n  \"host-loss-keeps-volume\": \"host loss keeps the volume at its identity and generation and S at its certified cut; the successor loads warm and no row models a whole-cache refill\",\n  \"actual-volume-loss\": \"only an actual volume loss provisions a replacement volume, which starts cold; correlated impairment holds for diagnosis and never provisions\",\n  \"store-throttle\": \"the store makes one attempt per request and reads a throttled request as an unknown outcome that ends the takeover attempt, so the store steps hold only while the scenario's store load row fits\",\n  \"designated-host-detection\": \"after the designated host's controller is ready its detector nominates the silent owner; the standby's measured fault-to-nomination detection sizes that nomination\",\n  \"cold-refill-concurrency\": \"cold_refill is the refill the campaign measured at its own count of concurrent volume losses against its own origin; concurrent_volume_losses sizes the store and provider rows, and the refill time holds up to the campaign's count\",\n  \"l-data-ratio\": \"the read step's ratio is the campaign's measured recovery time over L_data, the time the C2 rates give for the recovery's work; it scales every row of the step, the owner-rate rows included, as the campaign's own throttles shaped that time\"\n },\n \"inputs\": {\n  \"io_unit\": {\"kind\": \"structural\", \"unit\": \"bytes\", \"path\": \"crates/kestrike/src/storage/layout.rs\", \"symbol\": \"pub const IO_UNIT\", \"value\": 4096},\n  \"unit_entries\": {\"kind\": \"structural\", \"unit\": \"entries\", \"persisted\": true, \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const UNIT_ENTRIES\", \"value\": 41},\n  \"max_attached\": {\"kind\": \"structural\", \"unit\": \"attachments\", \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const MAX_ATTACHED\", \"value\": 3},\n  \"max_slots\": {\"kind\": \"structural\", \"unit\": \"slots\", \"path\": \"crates/kestrike/src/failover/standbys.rs\", \"symbol\": \"pub const MAX_SLOTS\", \"value\": 4096},\n  \"min_slots\": {\"kind\": \"structural\", \"unit\": \"slots\", \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const MIN_SLOTS\", \"value\": 3},\n  \"first_slot_unit\": {\"kind\": \"structural\", \"unit\": \"units\", \"persisted\": true, \"path\": \"crates/kestrike/src/failover/records.rs\", \"symbol\": \"pub const FIRST_SLOT_UNIT\", \"value\": 9},\n  \"e_max\": {\"kind\": \"envelope\", \"unit\": \"extents\"},\n  \"n_max\": {\"kind\": \"envelope\", \"unit\": \"objects\"},\n  \"volume_size_bytes\": {\"kind\": \"envelope\", \"unit\": \"bytes\"},\n  \"iops\": {\"kind\": \"envelope\", \"unit\": \"ops/s\"},\n  \"detection\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"detection\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\"},\n  \"authority\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"authority\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"store\": true},\n  \"coverage\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"coverage\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"store\": true, \"at\": {\"objects_measured\": \"n_max\"}},\n  \"fresh_host_attachment\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"fresh_host_attachment\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\"},\n  \"l_data_ratio\": {\"kind\": \"measured\", \"unit\": \"ratio\", \"field\": \"l_data_ratio\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"store_requests\": {\"kind\": \"measured\", \"unit\": \"requests\", \"field\": \"store_requests\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"store\": true, \"at\": {\"objects_measured\": \"n_max\"}, \"evidence\": [\"hardware\"]},\n  \"checkpoint_units\": {\"kind\": \"measured\", \"unit\": \"units\", \"field\": \"checkpoint_units\", \"class\": \"warm-takeover\", \"stratum\": \"publication\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"peak_ram\": {\"kind\": \"measured\", \"unit\": \"bytes\", \"field\": \"peak_ram\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"activation_cpu\": {\"kind\": \"measured\", \"unit\": \"cpu-s\", \"field\": \"activation_cpu\", \"class\": \"warm-takeover\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"cold_refill\": {\"kind\": \"measured\", \"unit\": \"s\", \"field\": \"cold_refill\", \"class\": \"volume-loss-control\", \"stratum\": \"recovery\", \"at\": {\"objects_measured\": \"n_max\"}},\n  \"volume_bandwidth\": {\"kind\": \"calibrated\", \"unit\": \"bytes/s\", \"term\": \"volume_bandwidth\"},\n  \"volume_iops\": {\"kind\": \"calibrated\", \"unit\": \"ops/s\", \"term\": \"volume_iops\"},\n  \"host_bandwidth\": {\"kind\": \"calibrated\", \"unit\": \"bytes/s\", \"term\": \"host_bandwidth\"},\n  \"host_iops\": {\"kind\": \"calibrated\", \"unit\": \"ops/s\", \"term\": \"host_iops\"},\n  \"ram_build_rate\": {\"kind\": \"calibrated\", \"unit\": \"bytes/s\", \"term\": \"ram_build_rate\"},\n  \"worker_slots\": {\"kind\": \"calibrated\", \"unit\": \"units\", \"term\": \"worker_slots\"},\n  \"recovery_ops\": {\"kind\": \"handoff\", \"unit\": \"ops\", \"owner\": \"real-path-qualification\", \"draft\": \"The recovery record a credited receipt binds counts the device operations the warm load issues.\"},\n  \"index_bytes\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"bulk-warm-activation\", \"draft\": \"The warm activation reports the index bytes it builds in RAM.\"},\n  \"volume_create_latency\": {\"kind\": \"handoff\", \"unit\": \"s\", \"owner\": \"volume-loss-separation\", \"draft\": \"The reconciler's actual-volume-loss path records the loss judgment, the create request and the replacement volume's attach.\", \"store\": true, \"class\": \"volume-loss-control\"},\n  \"fresh_host_designation\": {\"kind\": \"handoff\", \"unit\": \"s\", \"owner\": \"volume-loss-separation\", \"store\": true, \"draft\": \"The reconciler's fresh-host path records the joint loss of owner and standby and its attach request of the designated host.\"},\n  \"recovery_ram\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"bulk-warm-activation\", \"draft\": \"The warm activation reports its peak helper, allocator and buffer bytes above the index it builds.\"},\n  \"shard_ram\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"bulk-warm-activation\", \"draft\": \"The warm activation reports a served shard's steady bytes beside its index.\"},\n  \"designation_store_requests\": {\"kind\": \"handoff\", \"unit\": \"requests\", \"owner\": \"store-qualification\", \"store\": true, \"draft\": \"The store clients of the reconciler and of the designated host count every request of one fresh-host designation: the census reservation, the attach event, the pair's enrollment and the designation.\"},\n  \"replacement_store_requests\": {\"kind\": \"handoff\", \"unit\": \"requests\", \"owner\": \"store-qualification\", \"store\": true, \"class\": \"volume-loss-control\", \"draft\": \"The store clients of the reconciler and of the replacement's owner count every request of one replacement: the receipt, volume-record, attach-event, spare and flip writes and the owner's enrollment, bump, Confirm and coverage fences.\"},\n  \"runtime_ram\": {\"kind\": \"handoff\", \"unit\": \"bytes\", \"owner\": \"real-path-qualification\", \"draft\": \"The qualification host report records the RAM in use before the host's first attach.\"},\n  \"shards_per_host\": {\"kind\": \"owner\", \"unit\": \"shards\", \"owner\": \"fleet owners\", \"value\": null},\n  \"standbys_per_host\": {\"kind\": \"owner\", \"unit\": \"shards\", \"owner\": \"fleet owners\", \"value\": null},\n  \"handoffs_per_host\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners\", \"value\": null},\n  \"enrollments_per_host\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners\", \"value\": null},\n  \"concurrent_recoveries_per_host\": {\"kind\": \"owner\", \"unit\": \"recoveries\", \"owner\": \"fleet owners\", \"value\": null},\n  \"concurrent_recoveries_per_az\": {\"kind\": \"owner\", \"unit\": \"recoveries\", \"owner\": \"fleet owners\", \"value\": null},\n  \"shards_per_az\": {\"kind\": \"owner\", \"unit\": \"shards\", \"owner\": \"fleet owners\", \"value\": null},\n  \"standby_cap_per_az\": {\"kind\": \"owner\", \"unit\": \"slots\", \"owner\": \"fleet owners\", \"value\": null},\n  \"live_attaches_per_volume\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners\", \"value\": null},\n  \"checkpoint_slots\": {\"kind\": \"owner\", \"unit\": \"slots\", \"owner\": \"fleet owners\", \"floor\": \"min_slots\", \"value\": null},\n  \"delta_blocks\": {\"kind\": \"owner\", \"unit\": \"units\", \"owner\": \"fleet owners\", \"value\": null},\n  \"extents_per_object\": {\"kind\": \"owner\", \"unit\": \"extents/object\", \"owner\": \"fleet owners\", \"value\": null},\n  \"mutation_rate\": {\"kind\": \"owner\", \"unit\": \"mutations/s\", \"owner\": \"fleet owners\", \"value\": null},\n  \"foreground_link_share\": {\"kind\": \"owner\", \"unit\": \"ratio\", \"owner\": \"fleet owners\", \"value\": null},\n  \"foreground_iops_share\": {\"kind\": \"owner\", \"unit\": \"ratio\", \"owner\": \"fleet owners\", \"value\": null},\n  \"host_attachment_limit\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"platform owner\", \"value\": null},\n  \"host_ram_bytes\": {\"kind\": \"owner\", \"unit\": \"bytes\", \"owner\": \"platform owner\", \"value\": null},\n  \"recovery_share_rate\": {\"kind\": \"owner\", \"unit\": \"bytes/s\", \"owner\": \"platform owner\", \"value\": null},\n  \"recovery_helpers\": {\"kind\": \"owner\", \"unit\": \"units\", \"owner\": \"platform owner\", \"value\": null},\n  \"store_request_headroom\": {\"kind\": \"owner\", \"unit\": \"requests/s\", \"owner\": \"store owner\", \"store\": true, \"value\": null},\n  \"store_burst_window\": {\"kind\": \"owner\", \"unit\": \"s\", \"owner\": \"store owner\", \"store\": true, \"value\": null},\n  \"concurrent_volume_losses\": {\"kind\": \"owner\", \"unit\": \"volumes\", \"owner\": \"fleet owners\", \"value\": null, \"class\": \"volume-loss-control\"},\n  \"replacement_attaches_per_host\": {\"kind\": \"owner\", \"unit\": \"attachments\", \"owner\": \"fleet owners\", \"class\": \"volume-loss-control\", \"value\": null},\n  \"volume_create_burst\": {\"kind\": \"owner\", \"unit\": \"volumes\", \"owner\": \"provider quota owner\", \"value\": null, \"class\": \"volume-loss-control\"},\n  \"volume_bytes_headroom\": {\"kind\": \"owner\", \"unit\": \"bytes\", \"owner\": \"provider quota owner\", \"value\": null, \"class\": \"volume-loss-control\"},\n  \"volume_iops_headroom\": {\"kind\": \"owner\", \"unit\": \"ops/s\", \"owner\": \"provider quota owner\", \"value\": null, \"class\": \"volume-loss-control\"}\n },\n \"rows\": {\n  \"detection\": {\"level\": \"host\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"detection\", \"meaning\": \"the standby's detection from the fault to its nomination\"},\n  \"store_steps\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"s\", \"value\": \"authority + coverage\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the takeover compare-and-swap and the coverage fences, measured at the campaign's concurrency\"},\n  \"store_load\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"ratio\", \"value\": \"concurrent_recoveries_per_az * store_requests / (store_burst_window * store_request_headroom)\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the requests of the AZ's concurrent takeovers, each issuing the recovery stratum's measured requests of one takeover (its compare-and-swap, coverage adds and fences and attempt-counter bump), all within one burst window, against the requests the store admits in that window after the region's steady publication, coverage and retry traffic; past 1 the store throttles takeovers\"},\n  \"fresh_host_store_load\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"ratio\", \"value\": \"concurrent_recoveries_per_az * (designation_store_requests + store_requests) / (store_burst_window * store_request_headroom)\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the requests of the AZ's concurrent fresh-host recoveries, each issuing the requests of one fresh-host designation and then the recovery stratum's measured requests of one takeover, all within one burst window, against the requests the store admits in that window; past 1 the store throttles recoveries\"},\n  \"fresh_host_designation\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"fresh_host_designation\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the reconciler's interval from the joint loss of owner and standby to its attach request of the designated host, which reserves the lost standby's census slot and writes the designation\"},\n  \"fresh_host_attachment\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"fresh_host_attachment\", \"meaning\": \"the reconciler's attach of a designated fresh host to the surviving volume until its controller is ready\"},\n  \"volume_read\": {\"level\": \"shared\", \"resource\": \"volume-bandwidth\", \"unit\": \"s\", \"value\": \"(1 + ceil(e_max / unit_entries) + delta_blocks) * io_unit / volume_bandwidth\", \"meaning\": \"the shared volume reads one checkpoint slot at E_max extent rows and at most the delta region's suffix blocks at its calibrated floor\"},\n  \"volume_ops\": {\"level\": \"shared\", \"resource\": \"volume-iops\", \"unit\": \"s\", \"value\": \"recovery_ops / volume_iops\", \"meaning\": \"the shared volume serves the warm load's operations at its calibrated floor\"},\n  \"share_read\": {\"level\": \"host\", \"resource\": \"io-share\", \"unit\": \"s\", \"value\": \"(shards_per_host + concurrent_recoveries_per_host) * (1 + ceil(e_max / unit_entries) + delta_blocks) * io_unit / recovery_share_rate\", \"meaning\": \"each recovering owner reads its slot and suffix blocks within its part of the host's recovery I/O share: the share's bytes per second over every owner the successor runs, its owned shards and its concurrent recoveries\"},\n  \"host_read\": {\"level\": \"host\", \"resource\": \"link\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * (1 + ceil(e_max / unit_entries) + delta_blocks) * io_unit / (host_bandwidth * (1 - foreground_link_share) - 2 * shards_per_host * mutation_rate * checkpoint_units * io_unit)\", \"meaning\": \"the successor's EBS link reads one slot and the suffix blocks per concurrent recovery from the calibrated floor left after the foreground's byte share and its owned shards' publication traffic, a write and a read-back per published unit\"},\n  \"host_ops\": {\"level\": \"host\", \"resource\": \"iops\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * recovery_ops / (host_iops * (1 - foreground_iops_share) - 2 * shards_per_host * mutation_rate * checkpoint_units)\", \"meaning\": \"the successor's EBS operations per concurrent recovery from the calibrated floor left after the foreground's operation share and a write and a read-back per published unit\"},\n  \"index_build\": {\"level\": \"host\", \"resource\": \"ram\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * index_bytes / ram_build_rate\", \"meaning\": \"the successor builds each concurrent recovery's index in RAM at the calibrated rate\"},\n  \"worker_cpu\": {\"level\": \"host\", \"resource\": \"cpu\", \"unit\": \"s\", \"value\": \"concurrent_recoveries_per_host * activation_cpu / worker_slots\", \"meaning\": \"the successor's recovery workers spend each concurrent activation's measured CPU\"},\n  \"attempt_cpu\": {\"level\": \"host\", \"resource\": \"cpu\", \"unit\": \"s\", \"value\": \"activation_cpu / recovery_helpers\", \"meaning\": \"one activation's measured CPU spread over the helper threads its attempt runs\"},\n  \"volume_create\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"volume_create_latency\", \"meaning\": \"from the actual volume loss to the replacement volume's attach: the reconciler's loss judgment, the provider's create and the attach\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"]},\n  \"cold_refill\": {\"level\": \"shared\", \"resource\": \"stage\", \"unit\": \"s\", \"value\": \"cold_refill\", \"meaning\": \"origin refill of the replacement volume until the pre-fault hit share returns\"},\n  \"host_attachments\": {\"level\": \"host\", \"resource\": \"attachments\", \"unit\": \"ratio\", \"value\": \"(shards_per_host + standbys_per_host + handoffs_per_host + enrollments_per_host) / host_attachment_limit\", \"meaning\": \"a host attaches the volumes it owns and those it is the named standby of on the same volume, plus transient replacement-standby attaches of planned handoffs and fresh-host enrollments, against the attachments the instance type leaves to cache volumes after its boot volume and every other attachment it counts\"},\n  \"replacement_attachments\": {\"level\": \"host\", \"resource\": \"attachments\", \"unit\": \"ratio\", \"value\": \"(shards_per_host + standbys_per_host + handoffs_per_host + enrollments_per_host + replacement_attaches_per_host) / host_attachment_limit\", \"meaning\": \"a host attaches the volumes it owns and stands by, the transient replacement-standby attaches of planned handoffs and fresh-host enrollments that a volume loss can overlap, and the replacement volumes it takes, each attached before its lost volume detaches, against the attachments the instance type leaves to cache volumes\"},\n  \"volume_attachments\": {\"level\": \"shared\", \"resource\": \"attachments\", \"unit\": \"ratio\", \"value\": \"live_attaches_per_volume / max_attached\", \"meaning\": \"a volume holds at most MAX_ATTACHED live attaches at one time: the owner's, the named standby's and a replacement standby's or fresh host's; an ended attach leaves the live count at its end write\"},\n  \"host_ram\": {\"level\": \"host\", \"resource\": \"ram\", \"unit\": \"ratio\", \"value\": \"(runtime_ram + (shards_per_host + concurrent_recoveries_per_host) * (index_bytes + shard_ram) + concurrent_recoveries_per_host * recovery_ram) / host_ram_bytes\", \"meaning\": \"the successor's runtime, each owned shard's and each concurrent recovery's index and steady shard bytes, and each recovery's helper, allocator and buffer bytes, against the host's RAM\"},\n  \"campaign_ram\": {\"level\": \"host\", \"resource\": \"ram\", \"unit\": \"ratio\", \"value\": \"peak_ram / host_ram_bytes\", \"meaning\": \"the campaign host's measured peak RAM at N_max objects, with the campaign's own shards and recoveries, against the host's RAM\"},\n  \"protected_history\": {\"level\": \"shared\", \"resource\": \"volume-bytes\", \"unit\": \"ratio\", \"value\": \"(first_slot_unit + checkpoint_slots * (1 + ceil(e_max / unit_entries)) + delta_blocks) * io_unit / volume_size_bytes\", \"meaning\": \"the volume prefix reserves the root area and the activation unit, K checkpoint slots at E_max extent rows and the delta region for protected history, against the whole volume; fits covers the metadata reservation alone\"},\n  \"extent_rows\": {\"level\": \"shared\", \"resource\": \"extents\", \"unit\": \"ratio\", \"value\": \"n_max * extents_per_object / e_max\", \"meaning\": \"the N_max objects' extent rows against the E_max extent rows a slot holds\"},\n  \"standby_census\": {\"level\": \"shared\", \"resource\": \"census\", \"unit\": \"ratio\", \"value\": \"shards_per_az / standby_cap_per_az\", \"meaning\": \"the AZ's shards against its standby cap; past 1, a shard beyond the cap holds no census slot, and while the census is full its owner loss has neither a standby nor a fresh-host designation, which also takes a census slot\"},\n  \"census_encoding\": {\"level\": \"shared\", \"resource\": \"census\", \"unit\": \"ratio\", \"value\": \"standby_cap_per_az / max_slots\", \"meaning\": \"the standby cap against the entries one census record encodes\"},\n  \"replacement_store_load\": {\"level\": \"shared\", \"resource\": \"store\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses * replacement_store_requests / (store_burst_window * store_request_headroom)\", \"assumptions\": [\"store-qualification\", \"store-outage\", \"store-restore\", \"store-throttle\"], \"meaning\": \"the requests of the concurrent replacements, each issuing every request the reconciler and the replacement's owner make for one replacement, all taken within one burst window as an upper bound, against the requests the store admits in that window; past 1 the store throttles replacements\"},\n  \"replacement_history\": {\"level\": \"shared\", \"resource\": \"volume-bytes\", \"unit\": \"ratio\", \"value\": \"(first_slot_unit + checkpoint_slots * (1 + ceil(e_max / unit_entries)) + delta_blocks) * io_unit / volume_size_bytes\", \"meaning\": \"the replacement volume's prefix reserves the same root area, activation unit, K checkpoint slots at E_max extent rows and delta region as the lost volume's layout, against the whole volume\"},\n  \"replacement_extent_rows\": {\"level\": \"shared\", \"resource\": \"extents\", \"unit\": \"ratio\", \"value\": \"n_max * extents_per_object / e_max\", \"meaning\": \"the extent rows of the N_max objects the refill restores against the E_max extent rows a slot of the replacement holds\"},\n  \"volume_create_quota\": {\"level\": \"shared\", \"resource\": \"quota\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses / volume_create_burst\", \"meaning\": \"replacement volumes created at once against the CreateVolume requests the provider's request bucket admits in one burst\"},\n  \"volume_bytes_quota\": {\"level\": \"shared\", \"resource\": \"quota\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses * volume_size_bytes / volume_bytes_headroom\", \"meaning\": \"replacement volume bytes provisioned at once against the provisioned-bytes quota the standing fleet and the lost volumes not yet deleted leave unused in the replacement's account, Region and volume type\"},\n  \"volume_iops_quota\": {\"level\": \"shared\", \"resource\": \"quota\", \"unit\": \"ratio\", \"value\": \"concurrent_volume_losses * iops / volume_iops_headroom\", \"meaning\": \"replacement volumes' provisioned IOPS at once against the provisioned-IOPS quota the standing fleet and the lost volumes not yet deleted leave unused in the replacement's account, Region and volume type\"}\n },\n \"scenarios\": {\n  \"standby-takeover\": {\n   \"class\": \"warm-takeover\",\n   \"trigger\": \"host loss of the owner: the named standby, attached to the same volume, takes it over at its generation\",\n   \"quantile\": null,\n   \"assumptions\": [\"host-loss-keeps-volume\", \"l-data-ratio\"],\n   \"steps\": [{\"rows\": [\"detection\"]},\n             {\"rows\": [\"store_steps\"]},\n             {\"rows\": [\"volume_read\", \"volume_ops\", \"share_read\", \"host_read\", \"host_ops\", \"index_build\", \"worker_cpu\", \"attempt_cpu\"], \"ratio\": \"l_data_ratio\"}],\n   \"capacity\": [\"store_load\", \"host_attachments\", \"volume_attachments\", \"host_ram\", \"campaign_ram\", \"protected_history\", \"extent_rows\", \"standby_census\", \"census_encoding\"]\n  },\n  \"fresh-host-recovery\": {\n   \"class\": \"warm-takeover\",\n   \"trigger\": \"loss of the owner and its standby: the reconciler designates a fresh host in the lost standby's census slot and attaches it to the surviving volume, which loads warm\",\n   \"quantile\": null,\n   \"assumptions\": [\"host-loss-keeps-volume\", \"designated-host-detection\", \"l-data-ratio\"],\n   \"steps\": [{\"rows\": [\"fresh_host_designation\"]},\n             {\"rows\": [\"fresh_host_attachment\"]},\n             {\"rows\": [\"detection\"]},\n             {\"rows\": [\"store_steps\"]},\n             {\"rows\": [\"volume_read\", \"volume_ops\", \"share_read\", \"host_read\", \"host_ops\", \"index_build\", \"worker_cpu\", \"attempt_cpu\"], \"ratio\": \"l_data_ratio\"}],\n   \"capacity\": [\"fresh_host_store_load\", \"host_attachments\", \"volume_attachments\", \"host_ram\", \"campaign_ram\", \"protected_history\", \"extent_rows\", \"standby_census\", \"census_encoding\"]\n  },\n  \"actual-volume-loss\": {\n   \"class\": \"volume-loss-control\",\n   \"trigger\": \"actual volume loss: a replacement volume is created on demand and starts cold\",\n   \"quantile\": null,\n   \"assumptions\": [\"actual-volume-loss\", \"cold-refill-concurrency\"],\n   \"steps\": [{\"rows\": [\"volume_create\"]},\n             {\"rows\": [\"cold_refill\"]}],\n   \"capacity\": [\"replacement_store_load\", \"replacement_attachments\", \"replacement_history\", \"replacement_extent_rows\", \"volume_create_quota\", \"volume_bytes_quota\", \"volume_iops_quota\"]\n  }\n }\n}\n",
+ "sizing_sha256": "41fd75deb800cd1e9319ad771103246c1b2775c71f45b345d7ea257828622d74",
  "record": {
   "record": "acceptance",
   "version": 1,
-  "parent": {
-   "digest": "the SHA-256 of the UTF-8 bytes of the issue's body field as the GitHub REST API returns it",
-   "specification": {
-    "issue": "#91",
-    "body_sha256": "e83c0becc0459e39bb6f81b2cf3e0f2ac4882bf02af4c4b91c0f28ea8b8e9865"
-   },
-   "ticket": {
-    "issue": "#142",
-    "body_sha256": "5f568a6f21d80fcc8cfd9696a0e0cf54c05eee818ee4b9fef8886c94db876537"
-   },
-   "contract": {
-    "issue": "#120",
-    "body_sha256": "2d87d3b8cf5dd187208efdca970e696e5a1356fde3b191ce280b81fa490dfdf9"
-   }
-  },
   "records": {
    "frame": {
     "version": 4,
-    "sha256": "6c7adc17e55f0cea33e38a5036662268342cf4339b491599348ee12443042b35"
+    "sha256": "31152c99f4a838ea92e776117bd2b08d0653d31b2ab777daf114045480eb3d0e"
    },
    "statistics": {
     "version": 2,
@@ -6126,55 +6092,55 @@
    },
    "policy": {
     "version": 4,
-    "sha256": "9d3b4c9d2929fac72fc9652b8375c84a0161effb3eb82befb39d50f524586751"
+    "sha256": "53980fe4176afe8535717289d596fe48b2255cf45effa2c1a7fd9bb530e502e9"
    },
-   "sizing": "9f62db6af865f9d18821907da2c8cd4840485d04393b7118085d9e203127756f"
+   "sizing": "41fd75deb800cd1e9319ad771103246c1b2775c71f45b345d7ea257828622d74"
   },
   "columns": {
    "safety": {
     "maps": [
-     "#120 P1",
-     "#120 P2",
-     "#120 P3",
-     "#120 P5",
-     "#120 P10"
+     "takeover P1",
+     "takeover P2",
+     "takeover P3",
+     "takeover P5",
+     "takeover P10"
     ],
     "meaning": "unique authority, checked bytes, acknowledged coverage before successor service, replay at the logical cut and deposition ending emission"
    },
    "containment": {
     "maps": [
-     "#120 P9",
-     "#120 R3"
+     "takeover P9",
+     "takeover R3"
     ],
     "meaning": "the fault stays inside its class: refusals change nothing, host loss keeps the volume and generation, and damage is accounted by physical unit"
    },
    "retention": {
     "maps": [
-     "#120 P4",
-     "#120 R2"
+     "takeover P4",
+     "takeover R2"
     ],
     "meaning": "every member of S at the certified cut and frontier that stays eligible is served its exact bytes, or lies on an accounted damaged unit"
    },
    "progress": {
     "maps": [
-     "#120 P8",
-     "#120 R6",
-     "#120 R7"
+     "takeover P8",
+     "takeover R6",
+     "takeover R7"
     ],
     "meaning": "recovery reaches Live and serves within its bounds, with H under R6 and F declared apart"
    },
    "conservation": {
     "maps": [
-     "#120 P6",
-     "#120 P7",
-     "#120 R9"
+     "takeover P6",
+     "takeover P7",
+     "takeover R9"
     ],
     "meaning": "at the publish-aligned boundary transient residuals are zero, units have one owner and protected history is counted, not reused"
    }
   },
   "sources": {
    "cycles": {
-    "issue": "blotter issue 1193",
+    "origin": "warm-cycle-histories",
     "kind": "simulation",
     "judge": "obligation",
     "evidence": "seeded sampled cycle histories of the production takeover history world: counts, work and ticks, never hardware latency; seeds 1 to 16 at 32 cycles are unpowered discovery",
@@ -6194,7 +6160,7 @@
     ]
    },
    "components": {
-    "issue": "#122",
+    "origin": "cross-model-invariants",
     "kind": "model",
     "judge": "obligation",
     "evidence": "composed projections of two accepted protocol models at each cross-model interface, checked exhaustively from their declared prefixes within their declared bounds: no inductive proof and no implementation refinement",
@@ -6218,7 +6184,7 @@
     ]
    },
    "histories": {
-    "issue": "#136",
+    "origin": "history-evidence",
     "kind": "simulation",
     "judge": "obligation",
     "evidence": "implementation history evidence: the production owner, storage, routing and client path recorded as histories the oracle judges for positive preservation, credited by outcome with no model-to-Rust trace replay",
@@ -6237,7 +6203,7 @@
     ]
    },
    "proxies": {
-    "issue": "#140",
+    "origin": "reset-and-reboot-packages",
     "kind": "simulation",
     "judge": "obligation",
     "evidence": "the packages' simulated-device proxies: same-host warm recovery over the simulated device, uncredited for hardware",
@@ -6256,7 +6222,7 @@
     ]
    },
    "packages": {
-    "issue": "#140",
+    "origin": "reset-and-reboot-packages",
     "kind": "hardware",
     "judge": "package",
     "evidence": "observed class-bound hardware packages, judged from lane receipts and raw artifacts by scripts/recovery-packages.py",
@@ -6272,7 +6238,7 @@
     ]
    },
    "volume-loss": {
-    "issue": "#134",
+    "origin": "volume-loss-separation",
     "kind": "simulation",
     "judge": "obligation",
     "evidence": "the reconciler's actual-volume-loss decision and cold provisioning, apart from every host-loss path",
@@ -6288,7 +6254,7 @@
     ]
    },
    "comparisons": {
-    "issue": "#139",
+    "origin": "takeover-comparison",
     "kind": "hardware",
     "judge": "comparison",
     "evidence": "calibrated comparison receipts under the frozen frame, statistics and policy, judged by scripts/measurement-frame.py report with H by scripts/hit-gate.py",
@@ -6363,7 +6329,7 @@
      }
     },
     "unrun": {
-     "store": "the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt"
+     "store": "the store column is conditional: no ST1 to ST8 store qualification is recorded, and no store observation is a cited receipt"
     }
    },
    "same-host-restart": {
@@ -6408,7 +6374,7 @@
     },
     "unrun": {
      "model": "no model projection runs a same-host restart; the joins project host loss and the successor's recovery",
-     "store": "the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt"
+     "store": "the store column is conditional: no ST1 to ST8 store qualification is recorded, and no store observation is a cited receipt"
     }
    },
    "controller-reset": {
@@ -6448,7 +6414,7 @@
     },
     "unrun": {
      "model": "no model projection runs a controller reset; the joins check the protocol, not the device",
-     "store": "the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt"
+     "store": "the store column is conditional: no ST1 to ST8 store qualification is recorded, and no store observation is a cited receipt"
     }
    },
    "process-kill": {
@@ -6488,7 +6454,7 @@
     },
     "unrun": {
      "model": "no model projection runs a process kill; the joins check the protocol, not the process",
-     "store": "the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt"
+     "store": "the store column is conditional: no ST1 to ST8 store qualification is recorded, and no store observation is a cited receipt"
     }
    },
    "actual-volume-loss": {
@@ -6514,7 +6480,7 @@
     },
     "unrun": {
      "model": "no model projection runs actual volume loss",
-     "store": "the store column is conditional: #123 records no ST1 to ST8 qualification, and no store observation is a cited receipt"
+     "store": "the store column is conditional: no ST1 to ST8 store qualification is recorded, and no store observation is a cited receipt"
     }
    }
   },
@@ -6565,8 +6531,8 @@
   },
   "reopen": {
    "claim": "the fleet reopens after an operator store restore",
-   "owner": "#123",
-   "contract": "#120 R12 and KTD9",
+   "owner": "store-qualification",
+   "contract": "takeover R12 and KTD9",
    "requires": {
     "namespace": null,
     "coverage": null
@@ -6577,9 +6543,9 @@
    ]
   },
   "excluded": {
-   "host-failure": "#30: a host-failure witness must survive on another host or failure domain",
+   "host-failure": "native-recovery-qualification: a host-failure witness must survive on another host or failure domain",
    "planned-handoff": "the Step 8 planned-handoff owner",
-   "physical-hot-removal": "#30",
+   "physical-hot-removal": "native-recovery-qualification",
    "fis": "the fis-read, fis-write and fis-stop profiles, judged by scripts/fis-controller.py",
    "exclusion-and-successor": "the catalog owners: the Exclusion and Successor sites stay undecided until they ratify them, and an unratified site earns no credit",
    "staging": "each separately owned staging package keeps its owner and its own judge"
@@ -6593,19 +6559,19 @@
    "package-conservation": "the CR-1 and PK-1 residuals verdict and their proxy sample residuals once the second tenure's reservations drop, and no checkpoint or frontier publication follows, so neither cites conservation and the publish-aligned boundary is unmeasured for those classes"
   },
   "assumptions": {
-   "model": "a model result holds within its declared finite bounds under END, DURABLE and NEW-EXCLUSION, a model retention result also rests on the #148 lineage-fence premises, and neither is an inductive proof",
+   "model": "a model result holds within its declared finite bounds under END, DURABLE and NEW-EXCLUSION, a model retention result also rests on the provider-contract-handoff lineage-fence premises, and neither is an inductive proof",
    "simulation": "a seeded simulation run reports counts, work and ticks, never hardware latency, and a discovery run is no powered confirmation",
    "proxy": "a simulated-device proxy carries no hardware credit",
    "hardware": "a hardware cell credits only its own class and profile on a supported matching platform row",
-   "store": "a store-dependent result is conditional on the #123 store qualification",
+   "store": "a store-dependent result is conditional on the store-qualification store qualification",
    "sizing": "a sizing scenario is conditional, its probability not identified, and carries no verdict"
   },
   "properties": {
    "P-N-341": {
     "name": "evidence-columns-name-their-own-identity",
     "maps": [
-     "#120 P4",
-     "#120 P8"
+     "takeover P4",
+     "takeover P8"
     ],
     "falsifier": "a hardware cell passing from a simulator campaign"
    }
@@ -6660,14 +6626,14 @@
     "workspace"
    ]
   },
-  "STORE": "#123",
+  "STORE": "store-qualification",
   "SOURCE_KEYS": [
    "classes",
    "columns",
    "evidence",
-   "issue",
    "judge",
-   "kind"
+   "kind",
+   "origin"
   ],
   "CLASS_KEYS": [
    "cold",
@@ -6677,33 +6643,33 @@
    "package",
    "unrun"
   ],
-  "ISSUES": [
+  "ORIGINS": [
    [
-    "#122",
+    "cross-model-invariants",
     "model"
    ],
    [
-    "#134",
+    "history-evidence",
     "simulation"
    ],
    [
-    "#136",
-    "simulation"
-   ],
-   [
-    "#139",
+    "reset-and-reboot-packages",
     "hardware"
    ],
    [
-    "#140",
-    "hardware"
-   ],
-   [
-    "#140",
+    "reset-and-reboot-packages",
     "simulation"
    ],
    [
-    "blotter issue 1193",
+    "takeover-comparison",
+    "hardware"
+   ],
+   [
+    "volume-loss-separation",
+    "simulation"
+   ],
+   [
+    "warm-cycle-histories",
     "simulation"
    ]
   ],

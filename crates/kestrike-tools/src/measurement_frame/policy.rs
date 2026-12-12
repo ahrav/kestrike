@@ -14,7 +14,11 @@ const UNSCORED: &str = "unscored";
 const ROW_KEYS: [&str; 4] = ["unit", "normalization", "boundary", "smallest_effect"];
 const F_KEYS: [&str; 3] = ["boundary", "percentile", "budget_ms"];
 const AUTHORITY_KEYS: [&str; 3] = ["approver", "budget_usd", "host_hours"];
-const COUNTED_BY: [&str; 3] = ["#139", "#140", "#142"];
+const COUNTED_BY: [&str; 3] = [
+    "takeover-comparison",
+    "reset-and-reboot-packages",
+    "warm-recovery-acceptance",
+];
 
 const FAMILY_TEXT: &str = "('first_safe_hit', 'retained_hit_recovery', 'sustained_fill_readiness', \
 'rto', 'request_tail', 'origin_demand', 'goodput', 'held_capacity', 'peak_ram', 'hit_latency', \
@@ -339,7 +343,9 @@ pub fn check_policy(records: &Records) -> Result<Vec<Text>, Refusal> {
     )?;
     need(
         equal(at(policy, "counted_by"), &texts(&COUNTED_BY)),
-        said("the policy counts for other tickets than #139, #140 and #142"),
+        said(
+            "the policy counts for other tickets than takeover-comparison, reset-and-reboot-packages and warm-recovery-acceptance",
+        ),
     )?;
     need(
         null_or(at(policy, "foreground_reservation"), fraction),

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-fresh-crash-table-no-retention-fresh",
+  "kind": "contract-change",
+  "changed": "The obligation record b-fresh-crash-table-no-retention is new: a stop of the single-reach fresh sequence at each of its steps leaves E = 0 or E = 1, the next start runs the fresh sequence at E = 0 and the restart at E = 1, and no step writes a retention marker. The admission ahead of the bump validates the connect's configuration and the fencer keeps the mapped entry it approved; a confirming write that loses its version condition or whose outcome is unknown is followed by a reread that judges the record, and Named, SuffixOnly and Reread park.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-fresh-crash-table-no-retention",
+    "reason": "The record states catalog entry B3 of the single-reach sequences; its tests run the fresh crash table over the store double and over the owner lock's state directory and the fresh starts through host::recover, and its two controls plant a fresh sequence that writes a retention marker and one that writes a marker file."
+  }
+}

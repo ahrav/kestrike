@@ -241,7 +241,7 @@ volume is lost (`failover/restart.rs`, `Check::Unheld`).
 - **Precondition:** step U1 holds on two reports in a row.
 - **Target proof:** the shard record names this host owner of this active volume.
 - **Action:** `TBD - BLOCKS EXECUTION`. No code ends this hold and no owner ruling names the operator's exit
-  (O-13 of #255). A replacement needs control-plane evidence of volume loss and runs only under
+  (O-13). A replacement needs control-plane evidence of volume loss and runs only under
   [RB-correlated-hold](RB-correlated-hold.md) rules.
 - **Expected invariant:** the volume stays retained.
 - **Timeout:** none.
@@ -363,7 +363,7 @@ same way, and the shard stays unavailable until an operator rewrites the record 
 - **Effect:** `TBD - BLOCKS EXECUTION`
 - **Precondition:** step X1.
 - **Target proof:** step X1's record version.
-- **Action:** `TBD - BLOCKS EXECUTION`. The exit follows the suffix-damage decision (E-4 of #255); no command
+- **Action:** `TBD - BLOCKS EXECUTION`. The exit follows the suffix-damage decision (E-4); no command
   rewrites a shard record.
 - **Expected invariant:** no rewrite of the record and no replacement without that decision.
 - **Timeout:** none.
@@ -397,8 +397,8 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   tick of the gate made the reading of condition 6 before the arm's bump: after this procedure go to
   [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 - A recorded holder of this host's own earlier attach seen at Report #1 does not take the arm. The hold recurs
-  while that holder holds, and ends by the fresh-host attach or by a designated standby's takeover, whose Report
-  #1 admits the holder under SUPERSEDED-TENURE-PREEMPT (`failover/takeover.rs`).
+  while that holder holds, and ends by the fresh-host attach or by a designated standby's takeover, whose Report #1
+  admits the holder under SUPERSEDED-TENURE-PREEMPT (`failover/takeover.rs`).
 - A holder seen at Report #2 of the self preempt ends at the rerun, whose Report #1 takes the lineage arm while the
   record names this host owner.
 

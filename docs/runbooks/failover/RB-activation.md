@@ -43,7 +43,7 @@ and approvals.
   the earlier change that shipped it.
 - **Action:** confirm that the supervisor reruns an ended owner incarnation after a backoff between incarnations
   and never gives up. A parked or waiting process whose store client withdrew ends `Rerun::Records` so that the
-  next incarnation reopens a client from the durable watermark (`host/exit.rs`, #268); a hold that no takeover or
+  next incarnation reopens a client from the durable watermark (`host/exit.rs`); a hold that no takeover or
   fresh-host attach ends ends at the caller's rerun (`failover/restart.rs`, DEVICE-FAILURE-HOLD). The
   supervisor's rate is the only bound on those reruns. Confirm two more rules that the code states for the
   supervisor and does not enforce:
@@ -101,7 +101,7 @@ and approvals.
   that each owner's store client ends a call, its one request and the watermark-log write after a raised mark,
   within it. A listing that returns after its deadline needs no check: the owner drops it. The reconcilers: one
   reconciler runs in a zone at a time, since each loop tracks only its own requests in its process memory
-  (`failover/zone_loop/actuate.rs`, RECORD-SETTLED; #264, #265).
+  (`failover/zone_loop/actuate.rs`, RECORD-SETTLED).
   No settle time covers the detach requests of a second loop that still runs. A loop that starts after another
   ended is covered by its own wait of `tick_us + detach_settle_us` from its first survey, which RECORD-SETTLED
   applies where the volume record cannot exclude a detach request of an earlier run.
@@ -130,8 +130,8 @@ and approvals.
   `storage/geometry.rs`) until a warm installer for multi-extent entries exists. `Duties::capturing` refuses a
   storage with a sequence arena (`CaptureRefusal::SequenceArena`, `host/duties_capture.rs`) and returns the duties
   with no capture policy, which step 9 admits to no deployed host; and without an arena a FILL of a larger object
-  refuses `Layout(MultipleExtents)` at its reservation (`storage/layout.rs`). Pull request blotter pull request 1976 (#270) states
-  the limit; a warm installer for multi-extent entries is the required follow-up.
+  refuses `Layout(MultipleExtents)` at its reservation (`storage/layout.rs`). No warm installer
+  for multi-extent entries exists.
 - **Expected invariant:** no host on a storage with a sequence arena, so no tenure whose capture policy was
   refused for one.
 - **Timeout:** none.
@@ -147,7 +147,7 @@ and approvals.
 - **Precondition:** the deployment the change leaves runs a reconciler service that actuates under an open gate.
 - **Target proof:** the service's report source in `crates/kestrike-reconciler/src/run.rs`.
 - **Action:** confirm that the service reads host reports. On this tree it installs `NoReports`, which answers
-  `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`; #275 ticks with none): every
+  `Unreachable` for every host (`crates/kestrike-reconciler/src/sources.rs`): every
   active or draining host reads `Unknown`, `complete.reports` stays false, the warm-up hold stays on for a run whose
   every admitted directory listed a host in the zone, and no candidate is ever chosen.
 - **Expected invariant:** a report source that answers the zone's hosts.
@@ -263,7 +263,7 @@ and approvals.
 - **Target proof:** `retire` and `retire_spare` and the tests of their refusals in the change's tree, with
   `Reconciler::add_spare` and the flip (`Reconciler::flip`, `flip_to` and `flip_for`), and each caller of
   `create_shard` that the change adds.
-- **Action:** confirm that the proof of the pairing that #2588 asks for has landed for each of the four steps
+- **Action:** confirm that the proof of the pairing of volume and shard holds for each of the four steps
   the Target proof names: each refuses, before its first write, a volume that the store's records do not show to
   be the given shard's. On this tree `retire`, `retire_spare`, `add_spare` and the flip each do. Each step of
   `Reconciler` takes the shard and the volume it
@@ -333,7 +333,7 @@ and approvals.
   `Duties::requesting` and `Duties::linked` (`host/duties_status.rs`), and ends the tenure before it serves when
   `Duties::capturing` refuses the policy (`Uncaptured`, `host/duties_capture.rs`). Every deployed owner publishes
   checkpoints, and a tenure bound starts one cooperative same-host restart where the record names a standby (R1
-  and D22 of #255). No code enforces the builders that make this hold: `Duties::new` builds serving duties with
+  and D22 of failover-completion). No code enforces the builders that make this hold: `Duties::new` builds serving duties with
   none of the four, each builder is optional, and duties without one serve. What duties built without one of them
   do (`host/duties_roll.rs`):
   - No capture policy: the tenure publishes no checkpoint and completes no planned exit. It starts no bound roll
@@ -379,7 +379,7 @@ and approvals.
 - **Action:** confirm that the change states how a build that writes another report schema than a zone's readers
   accept rolls out: which side moves first, the hosts that write the reports or the loop that reads them, and
   what a reader does with the other schema while builds of both run. On this tree no rule states it:
-  `TBD - BLOCKS EXECUTION` (issue #2673). The one rule this tree holds refuses the wave and states no rollout: a
+  `TBD - BLOCKS EXECUTION`. The one rule this tree holds refuses the wave and states no rollout: a
   build reads and writes one report schema (`Family::Report` of `FormatSet::current` in
   `failover/rollout/formats.rs`), `compatible` there asks each of two builds to read every version the other
   writes, and `Gate::start` refuses `incompatible` a start or a rollback whose target's format set fails that
@@ -712,7 +712,7 @@ and approvals.
   process's configured bound, and equal contracts do not show that the bound holds on a host; the converted
   deadline is bounded so from the conversion until the host's first suspend. This step does not choose between
   the two answers to that premise: whether a deployment serves late under a stated clock-fault budget or
-  withholds on an unproven bound is the maintainers' decision (#84). Where no source shows that a contract's
+  withholds on an unproven bound is the maintainers' decision. Where no source shows that a contract's
   rate-error bound covers its writing and recovering hosts, the step passes only beside the maintainers' recorded
   decision to accept late service under a clock-fault budget that the record states; without that record the line
   reads blocked. The read of that decision's record: `TBD - BLOCKS EXECUTION`. A second premise stands beside it,

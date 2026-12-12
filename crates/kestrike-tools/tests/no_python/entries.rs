@@ -189,14 +189,18 @@ cat > /dev/null
 printf '%s\n' "$1" >> "$(dirname -- "$0")/../later.ran"
 "#;
 
-/// `hooked` puts the launcher's stand-in and a link to the checkout's comment-marker scan under
+/// `hooked` puts the launcher's stand-in and a link to each of the checkout's two scans under
 /// `scripts/` of the work tree and a copy of the checkout's two hooks under `.githooks/`, none
 /// of them in the index.
 fn hooked(repo: &Repo) {
     let scripts = repo.repo.join("scripts");
     executable(&scripts.join("tool.sh"), LAUNCHER);
-    let scan = "scripts/forbid-comment-markers.sh";
-    symlink(top().join(scan), repo.repo.join(scan)).expect("the link is made");
+    for scan in [
+        "scripts/forbid-comment-markers.sh",
+        "scripts/forbid-tracker-references.sh",
+    ] {
+        symlink(top().join(scan), repo.repo.join(scan)).expect("the link is made");
+    }
     fs::create_dir(repo.repo.join(".githooks")).expect("the directory is made");
     for hook in [".githooks/pre-commit", ".githooks/pre-push"] {
         let text = fs::read_to_string(top().join(hook)).expect("the hook reads");

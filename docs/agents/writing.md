@@ -29,10 +29,13 @@ Read the [review policy](../../REVIEW.md) before a code review.
 and runs, in its workspace suite, the hook's Rust cases and the
 review-workflow contract cases, which also check that every link,
 anchor, and backticked repository path in `REVIEW.md`, `AGENTS.md`, and
-`docs/agents/` resolves in a clean clone. Run the same checks locally:
+`docs/agents/` resolves in a clean clone.
+`.github/workflows/tracker-references.yml` rejects tracker references in the
+tracked tree. Run the same checks locally:
 
 ```sh
 bash scripts/forbid-comment-markers.sh
+bash scripts/forbid-tracker-references.sh
 cargo test -p kestrike-tools --test tools -- agent_hooks:: pre_push_checks::
 cargo test -p kestrike-tools --test tools -- review_workflow::
 ```

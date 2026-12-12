@@ -2,7 +2,6 @@
   "id": "r05-owner-tenure",
   "row": 5,
   "fix": {
-    "pull_request": 1588,
     "commit": "544bcee94e7a1449d2b4bc4155a87d182a865424"
   },
   "files": [

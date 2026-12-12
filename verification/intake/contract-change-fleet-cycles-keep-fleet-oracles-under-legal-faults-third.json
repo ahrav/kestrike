@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-cycles-keep-fleet-oracles-under-legal-faults-third",
+  "kind": "contract-change",
+  "changed": "The invariants of the obligation records fleet-cycles-keep-fleet-oracles-under-legal-faults, fleet-scenarios-end-in-their-required-outcomes, fleet-zone-hold-ends-only-a-down-zones-leftover-entries and fleet-zone-return-drops-and-detaches-each-leftover-entry.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-cycles-keep-fleet-oracles-under-legal-faults",
+    "reason": "Its invariant states the new contract in its limits: the drawn cycles draw eleven kinds and leave out three composed kinds until their findings are repaired, which are a restart beside a store outage of its owner processes, a restart with an unknown reply to the shard-record write of the first shard the host restarts, its attempt bump, and a loss whose taking standby gets an unknown reply to its takeover's shard-record write; the second is frozen as the open-finding case. The same invariant gains two altered copies of a passing report that read unrun by their witnesses, a shard sampled twice at one boundary and a run whose every boundary names every shard unserved, and three further limits of what the runs judge. The other three records gain statements of the tests that judge properties they already state: the sweeps' refusal of a run that misses its entry's outcome and the foreign registrant's retirement witness, the altered reports and the classifier's table test of the zone rule, and, in the zone-return record, that the classifier's table test runs under it."
+  }
+}

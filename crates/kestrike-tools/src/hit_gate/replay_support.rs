@@ -81,7 +81,7 @@ fn every_recorded_seam_row_is_used() {
         expected(
             "credit through command",
             include_str!("command_credit_recorded.json"),
-            "75f3a420f89b961f9870c5b80cc6e85885be496dd8201d57931b20ed505b55a5",
+            "67cd9c87615571189e5f1f3558b8f5b4ea6659522826a99eacd19963e2c13596",
         ),
         expected(
             "depth through command",
@@ -106,17 +106,17 @@ fn every_recorded_seam_row_is_used() {
         expected(
             "rules through command",
             include_str!("command_rules_recorded.json"),
-            "e194e2e3195106c99bc5d83078b4970ea3699bd2d855cdf6fdb139a9914aaefe",
+            "b30b6fd16a38a482f051cb81548d2968fbfc6f42331738b788c4a80d36ed6dfa",
         ),
         expected(
             "safety through command",
             include_str!("command_safety_recorded.json"),
-            "417e0e7d22f3b44c61822a16213a261fdff2f68e63f19476d8213dc0a82afb4d",
+            "e124e5074652bdc8604f90f6caa32125fc4c5a3216d15d4045df57f5157d95f6",
         ),
         expected(
             "qualification through command",
             include_str!("command_qualification_recorded.json"),
-            "879078d14966bad1646a3c5c03ae97e6d47281b95898cf3919aa2c611d150865",
+            "38a6ac1eeb3f8a8c74400c7b9ccdc27245546fa16c02c60bff7d6ba66719999a",
         ),
         expected(
             "read",

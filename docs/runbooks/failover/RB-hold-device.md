@@ -561,7 +561,7 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Precondition:** the provider's guidance.
 - **Target proof:** the volume id, the provider case.
 - **Action:** `TBD - BLOCKS EXECUTION`. No code re-enables I/O on an impaired volume, and no owner ruling names
-  the decision or its approver (O-13 of #255).
+  the decision or its approver (O-13).
 - **Expected invariant:** the volume stays retained.
 - **Timeout:** none.
 - **Deviation:** stop.

@@ -92,7 +92,7 @@ agreed when it existed before your finding in one of these places:
 2. A rule text in `crates/kestrike/src/net/world_tests/narrate/rules.rs`
    that an existing profile or history already judges.
 3. An invariant in the tracker spec for the feature or for
-   [the campaign](https://github.com/ahrav/kestrike/issues/31).
+   the campaign.
 4. An invariant a module's documentation states and its code asserts.
 5. An invariant of a model under `tla/` or `quint/`.
 6. The stated invariant or the disclosed behavior of a merged pull request.

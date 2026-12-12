@@ -295,7 +295,7 @@
   of that audit record and its access: `TBD - BLOCKS EXECUTION`; a volume whose creation cannot be tied to the
   reconciler's principal is not deleted by this runbook.
 - **Action:** `TBD - BLOCKS EXECUTION`. No cleanup command exists, and no owner ruling names the delete's authority
-  (O-13 of #255).
+  (O-13).
 - **Expected invariant:** none until the command exists.
 - **Timeout:** none.
 - **Deviation:** a delete is requested before the step is defined: stop; this runbook blocks it.

@@ -707,7 +707,6 @@ fn receipt(
     out.insert("catalog_sha256", word(&ctx.catalog_sha256));
     out.insert("quint_sha256", word(&ctx.quint_sha256));
     out.insert("revision", Value::String(inputs.revision.clone()));
-    out.insert("parent", copied(record, "parent")?);
     out.insert("records", copied(record, "records")?);
     let population = at(frame, "population", "the frame")?;
     out.insert(

@@ -250,7 +250,7 @@ production command calls, so the operator retires a stranded volume by the steps
   record and the record of the shard it is given, and no other shard's record.
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Reconciler::retire(shard, displaced)`
   (`failover/reconcile.rs`), which takes no gate; no production command reaches it. The act proves the pairing
-  of volume and shard that #2588 asks of `retire`: it writes only where the volume's own record names the shard
+  of volume and shard that `retire` requires: it writes only where the volume's own record names the shard
   it is given, and refuses `ForeignVolume` before any write for a record that names another shard or none
   (RETIRE-UNDER-NAMED-SHARD). It proves nothing of another shard's record, which step 1's scan reads.
   [RB-activation step 8](RB-activation.md#step-8-a-retirement-proves-that-its-volume-is-its-shards) holds the

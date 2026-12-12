@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-owner-store-faults-keep-every-hit-store-free-and-release-held-invalidates-in-order-after-the-heal",
+  "kind": "contract-change",
+  "changed": "The obligation record owner-store-faults-keep-every-hit-store-free-and-release-held-invalidates-in-order-after-the-heal is new. The invariants of dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal, dependency-fault-scenarios-pass-on-their-scheduled-roots and fleet-zone-repair-and-host-scenarios-pass-on-their-second-root gain the serving cells: the reconciler judgment bounds reconcilers alone, and the scheduled case counts the serving checks.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-store-faults-keep-every-hit-store-free-and-release-held-invalidates-in-order-after-the-heal",
+    "reason": "Its invariant states the new contract of the fleet's serving phase under a store outage, a latency charge and unknown write replies of every tenure's serving duties: every hit is served with no store request, a held object misses, each owner sends one record view a view period and coverage requests of its held page alone, an INVALIDATE is acknowledged only after an acknowledged commit of its page that carries its entry, and the holds release in order after the heal. The judgment is fleet/oracles.rs owner_verdict with the witnesses of serving_witnesses."
+  }
+}

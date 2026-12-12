@@ -36,7 +36,8 @@ impl BytesPattern {
 
 static COMMIT_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[0-9a-f]{40}\z"));
 
-static TICKET_TEXT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A#[1-9][0-9]*\z"));
+static OWNER_TEXT: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z"));
 
 static SNAKE_TEXT: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"\A[a-z][a-z0-9]*(?:_[a-z0-9]+)*\z"));
@@ -72,8 +73,9 @@ fn declaration(text: &str) -> bool {
 /// `COMMIT` matches exactly 40 lowercase ASCII hexadecimal digits.
 pub const COMMIT: Pattern = Pattern(|text| COMMIT_TEXT.is_match(text));
 
-/// `TICKET` matches `#` and an ASCII decimal number whose first digit is 1 to 9.
-pub const TICKET: Pattern = Pattern(|text| TICKET_TEXT.is_match(text));
+/// `OWNER` matches words of lowercase ASCII letters and digits joined by single hyphens, starting
+/// with a letter: the name of the work that owns a source.
+pub const OWNER: Pattern = Pattern(|text| OWNER_TEXT.is_match(text));
 
 /// `SNAKE` matches words of lowercase ASCII letters and digits joined by single underscores, starting
 /// with a letter.

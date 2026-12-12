@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three-second",
+  "kind": "contract-change",
+  "changed": "One clause of the LIMITS in the invariant of fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three in verification/obligations.json. It said the three-declarations case judges the five fleet checks alone. It now says that case judges the five fleet checks and asserts that its credit reads the stall scenario's takeover witness missing.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause states what the run already gave: no rule text, model or judgment changes. The invariant and the doc of the case's fleet checks said the three-declarations case reads the stall scenario's takeover witness missing, and no assertion read the credit. net::takeover_history_tests::fleet::host_tests::three_declaring_hosts_nominate_none_on_declared_evidence_on now asserts Verdict::Unrun(hosts::STALLED_TAKEOVER), which the scheduled case's check declared-three runs on root 1."
+  }
+}

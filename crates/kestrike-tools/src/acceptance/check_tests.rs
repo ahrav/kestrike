@@ -305,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 279, "the count of recorded rows");
+    assert_eq!(rows().len(), 261, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -488,26 +488,26 @@ fn the_owner_items_the_unrun_list_takes_must_still_be_named() {
 #[test]
 fn the_record_quotes_each_ticket_under_its_own_receipt_identity() {
     let record = crate::acceptance::context_support::record();
-    let issues: Vec<(&str, &str)> = object(record.get("sources").expect("the record's sources"))
+    let origins: Vec<(&str, &str)> = object(record.get("sources").expect("the record's sources"))
         .iter()
         .map(|(source, held)| {
-            let issue = text(object(held).get("issue").expect("a source's issue"));
+            let origin = text(object(held).get("origin").expect("a source's origin"));
             (
                 source.to_str().expect("a source name is UTF-8"),
-                issue.to_str().expect("an issue is UTF-8"),
+                origin.to_str().expect("an origin is UTF-8"),
             )
         })
         .collect();
     assert_eq!(
-        issues,
+        origins,
         [
-            ("cycles", "blotter issue 1193"),
-            ("components", "#122"),
-            ("histories", "#136"),
-            ("proxies", "#140"),
-            ("packages", "#140"),
-            ("volume-loss", "#134"),
-            ("comparisons", "#139"),
+            ("cycles", "warm-cycle-histories"),
+            ("components", "cross-model-invariants"),
+            ("histories", "history-evidence"),
+            ("proxies", "reset-and-reboot-packages"),
+            ("packages", "reset-and-reboot-packages"),
+            ("volume-loss", "volume-loss-separation"),
+            ("comparisons", "takeover-comparison"),
         ]
     );
     carried(
@@ -581,13 +581,13 @@ fn each_evidence_kind_is_cited_or_declared_unrun_never_both() {
 fn the_record_pins_its_records_parents_family_and_exclusions() {
     carried(
         "the_record_pins_its_records_parents_family_and_exclusions",
-        38,
+        34,
     );
 }
 
-/// The thirteen cases make 97 calls, of which 96 are refused and the committed record passes.
+/// The thirteen cases make 93 calls, of which 92 are refused and the committed record passes.
 #[test]
-fn the_carried_cases_make_97_calls_of_which_96_are_refused() {
+fn the_carried_cases_make_93_calls_of_which_92_are_refused() {
     let held: Vec<&Object> = rows()
         .iter()
         .map(object)
@@ -595,12 +595,12 @@ fn the_carried_cases_make_97_calls_of_which_96_are_refused() {
         .collect();
     let cases: std::collections::BTreeSet<&str> =
         held.iter().filter_map(|row| case_of(row)).collect();
-    assert_eq!((held.len(), cases.len()), (97, 13));
+    assert_eq!((held.len(), cases.len()), (93, 13));
     let refused = held
         .iter()
         .filter(|row| object(&expected(row)).get("refused").is_some())
         .count();
-    assert_eq!(refused, 96);
+    assert_eq!(refused, 92);
 }
 
 fn gates_and_unrun(row: &Object) -> (Vec<Text>, Vec<Text>) {
@@ -641,11 +641,9 @@ const BASE: &str = "the committed record";
 
 /// Each rule of [`check`] by its line in the script, the row where it fires alone, and a control
 /// row that passes and differs from it in the one member the rule reads.
-const RULES: [(u32, &str, &str); 30] = [
+const RULES: [(u32, &str, &str); 28] = [
     (281, "an extra top-level key", BASE),
     (282, "another record version", BASE),
-    (284, "another specification digest", BASE),
-    (287, "another ticket", BASE),
     (290, "another sizing worksheet", BASE),
     (293, "293 kinds lacking residuals", BASE),
     (294, "the frame holds a reboot class", BASE),
@@ -801,16 +799,13 @@ fn each_fault_fires_beside_a_control() {
             name(fault)
         );
     }
-    assert_eq!(faults.len(), 43, "the count of fault rows");
+    assert_eq!(faults.len(), 40, "the count of fault rows");
 }
 
 /// Each row named `order` breaks two adjacent rules with the edits of their single rows, and
 /// gives the outcome of the earlier rule's row.
-const ORDER: [(&str, &str); 47] = [
+const ORDER: [(&str, &str); 43] = [
     ("an extra top-level key", "another record version"),
-    ("another record version", "another specification digest"),
-    ("another specification digest", "another ticket"),
-    ("another ticket", "another sizing worksheet"),
     ("another sizing worksheet", "293 kinds lacking residuals"),
     (
         "293 kinds lacking residuals",
@@ -818,8 +813,11 @@ const ORDER: [(&str, &str); 47] = [
     ),
     ("the frame holds a reboot class", "a column out of order"),
     ("a column out of order", "301 no classes"),
-    ("301 no classes", "packages quote #122"),
-    ("packages quote #122", "an unknown frame class"),
+    ("301 no classes", "packages quote cross-model-invariants"),
+    (
+        "packages quote cross-model-invariants",
+        "an unknown frame class",
+    ),
     ("an unknown frame class", "two cold classes"),
     ("two cold classes", "two classes of one frame class"),
     (
@@ -878,12 +876,14 @@ const ORDER: [(&str, &str); 47] = [
         "365 the blocked cases a list",
         "378 rows reading a field without cells",
     ),
-    ("proxies relabelled hardware", "packages quote #122"),
+    (
+        "proxies relabelled hardware",
+        "packages quote cross-model-invariants",
+    ),
     (
         "an unknown frame class",
         "another package verdict under a column",
     ),
-    ("284 a parent that is no object", "284 frame parent absent"),
     ("an extra top-level key", "290 policy without version"),
     ("345 manifest exclusions absent", "345 excluded an array"),
     ("353 frame properties absent", "353 properties an array"),
@@ -991,7 +991,7 @@ fn each_state_gives_its_gates_and_unrun_domains() {
         ["namespace", "coverage"].map(|key| {
             count(
                 &unrun,
-                &format!("the reopen claim is closed: no {key} record of #123"),
+                &format!("the reopen claim is closed: no {key} record of store-qualification"),
             )
         })
     };

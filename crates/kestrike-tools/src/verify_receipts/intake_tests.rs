@@ -131,7 +131,7 @@ fn reasons(judged: &Judged, record: &str) -> Vec<String> {
 
 fn whole(extra: &str) -> String {
     format!(
-        r#""site": {{"path": "src/lib.rs", "function": "read"}}, "fix": {{"state": "merged", "pull_request": 7}}, "class": "safety bug", "property": {{"text": "a read returns the last write", "pointer": "held", "place": "obligation"}}{extra}"#
+        r#""site": {{"path": "src/lib.rs", "function": "read"}}, "fix": {{"state": "merged"}}, "class": "safety bug", "property": {{"text": "a read returns the last write", "pointer": "held", "place": "obligation"}}{extra}"#
     )
 }
 
@@ -353,7 +353,7 @@ fn a_catch_names_quoted_histories_a_rule_and_a_tally_of_each() {
 #[test]
 fn a_fix_s_regression_names_a_target_and_each_test_once() {
     let fixed = |fix: &str| {
-        let row = escape("row", "").replace(r#"{"state": "merged", "pull_request": 7}"#, fix);
+        let row = escape("row", "").replace(r#"{"state": "merged"}"#, fix);
         let judged = judged(&[("row.json", &row)]);
         (reasons(&judged, "row"), judged.asked)
     };
@@ -362,14 +362,8 @@ fn a_fix_s_regression_names_a_target_and_each_test_once() {
         gaps(r#"{"state": "pending"}"#),
         ["fix needs a state among merged, not-delivered"]
     );
-    assert_eq!(
-        gaps(r#"{"state": "merged", "pull_request": true}"#),
-        ["a merged fix names its pull request by number"]
-    );
     let regression = |path: &str, tests: &str| {
-        format!(
-            r#"{{"state": "merged", "pull_request": 7, "regression": {{"path": "{path}", "tests": {tests}}}}}"#
-        )
+        format!(r#"{{"state": "merged", "regression": {{"path": "{path}", "tests": {tests}}}}}"#)
     };
     assert_eq!(
         gaps(&regression("crates/tools/src/cases.rs", "[]")),

@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 2331,
     "regression": {
       "path": "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
       "tests": [
@@ -22,7 +21,7 @@
       ]
     }
   },
-  "note": "Cause and evidence set by M1-2 (#318); excluded from simulation coverage by exclusions/slot-load-size.json, which is ruled for approval by the campaign's lead and waits for the owner's confirmation outside the sessions. Fixed by #2331: each destination guard's key words start empty and grow by doubling, so the guards hold at most two key words a row and four a guard, which SlotDecode::bytes charges; the regression sums the buffers every guard hands back after its seal for a slot routed to one of 9 and of 69 destinations.",
+  "note": "Cause and evidence set by M1-2; excluded from simulation coverage by exclusions/slot-load-size.json, which is ruled for approval by the campaign's lead and waits for the owner's confirmation outside the sessions. Fixed by remove-another-writers-bytes: each destination guard's key words start empty and grow by doubling, so the guards hold at most two key words a row and four a guard, which SlotDecode::bytes charges; the regression sums the buffers every guard hands back after its seal for a slot routed to one of 9 and of 69 destinations.",
   "cause": "workload",
   "evidence": {
     "steps": "The excess needs a checkpoint slot load of about 7.7 million rows that all route to one of nine destinations (a slot of about 243,904 units; one recorded run took about 80 seconds and 2.3 GiB). The cluster profiles draw at most 8 keys (`MAX_KEYS` in net/world_tests/cluster.rs) and the mixed world's storages hold at most 512 units (`Geometry::shape` in net/world_tests.rs), so no sweep writes a slot of that size, and no rule text of narrate/rules.rs judges a heap peak.",

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-cycles-keep-fleet-oracles-under-legal-faults-fifth",
+  "kind": "contract-change",
+  "changed": "The transition and the limits of the invariant of fleet-cycles-keep-fleet-oracles-under-legal-faults, and the transition of fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-cycles-keep-fleet-oracles-under-legal-faults",
+    "reason": "The drawn cycles' draw holds the reconciler crash and the host restart whose attempt bump gets an unknown reply, so the record's transition names both: the crashed reconciler's zone loop restarts under a new incarnation, and the held restart's shards are taken over by the standbys of its host. Its limits leave out two composed kinds, the restart beside a store outage of its owner processes and the loss whose taking standby gets an unknown reply to its takeover's write. Every other rule of the invariant stands as it was. The record of the drawn cycles on two reconcilers a zone states in its transition that its draw is the drawn cycles' draw less the reconciler's crash, and the drawn cycles' limits name that row so: the row's witness judges a drawn reconciler fault by its store window, a crash opens none, and the row's limits already kept the crash out of its draw. The row's invariant stands as it was. The same pull request converts the scheduled case that an earlier change froze as the open finding of the held restart: open_finding_a_restart_whose_bump_reply_is_unknown_holds_with_no_rerun_and_fails_f5, which expected fleet oracle F5 to fail on root 6 of the large layout, is replaced by a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt in fleet::restarting_tests, which the search-nightly row fleet-scheduled-roots runs on the same root: the named standby takes the held shard over at the record's attempt and F5 passes, and under plant UnreadBump F5 fails at the shard."
+  }
+}

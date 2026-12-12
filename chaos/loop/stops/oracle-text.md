@@ -1,9 +1,9 @@
 # Stop: the oracle text of ks-no-fill-admitted-after-close overstates when the check fails
 
-Rehearsal campaign of #304, under the rehearsal freeze
+Rehearsal campaign of registered-escape-enrolled-chaos, under the rehearsal freeze
 `4626ec2457a1ce6fe2b376216a0503b2f917043c`. Request: the invariant or its number is wrong.
-Found by the pre-PR review of #304 (doc-verify), after the campaign's run. Corrected at
-2026-11-24T04:15Z by the review of pull request blotter pull request 2126: the check has a second failing
+Found by the pre-PR review of registered-escape-enrolled-chaos (doc-verify), after the campaign's run. Corrected at
+2026-11-24T04:15Z by the review of the escape-chaos-scenario-rehearsal change: the check has a second failing
 case, which the finding and option 1 now state; commit `74b137023` holds the first text.
 
 ## The finding
@@ -44,7 +44,7 @@ the same id, with the same verdicts (`chaos/loop/log.md`, amendment of
 
 Option 1. The answer is the owner's: `chaos/approval-policy.md` stops a change to an
 invariant for the owner. The workstream's lead's decision L067 of 2026-11-23 22:52 UTC,
-recorded in the section "For the lead" of pull request blotter pull request 2126, places the amendment in the
+recorded in the section "For the lead" of the escape-chaos-scenario-rehearsal change, places the amendment in the
 step that runs the rehearsal of record.
 
 ## Made at the rehearsal of record

@@ -2,7 +2,6 @@
   "id": "r03-grant-refusal",
   "row": 3,
   "fix": {
-    "pull_request": 1588,
     "commit": "b3a47720f5503ace821b16a73b8362c1228b3d09"
   },
   "files": [

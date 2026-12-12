@@ -33,15 +33,15 @@ pub(crate) const SCRIPTS: [(&str, &str); 3] = [
     ),
 ];
 
-/// The hardware manifest, with its blob ID at [`COMMIT`].
+/// The hardware manifest, with the blob ID of its committed bytes.
 pub(crate) const MANIFEST: (&str, &str) = (
     "scripts/hardware-profiles.json",
-    "939154371143db0b9a543d999f5b7e5fae65ef62",
+    "b922314db5a23014e5c243d64d05993221945c25",
 );
 
-/// The SHA-256 of the manifest's bytes at [`COMMIT`].
+/// The SHA-256 of the manifest's committed bytes.
 pub(crate) const MANIFEST_SHA256: &str =
-    "59c6fa29977e65a781ee3f9190e77f544563dc5175c35a59d716cd226e2c4f12";
+    "29d8c7a64bfe6eec6e27800887ae416b85d435bc4d19aa3ecd4f982be623973c";
 
 /// The data files the judge's recorder lays beside the scripts, each with its blob ID at [`COMMIT`].
 const DATA: [(&str, &str); 3] = [

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule-second",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule. A host scenario's outcome gains one rule: a view period of a standby's wait with no witness that ended Rerun(Records) or Rerun(RoleChanged) fails the run by the rule text a standby's wait with no witness ended at a rerun exit its scenario does not script, unless a handoff scripts the exit. No scenario scripts Rerun(Records). Rerun(RoleChanged) is scripted for the target of a handoff whose transfer committed alone: a handoff of the host log, or a transfer of the wave log that the sink handed, names the shard and the waiting host at or before the period's round, the logs hold the transfer's commit, and the shard's record history holds a version naming that host owner directly after one naming the handoff's outgoing host. A handoff of the host log committed when its row names the attempt counter of the record its transfer committed and the history's version naming the target holds that counter; a transfer of the wave log committed when the fleet ended the tenure it stopped or when the store took the transfer write a fault cell's fault met. Before this change both exits of an idle period passed in every host scenario. ShardReport::wait_exits lists each ended period with its round and its host beside its exit, where it listed the exit's text, so the shard lines of a report change and the fleet's identity tag is fleet-v68-wait-exit-places.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-driver-keeps-no-epoch-reuse-one-exit-named-standby-and-the-health-rule",
+    "reason": "Its invariant states the new contract in the clause that begins \"a view period of a standby's wait with no witness that ends Rerun(Records) or Rerun(RoleChanged)\": the rule's text, the one scripted case and the evidence it reads, and the reports that fail it. Its three new control rows name the tests whose reports fail by that text."
+  }
+}

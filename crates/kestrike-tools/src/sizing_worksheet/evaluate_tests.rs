@@ -242,7 +242,7 @@ fn the_committed_worksheet_scores_nothing_and_names_every_missing_input() {
         ),
         (
             "store_load",
-            "owner input store_request_headroom is unrecorded (store owner (#123))",
+            "owner input store_request_headroom is unrecorded (store owner)",
         ),
         (
             "volume_read",
@@ -250,7 +250,7 @@ fn the_committed_worksheet_scores_nothing_and_names_every_missing_input() {
         ),
         (
             "volume_ops",
-            "recovery_ops has no measured source: #137: The recovery record a credited receipt binds counts the device operations the warm load issues.",
+            "recovery_ops has no measured source: real-path-qualification: The recovery record a credited receipt binds counts the device operations the warm load issues.",
         ),
         (
             "protected_history",
@@ -258,7 +258,7 @@ fn the_committed_worksheet_scores_nothing_and_names_every_missing_input() {
         ),
         (
             "census_encoding",
-            "owner input standby_cap_per_az is unrecorded (fleet owners (#91 Q11))",
+            "owner input standby_cap_per_az is unrecorded (fleet owners)",
         ),
     ] {
         assert!(
@@ -890,7 +890,7 @@ fn every_scenario_is_labeled_conditional_and_rows_carry_their_conditions() {
     ));
     assert!(holds(
         at(takeover, &["rows", "store_load", "conditions"]),
-        "owner input store_request_headroom = 20000 (store owner (#123))"
+        "owner input store_request_headroom = 20000 (store owner)"
     ));
     assert!(holds(
         at(takeover, &["steps", "2", "conditions"]),

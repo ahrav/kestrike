@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-single-reach-mint-needs-evidence-mint",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record a-single-reach-mint-needs-evidence. Its clause for a pending value on the single-reach arm stated that the gate passes that value and mints nothing. It now states this for a pending value of the record basis, and that a Report-basis value held alone, or under a held token of the same pair, ends Unfenced(Unsupported). The pair conditions of the clause stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-single-reach-mint-needs-evidence",
+    "reason": "The record's invariant states the narrowed contract, and its tests add storage::volume::single_reach_gate_tests::a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver, whose single-reach rows run a Report-basis value alone and under a held token of the same pair."
+  }
+}

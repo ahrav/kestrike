@@ -89,7 +89,7 @@ impl Plant {
         }
     }
 
-    /// The fix: `pull_request`, a positive integer, and `commit`, text, in the record's order.
+    /// The fix: `commit`, text.
     pub fn fix(&self) -> &Object {
         match field(&self.record, "fix") {
             Value::Object(fix) => fix,
@@ -245,10 +245,9 @@ fn rules(name: &Text, record: &Object) -> [(bool, String); 10] {
         ),
         (count(field(record, "row")), "row is a positive integer".to_owned()),
         (
-            matches!(fix, Value::Object(fix) if keys(fix, &["commit", "pull_request"])
-                && fix.get("pull_request").is_some_and(count)
+            matches!(fix, Value::Object(fix) if keys(fix, &["commit"])
                 && fix.get("commit").is_some_and(text)),
-            "fix holds a positive pull_request and a commit".to_owned(),
+            "fix holds a commit".to_owned(),
         ),
         (
             strings(files) && matches!(files, Value::Array(items) if !items.is_empty()),

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-readiness-machine-opens-fills-only-at-live",
+  "kind": "contract-change",
+  "changed": "ALLOCATION-READY of storage::readiness and the invariant of readiness-machine-opens-fills-only-at-live gain two reads of the readiness word. Owner::close closes the volume's readiness word and leaves the storage's cutoff open; a placement of several extents promised before that close still placed extents, and the shard hold of a completed placement, whose revalidation read the cutoff alone, was granted. Builder::place now reads the word under the pool gate before the hold's first write, and the shard hold of a placement completed in an earlier call reads it under the shard gate before the record check and the place claim, so each takes the refusal a new promise takes. The one-extent hold and a publication pass the skipped read. Two items that verification/models/links.json cites changed with it, check of storage/writable.rs and install of storage/publication.rs, and their digests are recorded again with the pairing unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "readiness-machine-opens-fills-only-at-live",
+    "reason": "Its transition names the builder placement under the pool gate and the shard hold of a placement completed in an earlier call; its invariant states that both take the refusal a new promise takes, the placement with no extent placed and its escrowed charge as it stood and the hold with no additional-key claim kept, that a fill granted its hold earlier keeps its reservation, and that the one-extent hold and a publication read no readiness at the shard gate; its tests list the three regressions of net::put_tests."
+  }
+}

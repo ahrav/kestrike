@@ -102,7 +102,7 @@ fn artifact(fx: &Fixture, case: Case) -> Value {
                 .into_string()
                 .unwrap(),
         ),
-        ("source", "ahrav/kestrike#664 build 12".into()),
+        ("source", "qualified envelope build 12".into()),
     ] {
         reference.insert(key, Value::String(value.into()));
     }

@@ -1,4 +1,4 @@
-# Final report: the rehearsal of record of #304
+# Final report: the rehearsal of record of registered-escape-enrolled-chaos
 
 The rehearsal of record ran under the rehearsal freeze
 `1a76d225bcf1aa0c3145755138f577716bfae5d1`, from its session start at
@@ -7,18 +7,18 @@ The rehearsal of record ran under the rehearsal freeze
 the amended rows at which the contract check prints nothing, and the workstream's lead
 confirms it at review. No status or hold of this campaign is quoted as held under the
 owner's freeze. The coordinator was the session of the step `2082-record`. The first pass
-of #304 ran under the earlier rehearsal freeze `4626ec2457a1ce6fe2b376216a0503b2f917043c`;
+of registered-escape-enrolled-chaos ran under the earlier rehearsal freeze `4626ec2457a1ce6fe2b376216a0503b2f917043c`;
 its final report is `chaos/loop/first-pass-final-report.md`, and its log entries stand at
 the top of `chaos/loop/log.md`.
 
-Note of 2026-11-24T20:00Z, added after the review of pull request blotter pull request 2126: this report
+Note of 2026-11-24T20:00Z, added after the review of the escape-chaos-scenario-rehearsal change: this report
 describes the tree at commit `caded992b`. The runs, the receipts and three frozen files
 changed after it, as "After the campaign: the runs of record made again" below states.
 
 ## The end
 
 The campaign ended by this ticket's reading of the loop's rule on ends: `runs_required`
-decided runs of the rehearsal's build for each scenario, or the budget (#304, "One
+decided runs of the rehearsal's build for each scenario, or the budget (registered-escape-enrolled-chaos, "One
 campaign"). At the end of iteration 5 each of the three scenarios had its 2 decided runs at
 build `3b9e5e9f1598`. That reading is the ticket's, and it is none of rule 11's four ends:
 rule 11's first end also asks for 10 iterations on derived scenarios with no new break, and
@@ -42,12 +42,12 @@ profile's run range.
 
 The committed status of a held scenario stays `open` by the approval policy; each hold
 stands in the log with the hold check's exit 0, its build and its run ids. The runs
-`upload-live`, `upload-corrupted`, `cluster-live` and `cluster-stale-read` of blotter issue 2080 (build
+`upload-live`, `upload-corrupted`, `cluster-live` and `cluster-stale-read` of invariant-first-ledger-has (build
 `3689c1ea48e9`) stood before the campaign and count toward no hold here.
 
 The fence probes on this host ran at 04:32:15Z to 04:32:19Z, before the enrollment runs, and
 again at the session start, 04:42:52Z to 04:42:55Z; each of the four credential fences was
-refused with its expected text. The harness fence `ks-run-keeps-earlier-runs` keeps blotter issue 2080's
+refused with its expected text. The harness fence `ks-run-keeps-earlier-runs` keeps invariant-first-ledger-has's
 receipt.
 
 ## The break, its audit and the stop notes
@@ -58,14 +58,14 @@ The campaign met one break, in its own run `record-loop-1`: the invariant
 coordinator's conversation audited it with `/chaos-testing:chaos-finding-audit` and
 returned accept, with a command or a file for each check:
 `chaos/loop/audits/record-loop-1.md`. Its brief was `worker-prompt.md`, with the path of
-`run-rules.md` and its one item. It wrote no part of the history, which #303 added. The
+`run-rules.md` and its one item. It wrote no part of the history, which escape-registered-scripted-history added. The
 finding, in the report format of `docs/agents/simulation.md`, is
 `chaos/loop/findings/2075-fill-admitted-after-close.md`, class candidate correctness bug.
 The fix changes cache behavior, which stops for the owner: `chaos/loop/stops/2075-fix.md`.
 
 Stop notes open for the owner at the end:
 
-- `chaos/loop/stops/2075-fix.md`: the fix of #298, and OQ-12 (which module text holds).
+- `chaos/loop/stops/2075-fix.md`: the fix of several-extent-fill-promised, and OQ-12 (which module text holds).
   Answered on 25 November 2026: option 1, by the workstream's lead on the owner's
   delegation of that day. The fix is a pull request of its own, ticketed in the
   workstream that follows (the note's section "Answer").
@@ -76,7 +76,7 @@ Stop notes open for the owner at the end:
   rehearsal holds of build `3b9e5e9f1598` for the records at `caded992b`, in the log (the
   note's section "Answer").
 - `chaos/loop/stops/record-retirement.md`: confirm the retirement of the three interim
-  escape runs and of this chain's interim copies of blotter issue 2080's four runs. Answered on
+  escape runs and of this chain's interim copies of invariant-first-ledger-has's four runs. Answered on
   25 November 2026: option 1, confirmed on the owner's behalf by the owner's delegate
   (the note's section "Answer").
 - `chaos/loop/stops/oracle-text.md` and `chaos/loop/stops/trusted-base.md`: made at
@@ -111,7 +111,7 @@ No derived scenario ran. No run of `ks-upload-no-fault` or `ks-cluster-link-faul
 a control with `--control` at this build: their sweeps ran the profiles' controls unnamed
 (59,451 and 59,775 caught of 61,289 and 61,628 upload control runs; 6,130 and 6,181 caught
 of 21,223 and 20,804 cluster control runs), and their invariants' control receipts are
-blotter issue 2080's, of build `3689c1ea48e9`. No archive without debug assertions was built, so no
+invariant-first-ledger-has's, of build `3689c1ea48e9`. No archive without debug assertions was built, so no
 effect of the break without them is on record. The siblings of the escape's history,
 `k9-promise-after-close` and its controls, are in no scenario row.
 
@@ -153,8 +153,8 @@ The sections above describe the tree at commit `caded992b`. These records change
 it:
 
 - `chaos/harness/run_scenario.py`, `chaos/judges/core/common.py` and
-  `chaos/judges/core/validity.py` changed at #302's `dc6fc3ba0` and blotter pull request 2116's `fd691f4a7`,
-  and `chaos/project.yaml` changed at `main`'s blotter pull request 2165. Each change of the first three made
+  `chaos/judges/core/validity.py` changed at harness-run-turns-campaign's `dc6fc3ba0` and the scenario-harness-core-judges change's `fd691f4a7`,
+  and `chaos/project.yaml` changed at `main`'s the history-catches-ivk-byte change. Each change of the first three made
   the 16 receipts of the seven runs stale.
 - The seven runs were made again twice under their ids, by the workstream lead's
   decisions L166 and L195: at `e908959ed` on build `43209a6be9d4`, and at `73c936f73` on
@@ -175,15 +175,15 @@ it:
   `chaos/loop/stops/remakes-after-the-record.md` states this and asks the owner to
   confirm the fourteen retired pairs.
 - The runs `upload-live`, `upload-corrupted`, `cluster-live` and `cluster-stale-read` in
-  the tree are blotter issue 2080's runs of record of build `9277dc4c7c8f`, started at 10:21Z to
-  10:27Z and brought in by the merge `1c668a88a` of blotter issue 2080's `d5178f999`. The build
+  the tree are invariant-first-ledger-has's runs of record of build `9277dc4c7c8f`, started at 10:21Z to
+  10:27Z and brought in by the merge `1c668a88a` of invariant-first-ledger-has's `d5178f999`. The build
   `3689c1ea48e9` that the table's paragraph, "What was never run", the log's session
   header and the audits name is the one their receipts named at `caded992b`. The two
   control receipts that check 3 of the hold audits cites said 62,025 catches for
   `cluster-stale-read` and 475,128 for `upload-corrupted` there; in the tree they say
   60,803 and 490,828, under the same rule texts. At `6703ba74d` the four runs were
-  blotter issue 2080's of build `0796d5fc23c3`.
-- The harness fence's receipt is blotter pull request 2116's probe at `fd691f4a7`.
+  invariant-first-ledger-has's of build `0796d5fc23c3`.
+- The harness fence's receipt is the scenario-harness-core-judges change's probe at `fd691f4a7`.
 
 Stop notes added after the campaign:
 

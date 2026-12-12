@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-enrollment-actuation",
+  "kind": "contract-change",
+  "changed": "Three records of verification/obligations.json. The new record zone-loop-enrollment-actuation states the enrollment the zone loop's ZoneLoop::actuate drives (failover/zone_loop/actuate.rs): reserve, record_standby, the attach request, enroll_standby, designate and release over one survey's plan under the tick's write and call budgets. The invariant of admitted-set-enrollment-is-not-ownership widens the witness an attach request follows under STANDBY-WRITE-ORDER: a StandbyRecorded, or a volume record read in the step that sends the request showing the host's live entry bound to the requested instance. The invariant of standby-designation-names-one-enrolled-host adds to CENSUS-COVERS that a release drops an entry only when the census lists the entry the caller judged, and the record cites failover::reconcile_tests::release_drops_only_the_entry_its_caller_judged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-enrollment-actuation",
+    "reason": "The record states the actuated enrollment; the two changed invariants stay in admitted-set-enrollment-is-not-ownership and standby-designation-names-one-enrolled-host with the tests they already cite. This row is entered after the merge and claims no credit beyond those records."
+  }
+}

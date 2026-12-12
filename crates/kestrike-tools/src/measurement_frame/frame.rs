@@ -5,11 +5,11 @@ use super::patterns::SNAKE;
 use super::records::{RecordKind, canonical, evidence_problem, fixed, repository_path, retired};
 use super::repository::Sources;
 use super::sources::source_problem;
-use super::values::{VALUES, digest, malformed, text};
+use super::values::{VALUES, malformed, text};
 use super::vocabulary::{
     ARRIVAL_KEYS, CLASSES, COLD, CONTROLS, ENVELOPE_KEYS, EVIDENCE, FAMILY, FIELD_KEYS, FIXED,
-    FLOOR_EXAMPLE, FLOORS, FRAME_KEYS, HEADER, IDENTITY, PARENTS, PROPERTIES, READERS, RETAINED,
-    RETIRED, RULES, STAGES, TIMING, UNITS, WARM, string,
+    FLOOR_EXAMPLE, FLOORS, FRAME_KEYS, HEADER, IDENTITY, PROPERTIES, READERS, RETAINED, RETIRED,
+    RULES, STAGES, TIMING, UNITS, WARM, string,
 };
 use crate::hit_gate::{QUANTILES, Refusal, integer};
 use crate::json::{self, Integer, Object, Value};
@@ -21,9 +21,6 @@ pub const TERM_KEYS: [&str; 4] = ["estimand", "evidence", "sources", "unit"];
 
 const UNITS_WRITTEN: &str = "['attempts', 'bytes', 'bytes/s', 'cpu-s', 'entries', 'gauge', 'lsn', \
                              'ops/s', 'passes', 'ratio', 'requests', 's', 'suffixes', 'units', 'us']";
-
-const PARENTS_WRITTEN: &str = "{'specification': '#91', 'ticket': '#92', 'contract': '#120', \
-                               'comparison': '#139'}";
 
 const EVIDENCE_WRITTEN: &str = "('model', 'simulation', 'hardware', 'store')";
 
@@ -261,13 +258,6 @@ pub fn check_frame(
     let Some(frame) = frame else {
         return Err(malformed(&Text::from("frame keys, record name or version")));
     };
-    need(parented(at(frame, "parent")), || {
-        text!(
-            "the parent does not pin ",
-            PARENTS_WRITTEN,
-            " by their body SHA-256 under a stated digest rule"
-        )
-    })?;
     let evidence = object(at(frame, "evidence")).is_some_and(|evidence| {
         keys_are(evidence, &EVIDENCE) && evidence.iter().all(|(_, meaning)| text(meaning))
     });
@@ -393,21 +383,6 @@ pub fn check_frame(
         "no check here validates the population manifest's contents against its manifest fields"
     }));
     Ok(items)
-}
-
-fn parented(parent: &Value) -> bool {
-    let Some(parent) = object(parent) else {
-        return false;
-    };
-    parent.len() == PARENTS.len() + 1
-        && text(at(parent, "digest"))
-        && PARENTS.iter().all(|(key, issue)| {
-            object(at(parent, key)).is_some_and(|pin| {
-                equal(at(pin, "issue"), &string(issue))
-                    && digest(at(pin, "body_sha256"))
-                    && keys_are(pin, &["issue", "body_sha256"])
-            })
-        })
 }
 
 fn classed(classes: &Value) -> bool {

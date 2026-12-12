@@ -25,7 +25,7 @@ hold.
 
 ## What the code does
 
-The deploy gate's commands carry no halt: a halt latches only from its inputs, by the deploy gate's design (blotter issue 1852) (`Command` in `failover/rollout/gate.rs`
+The deploy gate's commands carry no halt: a halt latches only from its inputs, by the deploy gate's design (`Command` in `failover/rollout/gate.rs`
 holds `Start`, `Rollback`, `Handoff`, `Resume` and `Abandon`). A request already in transit stays outside the
 phase's reach (`failover/zone_loop/deploy.rs`), and a request delivered for an abandoned action may still reach its
 owner. An owner that accepted a request leaves its drain only by a resume in place (on its deadline or a failed

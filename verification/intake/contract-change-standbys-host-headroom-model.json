@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-host-headroom-model",
+  "kind": "contract-change",
+  "changed": "Two invariants of verification/obligations.json, changed by the change this row records. In the record standbys-host-headroom-model, the clause that standbys-cross-safety and standbys-storm-safety complete with no violation, and the cross-bumped root searches 11 steps past its prefix, now goes on: and standbys-endingCross-safety searches 12 steps past an end decided for host 3, which holds a role-free attach of shard 1's volume and no free slot, while a reservation of shard 2 for host 3 refuses Headroom before the end lands (standbys-endingCross-reach-witnessHeadroom). No other clause of that invariant changed. The record's transition gained the reconciler's attach end, endRead deciding it and endWrite landing it later as one step that frees the ended host's attachment slot, and its tests gained standbys-endingCross-safety and standbys-endingCross-reach-witnessHeadroom, the two cases the new clause names. The merge changed no .qnt file: the root endingCross of quint/standbys_check.py, with its 12 steps and its witness witnessHeadroom, stood before it. In the record tenure-restart-lineage-arm-model the invariant's edit changes its wording alone: the sentence that follows the one ending in reusedAttachmentKey read 'every attempt that issued a Register or a Preempt-and-Abort' and now opens with a capital letter, 'Every attempt'. No word of that invariant was added, dropped or moved; the record's tests and reference changed beside it. The merge edited two more records, standbys-census-cap-model in transition and reference and standbys-slot-designation-model in tests and reference, and left their invariants as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standbys-host-headroom-model",
+    "reason": "The record's invariant states the new contract: the end-race root's safety search, 12 steps past an end decided for the host that holds no free attachment slot, and the Headroom refusal of a reservation for that host before the end lands, which the record's cases standbys-endingCross-safety and standbys-endingCross-reach-witnessHeadroom check. The edit to tenure-restart-lineage-arm-model states no new property: it capitalizes the first word of one sentence."
+  }
+}

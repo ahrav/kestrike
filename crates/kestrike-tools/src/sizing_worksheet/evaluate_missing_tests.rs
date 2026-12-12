@@ -566,7 +566,7 @@ carried! {
                 row(&out, "actual-volume-loss", "volume_create"),
                 &["missing"]
             ),
-            "volume_create_latency has no measured source: #134: The reconciler's actual-volume-loss \
+            "volume_create_latency has no measured source: volume-loss-separation: The reconciler's actual-volume-loss \
              path records the loss judgment, the create request and the replacement volume's attach."
         ));
     }

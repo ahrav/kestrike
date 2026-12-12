@@ -146,7 +146,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -179,7 +179,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ]
    ],
@@ -370,7 +370,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
@@ -397,7 +397,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
@@ -435,7 +435,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
@@ -461,7 +461,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source components keys are not ['classes', 'columns', 'evidence', 'families', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source components keys are not ['classes', 'columns', 'evidence', 'families', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
@@ -490,7 +490,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
@@ -519,7 +519,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source packages keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind']"
+     "refused": "malformed acceptance record: source packages keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin']"
     }
    ],
    "owner_after": {}
@@ -545,13 +545,13 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
   },
   {
-   "row": "189 ticket issue passes",
+   "row": "189 ticket origin passes",
    "edits": [
     [
      "set",
@@ -559,9 +559,9 @@
       "record",
       "sources",
       "cycles",
-      "issue"
+      "origin"
      ],
-     "#5"
+     "judge-endpoint-retention-peer"
     ]
    ],
    "calls": [
@@ -581,7 +581,7 @@
    }
   },
   {
-   "row": "189 issue matches no ticket",
+   "row": "189 origin matches no ticket",
    "edits": [
     [
      "set",
@@ -589,9 +589,9 @@
       "record",
       "sources",
       "cycles",
-      "issue"
+      "origin"
      ],
-     "#0"
+     "-0"
     ]
    ],
    "calls": [
@@ -616,7 +616,7 @@
       "record",
       "sources",
       "cycles",
-      "issue"
+      "origin"
      ],
      5
     ]
@@ -643,10 +643,10 @@
       "record",
       "sources",
       "cycles",
-      "issue"
+      "origin"
      ],
      [
-      "#5"
+      "judge-endpoint-retention-peer"
      ]
     ]
    ],
@@ -1335,7 +1335,7 @@
    "owner_after": {}
   },
   {
-   "row": "195 store kind outside #123",
+   "row": "195 store kind outside store-qualification",
    "edits": [
     [
      "set",
@@ -1356,13 +1356,13 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles: store evidence belongs to #123"
+     "refused": "malformed acceptance record: source cycles: store evidence belongs to store-qualification"
     }
    ],
    "owner_after": {}
   },
   {
-   "row": "195 store source outside #123",
+   "row": "195 store source outside store-qualification",
    "edits": [
     [
      "set",
@@ -1372,7 +1372,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -1405,7 +1405,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -1414,9 +1414,9 @@
       "record",
       "sources",
       "store",
-      "issue"
+      "origin"
      ],
-     "blotter issue 1193"
+     "warm-cycle-histories"
     ]
    ],
    "calls": [
@@ -1427,13 +1427,13 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source store: store evidence belongs to #123"
+     "refused": "malformed acceptance record: source store: store evidence belongs to store-qualification"
     }
    ],
    "owner_after": {}
   },
   {
-   "row": "197 package source quotes #122",
+   "row": "197 package source quotes cross-model-invariants",
    "edits": [
     [
      "set",
@@ -1441,9 +1441,9 @@
       "record",
       "sources",
       "packages",
-      "issue"
+      "origin"
      ],
-     "#122"
+     "cross-model-invariants"
     ]
    ],
    "calls": [
@@ -1454,7 +1454,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source packages quotes #122, whose join records only an obligation source binds"
+     "refused": "malformed acceptance record: source packages quotes cross-model-invariants, whose join records only an obligation source binds"
     }
    ],
    "owner_after": {}
@@ -1606,7 +1606,7 @@
       "probe"
      ],
      {
-      "issue": "#141",
+      "origin": "shared-volume-sizing",
       "kind": "model",
       "judge": "obligation",
       "evidence": "model",
@@ -1640,7 +1640,7 @@
        "b"
       ],
       "controls": [],
-      "property": "#141 probe"
+      "property": "probe"
      }
     ],
     [
@@ -1682,7 +1682,7 @@
       "probe"
      ],
      {
-      "issue": "#141",
+      "origin": "shared-volume-sizing",
       "kind": "model",
       "judge": "obligation",
       "evidence": "model",
@@ -1716,7 +1716,7 @@
        "b"
       ],
       "controls": [],
-      "property": "#141 probe"
+      "property": "probe"
      }
     ],
     [
@@ -2085,7 +2085,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2118,7 +2118,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2160,7 +2160,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2193,7 +2193,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2216,7 +2216,7 @@
       "remote-put-publishes-only-complete-current-bytes",
       "property"
      ],
-     "#123 tlc"
+     "store-qualification tlc"
     ]
    ],
    "calls": [
@@ -2276,7 +2276,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2309,7 +2309,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2426,7 +2426,7 @@
    }
   },
   {
-   "row": "207 store record without a #123 property",
+   "row": "207 store record without a store-qualification property",
    "edits": [
     [
      "set",
@@ -2436,7 +2436,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2469,7 +2469,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2480,7 +2480,7 @@
       "store-namespace-fixture",
       "property"
      ],
-     "#120 x"
+     "warm-host-takeover x"
     ]
    ],
    "calls": [
@@ -2491,7 +2491,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: record store-namespace-fixture declares no #123 property, so it is no store evidence"
+     "refused": "malformed acceptance record: record store-namespace-fixture declares no store-qualification property, so it is no store evidence"
     }
    ],
    "owner_after": {
@@ -2509,7 +2509,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2543,7 +2543,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#120 x"
+      "property": "x"
      }
     ]
    ],
@@ -2555,7 +2555,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: record store-namespace-fixture declares no #123 property, so it is no store evidence"
+     "refused": "malformed acceptance record: record store-namespace-fixture declares no store-qualification property, so it is no store evidence"
     }
    ],
    "owner_after": {
@@ -2573,7 +2573,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2606,7 +2606,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2627,7 +2627,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: record store-namespace-fixture declares no #123 property, so it is no store evidence"
+     "refused": "malformed acceptance record: record store-namespace-fixture declares no store-qualification property, so it is no store evidence"
     }
    ],
    "owner_after": {
@@ -2645,7 +2645,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2678,7 +2678,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2690,7 +2690,7 @@
       "property"
      ],
      [
-      "#123 x"
+      "store-qualification x"
      ]
     ]
    ],
@@ -2702,7 +2702,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: record store-namespace-fixture declares no #123 property, so it is no store evidence"
+     "refused": "malformed acceptance record: record store-namespace-fixture declares no store-qualification property, so it is no store evidence"
     }
    ],
    "owner_after": {
@@ -2710,7 +2710,7 @@
    }
   },
   {
-   "row": "207 store record property #123 alone",
+   "row": "207 store record property store-qualification alone",
    "edits": [
     [
      "set",
@@ -2720,7 +2720,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -2753,7 +2753,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -2764,7 +2764,7 @@
       "store-namespace-fixture",
       "property"
      ],
-     "#123"
+     "store-qualification"
     ]
    ],
    "calls": [
@@ -2775,7 +2775,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: record store-namespace-fixture declares no #123 property, so it is no store evidence"
+     "refused": "malformed acceptance record: record store-namespace-fixture declares no store-qualification property, so it is no store evidence"
     }
    ],
    "owner_after": {
@@ -3632,7 +3632,7 @@
    }
   },
   {
-   "row": "216 #122 source binds other families",
+   "row": "216 cross-model-invariants source binds other families",
    "edits": [
     [
      "remove",
@@ -3663,7 +3663,7 @@
    }
   },
   {
-   "row": "216 #122 simulation source binds no families",
+   "row": "216 cross-model-invariants simulation source binds no families",
    "edits": [
     [
      "set",
@@ -3671,9 +3671,9 @@
       "record",
       "sources",
       "cycles",
-      "issue"
+      "origin"
      ],
-     "#122"
+     "cross-model-invariants"
     ]
    ],
    "calls": [
@@ -3693,7 +3693,7 @@
    }
   },
   {
-   "row": "216 another model source binds no #122 families",
+   "row": "216 another model source binds no cross-model-invariants families",
    "edits": [
     [
      "set",
@@ -3701,9 +3701,9 @@
       "record",
       "sources",
       "components",
-      "issue"
+      "origin"
      ],
-     "#5"
+     "judge-endpoint-retention-peer"
     ],
     [
      "remove",
@@ -8880,9 +8880,9 @@
       "record",
       "sources",
       "cycles",
-      "issue"
+      "origin"
      ],
-     "#0"
+     "-0"
     ]
    ],
    "calls": [
@@ -8893,7 +8893,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'issue', 'judge', 'kind', 'records']"
+     "refused": "malformed acceptance record: source cycles keys are not ['classes', 'columns', 'evidence', 'judge', 'kind', 'origin', 'records']"
     }
    ],
    "owner_after": {}
@@ -8907,9 +8907,9 @@
       "record",
       "sources",
       "packages",
-      "issue"
+      "origin"
      ],
-     "#0"
+     "-0"
     ],
     [
      "set",
@@ -9065,7 +9065,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -9098,7 +9098,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -9107,9 +9107,9 @@
       "record",
       "sources",
       "store",
-      "issue"
+      "origin"
      ],
-     "blotter issue 1193"
+     "warm-cycle-histories"
     ],
     [
      "set",
@@ -9130,7 +9130,7 @@
    ],
    "expected": [
     {
-     "refused": "malformed acceptance record: source store: store evidence belongs to #123"
+     "refused": "malformed acceptance record: source store: store evidence belongs to store-qualification"
     }
    ],
    "owner_after": {}
@@ -10372,7 +10372,7 @@
       "property"
      ],
      [
-      "#123 x"
+      "store-qualification x"
      ]
     ]
    ],
@@ -10404,7 +10404,7 @@
       "store"
      ],
      {
-      "issue": "#123",
+      "origin": "store-qualification",
       "kind": "store",
       "judge": "obligation",
       "evidence": "store",
@@ -10437,7 +10437,7 @@
       "module": null,
       "tests": [],
       "controls": [],
-      "property": "#123 store-namespace-fixture"
+      "property": "store-qualification store-namespace-fixture"
      }
     ],
     [
@@ -11322,9 +11322,9 @@
       "record",
       "sources",
       "packages",
-      "issue"
+      "origin"
      ],
-     "#0"
+     "-0"
     ],
     [
      "set",
@@ -11944,7 +11944,7 @@
    "owner_after": {}
   },
   {
-   "row": "216 #122 families in another order",
+   "row": "216 cross-model-invariants families in another order",
    "edits": [
     [
      "set",

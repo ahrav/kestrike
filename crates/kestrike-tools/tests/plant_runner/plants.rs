@@ -121,10 +121,7 @@ fn a_repeated_member_refuses_the_record() {
         ("plant.json is unreadable: repeated member commit", &|r| {
             r.write(
                 JSON,
-                replaced(
-                    "fix",
-                    "{\"commit\": \"a\", \"pull_request\": 1, \"commit\": \"b\"}",
-                ),
+                replaced("fix", "{\"commit\": \"a\", \"commit\": \"b\"}"),
             );
         }),
         ("plant.json is unreadable: repeated member cause", &|r| {
@@ -192,7 +189,7 @@ fn a_record_outside_strict_utf_8_is_unreadable() {
             r.write(JSON, &plain16)
         }),
         (
-            "plant.json is unreadable: invalid utf-8 sequence of 1 bytes from index 114",
+            "plant.json is unreadable: invalid utf-8 sequence of 1 bytes from index 94",
             &|r| r.write(JSON, &encoded),
         ),
     ]);
@@ -256,7 +253,7 @@ fn a_target_is_a_test_target_s_name_and_not_the_library_s() {
 const ID: &str = "id names the plant's directory in printable ASCII without edge spaces, so campaign takes \
                   plant-<id>";
 const ROW: &str = "row is a positive integer";
-const FIX: &str = "fix holds a positive pull_request and a commit";
+const FIX: &str = "fix holds a commit";
 const FILES: &str = "files is a nonempty list of paths";
 const TEXT: &str = "restores and proof are nonempty text";
 const ARGUMENT: &str = "proof holds no NUL and is UTF-8 text a process takes as an argument";
@@ -277,22 +274,9 @@ fn each_field_rule_refuses_with_its_sentence() {
         (ROW, &field("row", "true")),
         (ROW, &field("row", "1.0")),
         (ROW, &field("row", "\"1\"")),
-        (
-            FIX,
-            &field("fix", "{\"pull_request\": 0, \"commit\": \"c\"}"),
-        ),
-        (
-            FIX,
-            &field("fix", "{\"pull_request\": 1, \"commit\": \" \"}"),
-        ),
-        (FIX, &field("fix", "{\"pull_request\": 1}")),
-        (
-            FIX,
-            &field(
-                "fix",
-                "{\"pull_request\": 1, \"commit\": \"c\", \"by\": \"x\"}",
-            ),
-        ),
+        (FIX, &field("fix", "{\"commit\": \" \"}")),
+        (FIX, &field("fix", "{}")),
+        (FIX, &field("fix", "{\"commit\": \"c\", \"by\": \"x\"}")),
         (FIX, &field("fix", "[1, \"c\"]")),
         (FILES, &field("files", "[]")),
         (FILES, &field("files", "[\"src/lib.rs\", \"src/lib.rs\"]")),

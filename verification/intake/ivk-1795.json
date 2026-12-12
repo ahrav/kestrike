@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 1758,
     "regression": {
       "path": "crates/kestrike/src/failover/reconcile_supersession_tests.rs",
       "tests": [
@@ -28,5 +27,5 @@
     "standing_check": "crates/kestrike/src/failover/reconcile_supersession_tests.rs, failover::reconcile::supersession_tests::a_receipt_recording_an_unnamed_volume_is_superseded_only_after_the_volume_is_retired"
   },
   "exclusion": "bind-and-failover",
-  "note": "Holds a second proof (1896): the same clause breaks when a flip displaces the volume. The record leaves open whether blotter pull request 1758 closes that flip order. The blotter pull request 1758 regression explores both orders, `Order::Retirement` (`retire_spare` removes the recorded volume as spare) and `Order::Flip` (a flip displaces it as active), in every order of two reconcilers' requests. For each order it requires a schedule that leaves the recorded volume named in no role and short of retired, and it fails when a schedule commits the later receipt in that state; it passed at 6240a6fd9. It judges those staged schedules, not a worker case."
+  "note": "Holds a second proof (1896): the same clause breaks when a flip displaces the volume. The record leaves open whether the reconciler-replacement-writes-later change closes that flip order. The the reconciler-replacement-writes-later change regression explores both orders, `Order::Retirement` (`retire_spare` removes the recorded volume as spare) and `Order::Flip` (a flip displaces it as active), in every order of two reconcilers' requests. For each order it requires a schedule that leaves the recorded volume named in no role and short of retired, and it fails when a schedule commits the later receipt in that state; it passed at 6240a6fd9. It judges those staged schedules, not a worker case."
 }

@@ -220,7 +220,7 @@
 
 ## The capacity proof of step 4
 
-`TBD - BLOCKS EXECUTION` (#2594): a pass of this list does not show that the planner, which serves its queue in
+`TBD - BLOCKS EXECUTION`: a pass of this list does not show that the planner, which serves its queue in
 its own order and gives each shard the first host of its own ranking, finds a host for each role.
 
 Step 4 retires the old host only when, for each standby role the old host leaves, a remaining host passes every

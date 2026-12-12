@@ -1736,7 +1736,7 @@ The hold's rules are keyed to the inodes of the entries it opened beside the hel
 where such an entry is the held directory, a directory above it or a file in it, that directory or file
 stays writable under that name: a parent that folds case lists a directory of the path under another
 spelling, a second mount of such a directory can stand beside the path, and a hard link beside the path
-can name a file in the held directory (Refs #2134).
+can name a file in the held directory.
 
 ## The test selector
 

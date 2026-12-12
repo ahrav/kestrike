@@ -2,7 +2,6 @@
   "id": "r08-place-owner",
   "row": 8,
   "fix": {
-    "pull_request": 1586,
     "commit": "7aa8b9ca3b09bdf289b5bd501bcab54769b85587"
   },
   "files": [

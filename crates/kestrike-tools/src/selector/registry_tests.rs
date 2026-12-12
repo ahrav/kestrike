@@ -990,7 +990,7 @@ const HEAD: &str = "{\"commit\": \"5def68e02ca9a9e678243c548fdb0bbeb6a442f4\", \
     \"blob\": \"8fff930e2d2b78ac0d9b951514e846dfb4b4e927\"}, \
     {\"path\": \"verification/obligations.json\", \
     \"blob\": \"ed65450863e9f17837dd5171281cbec33f544023\"}], \
-    \"program\": \"2c3be4666c9306a727a4b5feeb55b54114a906a42749291afbd5916bc56c94ca\", \
+    \"program\": \"516d74573d5bfb37e7ec1b5227cee67f32fa70bf27eaa06e9be6597f651375f2\", \
     \"script levels\": 989, \
     \"cases\": \"the recorder runs by name the self-test s cases that the rows name, \
     so it records at a commit whose self-test holds those cases, as the commit above does\", \

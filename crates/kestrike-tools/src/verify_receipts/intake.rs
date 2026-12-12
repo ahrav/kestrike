@@ -15,7 +15,7 @@ use super::rows::{
     regression_target, repeats, site_gaps, tally_gaps,
 };
 use super::shapes::check_shape;
-use super::shared::{nonblank, positive};
+use super::shared::nonblank;
 use crate::json::{Integer, Object, Text, Value};
 use crate::python;
 use crate::text::text;
@@ -166,16 +166,13 @@ impl Judge<'_> {
             Value::Object(fix) => word_of(fix.get("state"), &FIX_STATES).map(|state| (fix, state)),
             _ => None,
         };
-        let Some((fix, state)) = stated else {
+        let Some((fix, _)) = stated else {
             return Ok(vec![text!(
                 "fix needs a state among ",
                 FIX_STATES.join(", ")
             )]);
         };
         let mut gaps: Vec<Text> = Vec::new();
-        if *state == "merged" && !fix.get("pull_request").is_some_and(positive) {
-            gaps.push("a merged fix names its pull request by number".into());
-        }
         let Some(regression) = fix.get("regression") else {
             return Ok(gaps);
         };

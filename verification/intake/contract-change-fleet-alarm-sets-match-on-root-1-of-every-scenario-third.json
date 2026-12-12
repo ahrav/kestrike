@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-alarm-sets-match-on-root-1-of-every-scenario-third",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-sets-match-on-root-1-of-every-scenario, in its lost-host clause: a lost host with the reconciler running fires shard-silent where its shards stay without a live owner for the row's window of six statuses outside warm-up, and the reenroll, partition-repair, racing and slot-moved cases, whose lost host's takeovers load at once, fire no shard-silent, where the clause read that a lost host fires shard-silent while its shards have no live owner. The changed text of contract-change-fleet-declared-holds-leave-the-self-suspicion-count-and-brake-nominations-at-three gains the four expected sets that pull request took shard-silent out of.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause is restated to what fleet::alarms::expected and the record's listed test already hold, and adds no property. The expected sets of Scenario::Reenroll, PartitionRepair and Racing are host-silent alone and that of SlotMoved is attach-closed and host-silent, and every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root compares each run on root 1 with its set. On root 1 each of the four runs seals five statuses in a row outside warm-up whose silent class is positive, one fewer than the six of the shard-silent row's window in failover/report/alarms.json, and fires its set; the attach-survivor, partition-repair-at and double-loss runs seal ten, nine and eleven and fire shard-silent. No expected set, test or control changes."
+  }
+}

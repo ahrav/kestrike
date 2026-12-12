@@ -8,5 +8,5 @@
   ],
   "disagrees": "After the owner closes, a fill of several extents whose placement was promised before the close still places extents and is granted its shard hold. Source 1 forbids that if the hold is a new reservation. Source 2 can be read to permit it, since the builder was admitted before the close.",
   "holds": "Source 1: close refuses new reservations, so a placement promised before the owner's close places no extent after it and its shard hold is refused; ALLOCATION-READY now says a fill admitted earlier keeps the reservations, escrowed charge and placed extents it held until it ends.",
-  "corrected": 2326
+  "corrected": true
 }

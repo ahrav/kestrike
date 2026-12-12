@@ -186,8 +186,8 @@ this client's watermark and one record disagree, which a watermark file from ano
 is not shown closed.
 
 The reconciler exits 3 on a withdrawn client, and its unit does not restart on exit 3
-(`RestartPreventExitStatus=2 3 4`). No code reopens the fleet over a restored store: the reopen claim belongs to
-#123 and no case backs it (`verification/measurement/acceptance.json`, `reopen`).
+(`RestartPreventExitStatus=2 3 4`). No code reopens the fleet over a restored store: the reopen claim has
+no case behind it (`verification/measurement/acceptance.json`, `reopen`).
 
 ### Step R1: Stop the reconciler before the restore
 
@@ -275,7 +275,7 @@ The reconciler exits 3 on a withdrawn client, and its unit does not restart on e
   every record it holds no mark above, a takeover compare-and-swap included. Where the store changed before step
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
-  the restored table: `TBD - BLOCKS EXECUTION` (#123 defines no reopen step).
+  the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).
 - **Expected invariant:** by the statement. Under either closed statement, no reconciler runs on the table and no
   process that opened `{store_table}` before the restore runs on the restored table, so no host takes a tenure on
   it. Under "not shown closed", nothing is claimed of the fleet: the escalation names each reconciler and each

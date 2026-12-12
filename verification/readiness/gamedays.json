@@ -37,12 +37,12 @@
    "restoration": {"class": "persistent-manual", "steps": "the moved shards keep their new owners; a shard returns only by a planned handoff once ordinary enrollment names its former owner as standby. On an abort, an operator first stops the deploy dispatch at the deployment controller for the whole zone, so that the controller sends no further command, and then stops the reconciler's actuation; the deploy gate stops with it: the gate ticks only inside the loop's actuation, so it admits and delivers nothing more and decides no command. A handoff command the controller sent before its stop still waits in the loop's queue until a deploy phase decides it: the operator lists every handoff command the controller sent with the decision read for it, and a command with no decision read counts as queued. The operator reads each admitted handoff's outcome on its owner's report and the store's replacement receipts and shard records before any restart; a request already sent to its owner is outside the gate's reach and can still transfer ownership after that read. The admitted handoffs stay unreleased meanwhile. After those reads, with no sent command left queued (a restart of the reconciler's process keeps no queue) and with dispatch still stopped, an operator queues `Abandon` for every handoff the gate holds unreleased, by the ids its readback lists (`Gate::unreleased`), in one batch under RB-emergency-stop's decision authority, with its approver unless its EMERGENCY-BYPASS holds; `ZoneLoop::command` queues the batch while the gate does not tick. The batch names no handoff that already verified: the gate keeps each such row as its receipt for its life and an `Abandon` changes nothing for it, while the loop's queue takes 64 commands (`COMMANDS_MAX`), and GD-1's plan, one shard and then the shards of one host with at most one unreleased action per host (`Reason::Busy`), leaves at most two unreleased, so the batch fits the queue. Where the gate is new, as after a restart of the reconciler's process or a reopened deploy phase, the batch is queued only after that gate's rebuild from the controller's action log: a tick that decides an `Abandon` before the rebuild finds no action and refuses it, and the rebuild then restores the handoff unreleased. Where the gate holds an installed wave, the operator also waits, with dispatch still stopped so that the controller renews none, until that wave's authorization has lapsed (RB-emergency-stop step 1 reads the wave in flight and its `until_us`): while the authorization is current `Gate::advance` admits a wave candidate after the tick's commands, so a first tick under it could admit a restart, which the tick after delivers; past the authorization's end the gate admits no wave action and delivers no restart of that release (`Gate::deliverable`). The reconciler's actuation starts again only once the batch is queued and any such authorization has lapsed: a handoff needs no authorization, so no authorization's end holds it back, and an unreleased transfer keeps its deliveries and its one retry until it verifies or is abandoned, so a handoff the batch leaves out can be sent on the first tick. That tick grades before it takes commands and sends only after them (`Gate::tick`, `ZoneLoop::deploy`), so a handoff whose evidence the tick reads stays verified, an `Abandon` leaves it as it is, and it is accounted for by its verification, read on the gate's record, before dispatch starts again; each other handoff of the batch is abandoned on that tick, before the phase can send or retry it. Deploy dispatch in the zone stays stopped until each abandoned action is accounted for (RB-emergency-stop step 4)."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the planned-handoff request command and its signer: TBD - BLOCKS EXECUTION",
     "the deploy gate's command path for `Abandon` with its authentication, and the controller's dispatch stop, which the abort uses (O-12): TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids and of each command's decision (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
-    "the cooperative transfer of D19 and the restart arm of D20 (milestone M5, #279) in the staging build: TBD - BLOCKS EXECUTION",
+    "the cooperative transfer of D19 and the restart arm of D20 in the staging build: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the handoff request's deadline `{handoff_deadline}`, named in the filled package: TBD - BLOCKS EXECUTION",
     "the wave values (O-3) that open the deploy phase's gate (`rollout::Bounds::new`: `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}` and `{wave_spacing_us}`), named in the filled package: TBD - BLOCKS EXECUTION",
@@ -60,7 +60,7 @@
    "not_claimed": [
     "a gray or slow owner",
     "loss of two hosts at once",
-    "a partitioned but running owner, which #148 and #137 judge"
+    "a partitioned but running owner, which provider-contract-handoff and real-path-qualification judge"
    ],
    "hypothesis": [
     {"clause": "each owned shard is taken over by its named standby at the same generation and volume", "bound": null, "items": ["host-loss-multi-shard-staging"]},
@@ -84,7 +84,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator starts the instance again; it rejoins as a candidate, never as the owner it was. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
     "the run's evidence is bound to sources its judge can check: the zone's hosts and shards from an inventory outside the filled package, each log's collection marks from the log's producer, and the record's revision and date from the build's own identity: TBD - BLOCKS EXECUTION",
@@ -121,7 +121,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator starts both instances again; they rejoin as candidates. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the attachment-end steps of milestone M4 in the staging build, which the new standby's attach needs once the volume has held MAX_ATTACHED attaches: TBD - BLOCKS EXECUTION",
     "the detector's self-suspicion threshold for the staging fleet above the two hosts the run stops: TBD - BLOCKS EXECUTION",
@@ -157,9 +157,9 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator starts each partition's instances again and waits for the control plane to report them running before the next phase. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "the detector's self-suspicion threshold for the staging fleet, by default 3 under #255 O-2, two partitions that hold one tracked host fewer than it and exactly as many, and the arbiter's quorum of further partitions with live probers in each phase: TBD - BLOCKS EXECUTION",
+    "the detector's self-suspicion threshold for the staging fleet, by default 3 under O-2, two partitions that hold one tracked host fewer than it and exactly as many, and the arbiter's quorum of further partitions with live probers in each phase: TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
    "runbooks": [],
@@ -197,7 +197,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator starts every instance of the AZ that is still stopped, in RB-zone-return's batches, whose step 2 stops ahead of its batch a shard of `Instance` reach found in the AZ against the drill's precondition and escalates it, each behind that runbook's step 2 with its joined listing of the AZ's volumes, and clears the operator zone hold only through RB-zone-return step 5, after its whole precondition passes on a fresh read (every batch verified, the repetition of step 2 passed, every shard row reading `Protected`, `Enrolling`, `NoCandidate` or `Closed` with no held blocker, every owner entry serving at its record's tenure, and the host part of every named standby reading `detector.self_suspect_us` 0), by RB-zone-hold's two-person step, reading `holds.operator` false in the next status. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart. Where those reads show a replacement in progress, actuation stays stopped, the hold stays and the operator escalates as RB-zone-return's Escalation row names, with the receipt and the record. Once those reads show no replacement in progress, the operator starts the reconciler's actuation again with the operator zone hold in place: the hold the drill set while it still stands, or otherwise (an abort before the drill set it or after it cleared it) the hold the operator sets by RB-zone-hold's directory edit before that start. The first status after the start reads `holds.operator` true, and the operator follows RB-control-plane's checks after a restart. The hold is cleared only through RB-zone-return step 5: it stays until that step's whole precondition, each part the restoration above names, passes on a fresh read, and only then RB-zone-hold's two-person step clears it, read as `holds.operator` false in the next status the running reconciler publishes. Where the precondition cannot pass, the hold stays and the operator escalates as RB-zone-return's Escalation row names."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the instance start path and the return batch size of RB-zone-return step 3, named in the filled package: TBD - BLOCKS EXECUTION",
@@ -230,7 +230,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator removes the deny policy and restores the route, and reads each held write's outcome from the store"},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a method that places each phase's fault between one restart's volume-record reread and its attempt bump and from then on blocks every read and write of every host of the target zone on the store path, and that submits one INVALIDATE under the outage, with its log of the restart it drove and of the submission: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
@@ -268,7 +268,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator removes the deny, starts the reconciler and the stopped hosts. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging fleet that keeps the arbiter's quorum of placement partitions with live probers besides the hosts the run stops: TBD - BLOCKS EXECUTION",
     "the read of a principal's denied calls, which RB-control-plane step 2 uses for a denied describe call: TBD - BLOCKS EXECUTION",
@@ -290,7 +290,7 @@
    "claim": "a fault-injection pause of one volume, then of several in one zone, retains each volume and provisions nothing",
    "not_claimed": [
     "actual volume loss, which has no live injection against the real provider",
-    "the correlated-impairment hold, which latches only beside an actual volume loss that staging cannot inject; its release is graded by the hold-release runbook's rehearsal and the fleet world's scenario under the assumed default of blotter issue 1874 O-13",
+    "the correlated-impairment hold, which latches only beside an actual volume loss that staging cannot inject; its release is graded by the hold-release runbook's rehearsal and the fleet world's scenario under the assumed default O-13",
     "a pause longer than the profile's duration"
    ],
    "hypothesis": [
@@ -313,11 +313,11 @@
    "restoration": {"class": "persistent-manual", "steps": "the pause ends when the controller observes the experiment terminal and each volume the experiment resolved as a target reads I/O status ok; the next phase and any return wait for that end, and a missing end halts the run with the incident open. A committed takeover stays; a shard returns only by a planned handoff once ordinary enrollment names its former owner as standby and the at-most-once observation window has closed. On an abort, an operator stops the fault-injection experiment by its recorded id and waits for its terminal state, confirms I/O status ok on every volume the experiment resolved as a target, then stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart; an aborted stop is no release proof."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
-    "a fault-injection episode that pauses a Multi-Attach volume with the owner and its standby attached, and several volumes in one episode, which the fis-multi-attach gate waits on (#292, #47); the fis-pause profile admits a single-attachment target only, so the run waits on a pause profile that admits a Multi-Attach target, which this package then names: TBD - BLOCKS EXECUTION",
+    "a fault-injection episode that pauses a Multi-Attach volume with the owner and its standby attached, and several volumes in one episode, which the fis-multi-attach gate waits on (multi-attach-fault-injection); the fis-pause profile admits a single-attachment target only, so the run waits on a pause profile that admits a Multi-Attach target, which this package then names: TBD - BLOCKS EXECUTION",
     "the planned-handoff request command and its signer: TBD - BLOCKS EXECUTION",
-    "the restart arm of D20 (milestone M5, #279) and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION",
+    "the restart arm of D20 and the D28 health and standby-planning rule in the staging build: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the effect class and the approvals of RB-control-plane step 3 for a reconciler that actuates: TBD - BLOCKS EXECUTION"
    ],
@@ -349,7 +349,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator removes the added shards; enrollment resumes"},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging zone whose census cap is fixed for the run, named in the filled package: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION"
@@ -384,7 +384,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator starts each host the run stopped again, checks the provider's volume description and the volume record against the run plan's attachment entries and recorded pairs, and keeps the new standby or returns it by the run plan's step. On an abort, an operator stops the reconciler's actuation and reads the store's replacement receipts and shard records before any restart."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the attachment-end steps of milestone M4 in the staging build: TBD - BLOCKS EXECUTION",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
@@ -414,7 +414,7 @@
    "restoration": {"class": "automatic", "steps": "no system state changes"},
    "prerequisites": [
     "the tabletop script with its ground truth, held outside the repository: TBD - BLOCKS EXECUTION",
-    "the unknown-write runbook of #291, RB-unknown-write, in the runbook index, which the package's runbooks name",
+    "the unknown-write runbook of failover-rehearsals, RB-unknown-write, in the runbook index, which the package's runbooks name",
     "the operator's read tools its runbooks' steps use, as the runbook README names them (the store-record decoder, the host-report viewer, the sealed-status reader): TBD - BLOCKS EXECUTION",
     "the supervisor's rerun period, which sets `{restart_wait}` of RB-unknown-write step 4: TBD - BLOCKS EXECUTION"
    ],
@@ -447,7 +447,7 @@
    "restoration": {"class": "persistent-manual", "steps": "an operator repairs the failed host and clears the halt with `Resume` once its restart reads verified (RB-wave step 6). On an abort, an operator first stops the deploy dispatch at the deployment controller for the whole zone, so that the controller sends no further command, and then stops the reconciler's actuation; the deploy gate stops with it: the gate ticks only inside the loop's actuation, so it admits and delivers nothing more and decides no command. A command the controller sent before its stop still waits in the loop's queue until a deploy phase decides it: the operator lists every command the controller sent with the decision read for it, and a command with no decision read counts as queued. The operator reads each delivered request's outcome on its owner's report and the store's replacement receipts and shard records before any restart. The wave's unreleased actions stay unreleased meanwhile. The reconciler's actuation starts again only after those reads, with no sent command left queued (a restart of the reconciler's process keeps no queue), and after the wave's authorization has lapsed with dispatch still stopped; an operator then abandons the unreleased actions at the deploy gate (`Abandon`) under RB-emergency-stop's decision authority, with its approver unless its EMERGENCY-BYPASS holds. An unreleased action that verifies at the gate after actuation starts again, and so is not abandoned, is accounted for by its verification, read on the gate's record, before dispatch starts again. Deploy dispatch in the zone stays stopped until each abandoned action is accounted for (RB-emergency-stop step 4)."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",
     "the readback of the gate's unreleased action ids and of each command's decision (`Gate::unreleased`, the controller's action log): TBD - BLOCKS EXECUTION",
@@ -484,7 +484,7 @@
    "restoration": {"class": "persistent-manual", "steps": "the compatible wave's release stays deployed; an operator rolls forward by the ordinary procedure. On an abort, an operator first stops the deploy dispatch at the deployment controller for the whole zone, so that the controller sends no further command, and then stops the reconciler's actuation; the deploy gate stops with it: the gate ticks only inside the loop's actuation, so it admits and delivers nothing more and decides no command. A command the controller sent before its stop still waits in the loop's queue until a deploy phase decides it: the operator lists every command the controller sent with the decision read for it, and a command with no decision read counts as queued. The operator reads each delivered request's outcome on its owner's report and the store's replacement receipts and shard records before any restart. The wave's unreleased actions stay unreleased meanwhile. A sent command whose decision stays unread counts as queued, also where a restart of the reconciler's process has emptied the queue: actuation is not started again and dispatch stays stopped. The reconciler's actuation starts again only after those reads, with no sent command left queued (a restart of the reconciler's process keeps no queue), and after the wave's authorization has lapsed with dispatch still stopped; an operator then abandons the unreleased actions at the deploy gate (`Abandon`) under RB-emergency-stop's decision authority, with its approver unless its EMERGENCY-BYPASS holds. An unreleased action that verifies at the gate after actuation starts again, and so is not abandoned, is accounted for by its verification, read on the gate's record, before dispatch starts again. Deploy dispatch in the zone stays stopped until each abandoned action is accounted for (RB-emergency-stop step 4)."},
    "prerequisites": [
     "a staging environment with its accounts, hosts and principals named in the operator file outside the repository: TBD - BLOCKS EXECUTION",
-    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred in #255: TBD - BLOCKS EXECUTION",
+    "a staging build that constructs the host gate, the standby gate and the operator release and runs the owner and agent binaries and reconciler actuation, all deferred: TBD - BLOCKS EXECUTION",
     "a change freeze over the target zone for the run's duration, named in the filled package: TBD - BLOCKS EXECUTION",
     "a staging artifact with an incompatible format set: TBD - BLOCKS EXECUTION",
     "the deploy gate's command path and its authentication (O-12): TBD - BLOCKS EXECUTION",

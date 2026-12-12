@@ -263,9 +263,6 @@ fn edited_members(kind: RecordKind) -> (Paths, Paths) {
             for section in ["fields", "stages", "calibration"] {
                 owners.extend(every(document, &[section], &["sources"]));
             }
-            for (part, _) in PARENTS {
-                owners.push(path(&["parent", part, "body_sha256"]));
-            }
             (
                 owners,
                 vec![path(&["envelope", "e_max"]), path(&["record"])],
@@ -396,11 +393,8 @@ fn read_as_objects() -> Vec<(RecordKind, Vec<String>, Vec<Change>)> {
     let all = || vec![Change::Remove, Change::List, Change::Text];
     let mut cases = Vec::new();
     let frame = document(RecordKind::Frame);
-    for key in ["envelope", "population", "parent", "hit_gate"] {
+    for key in ["envelope", "population", "hit_gate"] {
         cases.push((RecordKind::Frame, path(&[key]), both()));
-    }
-    for (part, _) in PARENTS {
-        cases.push((RecordKind::Frame, path(&["parent", part]), both()));
     }
     for section in ["fields", "stages", "calibration"] {
         cases.push((RecordKind::Frame, path(&[section]), both()));

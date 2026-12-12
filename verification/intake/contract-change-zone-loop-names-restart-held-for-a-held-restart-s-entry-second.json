@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-restart-held-for-a-held-restart-s-entry-second",
+  "kind": "contract-change",
+  "changed": "HELD-RESTART-LATCH in crates/kestrike/src/host/agent.rs and the obligation's invariant state the order rule in its scope: the agent judges a final held status against its last sync alone, so a sync that does not support the status and the status leave no latch in either order while that sync is the agent's last. A final status that arrives after a sync of a record two attempts past the restart's read and then a lagging sync of a record older than the read latches; that latch stands on a turn with no sync and clears on the next sync that does not support it, after which the final status delivered again sets no latch. The text before this change said that a sync and a final status end in one state in either order, with no scope. The invariant's clause on the time before the first sync reads 'every final status the agent takes latches', as Agent::latch's doc does: the agent drops a final status of the process the volume's last Starting status replaced before it reads any sync. No code changes: Agent::latch and Agent::sync read the last sync's records as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-restart-held-for-a-held-restart-s-entry",
+    "reason": "Its invariant states the narrowed rule, and its tests gain host::agent::tests::a_final_status_after_a_moved_then_a_lagging_sync_latches_until_the_next_current_sync. Three mutations were planted, each on its own build, and each fails that test: a latch view in Agent::sync that keeps each shard's highest record fails the assertion 'the final status after the lagging sync'; Agent::stands without its clause for a record older than the target fails the same assertion; a latch view in Agent::sync that holds every record synced, with the clearing still read from the newest sync, fails the assertion 'the final status again, after the moved record's sync'."
+  }
+}

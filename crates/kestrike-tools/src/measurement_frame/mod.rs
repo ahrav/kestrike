@@ -11,8 +11,7 @@
 //!
 //! The records are four JSON files of `verification/measurement/`: `frame.json`,
 //! `statistics.json`, `policy.json` and `revisions.json`; the sizing worksheet `sizing.json` beside
-//! them pins the frame and statistics versions it reads. The frame fixes the parent specifications
-//! by the SHA-256 of their issue bodies, the evidence kinds, the classes, the envelope, the
+//! them pins the frame and statistics versions it reads. The frame fixes the evidence kinds, the classes, the envelope, the
 //! conditional header with the evidence kinds each key applies to, the population and arrival
 //! definitions, every measured field with its unit, direction, evidence kinds and one source per
 //! evidence kind, the separate recovery stage terms, the C2 calibration terms, the comparison
@@ -34,7 +33,7 @@
 //!
 //! [`FIXED`] holds the canonical SHA-256 of each record's content apart from its owner inputs:
 //! [`fixed`] hashes the record with its version, pins, envelope values other than E_max,
-//! population manifest, parent body digests, the sources of every field, stage and calibration
+//! population manifest, the sources of every field, stage and calibration
 //! term, qualification digest, statistical inputs, each family member's unit, normalization,
 //! smallest effect and, H and F apart, boundary, budgets, readiness inputs, class list, F's
 //! percentile and budget, the declared edge thresholds, the foreground reservation and the
@@ -508,7 +507,7 @@ pub use numbers::{
     Contrast, Observation, Ranks, block_contrast, finite, observation, order_bound, order_rank,
     ranks, term_drift, tolerance_of,
 };
-pub use patterns::{BytesPattern, COMMIT, DECLARATION, PATHED, Pattern, SNAKE, TICKET, VARIANT};
+pub use patterns::{BytesPattern, COMMIT, DECLARATION, OWNER, PATHED, Pattern, SNAKE, VARIANT};
 pub use policy::{check_policy, outcome};
 pub use power::{FloorPowers, exceedance, floor_powers, pilot_floor, sign_power};
 pub(crate) use records::spelled_path;
@@ -531,8 +530,8 @@ pub use vocabulary::{
     ARRIVAL_KEYS, CAMPAIGN_KEYS, CLASSES, COLD, COLUMNS, COMPARISON_KEYS, CONTRASTS, CONTROLS,
     DERIVED, ENVELOPE, ENVELOPE_KEYS, EVIDENCE, F, FAMILY, FIELD_KEYS, FIXED, FLOOR_EXAMPLE,
     FLOORS, FRAME_KEYS, GATE_PROVENANCE, H, HANDOFF, HEADER, IDENTITY, KEYWORD, KINDS, LABELS,
-    MAX_CELLS, MAX_HOSTS, MEASURED, NO_PATCH, ORDERS, PARENTS, PASS, POLICY_KEYS, PROPERTIES,
-    PROSE, PROVISIONAL, R6, READERS, READINESS, RECORDS_PATH, REGRESSION, RETAINED, RETIRED, RULES,
-    SETS, SIZING, SOURCES, STAGES, STATISTICS_KEYS, TAIL, TIMING, UNDECIDED, UNITS, VERDICT_NAMES,
+    MAX_CELLS, MAX_HOSTS, MEASURED, NO_PATCH, ORDERS, PASS, POLICY_KEYS, PROPERTIES, PROSE,
+    PROVISIONAL, R6, READERS, READINESS, RECORDS_PATH, REGRESSION, RETAINED, RETIRED, RULES, SETS,
+    SIZING, SOURCES, STAGES, STATISTICS_KEYS, TAIL, TIMING, UNDECIDED, UNITS, VERDICT_NAMES,
     VERDICTS, WARM, WARM_ONLY,
 };

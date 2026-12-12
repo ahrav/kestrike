@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 2514,
     "regression": {
       "path": "crates/kestrike/src/bind/restore_second_read_tests.rs",
       "tests": [

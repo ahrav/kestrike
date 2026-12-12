@@ -21,7 +21,6 @@
       "id": "i1-header-key",
       "row": 17,
       "fix": {
-        "pull_request": 932,
         "commit": "06f2c106b192b15267ac7f4cf585196d86f5aa4a"
       },
       "files": [
@@ -168,7 +167,6 @@
       "id": "i2-warm-coverage",
       "row": 13,
       "fix": {
-        "pull_request": 680,
         "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
       },
       "files": [
@@ -310,7 +308,6 @@
       "id": "i4-unit-chunk-crc",
       "row": 14,
       "fix": {
-        "pull_request": 680,
         "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
       },
       "files": [
@@ -452,7 +449,6 @@
       "id": "i5-record-generation",
       "row": 15,
       "fix": {
-        "pull_request": 680,
         "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
       },
       "files": [
@@ -4025,7 +4021,6 @@
       "id": "i6-later-tenure-epoch",
       "row": 16,
       "fix": {
-        "pull_request": 680,
         "commit": "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3"
       },
       "files": [
@@ -7576,7 +7571,6 @@
       "id": "r02-cancel-fresh",
       "row": 2,
       "fix": {
-        "pull_request": 1479,
         "commit": "9a5518b05e255fab11c9d1de6ffcc377f971e2fa"
       },
       "files": [
@@ -7660,7 +7654,6 @@
       "id": "r03-grant-refusal",
       "row": 3,
       "fix": {
-        "pull_request": 1588,
         "commit": "b3a47720f5503ace821b16a73b8362c1228b3d09"
       },
       "files": [
@@ -7785,7 +7778,6 @@
       "id": "r04-session-generation",
       "row": 4,
       "fix": {
-        "pull_request": 1588,
         "commit": "761eaeb5a89e10b851471f782443dad550bbc891"
       },
       "files": [
@@ -7910,7 +7902,6 @@
       "id": "r05-owner-tenure",
       "row": 5,
       "fix": {
-        "pull_request": 1588,
         "commit": "544bcee94e7a1449d2b4bc4155a87d182a865424"
       },
       "files": [
@@ -7943,7 +7934,6 @@
       "id": "r06-lost-publication",
       "row": 6,
       "fix": {
-        "pull_request": 1607,
         "commit": "ca4f74e3b5f7428b914caa4ef4577340e7d6bd85"
       },
       "files": [
@@ -8069,7 +8059,6 @@
       "id": "r07-joined-hit",
       "row": 7,
       "fix": {
-        "pull_request": 1586,
         "commit": "490a505d834db2ee555577368956bbd084a38695"
       },
       "files": [
@@ -8197,7 +8186,6 @@
       "id": "r08-place-owner",
       "row": 8,
       "fix": {
-        "pull_request": 1586,
         "commit": "7aa8b9ca3b09bdf289b5bd501bcab54769b85587"
       },
       "files": [
@@ -8325,7 +8313,6 @@
       "id": "r09-chunk-range",
       "row": 9,
       "fix": {
-        "pull_request": 1586,
         "commit": "edddbf4445196536f3c28ecb4d5ac6a6b745a809"
       },
       "files": [
@@ -8450,7 +8437,6 @@
       "id": "r12-standby-recheck",
       "row": 12,
       "fix": {
-        "pull_request": 1580,
         "commit": "9cbc74f0d6c0a39105d063f755aad7dbd2ebe355"
       },
       "files": [

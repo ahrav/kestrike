@@ -3,18 +3,17 @@
 //!
 //! # The record
 //!
-//! The record is `verification/measurement/acceptance.json` ([`RECORD`]). It pins the parent
-//! specification and contract by the frame's body digests and the acceptance ticket by
-//! `{issue, body_sha256}`, whose issue [`check`](fn@check) fixes, the committed frame, statistics
-//! and policy by their versions and digests and the bytes of the sizing worksheet, and holds:
+//! The record is `verification/measurement/acceptance.json` ([`RECORD`]). It pins the committed
+//! frame, statistics and policy by their versions and digests and the bytes of the sizing
+//! worksheet, and holds:
 //!
 //! - `columns`: [`COLUMNS`] in order, each a `meaning` and a `maps` list of distinct texts; the
 //!   lists together hold every property of [`PROPERTIES`].
-//! - `sources`: each evidence source, quoted apart from the others: its issue (a ticket `#N`, or an
-//!   issue [`ISSUES`] names), its evidence kind (a frame evidence kind), its judge, the classes and
+//! - `sources`: each evidence source, quoted apart from the others: its origin (the name of
+//!   the work it came from, as [`ORIGINS`] lists them), its evidence kind (a frame evidence kind), its judge, the classes and
 //!   columns it may credit and, for an `obligation` source, its catalog records and, for a model
 //!   source, the `verification/quint/expected.json` ([`QUINT`]) case families those records name;
-//!   the model source of the issue that [`ISSUES`] pairs with `model` names [`FAMILIES`]. An
+//!   the model source of the origin that [`ORIGINS`] pairs with `model` names [`FAMILIES`]. An
 //!   `obligation` source is model evidence of
 //!   Quint records, simulation evidence of [`JOBS`] records or store evidence of non-Quint records
 //!   whose catalog property names [`STORE`].
@@ -47,7 +46,6 @@
 //!   to 2⁶⁴ − 1, both included;
 //! - the record's pins match the committed records, and its sizing pin the worksheet's bytes;
 //! - its columns together map every property of [`PROPERTIES`];
-//! - its parent digests are the frame's, and its ticket pin is `{issue, body_sha256}`;
 //! - each source's judge produces evidence of the source's kind;
 //! - each citation stands under its source's kind (P-N-341: a hardware cell takes hardware
 //!   sources alone);
@@ -62,7 +60,7 @@
 //! - together, the classes and reopen requirements cite every source, the id of every record that
 //!   an obligation source lists stands as the item of a citation or under a reopen requirement, and
 //!   the cited sources quote a receipt of
-//!   each issue of [`ISSUES`] under its evidence kind;
+//!   each origin of [`ORIGINS`] under its evidence kind;
 //! - a class is cold exactly when its frame class is the volume-loss control, and one class is
 //!   cold;
 //! - retention citations stand in warm classes alone, and the cold refill in the cold class alone;
@@ -181,8 +179,8 @@
 //! # The receipt
 //!
 //! The receipt holds the envelope ([`ENVELOPE`]); the SHA-256 of the record, the inputs file, the
-//! manifest, the catalog and the Quint manifest, and the judge digest its caller gives; the parent
-//! and record pins, the revision, the population manifest and the statistics' status; the gates,
+//! manifest, the catalog and the Quint manifest, and the judge digest its caller gives; the
+//! record pins, the revision, the population manifest and the statistics' status; the gates,
 //! unrun domains, assumptions, excluded classes, retention rule and reopen claim; each judged
 //! evidence's identity; per class its columns, its budget row with that row's canonical SHA-256
 //! (both `null` for a class without a frame class), its H and F rows and its sizing entries; and
@@ -226,7 +224,7 @@ pub use judge::{ENVELOPE, INPUT_KEYS, Judges, check_inputs, identities, judge};
 pub use judges::{Digests, ExistingJudges};
 pub use lane::{IMAGE, LANE_JUDGES, LANE_TIMEOUT, LaneAdapter, QUINT, lane_judge, lane_pins};
 pub use record::{
-    CLASS_KEYS, COLUMNS, Context, FAMILIES, ISSUES, JOBS, JUDGES, ROWS, SOURCE_KEYS, STORE,
+    CLASS_KEYS, COLUMNS, Context, FAMILIES, JOBS, JUDGES, ORIGINS, ROWS, SOURCE_KEYS, STORE,
     SUBJECT, TERMS, Table, VERDICT, check_citation, check_class, check_source, need,
 };
 pub use verdict::{

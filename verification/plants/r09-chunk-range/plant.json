@@ -2,7 +2,6 @@
   "id": "r09-chunk-range",
   "row": 9,
   "fix": {
-    "pull_request": 1586,
     "commit": "edddbf4445196536f3c28ecb4d5ac6a6b745a809"
   },
   "files": [

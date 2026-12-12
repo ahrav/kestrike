@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-restart-crash-table-restart",
+  "kind": "contract-change",
+  "changed": "The obligation record b-restart-crash-table is new: a stop of the single-reach restart at each of its steps ends with the check of that step, and the rerun bumps from the E it reads and fences every coverage page under its own session. A single-reach result becomes a serving authority only inside host::recover, in the tenure that holds the driver its own sequence's fencer released; a record that names a checkpoint outside the volume record's layout or a page cap below the encoded empty page refuses before the connect.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-restart-crash-table",
+    "reason": "The record states catalog entry B2 of the single-reach sequences; its tests run the restart crash table over the store double and the scripted native driver and the restarts through host::recover, the compile_fail doctests of host::recover hold the binding of the authority, and its control plants a sequence that accepts a driver whose ready wait failed."
+  }
+}

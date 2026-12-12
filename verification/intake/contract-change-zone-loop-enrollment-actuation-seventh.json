@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-enrollment-actuation-seventh",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the record zone-loop-enrollment-actuation in verification/obligations.json, and one test added to its tests list. The invariant read \"two loops of which one holds the standby lost for good, and two loops whose loss verdict heals before the designation each converge on the entry's host\". It now reads \"two loops of which one holds the standby lost for good, before the designation commits and after it while the standby's attach stays live, and two loops whose loss verdict heals before the designation each converge on the entry's host\": the added clause is \"before the designation commits and after it while the standby's attach stays live,\". The added test is failover::zone_loop::tests::slot_host::a_second_loop_reading_the_named_standby_lost_for_good_converges_with_its_attach_live.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-enrollment-actuation",
+    "reason": "Its invariant states the added case: two loops of which one holds the named standby lost for good converge on the census entry's host after the designation commits while the standby's attach stays live, as they do before it commits. The pull request changed tests and this record, and no production code."
+  }
+}

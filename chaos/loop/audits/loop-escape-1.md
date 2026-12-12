@@ -1,6 +1,6 @@
 ## Chaos finding audit: ks-escape-2075, loop-escape-1
 
-Note of 2026-11-24T04:15Z, added after the review of pull request blotter pull request 2126 and no part of
+Note of 2026-11-24T04:15Z, added after the review of the escape-chaos-scenario-rehearsal change and no part of
 the auditor's report: the run figures, digests and receipts in this record are those of build
 `9e1936bceaef`, which stand at commit `74b137023`. `chaos/runs/` and
 `chaos/receipts/` now hold interim runs of build `a1875b9eafec` under the ids
@@ -126,7 +126,7 @@ run fails through the rule only when `reserve_storage` returns `Ok` after the cl
 arm). The history is wrapped in `control(..., &[PLACEMENT_PROMISED, OWNER_CLOSED])`, whose doc
 comment in `histories.rs` says the failure "counts only once `premise` is marked". By that
 source, each caught run had a promise made before the close and an owner that closed and
-quiesced. The failure is declared because #298 is open and its `KNOWN` row in
+quiesced. The failure is declared because several-extent-fill-promised is open and its `KNOWN` row in
 `crates/campaign-supervisor/src/campaign/known.rs` pins this history, and the row's
 `witness.check` states it: "a live run of the unfixed cache is broken through the row's rule".
 `git diff --name-only 806337a84bf8 4626ec2457a1` lists only files under `chaos/`, so the code I
@@ -165,7 +165,7 @@ simulated device, and the load is the scripted history (`differs_from_production
 ### Cause
 
 Not shown by the run's evidence. The evidence holds counts of runs by ending, and no run's
-step-by-step record. The module documentation of K9 in `histories/keyops.rs` and #298 state a
+step-by-step record. The module documentation of K9 in `histories/keyops.rs` and several-extent-fill-promised state a
 mechanism: "The owner's close closes its volume's readiness and leaves the storage's cutoff
 open, and the hold reads only the cutoff, so the hold grants the fill". That is a claim. Two
 things would show it: an accepted fix whose diff removes it and nothing else, or a replayed
@@ -180,7 +180,7 @@ both sweeps.
 - No stop note is needed for this item. The verdict is accept, and the break goes to the owner
   as a finding in the form of `docs/agents/simulation.md`, "Report format", with the class, the
   agreed property and its citation, as the approval policy asks.
-- The invariant's source records an open question of the owner, OQ-12 of #297: the text of
+- The invariant's source records an open question of the owner, OQ-12 of chaos-contract: the text of
   `storage::readiness`, ALLOCATION-READY ("Fills and builders admitted earlier keep their
   reservations or escrowed extents in every state"), reads the other way from the
   `storage::writable` text the row cites. The row is frozen and `agreed: owner`, and its words
@@ -200,7 +200,7 @@ both sweeps.
 
 - The freeze as the owner's. Check 2 of a break needs no freeze id. I ran the validator with
   the id the run rules name, 4626ec2457a1ce6fe2b376216a0503b2f917043c, and it exited 0. That id
-  is the campaign's statement. The owner's rules for ticket 2082 say the lead confirms the
+  is the campaign's statement. The owner's rules for the rehearsal say the lead confirms the
   rehearsal freeze at review. No owner's own output of the freeze check was given to me.
 - A per-run trace of the mechanism: `campaign` replay of a listed run of
   `k9-placement-across-close` from the root `/data/tsw/campaigns/2082/loop-escape-1` would show

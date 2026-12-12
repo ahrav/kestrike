@@ -1,6 +1,6 @@
 # Stop: the rehearsal of record retired three interim runs and four earlier copies
 
-Rehearsal of record of #304, under the rehearsal freeze
+Rehearsal of record of registered-escape-enrolled-chaos, under the rehearsal freeze
 `1a76d225bcf1aa0c3145755138f577716bfae5d1`. Request: confirm the retirement of run and
 receipt pairs made before that freeze. Written by the step `2082-record` after the
 retirement.
@@ -9,10 +9,10 @@ retirement.
 
 Two commits of this step took run and receipt pairs out of the tree before the freeze:
 
-- The merge `a308ae838` of blotter issue 2080's final head (`93316e397`) took blotter issue 2080's side for its four
+- The merge `a308ae838` of invariant-first-ledger-has's final head (`93316e397`) took invariant-first-ledger-has's side for its four
   runs of record, `upload-live`, `upload-corrupted`, `cluster-live` and
   `cluster-stale-read`. It replaced this chain's interim copies of them, made at the merge
-  of `main` `686c3597b` (build `0153f79d6397`), with blotter issue 2080's runs of build `3689c1ea48e9`.
+  of `main` `686c3597b` (build `0153f79d6397`), with invariant-first-ledger-has's runs of build `3689c1ea48e9`.
   The interim copies stand at commit `981c9d811`.
 - Commit `cb9ad932154b5569783cc0e5bc64ba09dcd40d36` amended the rows of `ks-escape-2075`
   and `ks-no-fill-admitted-after-close`, which made every receipt of `escape-live`,
@@ -25,7 +25,7 @@ The replacements are the enrollment runs `record-escape-live` and
 `record-escape-judged-open`, made under the amended rows on one archive built at
 `cb9ad9321` (build `3b9e5e9f1598`). Both retirements rest on rulings of the workstream's
 lead: the answer to `2082-c05-main-merge` (2026-11-24 01:42 UTC, "take its records whole
-for the files it and #302 own and drop yours for them") and decisions L056, L067 and L127,
+for the files it and harness-run-turns-campaign own and drop yours for them") and decisions L056, L067 and L127,
 which added this step and its row changes. `docs/agents/chaos.md` ("When the receipts of
 record are made again") asks for the owner's answer before a retirement and a stop note
 before the commit that makes receipts stale; this note follows the commits.

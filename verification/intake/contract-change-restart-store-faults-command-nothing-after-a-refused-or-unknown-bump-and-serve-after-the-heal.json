@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal",
+  "kind": "contract-change",
+  "changed": "verification/obligations.json gains three records: restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal and takeover-store-faults-refuse-before-the-compare-and-swap-and-an-unknown-swap-continues-only-by-the-next-incarnation (job workspace), and owner-path-cells-report-one-digest-in-fresh-processes (job campaigns). The invariants of dependency-fault-scenarios-pass-on-their-scheduled-roots, dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal, owner-store-faults-keep-every-hit-store-free-and-release-held-invalidates-in-order-after-the-heal and fleet-zone-repair-and-host-scenarios-pass-on-their-second-root change to name the restart and takeover cells, their scheduled checks and this head's counts.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal",
+    "reason": "The record states the contract of interrupted-takeovers's unit U65 for a restart of one shard's owner process under a store outage, store latency, an unknown bump reply and the two store-kill arms: a restart a store fault ended at its bump or before it commands nothing after its Report #1, an acquired tenure is one attempt above the record the restart read with one shard-record write, each incarnation sends at most its intended operations on each key, and the first restart after the heal serves. Its sibling takeover-store-faults-refuse-before-the-compare-and-swap-and-an-unknown-swap-continues-only-by-the-next-incarnation states the same contract for the standby's takeover, and the nightly record dependency-fault-scenarios-pass-on-their-scheduled-roots states the cells whose unknown write did not commit."
+  }
+}

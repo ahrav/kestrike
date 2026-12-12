@@ -32,13 +32,6 @@ pub const CLASSES: [(&str, &str); 3] = [
 
 pub const COLD: &str = "volume-loss-control";
 
-pub const PARENTS: [(&str, &str); 4] = [
-    ("specification", "#91"),
-    ("ticket", "#92"),
-    ("contract", "#120"),
-    ("comparison", "#139"),
-];
-
 pub const SOURCES: [&str; 4] = ["producer", "campaign", "ticket", "handoff"];
 
 pub const HANDOFF: &str = "completion-plan U5";
@@ -119,7 +112,7 @@ pub const COLUMNS: [(&str, &str); 2] = [
     ("hardware", "Inconclusive: platform row unsupported"),
     (
         "store",
-        "Conditional: #123 records no ST1 to ST8 qualification",
+        "Conditional: no ST1 to ST8 store qualification is recorded",
     ),
 ];
 
@@ -145,7 +138,7 @@ pub const COMPARISON_KEYS: [&str; 9] = [
     "verdicts",
 ];
 
-pub const SIZING: &str = "#141";
+pub const SIZING: &str = "shared-volume-sizing";
 
 pub const DERIVED: [&str; 2] = ["aa", "calibration-drift"];
 
@@ -371,7 +364,7 @@ pub const READINESS: [&str; 4] = [
     "request_deadline_ms",
 ];
 
-pub const FRAME_KEYS: [&str; 19] = [
+pub const FRAME_KEYS: [&str; 18] = [
     "arrival",
     "calibration",
     "classes",
@@ -384,7 +377,6 @@ pub const FRAME_KEYS: [&str; 19] = [
     "floors",
     "header",
     "hit_gate",
-    "parent",
     "population",
     "properties",
     "record",
@@ -487,7 +479,7 @@ pub const FIELD_KEYS: [&str; 7] = [
 pub const FIXED: [(&str, &str); 3] = [
     (
         "frame",
-        "0bdfd5a1ada7ab53f14d93ac32dbc406edbae01c74f6f88d58da09047c900be8",
+        "7478bf5cff14aa613718d74223dd02c151f63c2c8e75dbf221c7be19435692fe",
     ),
     (
         "statistics",
@@ -495,7 +487,7 @@ pub const FIXED: [(&str, &str); 3] = [
     ),
     (
         "policy",
-        "4065d325ccee8ec68dd39dd2531afb3d38bc74cda0edb41ae6419b3ce7287b71",
+        "ff2181a0c27d637833be3b99702733026ad45c253ee00368986837265d1809f9",
     ),
 ];
 

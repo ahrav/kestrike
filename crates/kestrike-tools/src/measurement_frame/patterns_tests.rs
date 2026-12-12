@@ -35,8 +35,8 @@ fn commit_gives_the_recorded_result_on_each_row() {
 }
 
 #[test]
-fn ticket_gives_the_recorded_result_on_each_row() {
-    check("TICKET", TICKET);
+fn owner_gives_the_recorded_result_on_each_row() {
+    check("OWNER", OWNER);
 }
 
 #[test]

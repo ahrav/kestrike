@@ -2,4 +2,5 @@
 set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 "$top/scripts/forbid-comment-markers.sh" --staged
+"$top/scripts/forbid-tracker-references.sh" --staged
 exec bash "$top/scripts/tool.sh" no-python --staged

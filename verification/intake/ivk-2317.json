@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 2323,
     "regression": {
       "path": "crates/kestrike/src/storage/recovery/capture_tests.rs",
       "tests": [
@@ -22,7 +21,7 @@
       ]
     }
   },
-  "note": "Cause, evidence and catch set by M1-2 (#318); bug issue #300. The drain that ends the mappings is `Storage::close_service` in crates/kestrike/src/storage/closing.rs. Also agreed at `Step::cause` in storage/remove.rs and the obligation record suffix-activation-records-before-acknowledgment. The history passes at the head with the refusal `Drained` of its attempted start as the fix's effect; the control plants the pass after the drain from the test tree, by clearing the drain's mark through `forget_drain` of crates/kestrike/src/storage/volume/warm_sim_tests.rs before its start.",
+  "note": "Cause, evidence and catch set by M1-2; bug capture-pass-started-close. The drain that ends the mappings is `Storage::close_service` in crates/kestrike/src/storage/closing.rs. Also agreed at `Step::cause` in storage/remove.rs and the obligation record suffix-activation-records-before-acknowledgment. The history passes at the head with the refusal `Drained` of its attempted start as the fix's effect; the control plants the pass after the drain from the test tree, by clearing the drain's mark through `forget_drain` of crates/kestrike/src/storage/volume/warm_sim_tests.rs before its start.",
   "cause": "workload",
   "evidence": {
     "steps": "The trigger needs a tenure that publishes fills, publishes a capture pass and opens its suffix, fills again, closes its storage and lets the close service drain it, then starts and publishes a second pass, and a successor that attaches the same media warm from the record that names that checkpoint. Before this unit no listed history or swept profile issued a capture pass with a warm load: `rg -ln 'start_capture|cut_intact|WarmSource|warm_device' crates/kestrike/src/net/world_tests crates/kestrike/src/sim` lists only `net/world_tests/relaunch.rs` and `histories/warm_loads.rs`, the warm relaunch of the history world this unit adds, so no other listed history or swept profile starts a capture pass and attaches a successor warm. The takeover history cycles (`net/takeover_history_tests/cycles.rs`) and the worker case of publishing restart cycles (`host/duties_step_tests.rs`) combine a capture pass with a warm attach outside the sweep; they are no swept profile, and whether they run this trigger's sequence was not checked. On the unfixed build the history wl1-closed-pass-lost ran those steps; on the fixed code the storage refuses its second pass's start, and the control wl1-drain-unmarked-pass-lost runs them with the drain's mark cleared. The sibling wl1-closed-without-pass, with no pass after the drain, passes.",
