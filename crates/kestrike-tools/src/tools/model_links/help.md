@@ -74,8 +74,12 @@ A parse refusal names the model. An unknown outcome names the model and case.
 A detected link cycle counts as outside the tree. A model lookup that exhausts its link budget
 reports an unreadable model unless the check identifies a cycle. Model opens require `openat2`
 (Linux 5.6 or later). When the initial confined lookup meets an absolute alias, the tool walks
-one component at a time. The walk assumes a stable directory route. Absolute targets start at
-the held root and parent steps stay below it or return to it. All hops share a 40-link limit.
+one component at a time. The walk assumes a stable directory route. An absolute target stays
+inside the tree only where its leading components are the resolved root's, compared whole and
+in order with repeated slashes and `.` components passed over, and a parent step only where it
+stays below the root or returns to it. A `..` component counts as a component, so a target that
+names the root, steps above it and comes back counts as outside the tree, and so does a target
+spelled through a link beside the root that names the root. All hops share a 40-link limit.
 The walk rechecks directory identities from the root before the data open. A trailing `/` or a
 final `/.` requires a directory. Coverage uses the enrolled filename.
 The registry and models supply bytes from regular file descriptors opened in nonblocking mode.
@@ -92,8 +96,11 @@ write-lease retries a one-second budget. An anchor open retries a write lease un
 breaks or the check stops.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
-check goes to standard error as one line behind `model-links: `, with a carriage return or a line
-feed inside it written as `\r` or `\n`. A write to either stream that fails ends the
+check goes to standard error as one line behind `model-links: `, with a carriage return, a line
+feed or a tab inside it written as `\r`, `\n` or `\t` and each other nonprintable character, an
+escape character among them, as its `\x`, `\u` or `\U` escape. A backslash prints as it stands, so a
+name that holds a line feed and a name that holds a backslash and `n` print alike. A write to
+either stream that fails ends the
 tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
 or SIGHUP the tool stops the check before its next model step, before its next read of a cited Rust
 file or at its next look at a leased file, prints no further line and
