@@ -707,7 +707,12 @@ alone, and a shipped composition that meets `other-device` or `blank-device` end
   `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
-  mismatch needs a new LISTED-SPARE observation and a new approval. The Target proof's reread of the receipt does
+  mismatch needs a new LISTED-SPARE observation and a new approval. Behind a receipt at `Created` with the
+  spare, the release command must also list the spare ahead of each round, apply the rule of `listed_layout` to
+  the spare's row of that listing, and refuse, before any write of the round, a listing that fails, holds no row
+  of the spare or refuses the receipt's layout. `flip_for` lists nothing between the rounds it repeats, so the
+  command ends its attempt where a round's shard write loses its version condition, and the next attempt takes
+  the Target proof's reads again. The Target proof's reread of the receipt does
   not bind the flip either. `flip_for` reads the receipt at call time (`unheld`) and writes it back, by an
   exact-version write, only where it records the volume the flip displaces (`fence` in `failover/reconcile.rs`),
   and the replace step moves a receipt from `Open` to `Issued` by an exact-version write of the receipt alone
