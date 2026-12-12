@@ -2177,6 +2177,52 @@ fn actuate_refuses_a_survey_taken_before_the_loop_accepted_a_newer_report() {
     assert_eq!(zone.fixture.world.requests.len(), 0);
 }
 
+/// TICK-ORDER, for a report the loop accepts behind a survey whose deploy phase has a copy to send. The gate has
+/// admitted a transfer, and the survey whose actuation would send its first copy is taken. A host of the zone then
+/// publishes a report that names a self-suspicion dwell and a standalone `observe` accepts it. `actuate` refuses
+/// the survey `Superseded` and no copy leaves. The next survey holds the accepted report, so the gate holds the
+/// delivery while the host suspects itself, and the one copy leaves on a tick after the host's report names no
+/// dwell.
+#[test]
+fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_accepted_a_newer_report() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let gate = StandbyGate::qualified();
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    zone.publish();
+    let due = zone.survey();
+    zone.fixture.suspects.insert(BYSTANDER, 1);
+    zone.publish();
+    let directory = Ok(zone.fixture.directory());
+    let world = &mut zone.fixture.world;
+    let observed = (zone.fixture.zone).observe(directory, world, zone.now_us);
+    assert!(observed.zone.is_ok());
+    let world = &mut zone.fixture.world;
+    let refused = (zone.fixture.zone).actuate(&gate, &due, zone.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    let own = zone.survey();
+    zone.actuated(own);
+    assert_eq!(
+        zone.fixture.world.requests.len(),
+        0,
+        "the gate holds the delivery while a host suspects itself"
+    );
+    zone.fixture.suspects.clear();
+    let sent = (0..10).any(|_| {
+        zone.step();
+        !zone.fixture.world.requests.is_empty()
+    });
+    assert!(sent, "the copy leaves once no host suspects itself");
+    assert_eq!(zone.requests().len(), 1);
+}
+
 /// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
 /// host 2 names host 1 standby and shard 2 of host 3 names host 5. Hosts 1 and 5 alone differ from both owners in
 /// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
