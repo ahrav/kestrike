@@ -522,13 +522,13 @@ impl Host {
             .join(absolute.strip_prefix("/").unwrap_or(absolute))
     }
 
-    /// `proc_mounts` returns each `proc` mount point in this process's mount table as a host path under
-    /// [`root`](Self::root).
+    /// `proc_mounts` returns each `proc` mount point in the calling thread's mount table as a host path
+    /// under [`root`](Self::root).
     ///
     /// # Errors
     ///
-    /// `proc_mounts` propagates the mount table's read error and returns `InvalidData` for a `proc` row whose
-    /// mount point holds a malformed escape.
+    /// `proc_mounts` propagates the mount table's read error. It returns `InvalidData` for any record
+    /// that the table parser, `records`, rejects, of any file system type.
     pub(crate) fn proc_mounts(&self) -> io::Result<Vec<PathBuf>> {
         let mut mounts = Vec::new();
         for record in super::identity::records(&self.mount_table()?) {

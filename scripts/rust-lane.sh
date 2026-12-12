@@ -121,7 +121,8 @@ KANI_MEASURED_SECONDS=12600
 # their own. The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
-# `unheld_gap` of the tool `verify-receipts` reads this declaration for the credit.
+# `unheld_gap` of the tool `verify-receipts` reads this declaration for the credit. The tool `lane-read unheld` reads
+# it from this file's text for that step, so each case stands unquoted on a line of its own behind two spaces.
 MOUNT_CASE=(
   bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
   bind::configfs_pin_tests::an_alias_gone_or_redirected_behind_the_pin_refuses_at_the_closing_read
@@ -696,28 +697,12 @@ standing() {
   (cd "$EVIDENCE" && find . -type f ! -path ./unheld.txt -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
 }
 
-# Fails the lane unless MOUNT_CASE lists five cases, each the path of a test and each once.
-mount_cases() {
-  local name seen=' '
-  [ "${#MOUNT_CASE[@]}" -eq 5 ] || fail "MOUNT_CASE lists ${#MOUNT_CASE[@]} cases that mount, not five"
-  for name in "${MOUNT_CASE[@]}"; do
-    [[ $name =~ ^[A-Za-z0-9_]+(::[A-Za-z0-9_]+)+$ ]] || fail "MOUNT_CASE lists '$name', which is no exact name of a test"
-    [[ $seen != *" $name "* ]] || fail "MOUNT_CASE lists $name twice"
-    seen+="$name "
-  done
-}
-
-# Prints the count of the lines of unheld.txt that equal the argument.
-unheld_lines() {
-  awk -v line="$1" '$0 == line { count++ } END { print count + 0 }' "$EVIDENCE/unheld.txt"
-}
-
 # Runs the cases of MOUNT_CASE outside the hold, through no runner, in one command, and requires of a new
 # unheld.txt, once for each case, its passing line and its `body ran` line, so the lane checks each case's body
 # wherever this host mounts. The command sets KESTRIKE_REQUIRE_BODY, under which a `not run` path of a case fails
 # the case, and passes `--show-output`, which prints what a passing case wrote: a case of the list prints
 # `body ran <case>` once its child has returned from its body through no `not run` path. The lane fails with the
-# case's name where either line of a case stands no times or more than once, with the command's exit status where
+# gap `lane-read unheld` prints for MOUNT_CASE or for a case's two lines, with the command's exit status where
 # it is other than 0, and with the count where unheld.txt holds a further outcome or body line. Where the suite
 # runs held, the suite's own run of each case passes without its body; where it runs unheld the suite repeats this
 # run, and the lane makes it all the same: the workspace receipt requires unheld.txt of every completed lane, and
@@ -737,8 +722,7 @@ unheld_lines() {
 # comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
 # left no regular file to list fails every line.
 unheld_case() {
-  local listed changed name found code=0 began=$SECONDS
-  mount_cases
+  local listed changed name found gap code=0 began=$SECONDS
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
@@ -754,13 +738,10 @@ unheld_case() {
     <(standing 2>&1) <(printf '%s\n' "$listed"))
   [ -z "$changed" ] \
     || fail "the run of the cases that mount outside the hold changed, removed or replaced $changed in the evidence"
-  for name in "${MOUNT_CASE[@]}"; do
-    found="$(unheld_lines "test $name ... ok") $(unheld_lines "body ran $name")"
-    [ "$found" = "1 1" ] || {
-      tail -n 40 "$EVIDENCE/unheld.txt"
-      fail "the case $name did not run its body and pass once outside the hold, in a run that exited $code; see unheld.txt in the evidence"
-    }
-  done
+  gap=$(bash scripts/tool.sh lane-read unheld "$EVIDENCE/unheld.txt") || {
+    tail -n 40 "$EVIDENCE/unheld.txt"
+    fail "${gap:-the tool lane-read did not read unheld.txt}, in a run that exited $code; see unheld.txt in the evidence"
+  }
   [ "$code" -eq 0 ] || {
     tail -n 40 "$EVIDENCE/unheld.txt"
     fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"

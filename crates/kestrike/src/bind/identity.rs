@@ -1994,7 +1994,7 @@ impl Host {
         self.covered(mounts, &self.proc, "proc", entry)
     }
 
-    /// The mount table of this process, the one text every cover is judged
+    /// The calling thread's mount table, the one text every cover is judged
     /// by. A table that is itself another file system's text is outside
     /// what the binder guards: placing one takes the privilege to unbind
     /// the device directly.

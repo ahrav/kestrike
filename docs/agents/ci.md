@@ -484,9 +484,11 @@ workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
-it. The gate's suite runs outside the lane's hold, so
-its own run of the cases of `MOUNT_CASE` stands for the lane's run of those
-cases outside the hold, and the selection entry requires each case's `ok`. A
+it. The gate's suite runs outside the lane's hold, and
+its output shows the `ok` line of each case of `MOUNT_CASE`, which the
+selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
+that takes its `not run` path passes there too, and only the lane's
+`unheld.txt` shows that each case's body ran. A
 gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.

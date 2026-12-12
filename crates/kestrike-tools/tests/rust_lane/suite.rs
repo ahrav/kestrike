@@ -842,8 +842,6 @@ impl Suite {
                 "runner_variable",
                 "suite_hold",
                 "standing",
-                "mount_cases",
-                "unheld_lines",
                 "unheld_case",
                 "peak_bound",
             ],

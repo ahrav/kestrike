@@ -4,18 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Ran, Scratch, body, declaration, lane_script, listed, ran, top};
+use crate::pre_push_checks::push::BINARY;
 
 const STABLE: &str = "1.99.0";
 const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
-const FUNCTIONS: [&str; 7] = [
-    "deadline",
-    "fail",
-    "summary",
-    "standing",
-    "mount_cases",
-    "unheld_lines",
-    "unheld_case",
-];
+const FUNCTIONS: [&str; 5] = ["deadline", "fail", "summary", "standing", "unheld_case"];
 
 const STAND_IN_CARGO: &str = r#"#!/bin/bash
 {
@@ -27,6 +20,10 @@ cat "$STAND_IN_OUTPUT"
 if [ -n "${STAND_IN_REPLACES-}" ]; then echo planted > "$EVIDENCE/$STAND_IN_REPLACES"; fi
 exit "$STAND_IN_EXIT"
 "#;
+
+/// The stand-in launcher starts the tools binary `STAND_IN_TOOLS` names, with the lane's working
+/// directory as the checkout's top.
+const STAND_IN_LAUNCHER: &str = "#!/bin/bash\nexec \"$STAND_IN_TOOLS\" \"$PWD\" \"$@\"\n";
 
 fn function(script: &str, name: &str) -> String {
     let head = format!("\n{name}() {{");
@@ -73,6 +70,7 @@ struct Plan<'p> {
     exit: i32,
     replaces: Option<&'p str>,
     before: Option<&'p dyn Fn(&Path)>,
+    tools: &'p str,
 }
 
 impl Plan<'_> {
@@ -83,6 +81,7 @@ impl Plan<'_> {
             exit: 0,
             replaces: None,
             before: None,
+            tools: BINARY,
         }
     }
 }
@@ -130,6 +129,10 @@ fn lane(plan: &Plan<'_>) -> Lane {
         Some(declared) => declared.clone(),
         None => declaration(&script).to_owned(),
     };
+    fs::create_dir(at("scripts")).expect("the scripts' directory is made");
+    fs::write(at("scripts/tool.sh"), STAND_IN_LAUNCHER).expect("the stand-in launcher is written");
+    fs::write(at("scripts/rust-lane.sh"), format!("{declared}\n"))
+        .expect("the declaration is written");
     let path = std::env::var_os("PATH").expect("the host names a PATH");
     let mut paths = vec![at("bin")];
     paths.extend(std::env::split_paths(&path));
@@ -147,6 +150,7 @@ fn lane(plan: &Plan<'_>) -> Lane {
         .env("SUITE", at("suite"))
         .env("STAND_IN_CALLS", at("calls"))
         .env("STAND_IN_OUTPUT", at("output"))
+        .env("STAND_IN_TOOLS", plan.tools)
         .env("STAND_IN_EXIT", plan.exit.to_string());
     if let Some(listing) = plan.replaces {
         command.env("STAND_IN_REPLACES", listing);
@@ -288,9 +292,13 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
         run.find(text)
             .unwrap_or_else(|| panic!("unheld_case holds {text}"))
     };
-    assert!(at("\n  mount_cases\n") < at("$(standing)"));
     assert!(at("$(standing)") < at("rm -f \"$EVIDENCE/unheld.txt\"\n  deadline 60s env "));
-    assert!(at("deadline 60s env ") < run.rfind("standing").expect("a second listing"));
+    let behind = run.rfind("standing").expect("a second listing");
+    assert!(at("deadline 60s env ") < behind);
+    let read = "\n  gap=$(bash scripts/tool.sh lane-read unheld \"$EVIDENCE/unheld.txt\") || {\n";
+    assert_eq!(run.matches("tool.sh lane-read").count(), 1, "{run}");
+    assert!(behind < at(read));
+    assert!(at(read) < at("\n  [ \"$code\" -eq 0 ] || {\n"));
 }
 
 #[test]
@@ -467,11 +475,20 @@ fn a_link_under_the_name_unheld_txt_is_replaced_by_a_file_of_this_run() {
     );
 }
 
+fn behind_the_run(gap: &str) -> String {
+    format!("{gap}, in a run that exited 0; see unheld.txt in the evidence")
+}
+
+/// The lane's `bash` and the tool read one declaration: each row's list stands in the lane's
+/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the five
+/// cases of the checkout's list for every row, so a row fails by its list alone, with the tool's
+/// line, behind the run and ahead of the suite.
 #[test]
-fn a_list_that_is_not_five_test_paths_each_once_fails_the_lane_ahead_of_the_run() {
+fn a_list_that_is_not_five_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let with = |last: &str| [&cases[..4], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[4]);
     let rows = [
         (
             cases[..4].to_vec(),
@@ -487,26 +504,38 @@ fn a_list_that_is_not_five_test_paths_each_once_fails_the_lane_ahead_of_the_run(
         ),
         (
             with("a case"),
-            "MOUNT_CASE lists 'a case', which is no exact name of a test".to_owned(),
+            "scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount".to_owned(),
         ),
         (
             with("a_case"),
             "MOUNT_CASE lists 'a_case', which is no exact name of a test".to_owned(),
         ),
+        (
+            with(&quoted),
+            format!("MOUNT_CASE lists '{quoted}', which is no exact name of a test"),
+        ),
     ];
-    for (names, reason) in rows {
-        let lines: String = names.iter().map(|name| format!("  '{name}'\n")).collect();
+    for (names, gap) in rows {
+        let lines: String = names.iter().map(|name| format!("  {name}\n")).collect();
         let plan = Plan {
             declared: Some(format!("MOUNT_CASE=(\n{lines})")),
             ..Plan::printing(green.clone())
         };
-        let lane = lane(&plan);
-        assert_fails_ahead_of_the_suite(&lane, &reason, "");
-        assert_eq!(
-            lane.read("calls"),
-            None,
-            "the stand-in cargo started under {names:?}"
-        );
-        assert_eq!(lane.read("evidence/unheld.txt"), None);
+        assert_fails_for(&plan, &behind_the_run(&gap));
     }
+}
+
+/// A tool that exits other than 0 with no line, as the launcher does where it cannot build the
+/// tools, fails the lane behind five passing cases.
+#[test]
+fn a_tool_that_fails_with_no_line_fails_the_lane_ahead_of_the_suite() {
+    let cases = cases();
+    let plan = Plan {
+        tools: "/bin/false",
+        ..Plan::printing(output(&passing(&cases), &cases))
+    };
+    assert_fails_for(
+        &plan,
+        &behind_the_run("the tool lane-read did not read unheld.txt"),
+    );
 }
