@@ -666,7 +666,7 @@ const FILE_SIZE_ARM: &str = "KESTRIKE_KANI_FILE_SIZE_ARM";
 const FILE_SIZE_CASE: &str = "the_root_exits_120_past_the_soft_file_size_limit_and_0_below_it";
 /// `LENGTH` is the initial length of each arm's output file and the limited arm's soft file size
 /// limit, in bytes.
-const LENGTH: u16 = 4096;
+const LENGTH: u64 = 4096;
 
 /// `file_size_role` puts the file that [`FILE_SIZE_OUT`] names, opened for append, on standard
 /// output, sets SIGXFSZ to its default action and unblocks it on this thread, and in the arm
@@ -705,16 +705,16 @@ fn file_size_role() -> ! {
         );
     }
     if limited {
-        let mut limits = libc::rlimit {
+        let mut limits = libc::rlimit64 {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // SAFETY: `getrlimit` writes the local `limits`, and `setrlimit` reads it to set the
+        // SAFETY: `getrlimit64` writes the local `limits`, and `setrlimit64` reads it to set the
         // process's `RLIMIT_FSIZE`.
         unsafe {
-            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limits), 0);
-            limits.rlim_cur = libc::rlim_t::from(LENGTH);
-            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limits), 0);
+            assert_eq!(libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limits), 0);
+            limits.rlim_cur = LENGTH;
+            assert_eq!(libc::setrlimit64(libc::RLIMIT_FSIZE, &limits), 0);
         }
     }
     let entry = crate::tools::entry(crate::tools::judge_kani::NAME).expect("the tool is listed");
@@ -734,18 +734,17 @@ fn the_root_exits_120_past_the_soft_file_size_limit_and_0_below_it() {
     if started_again(FILE_SIZE_STARTED).is_some() {
         file_size_role();
     }
-    let mut bounds = libc::rlimit {
+    let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    // SAFETY: `getrlimit64` writes the process's file size limits into the local `bounds`.
     assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) },
+        unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) },
         0
     );
     assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY
-            || bounds.rlim_cur >= libc::rlim_t::from(LENGTH) + (1 << 16),
+        bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= LENGTH + (1 << 16),
         "the soft file size limit of {} bytes leaves the control arm no room",
         bounds.rlim_cur
     );
@@ -759,7 +758,7 @@ fn the_root_exits_120_past_the_soft_file_size_limit_and_0_below_it() {
     for arm in ["limited", "control"] {
         let out = scratch.0.join(arm);
         File::create_new(&out)
-            .and_then(|file| file.set_len(u64::from(LENGTH)))
+            .and_then(|file| file.set_len(LENGTH))
             .expect("the output file is made");
         let mut started = Started::new(std::env::current_exe().expect("the test executable"));
         started
@@ -773,7 +772,7 @@ fn the_root_exits_120_past_the_soft_file_size_limit_and_0_below_it() {
         let err = String::from_utf8_lossy(&output.stderr).into_owned();
         assert_eq!(output.status.signal(), None, "{arm}: {}", output.status);
         let written = fs::read(&out).expect("the output file reads");
-        let at = usize::from(LENGTH);
+        let at = usize::try_from(LENGTH).expect("LENGTH fits a usize");
         if arm == "limited" {
             assert_eq!(output.status.code(), Some(120), "{err}");
             assert!(
