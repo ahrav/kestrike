@@ -5,6 +5,7 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use kestrike_tools::json;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::tools::cargo_config::USAGE;
 
@@ -19,6 +20,7 @@ state=${0%/*}/../state
 printf '%s\n' "$PWD" "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP-unset}" "$@" > "$state/started"
 printf 'note: The following environment variables may affect the loaded values.\n' >&2
 printf 'CARGO_REGISTRY_TOKEN=s3cr3t-note\n' >&2
+if [ /proc/self/fd/2 -ef /dev/null ]; then echo null; else echo other; fi > "$state/stderr"
 while IFS= read -r -d '' -n 1 byte || [ -n "$byte" ]; do printf '%s' "$byte"; done < "$state/printed"
 exit "$(< "$state/code")"
 "#;
@@ -149,6 +151,11 @@ fn record_writes_the_projection_and_no_value_of_the_configuration_or_of_cargo_s_
         )
     );
     assert_eq!(listed(&case.path("out")), ["cargo-config.json"]);
+    assert_eq!(
+        fs::read_to_string(case.path("state/stderr")).expect("the stand-in noted its stream"),
+        "null\n",
+        "the tool gives Cargo the null device as standard error"
+    );
     assert_eq!(
         case.started().expect("cargo started"),
         [
@@ -486,9 +493,96 @@ fn the_host_s_cargo_merges_the_files_above_the_directory_and_under_the_cargo_hom
         (Some(0), "", "")
     );
     let record = fs::read_to_string(&output).expect("the record reads");
-    assert!(
-        record.contains(r#""build":{"rustflags":null},"env":{"HOME_SET":null}"#),
-        "{record}"
-    );
+    let json::Value::Object(parsed) = json::parse(&record).expect("the record is JSON") else {
+        panic!("the record is a table: {record}");
+    };
+    for (table, key) in [("build", "rustflags"), ("env", "HOME_SET")] {
+        let Some(json::Value::Object(members)) = parsed.get(table) else {
+            panic!("the record holds the table {table}: {record}");
+        };
+        assert_eq!(
+            members.get(key),
+            Some(&json::Value::Null),
+            "{table}.{key}: {record}"
+        );
+    }
     assert!(!record.contains("s3cr3t"), "{record}");
+}
+
+#[test]
+fn a_name_that_holds_a_line_feed_stays_inside_the_one_line_of_the_refusal() {
+    let case = Case::new(br#"{"env":{"A\n::warning::planted":"1"}}"#, 0);
+    let ran = case.check(&[], &[]);
+    assert_eq!(
+        (ran.code, ran.err.as_str()),
+        (
+            Some(1),
+            "cargo-config: the cargo configuration sets 'env.A\\n::warning::planted'\n"
+        )
+    );
+    let ran = case.check(&[("CARGO_PROFILE_DEV\n::warning::planted", "1")], &[]);
+    assert_eq!(
+        (ran.code, ran.err),
+        (
+            Some(1),
+            refused(&format!(
+                "the environment sets 'CARGO_PROFILE_DEV\\n::warning::planted', {VARIABLES}"
+            ))
+        )
+    );
+}
+
+fn launcher(home: &str, build: &str, work: &str) -> Ran {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = Command::new("bash");
+    command
+        .arg(top.join("scripts/tool.sh"))
+        .args([
+            "--fresh-build",
+            build,
+            "cargo-config",
+            "check",
+            "--directory",
+            work,
+        ])
+        .env("CARGO_HOME", home)
+        .stdin(Stdio::null());
+    for (name, _) in std::env::vars_os() {
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with("CARGO_") || name == "RUSTC")
+        {
+            command.env_remove(name);
+        }
+    }
+    command.env("CARGO_HOME", home);
+    let output = command.output().expect("the launcher starts");
+    Ran {
+        code: output.status.code(),
+        out: String::from_utf8(output.stdout).expect("standard output is UTF-8"),
+        err: String::from_utf8(output.stderr).expect("standard error is UTF-8"),
+    }
+}
+
+#[test]
+fn the_launcher_withholds_cargo_s_words_for_a_configuration_it_cannot_load() {
+    let case = Case::new(b"{}", 0);
+    for name in ["home", "build"] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(case.path(name))
+            .expect("a directory of the case is made");
+    }
+    fs::write(
+        case.path("home/config.toml"),
+        "[registry]\ntoken = \"s3cr3t-broken\n",
+    )
+    .expect("the configuration file is written");
+    let ran = launcher(&case.text("home"), &case.text("build"), &case.text("work"));
+    assert_eq!((ran.code, ran.out.as_str()), (Some(127), ""), "{}", ran.err);
+    assert_eq!(
+        ran.err,
+        "tool.sh: Cargo could not load its configuration; its output is withheld\n\
+         tool.sh: the build of kestrike-tools failed\n"
+    );
 }

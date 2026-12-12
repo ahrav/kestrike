@@ -7,7 +7,9 @@ use crate::json::{Object, Text, Value};
 use crate::python::equal;
 
 /// `paths` overrides a dependency's source with a local directory.
-pub const SHAPING_TABLES: [&str; 6] = ["profile", "target", "unstable", "patch", "source", "paths"];
+pub const SHAPING_TABLES: [&str; 7] = [
+    "profile", "target", "unstable", "patch", "source", "paths", "resolver",
+];
 
 pub const SHAPING_BUILD_KEYS: [&str; 8] = [
     "rustc",
@@ -75,14 +77,15 @@ pub fn shaping(config: &Object) -> Result<Vec<String>, NotTable> {
                 .map(|key| format!("build.{key}")),
         );
     }
-    let mut names: Vec<String> = env
+    let mut names: Vec<&Text> = env
         .into_iter()
         .flat_map(Object::iter)
-        .map(|(name, _)| name.to_string())
+        .map(|(name, _)| name)
         .filter(|name| {
+            let shown = name.to_string();
             SHAPING_ENV_PREFIXES
                 .iter()
-                .any(|prefix| name.starts_with(prefix))
+                .any(|prefix| shown.starts_with(prefix))
         })
         .collect();
     names.sort();
@@ -141,12 +144,14 @@ pub fn projected(config: &Object) -> Result<Object, NotTable> {
     Ok(kept)
 }
 
-const SHAPING_VARIABLES: [&str; 6] = [
+const SHAPING_VARIABLES: [&str; 8] = [
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "CARGO_ENCODED_RUSTDOCFLAGS",
     "RUSTC_BOOTSTRAP",
 ];
 
@@ -156,11 +161,13 @@ const SHAPING_VARIABLES: [&str; 6] = [
 /// `CARGO_ENV_`. `<KEY>` and `<TABLE>` are in upper case with `_` for each `-`.
 pub fn shapes_as_variable(name: &str) -> bool {
     let upper = |key: &str| key.to_ascii_uppercase().replace('-', "_");
+    if SHAPING_VARIABLES.contains(&name) {
+        return true;
+    }
     let Some(key) = name.strip_prefix("CARGO_") else {
-        return SHAPING_VARIABLES.contains(&name);
+        return false;
     };
-    SHAPING_VARIABLES.contains(&name)
-        || key.starts_with("ENV_")
+    key.starts_with("ENV_")
         || key.strip_prefix("BUILD_").is_some_and(|key| {
             SHAPING_BUILD_KEYS
                 .iter()

@@ -1768,6 +1768,7 @@ kani_compare() {
 genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
+  rm -f "$EVIDENCE/cargo-config.json"
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
@@ -2100,6 +2101,10 @@ quint() {
     [ -n "$names" ] || fail "Quint shard $shard selected no cases"
     identity=(--shard "$shard")
   fi
+  # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
+  export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
+  target_dir
+  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   prefix=$(quint_prefix)
   step quinttools quint_tools
   if [ -n "$shard" ]; then
@@ -2109,10 +2114,6 @@ quint() {
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
-  # The Connect replay case builds the library tests under the workspace profile and the pinned stable.
-  export RUSTUP_TOOLCHAIN="$STABLE" CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  target_dir
-  judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   head=$("${own[@]}" git rev-parse --verify --quiet HEAD) || head=
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$(quint_apalache)" \

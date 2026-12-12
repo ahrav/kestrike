@@ -48,7 +48,7 @@ pub(super) fn merged(
             .env("RUSTC_BOOTSTRAP", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         Ok(())
     })
     .map_err(|error: io::Error| refused(format!("did not start: {error}")))?;

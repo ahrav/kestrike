@@ -257,7 +257,8 @@ the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
 lane ends at any such
 entry, ahead of its tools' build and again behind its runner, and it ends
 where the checkout's commit behind the runner is another than the one it read
-ahead of the identity. At the same two places the lane starts
+ahead of the identity. Ahead of its fetch of the Quint tools and again behind
+its runner, the lane starts
 `bash scripts/tool.sh cargo-config check`, which ends it at a variable of the
 environment that Cargo or rustc reads as a compiler, flag, target, profile or
 source override (`RUSTFLAGS`, `RUSTC_WRAPPER`, `CARGO_BUILD_TARGET`, a

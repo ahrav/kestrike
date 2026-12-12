@@ -17,6 +17,7 @@ const HOLDING_SECRETS: &str = r#"{
   "paths": ["/home/s3cr3t/override"],
   "profile": {"dev": {"hidden-level": 3}},
   "unstable": {"hidden-flag": true},
+  "resolver": {"lockfile-path": "/s3cr3t/hidden.lock"},
   "target": {"hidden-triple": {"linker": "/opt/s3cr3t/ld", "runner": "run --key s3cr3t"}}
 }"#;
 
@@ -41,7 +42,7 @@ fn the_projection_of_a_configuration_with_a_token_and_a_credentialed_proxy_holds
         concat!(
             r#"{"alias":{"kani":null},"build":{"rustc-wrapper":null,"rustflags":null},"#,
             r#""env":{"CARGO_REGISTRY_TOKEN":null,"OTHER":null},"patch":null,"paths":null,"#,
-            r#""profile":null,"source":null,"target":null,"unstable":null}"#
+            r#""profile":null,"resolver":null,"source":null,"target":null,"unstable":null}"#
         )
     );
     for planted in ["s3cr3t", "hidden", "alice", "proxy.example", "3128"] {
@@ -55,7 +56,7 @@ fn the_projection_of_a_configuration_with_a_token_and_a_credentialed_proxy_holds
 #[test]
 fn shaping_names_the_same_entries_for_a_configuration_and_its_projection() {
     let lse = format!(r#"{{"target":{LSE},"build":{{"jobs":2}},"env":{{"OTHER":"x"}}}}"#);
-    let rows: [(&str, &[&str]); 7] = [
+    let rows: [(&str, &[&str]); 9] = [
         ("{}", &[]),
         (&lse, &[]),
         (
@@ -67,12 +68,21 @@ fn shaping_names_the_same_entries_for_a_configuration_and_its_projection() {
                 "patch",
                 "source",
                 "paths",
+                "resolver",
                 "build.rustc-wrapper",
                 "build.rustflags",
                 "env.CARGO_REGISTRY_TOKEN",
             ],
         ),
         (r#"{"paths":[]}"#, &["paths"]),
+        (
+            r#"{"resolver":{"incompatible-rust-versions":"fallback"}}"#,
+            &["resolver"],
+        ),
+        (
+            r#"{"env":{"CARGO_\udc80":"x","CARGO__A":"y"}}"#,
+            &["env.CARGO__A", "env.CARGO_\\udc80"],
+        ),
         (
             r#"{"build":{"target-dir":"x","rustc":"r","build-dir":"b","target":"t"}}"#,
             &[
@@ -150,6 +160,10 @@ fn the_variable_of_each_shaping_entry_is_matched_and_every_other_name_passes() {
         "RUSTC_WORKSPACE_WRAPPER",
         "RUSTFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "CARGO_ENCODED_RUSTDOCFLAGS",
+        "CARGO_RESOLVER",
+        "CARGO_RESOLVER_LOCKFILE_PATH",
         "RUSTC_BOOTSTRAP",
         "CARGO_BUILD_RUSTC",
         "CARGO_BUILD_RUSTC_WRAPPER",
