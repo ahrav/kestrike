@@ -1840,9 +1840,23 @@ pub(crate) fn state_admitted(given: &Path, held: &Path) -> Result<(), Cut> {
 
 /// `state_owned` checks the final path component itself, so it rejects a symlink even when the target is a private directory.
 pub(super) fn state_owned(dir: &Path, user: u32) -> Result<(), Cut> {
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(dir);
-    let meta = meta.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?;
+    private_to(
+        &meta.map_err(|error| Cut::new(format!("soak-store {:?}", error.kind())))?,
+        user,
+    )
+}
+
+/// `state_private` checks the directory that `dir` resolves to, where [`state_owned`] checks the entry at `dir` itself. The path of a held directory's descriptor is a link, and the directory behind it is the one its caller acts in.
+fn state_private(dir: &Path) -> Result<(), Cut> {
+    use std::os::unix::fs::MetadataExt;
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let user = std::fs::metadata("/proc/self").map_err(failed)?.uid();
+    private_to(&std::fs::metadata(dir).map_err(failed)?, user)
+}
+
+fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
+    use std::os::unix::fs::MetadataExt;
     if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o777 != 0o700 {
         return Err(Cut::new("the state directory is no private directory"));
     }
@@ -2097,11 +2111,11 @@ pub(crate) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
 
-/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync ahead of the unlink makes the staging directory's removal durable first. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
+/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync ahead of the unlink makes the staging directory's removal durable first. It removes the marker from a private directory of this user alone ([`state_private`]), as every removal, keep and recovery of the store holds the state directory to that rule ahead of its first change. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
 ///
 /// # Errors
 ///
-/// A marker that does not read, the refusal of [`names`] for the entry at the kept or the staging name, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
+/// A marker that does not read, the refusal of [`names`] for the entry at the kept or the staging name, a state directory that is no private directory of this user where the marker is to be removed, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
 pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
     condemned_at_draw_with(dir, &mount_root)
 }
@@ -2118,6 +2132,7 @@ pub(super) fn condemned_at_draw_with(dir: &Path, mounted: Mounted<'_>) -> Result
     let kept = names(dir, (KEPT, "the kept soak-store"), &marker, mounted)?;
     let staged = names(dir, (&staged, "the removed soak-store"), &marker, mounted)?;
     if !kept && !staged {
+        state_private(dir)?;
         unmarked(dir, RETIRING)?;
     }
     Ok(false)

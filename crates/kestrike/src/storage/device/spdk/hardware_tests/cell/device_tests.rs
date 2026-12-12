@@ -2333,6 +2333,37 @@ fn a_draw_whose_removal_of_a_marker_that_names_no_directory_fails_is_refused_and
     }
 }
 
+/// A draw removes a marker that names no directory from a private directory of its user alone. With the state directory's mode widened behind the lock's acquisition, the draw is refused as `store` ahead of the marker's removal, and the marker stands with no store made. With the mode back at 0700 the next draw removes the marker and gives the sessions of a new store.
+#[test]
+fn a_draw_in_a_state_directory_that_is_no_private_directory_leaves_a_marker_that_names_no_directory()
+ {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, MARKER_UNLINK), Err(cut));
+    let marker = state::read(dir, RETIRING).unwrap();
+    assert!(marker.is_some(), "premise: the marker stands");
+    let mode = |mode| std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+
+    mode(0o750);
+    let widened = Cut::new("the state directory is no private directory");
+    assert_eq!(condemned_at_draw(dir), Err(widened));
+    let (taken, reached) = scripted(Vec::new(), Box::new(|_| {}), || {
+        taken_authorities(&mut lock, 2)
+    });
+    mode(0o700);
+    let refused = Some(Refused::new("store"));
+    assert_eq!(refusals(&taken), [refused.clone(), refused]);
+    assert_eq!(reached, [], "a refused draw reached a record step");
+    assert_eq!(state::read(dir, RETIRING).unwrap(), marker);
+    assert_eq!(leftovers(dir), [RETIRING]);
+
+    let taken = taken_authorities(&mut lock, 2);
+    assert_eq!(numbers(&taken), &earlier[..2]);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+}
+
 /// A removal that finds a marker with no store behind it at any name removes the marker as a draw does: behind a sync of the state directory. Where that sync fails the removal is cut with the marker in place, and the next removal ends with no entry of the store.
 #[test]
 fn a_removal_syncs_the_state_directory_ahead_of_a_leftover_marker_s_unlink() {
