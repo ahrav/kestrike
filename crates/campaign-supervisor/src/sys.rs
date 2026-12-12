@@ -97,13 +97,21 @@ fn result(code: libc::c_int) -> io::Result<()> {
 
 /// # Safety
 ///
-/// A nonnegative `fd` must be a new descriptor that nothing else owns.
-unsafe fn owned(fd: libc::c_long) -> io::Result<File> {
+/// A positive `fd`, and a zero `fd` when `vacant` is set, must be a new
+/// descriptor that nothing else owns. `vacant` is the result of
+/// [`zero_closed`] read ahead of the call that returned `fd`.
+unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
+    if fd == 0 && !vacant {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "an open returned 0, which is refused as a descriptor number",
+        ));
+    }
     let words = [Word::from(fd), Word::from(libc::F_GETFD), 0, 0, 0, 0];
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
@@ -116,6 +124,18 @@ unsafe fn owned(fd: libc::c_long) -> io::Result<File> {
     }
     // SAFETY: the caller's contract.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn zero_closed() -> io::Result<bool> {
+    let words = [0, Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    if unsafe { raw(libc::SYS_fcntl, words) } >= 0 {
+        return Ok(false);
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::EBADF) => Ok(true),
+        error => Err(error),
+    }
 }
 
 /// Opens `name` beneath `dir` under the confined resolution, with
@@ -200,6 +220,7 @@ fn openat2(
     how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
     how.mode = u64::from(mode);
     how.resolve = resolve;
+    let vacant = zero_closed()?;
     // SAFETY: `name` and `how` outlive the call, and the size is `how`'s.
     let fd = unsafe {
         raw(
@@ -215,7 +236,7 @@ fn openat2(
         )
     };
     // SAFETY: a nonnegative return is the new descriptor of this open.
-    unsafe { owned(fd) }
+    unsafe { owned(fd, vacant) }
 }
 
 /// Whether `dir` carries a default POSIX ACL, which entries created in it
@@ -259,10 +280,11 @@ pub(crate) fn clear_default_acl(dir: &File) -> io::Result<()> {
 /// Opens the parent directory of the directory `dir` refers to.
 pub(crate) fn open_parent(dir: &File) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let vacant = zero_closed()?;
     // SAFETY: the name is a NUL-terminated literal.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), c"..".as_ptr(), flags) };
     // SAFETY: a nonnegative return is the new descriptor of this open.
-    unsafe { owned(fd.into()) }
+    unsafe { owned(fd.into(), vacant) }
 }
 
 /// Creates directory `name` in `dir` with `mode`.
@@ -297,6 +319,12 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
 /// or above, with `file` closed. A child's setup of its standard streams
 /// writes descriptors 0 to 2 alone, so a descriptor this call returns
 /// keeps its file in a child that inherits it.
+///
+/// # Errors
+///
+/// `above_stdio` returns `InvalidData` for duplication results in
+/// `0..=libc::STDERR_FILENO` and leaves ownership of the reported
+/// descriptor unchanged.
 pub(crate) fn above_stdio(file: File) -> io::Result<File> {
     if file.as_raw_fd() > libc::STDERR_FILENO {
         return Ok(file);
@@ -306,6 +334,12 @@ pub(crate) fn above_stdio(file: File) -> io::Result<File> {
     let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
     if moved < 0 {
         return Err(io::Error::last_os_error());
+    }
+    if moved <= libc::STDERR_FILENO {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a duplication above standard error returned {moved}, which is refused"),
+        ));
     }
     // SAFETY: the call returned `moved`, a new open descriptor that
     // nothing else owns.
@@ -356,6 +390,20 @@ pub(crate) fn rename(
             to_dir.as_raw_fd(),
             to.as_ptr(),
             flags,
+        )
+    })
+}
+
+/// `first` and `second` swap places atomically within `dir`.
+pub(crate) fn exchange(dir: &File, first: &CStr, second: &CStr) -> io::Result<()> {
+    // SAFETY: both names outlive the call.
+    result(unsafe {
+        libc::renameat2(
+            dir.as_raw_fd(),
+            first.as_ptr(),
+            dir.as_raw_fd(),
+            second.as_ptr(),
+            libc::RENAME_EXCHANGE,
         )
     })
 }
@@ -879,6 +927,7 @@ impl Signals {
             ));
         }
         child_exits()?;
+        let vacant = zero_closed()?;
         let set = interruptions()?;
         let mut previous = MaybeUninit::<libc::sigset_t>::zeroed();
         // SAFETY: both signal sets outlive the call, which fills previous.
@@ -892,7 +941,7 @@ impl Signals {
         let descriptor =
             unsafe { libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
         // SAFETY: a successful signalfd returns a fresh descriptor.
-        let file = match unsafe { owned(descriptor.into()) } {
+        let file = match unsafe { owned(descriptor.into(), vacant) } {
             Ok(file) => file,
             Err(error) => {
                 mask(libc::SIG_SETMASK, &previous)?;
@@ -1540,6 +1589,33 @@ pub(crate) mod tests {
         install(filter);
     }
 
+    /// A seccomp filter on this thread fails each `getdents64` of
+    /// descriptor `number` with `ENOENT` and allows every other call. The
+    /// number is the low word of the call's first argument, at offset 16
+    /// of the filter's data on a little-endian target.
+    pub(crate) fn listing_is_refused_as_absent(number: libc::c_int) {
+        let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        let (load, equal) = (
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        );
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOENT).unwrap();
+        let filter = [
+            statement(load, 0, 0, 0),
+            statement(equal, 0, 3, u32::try_from(libc::SYS_getdents64).unwrap()),
+            statement(load, 0, 0, 16),
+            statement(equal, 0, 1, u32::try_from(number).unwrap()),
+            statement(libc::BPF_RET, 0, 0, refused),
+            statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        install(filter);
+    }
+
     fn install<const N: usize>(mut filter: [libc::sock_filter; N]) {
         let program = libc::sock_fprog {
             len: u16::try_from(filter.len()).unwrap(),
@@ -1567,6 +1643,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open() {
+        use std::os::unix::fs::MetadataExt;
+        const ID: &str =
+            "sys::tests::an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+        let before = zero().expect("premise: descriptor 0 is open");
+        answers(libc::SYS_openat2, libc::SECCOMP_RET_ERRNO);
+        let refused = super::open_dir_nofollow(c"/").map(std::mem::forget);
+        let after = zero().ok();
+        let refused = refused.expect_err("an `openat2` that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        assert_eq!(
+            after,
+            Some(before),
+            "the refused open closed or replaced descriptor 0"
+        );
+    }
+
+    #[test]
+    fn an_open_owns_the_descriptor_zero_that_the_kernel_opens() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        let closed = || super::zero_closed().expect("premise: descriptor 0's state reads");
+        // SAFETY: the case runs alone in its process and is the one user
+        // of descriptor 0 there.
+        let shut = unsafe { libc::close(0) };
+        assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
+        let opened = super::open_dir_nofollow(c"/");
+        let number = opened.as_ref().map(|file| file.as_raw_fd()).ok();
+        drop(opened);
+        assert_eq!(
+            (number, closed()),
+            (Some(0), true),
+            "the number the open owned, and descriptor 0 closed by its drop"
+        );
+    }
+
+    #[test]
     fn a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption() {
         use std::os::fd::AsRawFd;
         const ID: &str =
@@ -1589,7 +1711,7 @@ pub(crate) mod tests {
         assert_eq!(shut, 0, "premise: the duplicate closes");
         // SAFETY: The test closed `dead` before calling `owned`, and it
         // forgets a value that adopts the number.
-        let refused = match unsafe { super::owned(libc::c_long::from(dead)) } {
+        let refused = match unsafe { super::owned(libc::c_long::from(dead), false) } {
             Ok(adopted) => {
                 std::mem::forget(adopted);
                 panic!("the number {dead}, which names no descriptor, is adopted");
@@ -1824,6 +1946,27 @@ pub(crate) mod tests {
             let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
             assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
         }
+    }
+
+    #[test]
+    fn a_duplication_answered_with_a_standard_stream_s_number_is_refused() {
+        use std::os::fd::AsRawFd;
+        const ID: &str =
+            "sys::tests::a_duplication_answered_with_a_standard_stream_s_number_is_refused";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took the stream's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        answers(libc::SYS_fcntl, libc::SECCOMP_RET_ERRNO);
+        let refused = super::above_stdio(low).map(std::mem::forget);
+        let refused = refused.expect_err("a duplication that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     }
 
     /// An `exec` in place of the process that called `pass` fails with
