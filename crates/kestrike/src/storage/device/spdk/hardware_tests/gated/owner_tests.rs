@@ -1357,10 +1357,8 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
-    assert_eq!(
-        (tenured.open, &tenured.stopped),
-        (Opened::Cold, &Stopped::Clean)
-    );
+    let undrained = Stopped::Unfinished("the serving loop ended with no drain".to_owned());
+    assert_eq!((tenured.open, &tenured.stopped), (Opened::Cold, &undrained));
     assert_eq!(
         tenured.ended.as_deref(),
         Some("Exit::Rerun(Unwound)"),

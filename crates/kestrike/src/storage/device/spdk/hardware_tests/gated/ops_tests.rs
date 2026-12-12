@@ -499,17 +499,80 @@ fn the_pattern_is_acknowledged_and_a_warm_tenure_serves_its_last_fills_and_misse
     }
 }
 
-fn requesting(
-    request: Arc<AtomicBool>,
+fn raising(
+    flags: Vec<Arc<AtomicBool>>,
     at: impl Fn(Request, Option<Outcome>) -> bool + 'static,
 ) -> Link {
     Box::new(move |turned, _| {
         if let (Some(asked), ended) = turned
             && at(asked, ended)
         {
-            request.store(true, Ordering::Release);
+            flags
+                .iter()
+                .for_each(|flag| flag.store(true, Ordering::Release));
         }
     })
+}
+
+#[test]
+fn a_stop_raised_with_no_finished_drain_reads_unfinished() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let acked = |asked: Request, ended| asked.key == 18 && ended == Some(Outcome::Acked);
+    let plant = Plant {
+        link: Some(raising(vec![Arc::clone(&stop)], acked)),
+        ..Plant::default()
+    };
+    let run = Run {
+        stop: Some(&stop),
+        ..Run::of(1)
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        plant,
+        &[fill(18, 1, 0)],
+    );
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("a stop raised outside the drain: {tenured:?}");
+    };
+    let undrained = [
+        "the serving loop ended with no drain",
+        "the serving loop ended ahead of the drain",
+    ];
+    assert!(undrained.iter().any(|why| cut.starts_with(why)), "{cut}");
+
+    let (stop, requested) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let flying = |asked: Request, ended: Option<Outcome>| asked.key == 19 && ended.is_none();
+    let flags = vec![Arc::clone(&stop), Arc::clone(&requested)];
+    let plant = Plant {
+        link: Some(raising(flags, flying)),
+        ..Plant::default()
+    };
+    let run = Run {
+        stop: Some(&stop),
+        requested: Some(&requested),
+        ..Run::of(2)
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        plant,
+        &[fill(19, 1, 0)],
+    );
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("a stop raised while the drain waited: {tenured:?}");
+    };
+    assert!(
+        cut.starts_with("the serving loop ended ahead of the drain"),
+        "{cut}"
+    );
 }
 
 #[test]
@@ -521,7 +584,7 @@ fn a_stop_request_with_a_fill_in_flight_ends_the_fill_ahead_of_a_clean_stop() {
     let requested = Arc::new(AtomicBool::new(false));
     let at = |asked: Request, ended: Option<Outcome>| asked.op == Op::Fill && ended.is_none();
     let (plant, log) = logged(Plant {
-        link: Some(requesting(Arc::clone(&requested), at)),
+        link: Some(raising(vec![Arc::clone(&requested)], at)),
         ..Plant::default()
     });
     let first = Run {
@@ -604,7 +667,7 @@ fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure
     let requested = Arc::new(AtomicBool::new(false));
     let at = |asked: Request, ended| asked.key == 5 && ended == Some(Outcome::Acked);
     let plant = Plant {
-        link: Some(requesting(Arc::clone(&requested), at)),
+        link: Some(raising(vec![Arc::clone(&requested)], at)),
         ..Plant::default()
     };
     let first = Run {

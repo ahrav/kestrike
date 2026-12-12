@@ -1499,13 +1499,15 @@ impl Serving<'_, '_> {
         Ok(())
     }
 
-    /// `closed` returns the drain cut if present. After a clean drain, it returns any checkpoint deadline error at
-    /// the reading `now`.
     fn closed(&self, now: Option<u64>) -> Option<String> {
         match (&self.cut, &self.drain) {
             (Some(cut), _) => Some(cut.clone()),
             (None, Some(drain)) if self.drained => drain.closed(now).err(),
-            (None, _) => None,
+            (None, Some(_)) => Some("the serving loop ended ahead of the drain".to_owned()),
+            (None, None) if self.server.is_some() => {
+                Some("the serving loop ended with no drain".to_owned())
+            }
+            (None, None) => None,
         }
     }
 }
