@@ -49,6 +49,12 @@ fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
         "the list of hashed paths grows past 2048 bytes"
     );
     let first = top.join(super::below_top(hashed[0]));
+    let lock = top.join("Cargo.lock");
+    let whole = fs::read(&lock).expect("the lock file").len() + 1;
+    assert!(
+        whole > 1 << 16,
+        "the lock file's read buffer is the largest request"
+    );
     let read = |limit: usize, reserving: bool| {
         limited(limit, || match reserving {
             true => tree_digest_reserving(judge, &top),
@@ -56,18 +62,28 @@ fn each_limit_gives_the_build_s_digest_or_a_refused_reservation() {
         })
     };
     for reserving in [false, true] {
-        let least = if reserving { (1 << 22) + 1 } else { 1 << 16 };
+        let least = if reserving { (1 << 22) + 1 } else { whole };
         assert_eq!(
             refusal(read(2048, reserving)),
             Ok(PathBuf::new()),
             "the list's growth"
         );
-        for limit in [8192, 1 << 15, least - 1] {
+        let small = if reserving { least - 1 } else { (1 << 16) - 1 };
+        for limit in [8192, 1 << 15, small] {
             assert_eq!(
                 refusal(read(limit, reserving)),
                 Ok(first.clone()),
                 "{limit}: a read buffer"
             );
+        }
+        if !reserving {
+            for limit in [1 << 16, whole - 1] {
+                assert_eq!(
+                    refusal(read(limit, reserving)),
+                    Ok(lock.clone()),
+                    "{limit}: the lock file's length and one byte"
+                );
+            }
         }
         for limit in [least, 1 << 23, usize::MAX] {
             assert_eq!(

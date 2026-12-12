@@ -556,11 +556,14 @@ fn parsed(listing: &[u8]) -> Result<BTreeMap<Text, Listed>, Refusal> {
 /// package at that commit, so the hashed files are those [`listed_files`] selects from the commit's
 /// own entries, a regular file being an entry whose mode starts with `100`. It reads each selected
 /// file's blob by the object id `blobs` holds for it, the listing under the frozen paths, at the
-/// file's path below the repository's top, and hashes it before it reads the next. It gives `None`
+/// file's path below the repository's top, and hashes it before it reads the next: the lock file's
+/// blob as the closure of the tools package and the workflow's as the launcher's pin line, by
+/// [`digest_line`], and every other blob whole. It gives `None`
 /// where the commit holds no hashed file in the library's directory or `blobs` holds no entry of a
 /// selected file, and `null` where Git cannot list the package, the listing holds an entry the
 /// build script stops at, the commit holds an entry at or below a path of `judges::absent`, the
-/// entry of a selected file in `blobs` is no regular file or Git cannot read a blob.
+/// entry of a selected file in `blobs` is no regular file, Git cannot read a blob or the
+/// projection refuses the lock file's or the workflow's blob.
 ///
 /// [`listed_files`]: crate::judges::listed_files
 fn frozen_build(
@@ -608,10 +611,13 @@ fn frozen_build(
         }
         let id = os(&frozen.id)?;
         let words = [OsStr::new("cat-file"), OsStr::new("blob"), id.as_os_str()];
-        match git(environ, root, &words)? {
-            Ok(data) => lines.push_str(&digest_line(path, &data)),
-            Err(_) => return Ok(Some(Value::Null)),
-        }
+        let Some(line) = git(environ, root, &words)?
+            .ok()
+            .and_then(|data| digest_line(path, &data))
+        else {
+            return Ok(Some(Value::Null));
+        };
+        lines.push_str(&line);
     }
     Ok(Some(Value::String(Text::from(hexdigest(lines.as_bytes())))))
 }

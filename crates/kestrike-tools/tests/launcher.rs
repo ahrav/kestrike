@@ -622,6 +622,26 @@ fn the_pin_is_read_by_the_line_rule() {
             Pin::NoneSingle,
         ),
         (
+            "value with a vertical tab",
+            lf.replace(&quoted, "\"1.99\u{b}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "value with a form feed",
+            lf.replace(&quoted, "\"1.99\u{c}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "a control byte in the value",
+            lf.replace(&quoted, "\"1.99\u{2}.0\u{7f}\""),
+            Pin::NotInstalled("1.99\u{2}.0\u{7f}"),
+        ),
+        (
+            "bytes above ASCII in the value",
+            lf.replace(&quoted, "\"1.99\u{a0}.0\u{2003}\""),
+            Pin::NotInstalled("1.99\u{a0}.0\u{2003}"),
+        ),
+        (
             "an empty value on the line before",
             lf.replace("env:\n", "env:\n  STABLE: \"\"\n"),
             Pin::Read,
@@ -689,6 +709,138 @@ fn the_pin_is_read_by_the_line_rule() {
         tree.workflow().display()
     );
     refused_early(&tree, "no pin and no rustup", &output, &line);
+}
+
+/// What the launcher makes of a pin under one locale: it builds with the pin, it reads the pin and
+/// finds it in no line of rustup's list, or it refuses the workflow.
+#[derive(Clone, Copy)]
+enum Taken {
+    Builds,
+    Listed,
+    Refused,
+}
+
+/// The chaos digests hash the pin's line where every byte of the pin is ASCII graphic, 0x21 to 0x7E, and
+/// the launcher builds with such a pin under the C locale and under `C.UTF-8` alike. The digests refuse a
+/// workflow whose pin holds another byte, whatever the launcher makes of it: the launcher reads a pin
+/// with U+2003 or with a byte that is no UTF-8 under the C locale and refuses it under `C.UTF-8`, and it
+/// refuses a pin with a tab under both. The case fails on a host whose bash reads a letter of two bytes
+/// as one character under the C locale or as two under `C.UTF-8`.
+#[test]
+fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
+    use kestrike_tools::chaos_contract::projection::Input;
+    use kestrike_tools::python::hexdigest;
+
+    let locales = [("C", "2"), ("C.UTF-8", "1")];
+    for (locale, letters) in locales {
+        let mut command = Command::new(bash());
+        command
+            .args(["-c", r#"letter=$'\xc3\xa9'; printf '%s' "${#letter}""#])
+            .env_clear()
+            .env("LC_ALL", locale);
+        let output = finish(command, b"");
+        assert_eq!(output.status.code(), Some(0), "{locale}: {output:?}");
+        assert_eq!(text(&output.stderr), "", "{locale}: bash takes the locale");
+        assert_eq!(
+            text(&output.stdout),
+            letters,
+            "{locale}: the characters bash counts in a letter of two bytes"
+        );
+    }
+    let rows: [(&str, &[u8], bool, [Taken; 2]); 4] = [
+        (
+            "a plain pin",
+            PIN.as_bytes(),
+            true,
+            [Taken::Builds, Taken::Builds],
+        ),
+        (
+            "a pin with U+2003",
+            "1.99\u{2003}.0".as_bytes(),
+            false,
+            [Taken::Listed, Taken::Refused],
+        ),
+        (
+            "a pin with a byte that is no UTF-8",
+            b"1.99\xff.0",
+            false,
+            [Taken::Listed, Taken::Refused],
+        ),
+        (
+            "a pin with a tab",
+            b"1.99\t.0",
+            false,
+            [Taken::Refused, Taken::Refused],
+        ),
+    ];
+    for (row, pin, hashed, taken) in rows {
+        let workflow = [
+            &b"name: checks\nenv:\n  STABLE: \""[..],
+            pin,
+            b"\"\njobs:\n",
+        ]
+        .concat();
+        match Input::Pin.sha256(&workflow) {
+            Ok(digest) => {
+                assert!(hashed, "{row}: the digests hash the pin's line");
+                let line = [&b"  STABLE: \""[..], pin, b"\"\n"].concat();
+                let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                assert_eq!(digest, hexdigest(&line), "{row}");
+            }
+            Err(refusal) => {
+                assert!(!hashed, "{row}: the digests refuse the workflow");
+                assert!(refusal.reason().contains("no single STABLE"), "{row}");
+            }
+        }
+        for ((locale, _), taken) in locales.into_iter().zip(taken) {
+            let row = format!("{row} under {locale}");
+            assert!(
+                !hashed || matches!(taken, Taken::Builds),
+                "{row}: the launcher builds with each pin the digests hash"
+            );
+            let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+            fs::write(tree.workflow(), &workflow).expect("the row's workflow is written");
+            let output = tree.start(
+                &tree.launcher(),
+                &tree.at("caller"),
+                &tree.default_path(),
+                &[("LC_ALL", locale)],
+                &["scan-weakened-tests"],
+            );
+            match taken {
+                Taken::Builds => {
+                    ran(&row, &output, 2);
+                    assert_eq!(
+                        tree.take_log(),
+                        tree.resolved(text(pin), ("unset", "unset"), 2),
+                        "{row}"
+                    );
+                }
+                Taken::Listed => {
+                    let line = [
+                        &b"tool.sh: the pinned toolchain "[..],
+                        pin,
+                        format!("-{HOST} is not installed; install it with: ").as_bytes(),
+                        b"rustup toolchain install ",
+                        pin,
+                        b"\n",
+                    ]
+                    .concat();
+                    assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+                    assert_eq!(output.stderr, line, "{row}: {output:?}");
+                    assert!(output.stdout.is_empty(), "{row}: {output:?}");
+                    assert_eq!(tree.take_log(), tree.resolved_until(2), "{row}");
+                }
+                Taken::Refused => {
+                    let line = format!(
+                        "{} pins no single STABLE toolchain",
+                        tree.workflow().display()
+                    );
+                    refused_early(&tree, &row, &output, &line);
+                }
+            }
+        }
+    }
 }
 
 /// The launcher follows workflow symlinks and checks the target type before opening the file, so it
