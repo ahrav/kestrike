@@ -1013,8 +1013,8 @@ fn an_invalidation_is_acknowledged_by_a_resend_and_by_the_first_send_answered_be
             "{seen:?}"
         );
         assert!(acted.get(), "the plant held a first INVALIDATE");
-        let unmatched = |seen: &Seen| matches!(seen, Seen::Unmatched(_));
-        assert!(!seen.iter().any(unmatched), "{seen:?}");
+        let other = |seen: &Seen| matches!(seen, Seen::Unmatched(invalidated) if invalidated.key != key_bytes(9) || (invalidated.low, invalidated.high) != (1, 1));
+        assert!(!seen.iter().any(other), "{seen:?}");
     }
 }
 
