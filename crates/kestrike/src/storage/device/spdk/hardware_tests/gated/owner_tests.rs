@@ -47,7 +47,7 @@ enum Unstopped {
     AtConnect,
 }
 
-struct Doubled {
+pub(super) struct Doubled {
     registry: Control,
     limits: ReservationLimits,
     pinned: Option<Pair>,
@@ -56,7 +56,7 @@ struct Doubled {
 }
 
 impl Doubled {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             registry: registry(),
             limits: ReservationLimits::new(8, 2, 1_000_000, 1_000_000).unwrap(),
@@ -107,7 +107,7 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     }
 }
 
-fn shape() -> Shape {
+pub(super) fn shape() -> Shape {
     Shape {
         bytes: 64 << 20,
         keys: 24,
@@ -127,7 +127,7 @@ fn shape() -> Shape {
     }
 }
 
-const PATTERN: Pattern = Pattern {
+pub(super) const PATTERN: Pattern = Pattern {
     fills: 24,
     invalidations: 8,
 };
@@ -164,7 +164,7 @@ impl Drop for Flag {
     }
 }
 
-fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
+pub(super) fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     let mut rig = Sim::new(arena, shape().bytes);
     let drivers = Rc::new(Cell::new(0));
     let counted = Rc::clone(&drivers);
@@ -176,52 +176,69 @@ fn rig(arena: &BufferArena<TestPlatform>) -> (Sim<'_>, Rc<Cell<u32>>) {
     (rig, drivers)
 }
 
-struct Run<'r> {
-    ordinal: u64,
-    pair: Pair,
-    pattern: Pattern,
-    stopped: bool,
-    patience_us: u64,
-    opened: &'r dyn Fn(&Setup),
-    ticks_ns: &'r dyn Fn() -> Option<u64>,
-    publish: &'r Publisher<'r>,
-    shape: Shape,
-    stop: Option<&'r AtomicBool>,
-    local: Option<FreshRecords<'r>>,
-    stops_at_open: bool,
+pub(super) struct Run<'r> {
+    pub(super) ordinal: u64,
+    pub(super) pair: Pair,
+    pub(super) pattern: Pattern,
+    pub(super) stopped: bool,
+    pub(super) patience_us: u64,
+    pub(super) limit_s: u64,
+    pub(super) opened: &'r dyn Fn(&Setup),
+    pub(super) ticks_ns: &'r dyn Fn() -> Option<u64>,
+    pub(super) timed: bool,
+    pub(super) clock_us: &'r dyn Fn() -> Option<u64>,
+    pub(super) publish: &'r Publisher<'r>,
+    pub(super) shape: Shape,
+    pub(super) stop: Option<&'r AtomicBool>,
+    pub(super) requested: Option<&'r AtomicBool>,
+    pub(super) local: Option<FreshRecords<'r>>,
+    pub(super) stops_at_open: bool,
 }
 
+pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
+pub(super) const LIMIT_S: u64 = 60;
+
 impl Run<'_> {
-    fn of(ordinal: u64) -> Self {
+    pub(super) fn of(ordinal: u64) -> Self {
         Self {
             ordinal,
             pair: own(),
             pattern: PATTERN,
             stopped: false,
             patience_us: 10_000_000,
+            limit_s: LIMIT_S,
             opened: &|_| {},
             ticks_ns: &boot_ticks,
+            timed: true,
+            clock_us: &super::super::cell::measure::clock_us,
             publish: &state::publish,
             shape: shape(),
             stop: None,
+            requested: None,
             local: None,
             stops_at_open: true,
         }
     }
 }
 
-fn tenured_by<'a, R, W>(rig: &mut R, doubled: &mut W, setup: &Setup, run: Run<'_>) -> Tenured
+pub(super) fn tenured_by<'a, R, W>(
+    rig: &mut R,
+    doubled: &mut W,
+    setup: &Setup,
+    run: Run<'_>,
+) -> Tenured
 where
     R: CellRig<'a>,
     W: Inside<'a, R>,
 {
-    let owned = AtomicBool::new(run.stopped);
+    let (owned, asked) = (AtomicBool::new(run.stopped), AtomicBool::new(false));
     let stop = run.stop.unwrap_or(&owned);
+    let requested = run.requested.unwrap_or(&asked);
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
     let opened = || {
         (run.opened)(setup);
         if run.stops_at_open {
-            stop.store(true, Ordering::Release);
+            requested.store(true, Ordering::Release);
         }
     };
     let shape = run.shape.clone();
@@ -232,6 +249,7 @@ where
             while !done.load(Ordering::Acquire) {
                 if started.elapsed() > WATCHDOG {
                     fired.store(true, Ordering::Release);
+                    requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
                     return;
                 }
@@ -247,10 +265,15 @@ where
                 local: run.local.unwrap_or_else(|| owner_records(setup)),
                 shape: &shape,
                 pattern: run.pattern,
+                seed: SEED,
+                requested,
                 stop,
+                limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,
                 ticks_ns: run.ticks_ns,
+                clock_us: run.clock_us,
+                timed: &|| run.timed,
                 publish: run.publish,
             },
         );
@@ -268,7 +291,7 @@ fn tenure_of(rig: &mut Sim<'_>, doubled: &mut Doubled, setup: &Setup, ordinal: u
     tenured_by(rig, doubled, setup, Run::of(ordinal))
 }
 
-fn record(setup: &Setup, name: &str) -> serde_json::Value {
+pub(super) fn record(setup: &Setup, name: &str) -> serde_json::Value {
     let text = state::read(&setup.state, name).unwrap().expect(name);
     serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap()
 }
@@ -313,7 +336,7 @@ fn store_in(state: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-fn shard_record(setup: &Setup) -> ShardRecord {
+pub(super) fn shard_record(setup: &Setup) -> ShardRecord {
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     *client
         .read::<ShardRecord>(Key::Shard(shard))
@@ -434,6 +457,30 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert!(open["session"].as_u64() > Some(named.session));
     let named = shard_record(&setup).checkpoint.expect("a named checkpoint");
     assert_eq!(Some(named.session), open["session"].as_u64());
+}
+
+#[test]
+fn a_stop_request_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let requested = AtomicBool::new(true);
+    let run = Run {
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Refused, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!((rig.stops, drivers.get(), rig.contained), (1, 1, 0));
+    assert_eq!(
+        record(&setup, "cell-gated.1")["first_publish"],
+        serde_json::Value::Null
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
 }
 
 #[test]
@@ -698,6 +745,30 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
     );
     assert_eq!((drivers.get(), rig.stops), (1, 1));
     std::fs::remove_dir(setup.state.join("cell-open.1")).unwrap();
+}
+
+#[test]
+fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_object() {
+    let keyed = |keys| Shape { keys, ..shape() };
+    let puts = u64::from(crate::net::owner_tests::OWNER.put.puts);
+    let largest = shape().largest().unwrap() as u64;
+    let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
+    for keys in [1, shape().keys, 100] {
+        let slots = sizing::object_slots(&keyed(keys)).unwrap();
+        assert!(slots > keys + puts + retired, "{keys} keys: {slots} slots");
+    }
+
+    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    assert!(sizing::storage(&shape(), &sized.layout).is_ok());
+    let packed = Shape {
+        keys: 300,
+        ..shape()
+    };
+    let sized = sizing::sized(&packed, PATTERN, &BOUNDS).unwrap();
+    let refused = sizing::storage(&packed, &sized.layout)
+        .err()
+        .unwrap_or_default();
+    assert!(refused.contains("the resident pattern"), "{refused}");
 }
 
 #[test]
@@ -1210,7 +1281,8 @@ fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_th
 #[test]
 fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_store_write() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let bound = sizing::CAPTURE_SLOTS as u64;
+    let overhead = sizing::object_slots(&keyed(0)).unwrap();
+    let bound = sizing::CAPTURE_SLOTS as u64 - overhead + 1;
     let past = sizing::sized(&keyed(bound), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
     let below = sizing::sized(&keyed(bound - 1), PATTERN, &BOUNDS);
@@ -1334,10 +1406,8 @@ fn a_serving_end_other_than_a_requested_stop_is_named_beside_an_accepted_open() 
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
-    assert_eq!(
-        (tenured.open, &tenured.stopped),
-        (Opened::Cold, &Stopped::Clean)
-    );
+    let undrained = Stopped::Unfinished("the serving loop ended with no drain".to_owned());
+    assert_eq!((tenured.open, &tenured.stopped), (Opened::Cold, &undrained));
     assert_eq!(
         tenured.ended.as_deref(),
         Some("Exit::Rerun(Unwound)"),
@@ -1555,6 +1625,32 @@ fn the_start_record_names_the_first_publish_ahead_of_the_one_accepted_open_recor
         .filter(|(name, _)| name == "cell-open.1")
         .count();
     assert_eq!(opens, 1, "{order:?}");
+}
+
+#[test]
+fn a_shape_whose_get_reserves_leave_no_slot_for_a_put_is_refused_ahead_of_the_store() {
+    let members = serde_json::json!({
+        "read_ops": 1,
+        "read_commands": 4,
+        "read_ahead": 0,
+        "buffer_bytes": 16_384,
+        "table_depth": 8,
+        "metadata_commands": 1,
+    });
+    let record = super::super::cell::shape::Record::parse(members.to_string().as_bytes());
+    let single = Shape {
+        concurrency: 1,
+        record: Some(record.unwrap()),
+        ..shape()
+    };
+    let setup = owner_setup();
+    let run = Run {
+        shape: single,
+        ..Run::of(1)
+    };
+    let tenured = refused_with_no_driver(&setup, run, "sizing-pattern");
+    let reason = tenured.reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("no request slot for a PUT"), "{tenured:?}");
 }
 
 #[test]

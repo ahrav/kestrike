@@ -1,0 +1,640 @@
+//! The cell's [`Ops`] use the cache's wire client to reach the gated owner's endpoint over the memory link. The
+//! client sends each fill, invalidation and get as frames.
+//!
+//! Invariants:
+//!
+//! - ONE-FLIGHT: at most one operation is in flight, and its end reaches `settle` under the id `start` took.
+//! - ACK-BY-OWNER: a fill reads `Acked` only on `UploadOutcome::Published`, and an invalidation only on an
+//!   `Invalidated` that names its key, its interval and a request number this operation sent.
+//! - HIT-ON-COMPLETE: a get reads `Hit` only where the client's get ended `Complete` with its fragments taken in
+//!   order. `Getting::step` builds a `Verified` from the taken bytes only for a `Hit`.
+//! - CLASS-FIRST: a request whose class names no class of the shape ends `Error` before any frame is sent.
+//! - BOUNDED: A fill or get still pending when its turn-clock wait expires has `BACKSTOP_US` more to finish.
+
+use std::cell::RefCell;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, Verified, content, key_bytes};
+use crate::failover::route::HighWater;
+use crate::net::link::{LinkEnd, Net};
+use crate::net::owner_tests::{OWNER, PRINCIPALS, configured_client, packet_arena};
+use crate::net::ownership::Shard;
+use crate::net::{
+    Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
+    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes,
+    SupplyRefused, UploadConfig, UploadOutcome,
+};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind};
+
+/// Upload source slots; each holds one fragment the owner has not yet confirmed.
+const SOURCES: u32 = 8;
+/// Each operation's wait, in microseconds of the turn clock.
+const WAIT_US: u64 = 5_000_000;
+/// Microseconds of the turn clock between two sends of one invalidation.
+const RESEND_US: u64 = 20_000;
+/// A fill or get still pending `BACKSTOP_US` after its wait expires triggers cancellation.
+const BACKSTOP_US: u64 = 100_000;
+/// The TTL is approximately 49.7 days.
+const TTL_MS: u32 = u32::MAX;
+const ROUTES: u32 = 8;
+
+/// The retry budgets end a fill or get within [`WAIT_US`] when the owner stays silent.
+fn config() -> ClientConfig {
+    ClientConfig {
+        endpoint: OWNER.endpoint,
+        principal: PRINCIPALS[0],
+        caps: OWNER.caps,
+        fetch: FetchConfig {
+            retry_us: 3_000,
+            attempts: 30,
+            window: 4,
+            boxes: 16,
+        },
+        upload: UploadConfig {
+            retry_us: 3_000,
+            attempts: 20,
+        },
+        bootstrap_retry_us: 20_000,
+        bootstrap_attempts: 50,
+        batch: 8,
+    }
+}
+
+/// A planted fault for one tenure's operations. [`Wire::new`] takes the thread's plant and leaves the default.
+#[derive(Default)]
+pub(super) struct Plant {
+    pub(super) wait_us: Option<u64>,
+    /// `high_past` increases each outgoing INVALIDATE's upper bound; the operation still waits for confirmation of
+    /// its original interval.
+    pub(super) high_past: u64,
+    /// The link callback receives the in-flight request or the completed request and its outcome each turn, as
+    /// available.
+    pub(super) link: Option<Link>,
+    pub(super) seen: Option<Rc<RefCell<Vec<Seen>>>>,
+}
+
+pub(super) type Link = Box<dyn for<'x> FnMut((Option<Request>, Option<Outcome>), &mut Net<'x>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Seen {
+    Uploaded(UploadOutcome),
+    /// A get's end with the count of bytes taken.
+    Fetched(Fetched, usize),
+    Late(Op),
+    Unmatched(Invalidated),
+    Refused(Op),
+}
+
+thread_local! {
+    pub(super) static PLANT: RefCell<Plant> = RefCell::new(Plant::default());
+}
+
+pub(super) struct Memory {
+    packets: BufferArena<TestPlatform>,
+    sourcing: BufferArena<TestPlatform>,
+    releases: Releases,
+}
+
+impl Memory {
+    pub(super) fn new() -> Result<Self, String> {
+        let mut budget = EngineBudget::new(1 << 20);
+        let releases = Releases::new(config().caps.slots, &mut budget)
+            .map_err(|error| format!("the client's release board {error:?}"))?;
+        Ok(Self {
+            packets: packet_arena(32, 16_384),
+            sourcing: crate::storage::owner_fixture::arena(SOURCES),
+            releases,
+        })
+    }
+
+    pub(super) fn pool(&self) -> Result<PacketPool<'_>, String> {
+        PacketPool::new(&self.packets, PoolKind::PacketReceive, 8)
+            .map_err(|error| format!("the client's packet pool {error:?}"))
+    }
+}
+
+type Wired<'m> = Client<'m, LinkEnd<'m>>;
+
+struct Flight {
+    id: u64,
+    request: Request,
+    end_us: u64,
+    stage: Stage,
+}
+
+enum Stage {
+    Fill(Filling),
+    Invalidate(Invalidating),
+    Get(Getting),
+}
+
+#[derive(Clone, Copy)]
+struct Deadlines {
+    now_us: u64,
+    end_us: u64,
+}
+
+impl Deadlines {
+    fn passed(self) -> bool {
+        self.now_us >= self.end_us
+    }
+
+    fn left(self) -> u64 {
+        self.end_us.saturating_sub(self.now_us)
+    }
+
+    fn late(self) -> bool {
+        self.now_us >= self.end_us.saturating_add(BACKSTOP_US)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Retire {
+    Upload(RequestId),
+    Get(RequestId),
+}
+
+#[derive(Default)]
+struct Step {
+    outcome: Option<Outcome>,
+    seen: Option<Seen>,
+    retire: Option<Retire>,
+    verified: Option<Verified>,
+}
+
+impl Step {
+    fn ended(outcome: Outcome, seen: Seen, retire: Option<Retire>) -> Self {
+        Self {
+            outcome: Some(outcome),
+            seen: Some(seen),
+            retire,
+            verified: None,
+        }
+    }
+
+    fn error(retire: Option<Retire>) -> Self {
+        Self {
+            outcome: Some(Outcome::Error),
+            retire,
+            ..Self::default()
+        }
+    }
+}
+
+struct Filling {
+    lengths: (u32, u32),
+    body: Vec<u8>,
+    put: Option<RequestId>,
+    prepared: bool,
+    next: u32,
+}
+
+impl Filling {
+    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines) -> Step {
+        let Some(id) = self.put else {
+            if at.passed() {
+                return Step::ended(Outcome::Error, Seen::Late(Op::Fill), None);
+            }
+            let (key, version) = (key_bytes(request.key), CacheVersion(request.version));
+            match client.put(key, version, at.now_us, at.left()) {
+                Ok(id) => self.put = Some(id),
+                Err(PutRefused::RequestPressure) => {}
+                Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
+                    return Step::ended(Outcome::Error, Seen::Refused(Op::Fill), None);
+                }
+            }
+            return Step::default();
+        };
+        let retire = Some(Retire::Upload(id));
+        if let Some(outcome) = client.put_outcome(id) {
+            return Step::ended(uploaded(outcome), Seen::Uploaded(outcome), retire);
+        }
+        if at.late() {
+            client.cancel(id);
+            return Step::ended(Outcome::Error, Seen::Late(Op::Fill), retire);
+        }
+        if !self.prepared {
+            let (metadata, body) = self.lengths;
+            match client.prepare(id, metadata, body, TTL_MS) {
+                Ok(()) => self.prepared = true,
+                Err(PrepareRefused::Phase) => return Step::default(),
+                Err(PrepareRefused::Mismatch | PrepareRefused::Ttl) => {
+                    client.cancel(id);
+                    return Step::error(retire);
+                }
+            }
+        }
+        match self.supplied(client, id) {
+            Ok(()) => Step::default(),
+            Err(SupplyRefused::Length) => {
+                client.cancel(id);
+                Step::error(retire)
+            }
+            Err(_) => Step::default(),
+        }
+    }
+
+    /// Each call allows `SOURCES + 1` supply attempts, including attempts that redirect `next` to a requested
+    /// prefix.
+    fn supplied(&mut self, client: &mut Wired<'_>, id: RequestId) -> Result<(), SupplyRefused> {
+        let fragment = FRAGMENT_LEN as usize;
+        for _ in 0..=SOURCES {
+            let from = (self.next as usize).saturating_mul(fragment);
+            if from >= self.body.len() {
+                return Ok(());
+            }
+            let to = from.saturating_add(fragment).min(self.body.len());
+            match client.supply(id, self.next, &self.body[from..to]) {
+                Ok(_) | Err(SupplyRefused::Index) => self.next = self.next.saturating_add(1),
+                Err(SupplyRefused::Prefix(wanted)) if wanted != self.next => self.next = wanted,
+                Err(refused) => return Err(refused),
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Invalidating {
+    key: [u8; 32],
+    high: u64,
+    sent: Vec<u64>,
+    due_us: u64,
+}
+
+impl Invalidating {
+    fn step(&mut self, client: &mut Wired<'_>, past: u64, at: Deadlines) -> Step {
+        if at.passed() {
+            return Step::ended(Outcome::Error, Seen::Late(Op::Invalidate), None);
+        }
+        if at.now_us < self.due_us {
+            return Step::default();
+        }
+        self.due_us = at.now_us.saturating_add(RESEND_US);
+        match client.invalidate(self.key, 1, self.high.saturating_add(past)) {
+            Ok(request) => self.sent.push(request),
+            Err(PutRefused::RequestPressure) => {}
+            Err(PutRefused::NoSession | PutRefused::Unrouted | PutRefused::Interval) => {
+                return Step::ended(Outcome::Error, Seen::Refused(Op::Invalidate), None);
+            }
+        }
+        Step::default()
+    }
+}
+
+struct Getting {
+    lengths: (u32, u32),
+    largest: usize,
+    get: Option<RequestId>,
+    bytes: Vec<u8>,
+    ordered: bool,
+    over: bool,
+}
+
+impl Getting {
+    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines) -> Step {
+        let Some(id) = self.get else {
+            if at.passed() {
+                return Step::ended(Outcome::Error, Seen::Late(Op::Get), None);
+            }
+            let ((metadata, body), key) = (self.lengths, key_bytes(request.key));
+            match client.get(key, metadata, body, at.now_us, at.left()) {
+                Ok(id) => self.get = Some(id),
+                Err(GetRefused::ReceivePressure | GetRefused::RequestPressure) => {}
+                Err(GetRefused::NoSession | GetRefused::Unrouted) => {
+                    return Step::ended(Outcome::Error, Seen::Refused(Op::Get), None);
+                }
+            }
+            return Step::default();
+        };
+        let retire = Some(Retire::Get(id));
+        self.taken(client, id);
+        let Some(fetched_as) = client.outcome(id) else {
+            if at.late() {
+                client.cancel(id);
+                return Step::ended(Outcome::Error, Seen::Late(Op::Get), retire);
+            }
+            return Step::default();
+        };
+        let outcome = bounded(fetched(fetched_as, self.ordered), self.over);
+        let seen = Seen::Fetched(fetched_as, self.bytes.len());
+        let verified = (outcome == Outcome::Hit).then(|| Verified {
+            version: 0,
+            bytes: std::mem::take(&mut self.bytes),
+        });
+        Step {
+            verified,
+            ..Step::ended(outcome, seen, retire)
+        }
+    }
+
+    fn taken(&mut self, client: &mut Wired<'_>, id: RequestId) {
+        while let Some(fragment) = client.take(id) {
+            let fits = self.bytes.len().saturating_add(fragment.bytes().len()) <= self.largest;
+            self.over |= !fits;
+            match fragment.offset() == self.bytes.len() as u64 {
+                true if fits => self.bytes.extend_from_slice(fragment.bytes()),
+                true => {}
+                false => self.ordered = false,
+            }
+        }
+    }
+}
+
+fn lengths(class: Class) -> Option<(u32, u32)> {
+    Some((
+        u32::try_from(class.metadata).ok()?,
+        u32::try_from(class.body).ok()?,
+    ))
+}
+
+pub(super) fn uploaded(outcome: UploadOutcome) -> Outcome {
+    match outcome {
+        UploadOutcome::Published => Outcome::Acked,
+        UploadOutcome::Failed(_) => Outcome::Refused,
+        UploadOutcome::NotStarted | UploadOutcome::Unknown => Outcome::Error,
+    }
+}
+
+pub(super) fn fetched(outcome: Fetched, ordered: bool) -> Outcome {
+    match outcome {
+        Fetched::Complete if ordered => Outcome::Hit,
+        Fetched::Missing => Outcome::Miss,
+        _ => Outcome::Error,
+    }
+}
+
+pub(super) fn bounded(outcome: Outcome, over: bool) -> Outcome {
+    match outcome {
+        Outcome::Hit if over => Outcome::Error,
+        outcome => outcome,
+    }
+}
+
+pub(super) fn acknowledges(
+    key: &[u8; 32],
+    high: u64,
+    sent: &[u64],
+    invalidated: &Invalidated,
+) -> bool {
+    invalidated.key == *key
+        && (invalidated.low, invalidated.high) == (1, high)
+        && sent.contains(&invalidated.request)
+}
+
+pub(super) struct Wire<'m, 'c> {
+    client: Wired<'m>,
+    net: Rc<RefCell<Net<'m>>>,
+    routes: Arc<ShardRoutes>,
+    shard: Shard,
+    seed: u64,
+    classes: &'c [Class],
+    /// The largest metadata length and the largest body length among the shape's classes; every get uses them as
+    /// its caps.
+    caps: (u32, u32),
+    /// `largest` limits accepted hits to the maximum combined metadata and body length of any class.
+    largest: usize,
+    plant: Plant,
+    wait_us: u64,
+    turn: u64,
+    now_us: u64,
+    opened: bool,
+    failure: Option<String>,
+    flight: Option<Flight>,
+    last: Option<Request>,
+    ended: Option<(u64, Outcome)>,
+    verified: Option<Verified>,
+    retiring: Vec<Retire>,
+}
+
+impl<'m, 'c> Wire<'m, 'c> {
+    pub(super) fn new(
+        (memory, pool): (&'m Memory, &'m PacketPool<'m>),
+        (near, net): (LinkEnd<'m>, Rc<RefCell<Net<'m>>>),
+        shard: Shard,
+        (seed, classes): (u64, &'c [Class]),
+    ) -> Result<Self, String> {
+        let mut budget = EngineBudget::new(1 << 20);
+        let capacity = NonZeroU32::new(ROUTES).ok_or("the route table's capacity")?;
+        let routes = (ShardRoutes::new(capacity, &mut budget))
+            .map_err(|error| format!("the client's routes {error:?}"))?;
+        let routes = Arc::new(routes);
+        let sources = crate::net::sources(&memory.sourcing, SOURCES, &mut budget)
+            .map_err(|error| format!("the client's sources {error:?}"))?;
+        let nonce = |bytes: &mut [u8; 16]| {
+            *bytes = crate::net::boot_nonce()?;
+            Ok(())
+        };
+        let client = crate::storage::contain(|| {
+            let routes = Arc::clone(&routes);
+            let releases = &memory.releases;
+            configured_client(0, config(), pool, releases, near, sources, nonce, routes)
+        })
+        .map_err(|_| "the client's initialization panicked".to_owned())?;
+        let plant = PLANT.with(|plant| std::mem::take(&mut *plant.borrow_mut()));
+        let caps = (classes.iter().copied().filter_map(lengths))
+            .fold((0, 0), |(metadata, body), (m, b)| {
+                (metadata.max(m), body.max(b))
+            });
+        let largest = (classes.iter())
+            .map(|class| class.metadata.saturating_add(class.body))
+            .max()
+            .unwrap_or(0);
+        Ok(Self {
+            client,
+            net,
+            routes,
+            shard,
+            seed,
+            classes,
+            caps,
+            largest,
+            wait_us: plant.wait_us.unwrap_or(WAIT_US),
+            plant,
+            turn: 0,
+            now_us: 0,
+            opened: false,
+            failure: None,
+            flight: None,
+            last: None,
+            ended: None,
+            verified: None,
+            retiring: Vec::new(),
+        })
+    }
+
+    pub(super) fn at(&mut self, now_us: u64) {
+        self.now_us = self.now_us.max(now_us);
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        let bound = matches!(self.routes.route(self.shard), Some(HighWater::Bound(_)));
+        self.client.state() == SessionState::Active && bound
+    }
+
+    /// `in_flight` counts active operations, ended operations awaiting settlement, and cancelled uploads awaiting a
+    /// client outcome.
+    pub(super) fn in_flight(&self) -> usize {
+        let undecided = |retire: &&Retire| match retire {
+            Retire::Upload(id) => self.client.put_outcome(*id).is_none(),
+            Retire::Get(_) => false,
+        };
+        let cancelled = self.retiring.iter().filter(undecided).count();
+        usize::from(self.flight.is_some()) + usize::from(self.ended.is_some()) + cancelled
+    }
+
+    pub(super) fn take_verified(&mut self) -> Option<Verified> {
+        self.verified.take()
+    }
+
+    fn note(&self, seen: Seen) {
+        if let Some(log) = &self.plant.seen {
+            log.borrow_mut().push(seen);
+        }
+    }
+
+    fn end(&mut self, outcome: Outcome) {
+        if let Some(flight) = self.flight.take() {
+            self.last = Some(flight.request);
+            self.ended = Some((flight.id, outcome));
+        }
+    }
+
+    fn acknowledged(&mut self) {
+        while let Some(invalidated) = self.client.take_invalidated() {
+            let acked = match &self.flight {
+                Some(Flight {
+                    stage: Stage::Invalidate(asked),
+                    ..
+                }) => acknowledges(&asked.key, asked.high, &asked.sent, &invalidated),
+                _ => false,
+            };
+            match acked {
+                true => self.end(Outcome::Acked),
+                false => self.note(Seen::Unmatched(invalidated)),
+            }
+        }
+    }
+
+    fn retired(&mut self) {
+        let client = &mut self.client;
+        self.retiring.retain(|retire| match *retire {
+            Retire::Upload(id) => {
+                client.abandon(id);
+                !client.retire(id)
+            }
+            Retire::Get(id) => !client.retire(id),
+        });
+    }
+
+    fn progress(&mut self) {
+        let (client, past) = (&mut self.client, self.plant.high_past);
+        let Some(flight) = self.flight.as_mut() else {
+            return;
+        };
+        let at = Deadlines {
+            now_us: self.now_us,
+            end_us: flight.end_us,
+        };
+        let step = match &mut flight.stage {
+            Stage::Fill(filling) => filling.step(client, flight.request, at),
+            Stage::Invalidate(asked) => asked.step(client, past, at),
+            Stage::Get(getting) => getting.step(client, flight.request, at),
+        };
+        self.retiring.extend(step.retire);
+        if let Some(seen) = step.seen {
+            self.note(seen);
+        }
+        if let Some(outcome) = step.outcome {
+            self.verified = step.verified;
+            self.end(outcome);
+        }
+    }
+}
+
+impl Ops for Wire<'_, '_> {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        if self.flight.is_some() || self.ended.is_some() {
+            return Some(Outcome::Error);
+        }
+        self.verified = None;
+        let end_us = self.now_us.saturating_add(self.wait_us);
+        let class = self.classes.get(request.class).copied();
+        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
+        let stage = match (request.op, class, shaped) {
+            (Op::Invalidate, Some(_), _) => Stage::Invalidate(Invalidating {
+                key: key_bytes(request.key),
+                high: request.version,
+                sent: Vec::new(),
+                due_us: self.now_us,
+            }),
+            (Op::Fill, _, Some((class, lengths))) => Stage::Fill(Filling {
+                lengths,
+                body: content(self.seed, request.key, request.version, class.staged()),
+                put: None,
+                prepared: false,
+                next: 0,
+            }),
+            (Op::Get, _, Some(_)) => Stage::Get(Getting {
+                lengths: self.caps,
+                largest: self.largest,
+                get: None,
+                bytes: Vec::new(),
+                ordered: true,
+                over: false,
+            }),
+            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
+                self.last = Some(request);
+                self.ended = Some((id, Outcome::Error));
+                return None;
+            }
+        };
+        self.flight = Some(Flight {
+            id,
+            request,
+            end_us,
+            stage,
+        });
+        None
+    }
+
+    fn poll(&mut self) {
+        if self.failure.is_some() {
+            return;
+        }
+        if !self.opened {
+            self.client.session(self.now_us);
+            self.opened = true;
+        }
+        self.turn = self.turn.saturating_add(1);
+        self.net.borrow_mut().advance(self.turn);
+        let report = self.client.poll(self.now_us);
+        if let Some(error) = report.failed {
+            self.failure = Some(format!("the link failed with {error:?}"));
+        }
+        if self.client.state() == SessionState::Failed {
+            (self.failure).get_or_insert_with(|| "the client's session failed".to_owned());
+        }
+        self.acknowledged();
+        self.retired();
+        self.progress();
+        let turned = match (&self.flight, self.ended) {
+            (Some(flight), _) => (Some(flight.request), None),
+            (None, Some((_, outcome))) => (self.last, Some(outcome)),
+            (None, None) => (None, None),
+        };
+        if let Some(link) = self.plant.link.as_mut() {
+            link(turned, &mut self.net.borrow_mut());
+        }
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.failure.clone()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        ended.extend(self.ended.take());
+    }
+}

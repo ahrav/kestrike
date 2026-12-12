@@ -11,7 +11,10 @@ use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
-use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig};
+use crate::storage::{
+    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    VolumeWatermarks,
+};
 
 const GUARD_LIMIT: usize = 1 << 26;
 /// The layout reserves two checkpoint entries per key.
@@ -43,7 +46,7 @@ pub(crate) fn sized(
     pattern: Pattern,
     bounds: &SuffixBounds,
 ) -> Result<Sized, String> {
-    let slots = shape.keys.checked_add(1).ok_or("keys: past u64")?;
+    let slots = object_slots(shape)?;
     if slots > CAPTURE_SLOTS as u64 {
         return Err(format!(
             "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
@@ -105,14 +108,36 @@ pub(crate) fn carried(recorded: &Layout, needed: &Layout) -> Result<(), String> 
     ))
 }
 
+/// `record_units` is the largest class's charge in units, the gated storage's `Cmax`.
+fn record_units(shape: &Shape) -> Result<u64, String> {
+    Ok((shape.largest()? / IO_UNIT) as u64 + 2)
+}
+
+/// `retired_units` is the retired allowance `T`, two of the largest class's charges.
+fn retired_units(shape: &Shape) -> Result<u64, String> {
+    Ok(record_units(shape)?.saturating_mul(2).max(1))
+}
+
+/// The object slot pool holds one object of every key, one object of each PUT the endpoint admits at once, the
+/// retired objects the allowance admits at one unit each, and the one slot the watermarks keep free.
+pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
+    let (puts, retired) = (
+        u64::from(crate::net::owner_tests::OWNER.put.puts),
+        retired_units(shape)?,
+    );
+    (shape.keys.checked_add(puts))
+        .and_then(|slots| slots.checked_add(retired))
+        .and_then(|slots| slots.checked_add(1))
+        .ok_or_else(|| "keys: past u64".to_owned())
+}
+
 /// `storage` rejects a warm-load guard larger than 64 MiB and sets `recovery.input_bytes` to at least the guard
 /// size.
 pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlatform>, String> {
     let payload = shape.payload(layout)?;
-    let largest = shape.largest()?;
-    let slots = usize::try_from(shape.keys).map_err(|_| "keys: past usize")? + 1;
+    let slots = usize::try_from(object_slots(shape)?).map_err(|_| "keys: past usize")?;
     let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
-    let record_units = (largest / IO_UNIT) as u64 + 2;
+    let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
     let values = shape.values();
@@ -137,7 +162,7 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         .filter(|&guard| guard <= GUARD_LIMIT)
         .ok_or("bytes: the warm load's guard")?;
     recovery.input_bytes = recovery.input_bytes.max(guard);
-    let config = StorageConfig {
+    let mut config = StorageConfig {
         page_size: 4096,
         engine_budget: ENGINE_BUDGET,
         body_cap: (shape.classes.iter())
@@ -155,9 +180,8 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         reader_limit: 2,
         volume,
     };
-    let validated = config
-        .validate()
-        .map_err(|error| format!("storage config: {error:?}"))?;
+    let validated = watermarked(&mut config, retired_units(shape)?)?;
+    resident(shape, &validated)?;
     let limits = [slots; SHARDS];
     let fills = [shape.concurrency.max(1) as usize; SHARDS];
     let index = IndexConfig {
@@ -184,4 +208,50 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
     let placement = PlacementConfig { control_home: 0 };
     Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
         .map_err(|failure| format!("storage: {:?}", failure.error))
+}
+
+/// `resident` requires the placeable ceiling to hold the watermark's `low_units`, one largest charge for every key
+/// and every PUT the endpoint admits, the retired allowance, and `Cmax - 1` units of fragmentation per object slot.
+fn resident(shape: &Shape, validated: &ValidatedConfig) -> Result<(), String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let low = validated.structural_floor(puts).map_err(refused)?;
+    let retired = retired_units(shape)?;
+    let charge = (validated.structural_floor(1).map_err(refused)?)
+        .saturating_sub(validated.structural_floor(0).map_err(refused)?);
+    let charged = (shape.keys.checked_add(u64::from(puts)))
+        .and_then(|objects| objects.checked_mul(charge))
+        .and_then(|units| units.checked_add(retired));
+    let lost = object_slots(shape)?.checked_mul(charge.saturating_sub(1));
+    let needed = (charged.zip(lost))
+        .and_then(|(charged, lost)| charged.checked_add(lost))
+        .and_then(|units| units.checked_add(low))
+        .ok_or("bytes: the resident pattern's units")?;
+    let ceiling = validated.placeable_ceiling();
+    match needed <= ceiling {
+        true => Ok(()),
+        false => Err(format!(
+            "bytes: the resident pattern and the headroom watermark need {needed} units of the payload's {ceiling}"
+        )),
+    }
+}
+
+fn watermarked(config: &mut StorageConfig, retired_units: u64) -> Result<ValidatedConfig, String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let marks = |low_units| {
+        Some(VolumeWatermarks {
+            low_units,
+            min_free_slots: 1,
+            retired_units,
+        })
+    };
+    config.volume.maintenance = None;
+    let ceiling = config.validate().map_err(refused)?.placeable_ceiling();
+    config.volume.maintenance = marks(ceiling);
+    let puts = crate::net::owner_tests::OWNER.put.puts;
+    let floor = (config.validate().map_err(refused)?)
+        .structural_floor(puts)
+        .map_err(refused)?;
+    config.volume.maintenance = marks(floor);
+    config.validate().map_err(refused)
 }

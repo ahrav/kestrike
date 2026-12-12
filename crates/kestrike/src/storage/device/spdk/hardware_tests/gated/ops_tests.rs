@@ -1,0 +1,1409 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use super::super::cell::channel::{Call, Remote, Replied, Reply};
+use super::super::cell::measure::{Stopped, clock_us};
+use super::super::cell::ops::{Op, Ops, Outcome, Request, content, key_bytes};
+use super::super::cell::owner::{Opened, Shape};
+use super::super::cell::pattern::{Fate, Pattern as Acts};
+use super::super::cell::sim::{CYCLE, RUN, Sim};
+use super::ops::{self, Link, PLANT, Plant, Seen};
+use super::owner::{Drain, Tenured, boot_ticks};
+use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by};
+use super::sizing::Pattern;
+use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::records::CoveragePage;
+use crate::net::link::{Faults, Net};
+use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::store::Key;
+
+const SPAN: Duration = Duration::from_secs(20);
+const WAIT_US: u64 = 500_000;
+
+fn largest() -> usize {
+    shape().largest().unwrap()
+}
+
+fn largest_class() -> usize {
+    (shape().classes.iter())
+        .position(|class| class.staged() == largest())
+        .unwrap()
+}
+
+fn asked(op: Op, key: u64, version: u64, class: usize) -> Request {
+    Request {
+        op,
+        key,
+        version,
+        class,
+    }
+}
+
+fn fill(key: u64, version: u64, class: usize) -> Request {
+    asked(Op::Fill, key, version, class)
+}
+
+fn get(key: u64, class: usize) -> Request {
+    asked(Op::Get, key, 0, class)
+}
+
+fn invalidate(key: u64, version: u64) -> Request {
+    asked(Op::Invalidate, key, version, 0)
+}
+
+fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
+    content(SEED, key, version, shape().classes[class].staged())
+}
+
+type Log = Rc<RefCell<Vec<Seen>>>;
+type Planted = fn(Rc<Cell<bool>>) -> Plant;
+
+fn logged(plant: Plant) -> (Plant, Log) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let seen = Some(Rc::clone(&log));
+    (Plant { seen, ..plant }, log)
+}
+
+fn served(
+    (rig, doubled, setup): (&mut Sim<'_>, &mut Doubled, &Setup),
+    run: Run<'_>,
+    plant: Plant,
+    requests: &[Request],
+) -> (Tenured, Vec<Result<Reply, String>>) {
+    let asked = AtomicBool::new(false);
+    let requested = run.requested.unwrap_or(&asked);
+    let dir = setup.state.clone();
+    PLANT.with(|planted| *planted.borrow_mut() = plant);
+    let (tenured, replies) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let clock = clock_us as fn() -> Option<u64>;
+            let remote = Remote::adopt(&dir, (RUN, CYCLE), largest(), (clock, SPAN));
+            let replies = match remote {
+                Ok(mut remote) => (requests.iter()).map(|&ask| remote.call(ask)).collect(),
+                Err(why) => vec![Err(why)],
+            };
+            requested.store(true, Ordering::Release);
+            replies
+        });
+        let run = Run {
+            requested: Some(requested),
+            stops_at_open: false,
+            ..run
+        };
+        let tenured = tenured_by(rig, doubled, setup, run);
+        (tenured, client.join().unwrap())
+    });
+    let taken = PLANT.with(|planted| {
+        let planted = planted.borrow();
+        planted.link.is_none() && planted.seen.is_none() && planted.wait_us.is_none()
+    });
+    assert!(taken, "the tenure's operations took the plant");
+    (tenured, replies)
+}
+
+fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
+    (replies.iter())
+        .map(|reply| match reply {
+            Ok(reply) => reply.replied.clone(),
+            Err(why) => panic!("the owner answered no reply: {why}"),
+        })
+        .collect()
+}
+
+fn stamped(replied: &Replied, timed: bool) -> Option<&[u8]> {
+    match replied {
+        Replied::Hit {
+            version: 0,
+            bytes,
+            at_us,
+            judged_error: false,
+        } if at_us.is_some() == timed => Some(bytes),
+        _ => None,
+    }
+}
+
+fn hit(replied: &Replied) -> Option<&[u8]> {
+    stamped(replied, true)
+}
+
+fn faults(loss: u64) -> Faults {
+    Faults {
+        loss,
+        ..Faults::default()
+    }
+}
+
+fn lossy(op: Op, after: u64) -> Plant {
+    let mut from = None;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let asking = ended.is_none() && request.is_some_and(|request| request.op == op);
+        let delivered = net.report(0).delivered;
+        from = asking.then(|| from.unwrap_or(delivered));
+        let losing = from.is_some_and(|from| delivered.saturating_sub(from) >= after);
+        net.set_faults(0, faults(if losing { 100 } else { 0 }));
+    });
+    Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+/// The returned clock starts at the boot ticks and advances by at most one millisecond per successful read, even
+/// after a long pause of the thread that reads it.
+fn paced() -> impl Fn() -> Option<u64> {
+    const STEP_NS: u64 = 1_000_000;
+    let last = Cell::new(None::<(u64, u64)>);
+    move || {
+        let read = boot_ticks()?;
+        let shown = match last.get() {
+            Some((before, shown)) => shown + read.saturating_sub(before).min(STEP_NS),
+            None => read,
+        };
+        last.set(Some((read, shown)));
+        Some(shown)
+    }
+}
+
+fn invalidates(bytes: &[u8]) -> bool {
+    bytes.get(KIND_AT) == Some(&(Kind::Invalidate as u8))
+}
+
+fn first_invalidate(net: &mut Net<'_>) -> Option<Vec<u8>> {
+    let mut first = None;
+    net.retain(1, |bytes| match invalidates(bytes) && first.is_none() {
+        true => {
+            first = Some(bytes.to_vec());
+            false
+        }
+        false => true,
+    });
+    first
+}
+
+/// The link drops the first INVALIDATE. It preserves other traffic and drops later INVALIDATE frames whose bytes
+/// differ from the first resend.
+fn delivering_the_first_resend_alone(acted: Rc<Cell<bool>>) -> Plant {
+    let mut resend: Option<Vec<u8>> = None;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let asking = ended.is_none() && request.is_some_and(|request| request.op == Op::Invalidate);
+        if !asking {
+            return;
+        }
+        if !acted.get() {
+            acted.set(first_invalidate(net).is_some());
+            return;
+        }
+        net.retain(1, |bytes| {
+            !invalidates(bytes) || resend.get_or_insert_with(|| bytes.to_vec()).as_slice() == bytes
+        });
+    });
+    Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+fn delivering_the_first_send_in_place_of_its_resend(acted: Rc<Cell<bool>>) -> Plant {
+    let mut held = None;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let asking = ended.is_none() && request.is_some_and(|request| request.op == Op::Invalidate);
+        if !asking {
+            return;
+        }
+        if acted.get() {
+            net.retain(1, |bytes| !invalidates(bytes));
+            return;
+        }
+        match (first_invalidate(net), held.take()) {
+            (Some(first), None) => held = Some(first),
+            (Some(_), Some(first)) => {
+                net.inject(1, &first);
+                acted.set(true);
+            }
+            (None, kept) => held = kept,
+        }
+    });
+    Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+#[test]
+fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requests = [
+        fill(1, 1, 0),
+        get(1, 0),
+        invalidate(1, 1),
+        get(1, 0),
+        fill(1, 0, 0),
+        fill(1, 2, 0),
+        get(1, 0),
+        invalidate(1, 0),
+        invalidate(1, 2),
+        get(1, 0),
+        fill(1, 2, 0),
+        fill(1, 3, 0),
+        get(1, 0),
+    ];
+    let (plant, log) = logged(Plant::default());
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &requests,
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped, &tenured.ended),
+        (Opened::Cold, &Stopped::Clean, &None),
+        "{tenured:?}"
+    );
+    let seen = replied(&replies);
+    let hits: Vec<_> = (seen.iter())
+        .map(|replied| hit(replied).is_some())
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            false, true, false, false, false, false, true, false, false, false, false, false, true
+        ],
+        "{seen:?}"
+    );
+    assert_eq!(
+        [&seen[0], &seen[2], &seen[3], &seen[4], &seen[5], &seen[7]],
+        [
+            &Replied::Acked,
+            &Replied::Acked,
+            &Replied::Miss,
+            &Replied::Refused,
+            &Replied::Acked,
+            &Replied::Error
+        ]
+    );
+    assert_eq!(
+        seen[8..12],
+        [
+            Replied::Acked,
+            Replied::Miss,
+            Replied::Refused,
+            Replied::Acked
+        ],
+        "{seen:?}"
+    );
+    assert_eq!(hit(&seen[1]), Some(&bytes(1, 1, 0)[..]));
+    assert_eq!(hit(&seen[6]), Some(&bytes(1, 2, 0)[..]));
+    assert_eq!(hit(&seen[12]), Some(&bytes(1, 3, 0)[..]));
+    let session = record(&setup, "cell-open.1")["session"].as_u64();
+    for reply in &replies {
+        assert_eq!(reply.as_ref().ok().map(|reply| reply.session), session);
+    }
+    let local = |seen: &&Seen| matches!(seen, Seen::Refused(_) | Seen::Late(_));
+    let locals: Vec<_> = log.borrow().iter().filter(local).copied().collect();
+    assert_eq!(locals, [Seen::Refused(Op::Invalidate)], "an empty interval");
+    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Contended));
+    assert!(log.borrow().contains(&refused), "{:?}", log.borrow());
+
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &[fill(1, 2, 0), get(1, 0)],
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(
+        seen[0],
+        Replied::Refused,
+        "version 2 stays covered: {seen:?}"
+    );
+    assert_eq!(hit(&seen[1]), Some(&bytes(1, 3, 0)[..]), "{seen:?}");
+}
+
+#[test]
+fn a_hit_s_stamp_is_the_cell_clock_read_while_the_get_was_served() {
+    const SHIFT_US: u64 = 1 << 40;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let shifted = || clock_us().map(|now| now + SHIFT_US);
+    let run = Run {
+        clock_us: &shifted,
+        ..Run::of(1)
+    };
+    let before = shifted().unwrap();
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(21, 1, 0), get(21, 0)],
+    );
+    let after = shifted().unwrap();
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    let Replied::Hit {
+        at_us: Some(at_us), ..
+    } = told[1]
+    else {
+        panic!("a timed hit: {told:?}");
+    };
+    assert!(
+        (before..=after).contains(&at_us),
+        "{before} {at_us} {after}"
+    );
+}
+
+#[test]
+fn one_fill_and_one_get_of_the_largest_class_complete() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let requests = [fill(2, 1, class), get(2, class)];
+    let run = Run {
+        timed: false,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(seen[0], Replied::Acked, "{seen:?}");
+    assert_eq!(stamped(&seen[1], false).map(<[u8]>::len), Some(largest()));
+    assert_eq!(stamped(&seen[1], false), Some(&bytes(2, 1, class)[..]));
+}
+
+#[test]
+fn a_get_naming_a_smaller_class_hits_with_the_whole_object_of_a_larger_class() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let smaller = usize::from(class == 0);
+    let requests = [fill(15, 1, class), get(15, smaller)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        Plant::default(),
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(15, 1, class)[..]), "{told:?}");
+}
+
+#[test]
+fn a_shape_of_one_operation_with_no_record_acknowledges_a_fill_and_hits_it() {
+    let single = Shape {
+        concurrency: 1,
+        ..shape()
+    };
+    let setup = owner_setup();
+    let arena = single.arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let run = Run {
+        shape: single,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(24, 1, 0), get(24, 0)],
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(24, 1, 0)[..]), "{told:?}");
+}
+
+#[test]
+fn a_request_whose_class_names_no_class_of_the_shape_reads_error_and_sends_nothing() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let outside = shape().classes.len();
+    let requests = [
+        fill(13, 1, 0),
+        asked(Op::Invalidate, 13, 1, outside),
+        get(13, 0),
+        fill(14, 1, outside),
+        get(14, outside),
+        get(14, 0),
+        fill(14, 1, 0),
+        get(14, 0),
+    ];
+    let (plant, log) = logged(Plant::default());
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(
+        [&told[0], &told[1], &told[3], &told[4], &told[5], &told[6]],
+        [
+            &Replied::Acked,
+            &Replied::Error,
+            &Replied::Error,
+            &Replied::Error,
+            &Replied::Miss,
+            &Replied::Acked
+        ],
+        "{told:?}"
+    );
+    assert_eq!(hit(&told[2]), Some(&bytes(13, 1, 0)[..]), "{told:?}");
+    assert_eq!(hit(&told[7]), Some(&bytes(14, 1, 0)[..]), "{told:?}");
+    let sent = |seen: &&Seen| !matches!(seen, Seen::Uploaded(_) | Seen::Fetched(..));
+    let others: Vec<_> = seen(&log).iter().filter(sent).copied().collect();
+    assert_eq!(others, [], "the refused requests reached the client");
+    let ends = seen(&log).len();
+    assert_eq!(
+        ends,
+        5,
+        "two fills and three gets reached the client: {:?}",
+        log.borrow()
+    );
+}
+
+#[test]
+fn a_get_two_minutes_of_the_storage_clock_behind_its_fill_hits() {
+    const STEP_NS: u64 = 120_000_000_000;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let ahead_ns = Arc::new(AtomicU64::new(0));
+    let stepped = Arc::clone(&ahead_ns);
+    let link: Link = Box::new(move |(_, ended), _| {
+        if ended == Some(Outcome::Acked) {
+            stepped.store(STEP_NS, Ordering::Release);
+        }
+    });
+    let ticks = || boot_ticks().map(|ticks| ticks + ahead_ns.load(Ordering::Acquire));
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let requests = [
+        fill(12, 1, 0),
+        fill(20, 1, 0),
+        invalidate(20, 1),
+        get(12, 0),
+    ];
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert_eq!(ahead_ns.load(Ordering::Acquire), STEP_NS, "{tenured:?}");
+    let seen = replied(&replies);
+    assert!(
+        seen[..3].iter().all(|told| *told == Replied::Acked),
+        "{seen:?}"
+    );
+    assert_eq!(hit(&seen[3]), Some(&bytes(12, 1, 0)[..]), "{seen:?}");
+
+    let warm = Run {
+        ticks_ns: &ticks,
+        ..Run::of(2)
+    };
+    let gets = [get(12, 0), get(20, 0)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        warm,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(hit(&seen[0]), Some(&bytes(12, 1, 0)[..]), "{seen:?}");
+    assert_eq!(seen[1], Replied::Miss, "{seen:?}");
+}
+
+#[test]
+fn the_pattern_is_acknowledged_and_a_warm_tenure_serves_its_last_fills_and_misses_its_invalidations()
+ {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = Acts::new(SEED, shape().keys, shape().classes.clone(), &[3, 1]).unwrap();
+    let counted = |op| acts.steps().filter(|act| act.op == op).count() as u64;
+    let pattern = Pattern {
+        fills: counted(Op::Fill),
+        invalidations: counted(Op::Invalidate),
+    };
+    let requests: Vec<_> = (acts.steps())
+        .map(|act| asked(act.op, act.key, act.version, acts.class(act.key)))
+        .collect();
+    let fates: Vec<_> = (0..acts.keys).map(|key| acts.fate(key)).collect();
+    assert!(fates.contains(&Fate::Twice) && fates.contains(&Fate::Invalidated));
+    let first = Run {
+        pattern,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        first,
+        Plant::default(),
+        &requests,
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean)
+    );
+    let seen = replied(&replies);
+    assert!(
+        seen.iter().all(|replied| *replied == Replied::Acked),
+        "{seen:?}"
+    );
+    let shard = shard_record(&setup);
+    let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
+    for page in 0..shard.pages.get() {
+        let read = client.read::<CoveragePage>(Key::Page(shard.shard, page));
+        assert!(!read.unwrap().value().saturated, "page {page}");
+    }
+
+    let gets: Vec<_> = (0..acts.keys)
+        .map(|key| get(key, acts.class(key)))
+        .collect();
+    let second = Run {
+        pattern,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Warm, &Stopped::Clean)
+    );
+    for (key, replied) in (0..acts.keys).zip(replied(&replies)) {
+        match acts.fate(key) {
+            Fate::Invalidated => assert_eq!(replied, Replied::Miss, "key {key}"),
+            Fate::Once | Fate::Twice => {
+                let held = acts.content(key, acts.issued(key));
+                assert_eq!(hit(&replied), Some(&held[..]), "key {key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refill_of_every_resident_key_evicts_none_and_a_warm_tenure_hits_each_refill() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let keys = shape().keys;
+    let class = |key: u64| usize::from(key.is_multiple_of(4));
+    let requests: Vec<_> = (1..=2)
+        .flat_map(|version| (0..keys).map(move |key| fill(key, version, class(key))))
+        .collect();
+    let fills = requests.len() as u64;
+    let pattern = Pattern {
+        fills,
+        invalidations: 0,
+    };
+    let first = Run {
+        pattern,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        first,
+        Plant::default(),
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert!(told.iter().all(|told| *told == Replied::Acked), "{told:?}");
+
+    let gets: Vec<_> = (0..keys).map(|key| get(key, class(key))).collect();
+    let second = Run {
+        pattern,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    for (key, told) in (0..keys).zip(replied(&replies)) {
+        assert_eq!(
+            hit(&told),
+            Some(&bytes(key, 2, class(key))[..]),
+            "key {key}"
+        );
+    }
+}
+
+#[test]
+fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let keys = shape().keys;
+    let class = |key: u64| usize::from(key.is_multiple_of(4));
+    let mut requests: Vec<_> = (0..keys).map(|key| fill(key, 1, class(key))).collect();
+    for key in (0..keys).step_by(4) {
+        requests.extend([get(key, class(key)), fill(key, 2, class(key))]);
+    }
+    let refills = keys.div_ceil(4);
+    let pattern = Pattern {
+        fills: keys + refills,
+        invalidations: 0,
+    };
+    let first = Run {
+        pattern,
+        ..Run::of(1)
+    };
+    let (plant, log) = logged(lossy(Op::Get, 3));
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), first, plant, &requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    let owed = |asked: &Request| match asked.op {
+        Op::Fill => Replied::Acked,
+        _ => Replied::Error,
+    };
+    let expected: Vec<_> = requests.iter().map(owed).collect();
+    assert_eq!(told, expected, "each fill acked and each cut get an error");
+    let short = |seen: &Seen| matches!(seen, Seen::Fetched(fetched, taken) if *fetched != Fetched::Complete && *taken > 0);
+    assert!(seen(&log).iter().any(short), "{:?}", log.borrow());
+
+    let gets: Vec<_> = (0..keys).map(|key| get(key, class(key))).collect();
+    let second = Run {
+        pattern,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    for (key, told) in (0..keys).zip(replied(&replies)) {
+        let version = if key.is_multiple_of(4) { 2 } else { 1 };
+        assert_eq!(
+            hit(&told),
+            Some(&bytes(key, version, class(key))[..]),
+            "key {key}"
+        );
+    }
+}
+
+fn raising(
+    flags: Vec<Arc<AtomicBool>>,
+    at: impl Fn(Request, Option<Outcome>) -> bool + 'static,
+) -> Link {
+    Box::new(move |turned, _| {
+        if let (Some(asked), ended) = turned
+            && at(asked, ended)
+        {
+            flags
+                .iter()
+                .for_each(|flag| flag.store(true, Ordering::Release));
+        }
+    })
+}
+
+#[test]
+fn a_stop_raised_with_no_finished_drain_reads_unfinished() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let acked = |asked: Request, ended| asked.key == 18 && ended == Some(Outcome::Acked);
+    let plant = Plant {
+        link: Some(raising(vec![Arc::clone(&stop)], acked)),
+        ..Plant::default()
+    };
+    let run = Run {
+        stop: Some(&stop),
+        ..Run::of(1)
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        plant,
+        &[fill(18, 1, 0), get(18, 0)],
+    );
+    let undrained = Stopped::Unfinished("the serving loop ended with no drain".to_owned());
+    assert_eq!(tenured.stopped, undrained, "{tenured:?}");
+
+    let (stop, requested) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (stopping, asking) = (Arc::clone(&stop), Arc::clone(&requested));
+    let mut flying = 0_u32;
+    let link: Link = Box::new(move |(request, ended), _| {
+        if ended.is_none() && request.is_some_and(|request| request.key == 19) {
+            flying += 1;
+            asking.store(true, Ordering::Release);
+            stopping.store(flying > 2, Ordering::Release);
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let run = Run {
+        stop: Some(&stop),
+        requested: Some(&requested),
+        ..Run::of(2)
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        plant,
+        &[fill(19, 1, largest_class())],
+    );
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("a stop raised while the drain waited: {tenured:?}");
+    };
+    assert!(
+        cut.starts_with("the serving loop ended ahead of the drain"),
+        "{cut}"
+    );
+}
+
+#[test]
+fn a_stop_request_with_a_fill_in_flight_ends_the_fill_ahead_of_a_clean_stop() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = Arc::new(AtomicBool::new(false));
+    let at = |asked: Request, ended: Option<Outcome>| asked.op == Op::Fill && ended.is_none();
+    let (plant, log) = logged(Plant {
+        link: Some(raising(vec![Arc::clone(&requested)], at)),
+        ..Plant::default()
+    });
+    let first = Run {
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    let class = largest_class();
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        first,
+        plant,
+        &[fill(3, 1, class)],
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped, &tenured.ended),
+        (Opened::Cold, &Stopped::Clean, &None)
+    );
+    assert!(
+        replies[0].is_err(),
+        "the drain closed the channel: {replies:?}"
+    );
+    let seen = seen(&log);
+    assert!(
+        seen.contains(&Seen::Uploaded(UploadOutcome::Published)),
+        "{seen:?}"
+    );
+
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &[get(3, class)],
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    assert_eq!(hit(&replied(&replies)[0]), Some(&bytes(3, 1, class)[..]));
+}
+
+#[test]
+fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
+    use std::io::{Read, Write};
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (requested, sent, queued) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    );
+    let socket = setup.state.join(super::super::cell::channel::SOCKET);
+    let line = super::super::cell::channel::request_line(1, RUN, CYCLE, fill(17, 1, 0));
+    let opened = |_: &Setup| {
+        let started = std::time::Instant::now();
+        while !sent.load(Ordering::Acquire) && started.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        queued.store(sent.load(Ordering::Acquire), Ordering::Release);
+        requested.store(true, Ordering::Release);
+    };
+    let first = Run {
+        requested: Some(&requested),
+        opened: &opened,
+        stops_at_open: false,
+        ..Run::of(1)
+    };
+    let (tenured, answer) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let started = std::time::Instant::now();
+            let mut stream = loop {
+                match std::os::unix::net::UnixStream::connect(&socket) {
+                    Ok(stream) => break stream,
+                    Err(_) if started.elapsed() < SPAN => {
+                        std::thread::sleep(Duration::from_millis(1))
+                    }
+                    Err(error) => panic!("the owner's socket: {error:?}"),
+                }
+            };
+            stream.write_all(line.as_bytes()).unwrap();
+            sent.store(true, Ordering::Release);
+            let mut answer = Vec::new();
+            let _ = stream.read_to_end(&mut answer);
+            answer
+        });
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, first);
+        (tenured, client.join().unwrap())
+    });
+    assert!(
+        queued.load(Ordering::Acquire),
+        "the fill was written ahead of the stop request"
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(answer, b"", "the owner answered the fill");
+
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &[get(17, 0)],
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    assert_eq!(replied(&replies), [Replied::Miss], "the fill started");
+}
+
+#[test]
+fn the_open_record_waits_for_the_operations_session_and_route() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let opened = setup.state.join("cell-open.1");
+    let early = Rc::new(Cell::new(false));
+    let downed = Rc::new(Cell::new(0_u32));
+    let (seen_early, seen_down) = (Rc::clone(&early), Rc::clone(&downed));
+    let mut started = None;
+    let link: Link = Box::new(move |_, net| {
+        let start = *started.get_or_insert_with(std::time::Instant::now);
+        let down = start.elapsed() < Duration::from_millis(300);
+        for side in [0, 1] {
+            net.set_faults(side, faults(if down { 100 } else { 0 }));
+        }
+        if down {
+            seen_down.set(seen_down.get() + 1);
+            seen_early.set(seen_early.get() || opened.exists());
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(22, 1, 0), get(22, 0)],
+    );
+    assert!(downed.get() > 1, "the link stayed down for some turns");
+    assert!(
+        !early.get(),
+        "the open record stood while the link was down"
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean)
+    );
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(22, 1, 0)[..]), "{told:?}");
+}
+
+#[test]
+fn a_failed_link_ends_the_tenure_through_the_operations() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let link: Link = Box::new(move |(request, ended), net| {
+        if ended.is_none() && request.is_some() {
+            let failing = Faults {
+                error: 100,
+                ..Faults::default()
+            };
+            net.set_faults(0, failing);
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(23, 1, 0)],
+    );
+    let ended = tenured.ended.as_deref().unwrap_or_default();
+    assert!(ended.contains("operations the link failed"), "{tenured:?}");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    assert!(
+        matches!(tenured.stopped, Stopped::Unfinished(_)),
+        "{tenured:?}"
+    );
+}
+
+#[test]
+fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
+{
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = Arc::new(AtomicBool::new(false));
+    let at = |asked: Request, ended| asked.key == 5 && ended == Some(Outcome::Acked);
+    let plant = Plant {
+        link: Some(raising(vec![Arc::clone(&requested)], at)),
+        ..Plant::default()
+    };
+    let first = Run {
+        requested: Some(&requested),
+        limit_s: 0,
+        ..Run::of(1)
+    };
+    let fills = [fill(4, 1, 0), fill(5, 1, 0)];
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), first, plant, &fills);
+    assert_eq!(
+        replied(&replies),
+        [Replied::Acked, Replied::Acked],
+        "{replies:?}"
+    );
+    assert_eq!(tenured.ended, None, "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the drain's window ended first: {tenured:?}");
+    };
+    assert!(cut.starts_with("the suffix stayed open"), "{cut}");
+
+    let gets = [get(4, 0), get(5, 0)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(hit(&seen[0]), Some(&bytes(4, 1, 0)[..]));
+    assert_eq!(seen[1], Replied::Miss, "{seen:?}");
+}
+
+#[test]
+fn a_clean_drain_whose_close_ends_past_three_eighths_of_the_limit_reads_unfinished() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let stop = AtomicBool::new(false);
+    let late = || {
+        clock_us().map(|now| {
+            now + if stop.load(Ordering::Acquire) {
+                1 << 32
+            } else {
+                0
+            }
+        })
+    };
+    let run = Run {
+        stop: Some(&stop),
+        clock_us: &late,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(11, 1, 0)],
+    );
+    assert_eq!(replied(&replies), [Replied::Acked], "{tenured:?}");
+    assert_eq!(tenured.ended, None, "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the close ended past the checkpoint deadline: {tenured:?}");
+    };
+    assert!(cut.starts_with("the checkpoint's deadline passed"), "{cut}");
+}
+
+#[test]
+fn a_clock_that_panics_at_the_close_reads_unfinished_behind_one_stop_of_the_driver() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let stop = AtomicBool::new(false);
+    let failing = || match stop.load(Ordering::Acquire) {
+        true => panic!("the clock fails once the stop is raised"),
+        false => clock_us(),
+    };
+    let run = Run {
+        stop: Some(&stop),
+        clock_us: &failing,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(16, 1, 0)],
+    );
+    assert_eq!(replied(&replies), [Replied::Acked], "{tenured:?}");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the close's reading failed: {tenured:?}");
+    };
+    assert!(
+        cut.starts_with("the clock is unreadable at the checkpoint"),
+        "{cut}"
+    );
+}
+
+#[test]
+fn the_drain_window_is_a_quarter_of_the_limit_and_the_close_ends_inside_three_eighths() {
+    let cut = |text: &str| Some(Err(text.to_owned()));
+    let drain = Drain::from(Some(1_000), 4);
+    assert_eq!(drain.step(Some(1_000_999), 1, true), None);
+    assert_eq!(drain.step(Some(1_000_999), 0, false), None);
+    assert_eq!(drain.step(Some(1_000_999), 0, true), Some(Ok(())));
+    assert_eq!(
+        drain.step(Some(1_001_000), 1, true),
+        cut("an operation stayed in flight")
+    );
+    assert_eq!(
+        drain.step(Some(1_001_000), 0, false),
+        cut("the suffix stayed open")
+    );
+    let unknown = cut("the drain's deadline passed or is unknown");
+    assert_eq!(drain.step(Some(1_001_000), 0, true), unknown);
+    assert_eq!(drain.step(None, 0, true), unknown);
+    assert_eq!(Drain::from(None, 4).step(Some(1), 0, true), unknown);
+    assert_eq!(
+        Drain::from(Some(0), u64::MAX).step(Some(1), 0, true),
+        unknown
+    );
+    assert_eq!(drain.closed(Some(1_500_999)), Ok(()));
+    assert_eq!(
+        drain.closed(Some(1_501_000)),
+        Err("the checkpoint's deadline passed".to_owned())
+    );
+    assert_eq!(
+        drain.closed(None),
+        Err("the clock is unreadable at the checkpoint".to_owned())
+    );
+    let past = Drain::from(Some(0), u64::MAX / 300_000);
+    assert_eq!(past.step(Some(1), 0, true), Some(Ok(())));
+    assert_eq!(
+        past.closed(Some(1)),
+        Err("the checkpoint's deadline is unknown".to_owned())
+    );
+}
+
+fn seen(log: &Log) -> Vec<Seen> {
+    log.borrow().clone()
+}
+
+#[test]
+fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_ends_at_its_wait() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (plant, log) = logged(Plant {
+        wait_us: Some(WAIT_US),
+        high_past: 1,
+        ..Plant::default()
+    });
+    let requests = [fill(6, 1, 0), invalidate(6, 1), get(6, 0)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(
+        replied(&replies),
+        [Replied::Acked, Replied::Error, Replied::Miss]
+    );
+    let wider = |seen: &Seen| matches!(seen, Seen::Unmatched(Invalidated { key, low: 1, high: 2, .. }) if *key == key_bytes(6));
+    let seen = seen(&log);
+    assert!(seen.iter().any(wider), "{seen:?}");
+    assert!(seen.contains(&Seen::Late(Op::Invalidate)), "{seen:?}");
+}
+
+#[test]
+fn an_invalidation_is_acknowledged_by_a_resend_and_by_the_first_send_answered_behind_one() {
+    let planted: [Planted; 2] = [
+        delivering_the_first_resend_alone,
+        delivering_the_first_send_in_place_of_its_resend,
+    ];
+    for plant in planted {
+        let acted = Rc::new(Cell::new(false));
+        let plant = plant(Rc::clone(&acted));
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (plant, log) = logged(plant);
+        let requests = [fill(9, 1, 0), invalidate(9, 1), get(9, 0)];
+        let (tenured, replies) = served(
+            (&mut rig, &mut doubled, &setup),
+            Run::of(1),
+            plant,
+            &requests,
+        );
+        assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+        let seen = seen(&log);
+        assert_eq!(
+            replied(&replies),
+            [Replied::Acked, Replied::Acked, Replied::Miss],
+            "{seen:?}"
+        );
+        assert!(acted.get(), "the plant held a first INVALIDATE");
+        let other = |seen: &Seen| matches!(seen, Seen::Unmatched(invalidated) if invalidated.key != key_bytes(9) || (invalidated.low, invalidated.high) != (1, 1));
+        assert!(!seen.iter().any(other), "{seen:?}");
+    }
+}
+
+#[test]
+fn a_get_whose_deadline_passed_reads_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        Plant::default(),
+        &[fill(7, 1, 0)],
+    );
+    assert_eq!(replied(&replies), [Replied::Acked]);
+    let (plant, log) = logged(Plant {
+        wait_us: Some(30_000),
+        ..lossy(Op::Get, 0)
+    });
+    let ticks = paced();
+    let second = Run {
+        ticks_ns: &ticks,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        plant,
+        &[get(7, 0), get(7, 0)],
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Warm, &Stopped::Clean)
+    );
+    let seen = seen(&log);
+    assert_eq!(
+        replied(&replies),
+        [Replied::Error, Replied::Error],
+        "{seen:?}"
+    );
+    let timed_out = Seen::Fetched(Fetched::Failed(Status::TimedOut), 0);
+    assert_eq!(
+        seen.iter().filter(|seen| **seen == timed_out).count(),
+        2,
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_get_that_took_fragments_and_ended_short_of_complete_reads_error_with_no_bytes() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let (plant, log) = logged(lossy(Op::Get, 3));
+    let requests = [fill(10, 1, class), get(10, class)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let seen = seen(&log);
+    assert_eq!(
+        replied(&replies),
+        [Replied::Acked, Replied::Error],
+        "{seen:?}"
+    );
+    let short = |seen: &Seen| matches!(seen, Seen::Fetched(fetched, taken) if *fetched != Fetched::Complete && *taken > 0);
+    assert!(seen.iter().any(short), "{seen:?}");
+}
+
+#[test]
+fn an_upload_that_ends_unknown_reads_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (plant, log) = logged(lossy(Op::Fill, 0));
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(8, 1, 0)],
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let seen = seen(&log);
+    let replies = replied(&replies);
+    assert_eq!(replies[0], Replied::Error, "{seen:?}");
+    assert!(
+        seen.contains(&Seen::Uploaded(UploadOutcome::Unknown)),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
+    let memory = ops::Memory::new().unwrap();
+    let pool = memory.pool().unwrap();
+    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let classes = shape().classes;
+    let ends = (near, net);
+    let mut wire = ops::Wire::new((&memory, &pool), ends, shard, (SEED, &classes)).unwrap();
+    let mut ended = Vec::new();
+    assert_eq!(wire.start(7, fill(1, 1, classes.len())), None);
+    assert_eq!(wire.start(8, fill(1, 1, 0)), Some(Outcome::Error));
+    wire.settle(&mut ended);
+    wire.settle(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Error)]);
+
+    assert_eq!(wire.start(9, invalidate(1, 1)), None);
+    for now_us in [0, 10_000_000] {
+        wire.at(now_us);
+        wire.poll();
+    }
+    wire.settle(&mut ended);
+    wire.settle(&mut ended);
+    assert_eq!(ended, [(7, Outcome::Error), (9, Outcome::Error)]);
+    assert_eq!(wire.in_flight(), 0);
+}
+
+#[test]
+fn an_invalidation_of_a_class_past_the_wire_s_lengths_is_sent() {
+    let memory = ops::Memory::new().unwrap();
+    let pool = memory.pool().unwrap();
+    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let wide = super::super::cell::ops::Class {
+        metadata: 64,
+        body: usize::MAX,
+    };
+    let classes = [shape().classes[0], wide];
+    let ends = (near, net);
+    let (plant, log) = logged(Plant::default());
+    PLANT.with(|planted| *planted.borrow_mut() = plant);
+    let mut wire = ops::Wire::new((&memory, &pool), ends, shard, (SEED, &classes)).unwrap();
+    let mut ended = Vec::new();
+    assert_eq!(wire.start(3, asked(Op::Invalidate, 1, 1, 1)), None);
+    wire.settle(&mut ended);
+    assert_eq!((ended.len(), wire.in_flight()), (0, 1), "{ended:?}");
+    wire.poll();
+    wire.settle(&mut ended);
+    assert_eq!(ended, [(3, Outcome::Error)]);
+    let asked = [Seen::Refused(Op::Invalidate)];
+    assert_eq!(
+        seen(&log),
+        asked,
+        "the client was asked to send the INVALIDATE"
+    );
+}
+
+#[test]
+fn an_invalidated_acknowledges_only_its_key_its_interval_and_a_request_it_sent() {
+    let key = key_bytes(9);
+    let of = |request, key, high| Invalidated {
+        request,
+        key,
+        low: 1,
+        high,
+    };
+    let sent = [4, 7];
+    assert!(ops::acknowledges(&key, 3, &sent, &of(4, key, 3)));
+    assert!(ops::acknowledges(&key, 3, &sent, &of(7, key, 3)));
+    assert!(!ops::acknowledges(&key, 3, &sent, &of(5, key, 3)));
+    assert!(!ops::acknowledges(&key, 3, &sent, &of(4, key_bytes(8), 3)));
+    assert!(!ops::acknowledges(&key, 3, &sent, &of(4, key, 4)));
+    let lower = Invalidated {
+        low: 2,
+        ..of(4, key, 3)
+    };
+    assert!(!ops::acknowledges(&key, 3, &sent, &lower));
+}
+
+#[test]
+fn an_upload_reads_acked_only_when_published_and_a_get_hits_only_when_complete_in_order() {
+    assert_eq!(ops::uploaded(UploadOutcome::Published), Outcome::Acked);
+    let contended = UploadOutcome::Failed(Status::Contended);
+    assert_eq!(ops::uploaded(contended), Outcome::Refused);
+    assert_eq!(ops::uploaded(UploadOutcome::Unknown), Outcome::Error);
+    assert_eq!(ops::uploaded(UploadOutcome::NotStarted), Outcome::Error);
+    assert_eq!(ops::fetched(Fetched::Complete, true), Outcome::Hit);
+    assert_eq!(ops::fetched(Fetched::Complete, false), Outcome::Error);
+    assert_eq!(ops::fetched(Fetched::Missing, true), Outcome::Miss);
+    let timed_out = Fetched::Failed(Status::TimedOut);
+    assert_eq!(ops::fetched(timed_out, true), Outcome::Error);
+    let short = Fetched::Incomplete(Status::TimedOut);
+    assert_eq!(ops::fetched(short, true), Outcome::Error);
+    assert_eq!(ops::bounded(Outcome::Hit, false), Outcome::Hit);
+    assert_eq!(ops::bounded(Outcome::Hit, true), Outcome::Error);
+    assert_eq!(ops::bounded(Outcome::Miss, true), Outcome::Miss);
+}
