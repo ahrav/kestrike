@@ -267,6 +267,102 @@ fn aliased_helper_paths_report_calls_and_references() {
 }
 
 #[test]
+fn an_empty_glob_cannot_obstruct_another_known_glob() {
+    let source = r#"
+        const RULE_TEXT: &str = "parent";
+        mod empty {}
+        mod child {
+            use super::*;
+            use super::empty::*;
+            fn run() { Failure::Violation(0, RULE_TEXT); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["parent".into()].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_nested_empty_glob_cannot_obstruct_a_known_constant() {
+    let source = r#"
+        const RULE_TEXT: &str = "parent";
+        mod empty {}
+        mod bridge { pub use super::empty::*; }
+        mod child {
+            use super::*;
+            use super::bridge::*;
+            fn run() { Failure::Violation(0, RULE_TEXT); }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert_eq!(report.rules, ["parent".into()].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_aliased_module_prefers_its_own_function_over_a_glob() {
+    let source = r#"
+        mod producing {
+            fn check(rule: &str) { Failure::Violation(0, rule); }
+            pub mod exporter {
+                use super::*;
+                pub fn check(_text: &str) {}
+            }
+        }
+        mod caller {
+            use crate::producing::exporter as via;
+            fn run() { via::check("ordinary call"); let _ = via::check; }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_untracked_glob_obstructs_a_sole_remote_namesake() {
+    let remote = "const RULE_TEXT: &str = \"remote namesake\";";
+    for (source, reason) in [
+        (
+            "use ::untracked::*; fn run() { Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            r#"mod source { pub const OTHER: &str = "imported"; }
+               mod bridge { pub use super::source::OTHER as RULE_TEXT; }
+               use bridge::*;
+               fn run() { Failure::Violation(0, RULE_TEXT); }"#,
+            "ambiguous rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("lib.rs", source), ("other.rs", remote)], false).scan();
+        assert_ast_refusal(&report, reason);
+    }
+}
+
+#[test]
+fn an_aliased_reexport_reports_the_helper_use() {
+    let source = r#"
+        mod producing { fn check(rule: &str) { Failure::Violation(0, rule); } }
+        mod exporter { pub use crate::producing::check; }
+        mod caller {
+            use crate::exporter as via;
+            fn run() { via::check("re-exported"); let _ = via::check; }
+        }
+    "#;
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 2);
+    assert!(
+        report
+            .failures
+            .iter()
+            .all(|failure| failure.ends_with("cannot resolve helper path via::check")),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn a_scoped_import_blocks_a_bare_constant_namesake() {
     let report = ast_fixture(
         &[(

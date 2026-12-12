@@ -179,6 +179,19 @@ impl Corpus {
             match event {
                 Event::Const {
                     name,
+                    local: false,
+                    string_type: true,
+                    conditional: true,
+                    ..
+                } => {
+                    return Err(self.diagnostic(
+                        file,
+                        site,
+                        &format!("conditional rule constant {name}"),
+                    ));
+                }
+                Event::Const {
+                    name,
                     value: Some(value),
                     local: false,
                     ..
@@ -188,6 +201,7 @@ impl Corpus {
                     value: None,
                     local: false,
                     string_type: true,
+                    ..
                 } => {
                     return Err(self.diagnostic(
                         file,
@@ -284,6 +298,86 @@ impl Corpus {
             .collect()
     }
 
+    fn module_bindings<'a>(
+        &'a self,
+        module: &'a str,
+        name: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a Site, &'a [String], bool)> {
+        self.events()
+            .filter_map(move |(file, site, event)| match event {
+                Event::PathImport {
+                    name: imported,
+                    source,
+                    block: None,
+                    type_only: false,
+                } if (imported == name || imported == "*")
+                    && self.group(file, &site.inline) == module =>
+                {
+                    Some((file, site, source.as_slice(), imported == "*"))
+                }
+                _ => None,
+            })
+    }
+
+    fn scope_may_supply(
+        &self,
+        module: &str,
+        name: &str,
+        declared: impl Fn(&str, &str) -> bool,
+        competes: impl Fn(&str, &str) -> bool,
+    ) -> bool {
+        let mut pending = vec![(module.to_owned(), name.to_owned())];
+        let mut seen = BTreeSet::new();
+        while let Some((module, name)) = pending.pop() {
+            if !seen.insert((module.clone(), name.clone())) {
+                continue;
+            }
+            if declared(&module, &name) {
+                if competes(&module, &name) {
+                    return true;
+                }
+                continue;
+            }
+            let bindings: Vec<_> = self.module_bindings(&module, &name).collect();
+            let named = bindings.iter().any(|(_, _, _, glob)| !glob);
+            for (file, site, source, glob) in bindings {
+                if named && glob {
+                    continue;
+                }
+                let (prefix, target_name) = if glob {
+                    (source, name.as_str())
+                } else if let Some((last, prefix)) = source.split_last() {
+                    (prefix, last.as_str())
+                } else {
+                    return true;
+                };
+                let Some(target) = self.qualify(file, site, prefix) else {
+                    return true;
+                };
+                pending.push((target, target_name.to_owned()));
+            }
+        }
+        false
+    }
+
+    fn module_may_export_helper(&self, module: &str, name: &str, namespace: &str) -> bool {
+        self.scope_may_supply(
+            module,
+            name,
+            |group, name| {
+                self.files.iter().enumerate().any(|(file, source)| {
+                    source.functions.iter().any(|function| {
+                        !function.local
+                            && function.name == name
+                            && !self.pruned[file][function.site.owner]
+                            && self.helper_namespace(file, function).as_deref() == Some(group)
+                    })
+                })
+            },
+            |group, binding| group == namespace && binding == name,
+        )
+    }
+
     fn qualify(&self, file: usize, site: &Site, prefix: &[String]) -> Option<String> {
         let uses_self = prefix == ["Self"];
         let prefix = if uses_self {
@@ -313,6 +407,15 @@ impl Corpus {
 }
 
 type Helper = (usize, usize, usize);
+
+struct ConstantCandidate<'a> {
+    rank: usize,
+    here: bool,
+    module: String,
+    value: &'a Option<String>,
+    conditional: bool,
+    file: usize,
+}
 
 struct Solver<'a> {
     corpus: &'a Corpus,
@@ -375,7 +478,16 @@ impl<'a> Solver<'a> {
                 Value::Text(rule) => {
                     self.report.rules.insert(rule.clone());
                 }
-                Value::Constant(path) => self.constant(file, site, path),
+                Value::Constant(read) => {
+                    if self.block_constant_obstructed(file, read) {
+                        continue;
+                    }
+                    match &read.binding {
+                        Some(bound) if !bound.changed.load(Relaxed) => pending.push(&bound.value),
+                        Some(_) => self.error(file, site, "rule binding can be changed"),
+                        None => self.constant(file, site, read),
+                    }
+                }
                 Value::Parameter(id, arg) => self.helper(file, site, *id, *arg),
                 Value::Unbound(name, function) => self.forward(file, site, *function, name),
                 Value::Branches(rules) => pending.extend(rules.iter()),
@@ -387,7 +499,42 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn constant(&mut self, file: usize, site: &Site, path: &[String]) {
+    fn block_constant_obstructed(&mut self, file: usize, read: &ConstantRead) -> bool {
+        let [name] = read.path.as_slice() else {
+            return false;
+        };
+        let declaration = read.binding.as_ref().and_then(|bound| bound.declaration);
+        let mut blocked = false;
+        for (at, event) in &self.corpus.files[file].found {
+            if let Event::Opaque {
+                name: origin,
+                constants,
+                words,
+                item,
+                block: Some((start, end)),
+                ..
+            } = event
+                && !self.corpus.pruned[file][at.owner]
+                && at.inline == read.site.inline
+                && *start <= read.site.place
+                && read.site.place <= *end
+                && !declaration.is_some_and(|(first, last)| *start <= first && last <= *end)
+                && (constants.contains(name) || *item && words.contains(name))
+            {
+                self.error(
+                    file,
+                    at,
+                    &format!("opaque {origin} can declare rule constant {name}"),
+                );
+                blocked = true;
+            }
+        }
+        blocked
+    }
+
+    fn constant(&mut self, file: usize, consumer: &Site, read: &ConstantRead) {
+        let site = &read.site;
+        let path = &read.path;
         let (name, prefix) = path.split_last().expect("a constant path has a name");
         let group = self.corpus.group(file, &site.inline);
         let qualified = if prefix.is_empty() {
@@ -397,7 +544,7 @@ impl<'a> Solver<'a> {
         } else {
             return self.error(
                 file,
-                site,
+                consumer,
                 &format!("cannot resolve rule constant path {}", path.join("::")),
             );
         };
@@ -415,6 +562,7 @@ impl<'a> Solver<'a> {
                     name: declared,
                     value,
                     local: false,
+                    conditional,
                     ..
                 } if declared == name => {
                     let target = self.corpus.group(other, &at.inline);
@@ -428,7 +576,14 @@ impl<'a> Solver<'a> {
                         } else {
                             usize::MAX
                         };
-                        matches.push((rank, other == file && target == group, target, value));
+                        matches.push(ConstantCandidate {
+                            rank,
+                            here: other == file && target == group,
+                            module: target,
+                            value,
+                            conditional: *conditional,
+                            file: other,
+                        });
                     }
                 }
                 Event::Opaque {
@@ -436,28 +591,32 @@ impl<'a> Solver<'a> {
                     constants,
                     words,
                     item,
-                    block,
+                    block: None,
                     ..
                 } => {
-                    let local = path.len() == 1 && other == file && at.inline == site.inline;
-                    let shadows = local
-                        && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
-                    if (block.is_none() || shadows)
-                        && (constants.contains(name) || *item && local && words.contains(name))
-                    {
-                        hidden.push((other, at, macro_name, shadows));
+                    let ancestor =
+                        prefix.is_empty() && other == file && site.inline.starts_with(&at.inline);
+                    if constants.contains(name) || *item && ancestor && words.contains(name) {
+                        hidden.push((other, at, macro_name));
                     }
                 }
                 _ => {}
             }
         }
-        matches.sort_unstable_by_key(|matched| matched.0);
-        let selected_here = matches.first().is_some_and(|(rank, here, _, _)| {
-            *here && matches.get(1).is_none_or(|other| other.0 != *rank)
-        });
+        matches.sort_unstable_by_key(|candidate| candidate.rank);
+        let unique = matches
+            .first()
+            .filter(|first| matches.get(1).is_none_or(|other| other.rank != first.rank));
         let mut obstructed = false;
-        for (other, at, macro_name, shadows) in hidden {
-            if !selected_here || shadows {
+        for (other, at, macro_name) in hidden {
+            let protected = unique.is_some_and(|candidate| {
+                !candidate.conditional
+                    && (candidate.here
+                        || (other == file
+                            && candidate.file == file
+                            && candidate.module == self.corpus.group(other, &at.inline)))
+            });
+            if !protected {
                 self.error(
                     other,
                     at,
@@ -470,11 +629,14 @@ impl<'a> Solver<'a> {
             return;
         }
         match matches.as_slice() {
-            [] => self.error(file, site, &format!("no string constant {name}")),
-            [(first, _, _, _), (second, _, _, _), ..] if first == second => {
-                self.error(file, site, &format!("ambiguous rule constant {name}"))
+            [] => self.error(file, consumer, &format!("no string constant {name}")),
+            [first, second, ..] if first.rank == second.rank => {
+                self.error(file, consumer, &format!("ambiguous rule constant {name}"))
             }
-            [(_, here, target, Some(_)), ..]
+            [ConstantCandidate { conditional: true, .. }, ..] => {
+                self.error(file, consumer, &format!("conditional rule constant {name}"));
+            }
+            [ConstantCandidate { here, module: target, value: Some(_), .. }, ..]
                 if imported
                     && (*here
                         || matches.len() > 1
@@ -482,31 +644,43 @@ impl<'a> Solver<'a> {
             {
                 self.error(
                     file,
-                    site,
+                    consumer,
                     &format!("cannot resolve imported rule constant {name}"),
                 );
             }
-            [(rank, false, target, _), ..]
+            [ConstantCandidate { here: false, module: target, .. }, ..]
                 if prefix.is_empty()
-                    && *rank != usize::MAX
+                    && !imported
                     && self
                         .corpus
                         .imports(file, site, "*", true, true)
                         .any(|(at, path)| {
-                            self.corpus.qualify(file, at, path).as_ref() != Some(target)
+                            self.corpus.qualify(file, at, path).is_none_or(|module| {
+                                self.corpus.scope_may_supply(
+                                    &module,
+                                    name,
+                                    |group, binding| {
+                                        self.corpus.events().any(|(file, at, event)| {
+                                            matches!(event, Event::Const { name, local: false, .. } if name == binding)
+                                                && self.corpus.group(file, &at.inline) == group
+                                        })
+                                    },
+                                    |group, binding| group != target || binding != name,
+                                )
+                            })
                         }) =>
             {
                 self.error(
                     file,
-                    site,
+                    consumer,
                     &format!("cannot resolve glob-imported rule constant {name}"),
                 );
             }
-            [(_, _, _, Some(value)), ..] => {
+            [ConstantCandidate { value: Some(value), .. }, ..] => {
                 self.report.rules.insert(value.clone());
             }
-            [(_, _, _, None), ..] => {
-                self.error(file, site, &format!("unsupported initializer for {name}"))
+            [ConstantCandidate { value: None, .. }, ..] => {
+                self.error(file, consumer, &format!("unsupported initializer for {name}"))
             }
         }
     }
@@ -655,7 +829,14 @@ impl<'a> Solver<'a> {
                         let ordinary =
                             !matches!(prefix[0].as_str(), "crate" | "self" | "super" | "Self");
                         let aliases = self.corpus.alias_targets(file, site, prefix);
-                        if namespace.is_some() && aliases.contains(&namespace) {
+                        if namespace.as_ref().is_some_and(|namespace| {
+                            aliases.iter().flatten().any(|module| {
+                                module == namespace
+                                    || self
+                                        .corpus
+                                        .module_may_export_helper(module, last, namespace)
+                            })
+                        }) {
                             let reason = if function.method && call.is_some() {
                                 format!("{last} used as a qualified method call")
                             } else {

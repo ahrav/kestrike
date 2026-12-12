@@ -40,8 +40,7 @@ pub(super) struct Site {
 /// `Value` represents an expression's rule before cross-file attribution.
 pub(super) enum Value {
     Text(String),
-    /// Each string represents one segment of the constant path.
-    Constant(Vec<String>),
+    Constant(Box<ConstantRead>),
     Parameter(usize, usize),
     /// The file leaves the name's rule unresolved.
     Unbound(String, Option<usize>),
@@ -54,9 +53,16 @@ pub(super) enum Value {
     Unknown(&'static str),
 }
 
+pub(super) struct ConstantRead {
+    pub(super) path: Vec<String>,
+    pub(super) site: Site,
+    pub(super) binding: Option<Arc<Bound>>,
+}
+
 pub(super) struct Bound {
     pub(super) value: Value,
     pub(super) changed: AtomicBool,
+    pub(super) declaration: Option<(Place, Place)>,
 }
 
 pub(super) struct Function {
@@ -90,6 +96,7 @@ pub(super) enum Event {
         value: Option<String>,
         local: bool,
         string_type: bool,
+        conditional: bool,
     },
     Call(Call),
     Reference(Vec<String>, Option<usize>),

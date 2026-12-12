@@ -290,6 +290,82 @@ fn item_macro_arguments_and_block_macros_can_obstruct_a_constant() {
 }
 
 #[test]
+fn opaque_block_declarations_obstruct_the_constant_read() {
+    for source in [
+        r#"const RULE_TEXT: &str = "module decoy";
+            fn raise() { Failure::Violation(0, RULE_TEXT); wrap!(RULE_TEXT); }"#,
+        r#"fn raise() { const RULE_TEXT: &str = "outer decoy";
+            { Failure::Violation(0, RULE_TEXT); wrap! { const RULE_TEXT: &str = "generated"; } }
+        }"#,
+        r#"fn outer() { const RULE_TEXT: &str = "outer decoy";
+            fn raise() { wrap! { words, const RULE_TEXT: &str = "generated"; }
+                Failure::Violation(0, RULE_TEXT); }
+            raise();
+        }"#,
+    ] {
+        assert_ast_refusal(
+            &ast_scan(source),
+            "opaque wrap can declare rule constant RULE_TEXT",
+        );
+    }
+    assert_ast_refusal(
+        &ast_scan(
+            r#"wrap! { fn raise() { const RULE_TEXT: &str = "quoted"; Failure::Violation(0, RULE_TEXT); } }"#,
+        ),
+        "a macro's input declares the rule constant",
+    );
+    let saved = r#"const RULE_TEXT: &str = "before shadow";
+        fn raise() {
+            let saved = RULE_TEXT;
+            { wrap! { const RULE_TEXT: &str = "generated"; } Failure::Violation(0, saved); }
+        }"#;
+    assert_ast_rules(ast_scan(saved), &["before shadow"]);
+    let protected = r#"fn raise() {
+        wrap!(RULE_TEXT);
+        { const RULE_TEXT: &str = "own block"; Failure::Violation(0, RULE_TEXT); }
+    }"#;
+    assert_ast_rules(ast_scan(protected), &["own block"]);
+}
+
+#[test]
+fn opaque_declarations_block_remote_and_ancestor_fallback() {
+    let remote = "const RULE_TEXT: &str = \"remote decoy\";";
+    for macro_call in [
+        r#"wrap! { trait Example { const RULE_TEXT: &str = "marked"; } }"#,
+        r#"wrap!(tag, static mut RULE_TEXT: &str = "marked";);"#,
+        r#"wrap!(tag, use other::{VALUE as RULE_TEXT};);"#,
+    ] {
+        let root = format!("{macro_call}\nfn raise() {{ Failure::Violation(0, RULE_TEXT); }}");
+        let report = ast_fixture(&[("lib.rs", &root), ("remote.rs", remote)], false).scan();
+        assert_ast_refusal(&report, "opaque wrap can declare rule constant RULE_TEXT");
+    }
+    let root = r#"wrap!(RULE_TEXT);
+        mod child { use super::*; fn raise() { Failure::Violation(0, RULE_TEXT); } }"#;
+    let report = ast_fixture(&[("lib.rs", root), ("remote.rs", remote)], false).scan();
+    assert_ast_refusal(&report, "opaque wrap can declare rule constant RULE_TEXT");
+    let own = format!("const RULE_TEXT: &str = \"parent\";\n{root}");
+    assert_ast_rules(ast_scan(&own), &["parent"]);
+}
+
+#[test]
+fn a_conditional_constant_cannot_waive_an_opaque_alternative() {
+    let source = r#"
+        #[cfg(option)] const RULE_TEXT: &str = "unavailable to caller";
+        #[cfg(not(option))] wrap! { const RULE_TEXT: &str = "generated"; }
+        #[cfg(not(option))] fn raise() { Failure::Violation(0, RULE_TEXT); }
+    "#;
+    assert_ast_refusal(
+        &ast_scan(source),
+        "opaque wrap can declare rule constant RULE_TEXT",
+    );
+    let nested = r#"
+        #[cfg(option)] mod outer { pub mod inner { pub const RULE_TEXT: &str = "possible"; } }
+        fn raise() { Failure::Violation(0, outer::inner::RULE_TEXT); }
+    "#;
+    assert_ast_refusal(&ast_scan(nested), "conditional rule constant RULE_TEXT");
+}
+
+#[test]
 fn macro_definition_markers_cover_variant_and_attribute_parameters() {
     for (name, marker, text) in [
         (
@@ -533,6 +609,77 @@ fn assert_ast_rules(report: syntax::Report, expected: &[&str]) {
     let mut expected = expected.to_vec();
     expected.sort_unstable();
     assert_eq!(found, expected);
+}
+
+#[test]
+fn a_multi_name_closure_pattern_replaces_the_older_callable() {
+    let source = r#"fn run() {
+        let inner = |rule| Failure::Violation(0, rule);
+        let ref outer @ ref inner = |_: &str| {};
+        inner("older closure argument");
+    }"#;
+    assert_ast_rules(ast_scan(source), &[]);
+    let source = r#"fn run() {
+        let inner = |_: &str| {};
+        let ref outer @ ref inner = |rule| Failure::Violation(0, rule);
+        inner("unsupported new closure argument");
+    }"#;
+    assert_ast_refusal(&ast_scan(source), "unsupported closure aliases");
+}
+
+#[test]
+fn tuple_struct_assignees_invalidate_locals_but_borrowed_temporaries_do_not() {
+    let source = r#"fn run() {
+        let mut rule = "old text";
+        struct Wrap(&'static str);
+        (Wrap(rule), _) = (Wrap("new text"), ());
+        Failure::Violation(0, rule);
+    }"#;
+    assert_ast_refusal(&ast_scan(source), "rule binding can be changed");
+    let source = r#"fn run() {
+        let rule = "copied text";
+        struct Wrap(&'static str);
+        inspect(&mut Wrap(rule));
+        Failure::Violation(0, rule);
+    }"#;
+    assert_ast_rules(ast_scan(source), &["copied text"]);
+}
+
+#[test]
+fn active_foreign_statics_block_remote_constants() {
+    let remote = "const RULE_TEXT: &str = \"remote text\";";
+    let scanned = |text: &str| ast_fixture(&[("lib.rs", text), ("other.rs", remote)], false).scan();
+    let declaration = r#"unsafe extern "C" { static RULE_TEXT: &str; }"#;
+    let root = format!("{declaration} fn raise() {{ Failure::Violation(0, RULE_TEXT); }}");
+    assert_ast_refusal(&scanned(&root), "unsupported initializer for RULE_TEXT");
+    let local = format!("fn raise() {{ Failure::Violation(0, RULE_TEXT); {declaration} }}");
+    assert_ast_refusal(&scanned(&local), "unsupported named rule source");
+    let disjoint = format!(
+        "fn setup() {{ {declaration} }} fn raise() {{ Failure::Violation(0, RULE_TEXT); }}"
+    );
+    assert_ast_rules(scanned(&disjoint), &["remote text"]);
+    for declaration in [
+        format!("#[cfg(any())] {declaration}"),
+        r#"unsafe extern "C" { #[cfg(any())] static RULE_TEXT: &str; }"#.into(),
+    ] {
+        let source = format!("{declaration} fn raise() {{ Failure::Violation(0, RULE_TEXT); }}");
+        assert_ast_rules(scanned(&source), &["remote text"]);
+    }
+}
+
+#[test]
+fn named_block_imports_mask_enclosing_rule_bindings() {
+    for import in ["TEXT as rule", "rule"] {
+        let source = format!(
+            r#"mod actual {{ pub const TEXT: &str = "import"; pub const rule: &str = "import"; }}
+               fn emit(rule: &str) {{ {{ Failure::Violation(0, rule); use crate::actual::{import}; }} }}
+               fn run() {{ emit("argument hidden by import"); }}"#,
+        );
+        assert_ast_refusal(&ast_scan(&source), "cannot resolve imported rule binding");
+    }
+    let source = r#"fn send(rule: &str) { Failure::Violation(0, rule); }
+        mod child { fn run() { use super::send; send("imported helper"); } }"#;
+    assert_ast_rules(ast_scan(source), &["imported helper"]);
 }
 
 #[test]
@@ -1358,6 +1505,11 @@ fn opaque_verbatim_and_failure_impl_markers_are_located() {
         r#"impl Failure { fn run() { wrap!(Self::Violation(0, "hidden")); } }"#,
         r#"fn run() { wrap!(<Failure>::Violation(0, "qualified opaque")); }"#,
         r#"fn run() { wrap!(return <Failure>::Violation(0, "qualified after return")); }"#,
+        r#"fn run() { wrap!('outer: loop { break 'outer <Failure>::Violation(0, "qualified after label"); }); }"#,
+        r#"fn run() { wrap!(match <Failure>::Violation(0, "qualified scrutinee") { _ => () }); }"#,
+        r#"fn run() { wrap!(for _ in <Failure>::Violation(0, "qualified iterator").items() {}); }"#,
+        r#"fn run() { wrap!(if <Failure>::Violation(0, "qualified if").is_bad() {}); }"#,
+        r#"fn run() { wrap!(while <Failure>::Violation(0, "qualified while").is_bad() {}); }"#,
         r#"wrap!(tokens, type E = crate::Failure;);"#,
     ] {
         let report = ast_scan(text);
@@ -1609,6 +1761,91 @@ fn pruning_uses_identifiers_and_literal_values_without_prefixes() {
 }
 
 #[test]
+fn a_pruned_item_takes_its_attribute_words_with_it() {
+    let cold = r#"fn cold() { Failure::Violation(0, "not raised"); }"#;
+    let scan = |text: &str| ast_fixture(&[("fixture.rs", text)], true).scan();
+    for marked in [
+        "#[doc = stringify!(cold)] fn unused() {}",
+        "#[opaque(cold)] fn unused() {}",
+        "#[opaque(\"cold\")] fn unused() {}",
+        "#[cfg_attr(true, opaque(cold))] fn unused() {}",
+        "#[cfg_attr(option, cfg_attr(true, opaque(cold)))] fn unused() {}",
+        "#[opaque(cold)] const UNUSED: u32 = 0;",
+        "#[opaque(cold)] static UNUSED: u8 = 0;",
+        "#[opaque(cold)] fn first() {} #[opaque(first)] fn second() {}",
+    ] {
+        let report = scan(&format!("{cold}\n{marked}"));
+        assert!(report.failures.is_empty(), "{marked}: {report:?}");
+        assert!(report.rules.is_empty(), "{marked}: {report:?}");
+    }
+    for marked in [
+        "#[opaque(cold)] fn used() {} pub fn run() { used(); }",
+        "#[opaque(cold)] pub fn visible() {}",
+        "#[opaque(cold)] impl Holder {}",
+    ] {
+        assert_ast_rules(scan(&format!("{cold}\n{marked}")), &["not raised"]);
+    }
+    let report = ast_fixture(
+        &[
+            (
+                "sink.rs",
+                "pub fn raise() { Failure::Violation(0, RULE_TEXT); }",
+            ),
+            ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";"),
+            (
+                "marked.rs",
+                &format!(
+                    "{cold}\n#[opaque(cold, const RULE_TEXT: &str = \"hidden\";)] fn unused() {{}}"
+                ),
+            ),
+        ],
+        true,
+    )
+    .scan();
+    assert_ast_refusals(
+        &report,
+        &["marked.rs:2:1: opaque attribute opaque can declare rule constant RULE_TEXT"],
+    );
+}
+
+#[test]
+fn disabled_fields_and_variants_do_not_retain_a_private_item() {
+    let cold = r#"fn cold() { Failure::Violation(0, "not raised"); }"#;
+    let scan = |text: &str| ast_fixture(&[("fixture.rs", text)], true).scan();
+    let holders = [
+        "pub struct Row { #[GATE] cold: u8 }",
+        "pub struct Row { #[GATE] field: [u8; cold()] }",
+        "pub struct Row(#[GATE] [u8; cold()]);",
+        "pub struct Row { #[GATE] #[note(\"cold\")] field: u8 }",
+        "pub union Raw { #[GATE] cold: u8, other: u8 }",
+        "pub enum Kind { #[GATE] Named { cold: u8 }, Other }",
+        "pub enum Kind { #[GATE] Sized = cold() as isize, Other }",
+        "pub enum Kind { Named { #[GATE] field: [u8; cold()] } }",
+        "pub fn run(row: Row) { let Row { #[GATE] field: cold, .. } = row; }",
+        "pub fn run(row: Row) { match row { Row { #[GATE] field: \"cold\", .. } => (), } }",
+    ];
+    for holder in holders {
+        for gate in ["cfg(any())", "cfg(false)", "cfg_attr(true, cfg(any()))"] {
+            let text = format!("{cold}\n{}", holder.replace("GATE", gate));
+            let report = scan(&text);
+            assert!(report.failures.is_empty(), "{text}: {report:?}");
+            assert!(report.rules.is_empty(), "{text}: {report:?}");
+        }
+        for gate in ["cfg(all())", "cfg(option)", "allow(unused)"] {
+            let text = format!("{cold}\n{}", holder.replace("GATE", gate));
+            assert_ast_rules(scan(&text), &["not raised"]);
+        }
+        let text = format!("{cold}\n{}", holder.replace("GATE", "cfg()"));
+        let report = scan(&text);
+        assert!(report.rules.is_empty(), "{text}: {report:?}");
+        assert!(
+            matches!(&report.failures[..], [failure] if failure.starts_with("fixture.rs:2:") && failure.ends_with("cfg takes one predicate")),
+            "{text}: {report:?}"
+        );
+    }
+}
+
+#[test]
 fn history_names_exempt_unrenamed_imports_and_declared_endings() {
     let constants = [("SAVED".into(), "actual rule".into())];
     for (source, writes) in [
@@ -1690,7 +1927,7 @@ fn declared_forwarding_uses_wrapper_arguments_in_the_named_function() {
             fn binding_rule(&self) -> Option<&str> {
                 let _ = r#"Some(\"literal decoy\") and then_some(\"decoy\")"#;
                 if check() { return Some(ONE); }
-                ready().then_some("rule from then_some")
+                (ready() == Ready::Now).then_some("rule from then_some")
             }
             fn check(&self) {
                 if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }
@@ -1821,6 +2058,162 @@ fn mutable_borrows_and_compound_assignments_invalidate_rule_bindings() {
 }
 
 #[test]
+fn opaque_expression_operands_can_change_a_rule_binding() {
+    for operand in [
+        r#"rule = "replacement""#,
+        r#"(_, rule) = (0, "replacement")"#,
+        "&mut rule",
+        "&raw mut rule",
+    ] {
+        let source = format!(
+            r#"macro_rules! update {{ ($body:expr) => {{ $body }}; }}
+               fn run() {{
+                   let mut rule = "initial text";
+                   update!({operand});
+                   Failure::Violation(0, rule);
+               }}"#,
+        );
+        assert_ast_refusal(&ast_scan(&source), "rule binding can be changed");
+    }
+    for inert in [
+        r#"core::stringify!(rule = "quoted")"#,
+        r#"wrap!(rule == "compared")"#,
+        "wrap!(&rule)",
+    ] {
+        let source = format!(
+            r#"fn run() {{ let rule = "initial text"; {inert}; Failure::Violation(0, rule); }}"#,
+        );
+        assert_ast_rules(ast_scan(&source), &["initial text"]);
+    }
+}
+
+#[test]
+fn ref_mut_patterns_invalidate_the_borrowed_rule_binding() {
+    for write in [
+        "match rule { ref mut slot => *slot = replace() }",
+        "if let ref mut slot = rule { *slot = replace(); }",
+        "while let ref mut slot = rule { *slot = replace(); break; }",
+        "if ready && let ref mut slot = rule { *slot = replace(); }",
+        "match 0 { _ if let ref mut slot = rule && { *slot = replace(); true } => {} _ => {} }",
+        "match rule { #[cfg(option)] ref mut slot => *slot = replace(), _ => {} }",
+        "match rule { ref mut rule => *rule = replace() }",
+        "let other = match rule { ref mut slot => { *slot = replace(); \"other\" } }; consume(other);",
+        "#[cfg(option)] let ref mut slot = rule; #[cfg(option)] { *slot = replace(); }",
+    ] {
+        let source =
+            format!("fn run() {{ let mut rule = \"old\"; {write} Violation {{ rule }}; }}");
+        assert_ast_refusal(&ast_scan(&source), "rule binding can be changed");
+    }
+    let returned = ast_fixture(
+        &[(
+            "net/world_tests/cluster.rs",
+            r#"impl Cluster {
+                fn binding_rule(&self) -> Option<&str> {
+                    let mut rule = "old";
+                    match rule { ref mut slot => { *slot = replace(); Some(rule) } }
+                }
+                fn check(&self) {
+                    let rule = match self.binding_rule() { Some(rule) => rule, None => return };
+                    Failure::Violation(0, rule);
+                }
+            }"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_ast_refusal(&returned, "rule binding can be changed");
+    for inert in [
+        "match rule { ref slot => consume(slot) }",
+        "match rule { #[cfg(any())] ref mut slot => *slot = replace(), _ => {} }",
+        "if let ref slot = rule { consume(slot); }",
+        "match other { ref mut slot => *slot = replace() }",
+        "for ref mut slot in [rule] { *slot = replace(); }",
+        "#[cfg(any())] let ref mut slot = rule;",
+    ] {
+        let source = format!("fn run() {{ let rule = \"kept\"; {inert} Violation {{ rule }}; }}");
+        assert_ast_rules(ast_scan(&source), &["kept"]);
+    }
+}
+
+#[test]
+fn methods_on_mutable_bindings_invalidate_rule_bindings() {
+    for source in [
+        r#"fn run() { let mut rule = "old"; rule.clone_from(&replace()); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "old"; (rule).clone_from(&replace()); Violation { rule }; }"#,
+        r#"fn run(mut rule: &str) { rule.clone_from(&"new"); Violation { rule }; }
+           fn dispatch() { run("old"); }"#,
+        r#"macro_rules! update { ($body:expr) => { $body }; }
+           fn run() { let mut rule = "old"; update!(rule.clone_from(&"new")); Violation { rule }; }"#,
+        r#"fn run() {
+               let mut rule = "old";
+               let slot = std::ptr::addr_of_mut!(rule);
+               unsafe { *slot = "new" };
+               Violation { rule };
+           }"#,
+        r#"macro_rules! set { ($place:ident) => { $place = "new" }; }
+           fn run() { let mut rule = "old"; set!(rule); Violation { rule }; }"#,
+        r#"macro_rules! both { ($first:expr, $second:expr) => { $first; $second }; }
+           fn run() { let mut rule = "old"; both!(rule = "new", consume(0)); Violation { rule }; }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(source), "rule binding can be changed");
+    }
+    for source in [
+        r#"fn run() { let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "shadowed"; let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; { let mut rule = "inner"; rule.clone_from(&replace()); } Violation { rule }; }"#,
+        r#"fn run(rule: &str) { consume(rule.len()); Violation { rule }; } fn dispatch() { run("kept"); }"#,
+        r#"fn run() { let rule = "kept"; if choose() { return; } Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; wrap!(rule, consume(0)); Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; let quoted = stringify!(rule); Violation { rule }; }"#,
+    ] {
+        assert_ast_rules(ast_scan(source), &["kept"]);
+    }
+    for (source, sink) in [
+        (
+            r#"fn run() { let mut rule = "kept"; if choose() { return; } Violation { rule }; }"#,
+            "1:71",
+        ),
+        (
+            r#"fn run() { let mut rule = "kept"; let quoted = stringify!(rule); Violation { rule }; }"#,
+            "1:78",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_scan(source),
+            &[&format!("fixture.rs:{sink}: rule binding can be changed")],
+        );
+    }
+}
+
+#[test]
+fn mutable_locals_of_rule_blocks_receive_no_credit() {
+    for source in [
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; match { rule = "new"; 0 } { _ => rule } }); }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; match 0 { _ if { rule = "new"; true } => rule, _ => rule } }); }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; if { rule = "new"; true } { rule } else { rule } }); }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; if { update(&mut rule); true } { rule } else { rule } }); }"#,
+        r#"fn run() { let rule = { let mut rule = "old"; match { rule = "new"; 0 } { _ => rule } }; Violation { rule }; }"#,
+        r#"fn run() { let rule = { let (mut rule, _) = ("old", 0); match { rule = "new"; 0 } { _ => rule } }; Violation { rule }; }"#,
+        r#"fn run() { Failure::Violation(0, { let mut rule = "old"; #[cfg(option)] let ref mut slot = rule; rule }); }"#,
+        r#"fn send(rule: &str) { Violation { rule }; }
+           fn run() { send({ let ref mut rule = "old"; match { *rule = "new"; 0 } { _ => rule } }); }"#,
+    ] {
+        assert_ast_refusal(&ast_scan(source), "unsupported rule block");
+    }
+    assert_ast_rules(
+        ast_scan(
+            r#"fn run() {
+                Failure::Violation(0, { let rule = "kept"; match { consume(rule); 0 } { _ => rule } });
+                let outer = "captured";
+                let rule = { let (rule, _) = (outer, 0); if ready() { rule } else { "other" } };
+                Violation { rule };
+            }"#,
+        ),
+        &["captured", "kept", "other"],
+    );
+}
+
+#[test]
 fn trait_helpers_and_function_values_receive_diagnostics() {
     for source in [
         "trait T { fn send(&self, rule: &str) { Violation { rule }; } }",
@@ -1943,6 +2336,76 @@ fn renamed_helper_imports_preserve_the_source_path() {
     "#,
     );
     assert_ast_refusal(&local, "emit used other than as a call");
+}
+
+#[test]
+fn a_block_function_alias_cannot_credit_a_module_namesake() {
+    for import in ["ordinary as alias", "{ordinary as alias}"] {
+        let source = format!(
+            r#"fn alias(rule: &str) {{ Failure::Violation(0, rule); }}
+               fn run() {{
+                   alias("not a rule");
+                   use {import};
+                   fn ordinary(_: &str) {{}}
+               }}
+               fn outside() {{ alias("module argument"); }}"#,
+        );
+        assert_ast_rules(ast_scan(&source), &["module argument"]);
+    }
+}
+
+#[test]
+fn block_function_identity_rejects_namesake_credit() {
+    let source = r#"
+        fn run() {
+            first("selected argument");
+            second("non-rule argument");
+            fn first(rule: &str) { Failure::Violation(0, rule); }
+            fn second(_: &str) {}
+        }
+    "#;
+    assert_ast_rules(ast_scan(source), &["selected argument"]);
+}
+
+#[test]
+fn conditional_block_functions_refuse_unproved_callers() {
+    let producing = "#[cfg(option)] fn send(rule: &str) { Failure::Violation(0, rule); }";
+    let ordinary = "#[cfg(not(option))] fn send(_: &str) {}";
+    for (first, second) in [(ordinary, producing), (producing, ordinary)] {
+        let source = format!(
+            r#"fn run() {{
+                #[cfg(not(option))] fn caller() {{ send("not a rule"); }}
+                {first}
+                {second}
+                #[cfg(not(option))] caller();
+            }}"#,
+        );
+        assert_ast_refusals(
+            &ast_scan(&source),
+            &[
+                "fixture.rs:2:51: conditional block function send",
+                "fixture.rs:5:37: conditional block function caller",
+            ],
+        );
+    }
+    for (gate, expected) in [("option", None), ("any()", Some("module argument"))] {
+        let source = format!(
+            r#"fn send(rule: &str) {{ Failure::Violation(0, rule); }}
+               fn run() {{ #[cfg({gate})] fn send(_: &str) {{}} send("module argument"); }}"#,
+        );
+        let report = ast_scan(&source);
+        if let Some(rule) = expected {
+            assert_ast_rules(report, &[rule]);
+        } else {
+            assert_ast_refusal(&report, "conditional block function send");
+        }
+    }
+    let constant = r#"fn run() {
+        #[cfg(option)] const RULE_TEXT: &str = "one";
+        #[cfg(not(option))] const RULE_TEXT: &str = "two";
+        Failure::Violation(0, RULE_TEXT);
+    }"#;
+    assert_ast_refusal(&ast_scan(constant), "conditional rule binding");
 }
 
 #[test]
@@ -2089,7 +2552,7 @@ fn forwarded_rules_resolve_each_returned_value() {
         r##"    let note = r#"Some("decoy")"#;
         if a { return Some("x"); }
         if c { return r#Some("raw wrapper"); }
-        b.then_some("y")"##,
+        (b > 0).then_some("y")"##,
     );
     assert!(scanned.failures.is_empty(), "{:?}", scanned.failures);
     assert_eq!(
@@ -2124,7 +2587,7 @@ fn forwarded_rules_resolve_each_returned_value() {
         Some("discarded");
         match mode {
             0 => { let tail = "local return value"; Some(#[cfg(false)] "disabled", tail) },
-            _ => ready.then_some(#[cfg(false)] "disabled", "method return"),
+            _ => (mode > ready).then_some(#[cfg(false)] "disabled", "method return"),
         }
     "#,
     );
@@ -2140,6 +2603,181 @@ fn forwarded_rules_resolve_each_returned_value() {
     assert!(conditional.rules.is_empty());
     assert_eq!(conditional.failures.len(), 1);
     assert!(failed(&conditional, "conditional returned rule operand"));
+}
+
+/// A forwarded return credits an operand only where its wrapper is the
+/// prelude's `Some` or `bool::then_some`. A `Some` the file declares,
+/// imports or reaches through a path, and a `then_some` on a receiver with
+/// no boolean form, fail the scan at the return and credit no operand. A
+/// macro whose tokens declare a wrapper name counts as a declaration. A
+/// wrapper name another file declares fails the scan at its declaration.
+#[test]
+fn forwarded_returns_refuse_wrappers_the_corpus_can_redefine() {
+    let cluster = |items: &str, body: &str| {
+        format!(
+            "{items}
+            impl Cluster {{
+                fn binding_rule(&self) -> Option<&'static str> {{ {body} }}
+                fn check(&self) {{
+                    if let Option::Some(rule) = self.binding_rule() {{ Failure::Violation(0, rule); }}
+                }}
+            }}"
+        )
+    };
+    let failed =
+        |scanned: &syntax::Report, end: &str| scanned.failures.iter().any(|f| f.ends_with(end));
+    let quiet = "fn quiet(_: &str) -> Option<&'static str> { None }";
+    let picker = r#"pub(super) struct Picker;
+        impl Picker {
+            pub(super) fn any(self, _: impl Fn(u8) -> bool) -> Self { self }
+            pub(super) fn then_some(self, _: &str) -> Option<&'static str> {
+                Option::Some("the text the wrapper returns")
+            }
+        }"#;
+    let some = "declares the forwarded wrapper name Some";
+    let then_some = "declares the forwarded wrapper name then_some";
+    for (items, body, declared) in [
+        (
+            "",
+            r#"fn Some(_: &str) -> Option<&'static str> { None } Some("decoy")"#,
+            Some(some),
+        ),
+        (
+            "fn Some(_: &str) -> Option<&'static str> { None }",
+            r#"Some("decoy")"#,
+            Some(some),
+        ),
+        (quiet, r#"use quiet as Some; Some("decoy")"#, Some(some)),
+        (
+            quiet,
+            r#"const Some: fn(&str) -> Option<&'static str> = quiet; Some("decoy")"#,
+            Some(some),
+        ),
+        (
+            "struct Decoy; impl Decoy { fn Some(_: &str) -> Option<&'static str> { None } }",
+            r#"Decoy::Some("decoy")"#,
+            Some(some),
+        ),
+        ("", r#"decoys::Some("decoy")"#, None),
+        (picker, r#"Picker.then_some("decoy")"#, Some(then_some)),
+        (
+            picker,
+            r#"Picker.any(|_| true).then_some("decoy")"#,
+            Some(then_some),
+        ),
+        (
+            "",
+            r#"wrap! { fn Some(_: &str) -> Option<&'static str> { None } } Some("decoy")"#,
+            Some(some),
+        ),
+        (
+            "wrap! { impl Picker { fn then_some(self, _: &str) -> Option<&'static str> { None } } }",
+            r#"Picker.any(|_| true).then_some("decoy")"#,
+            Some(then_some),
+        ),
+        ("", r#"pick().then_some("decoy")"#, None),
+        ("", r#"(!pick()).then_some("decoy")"#, None),
+    ] {
+        let scanned = ast_fixture(
+            &[("net/world_tests/cluster.rs", &cluster(items, body))],
+            false,
+        )
+        .scan();
+        assert!(scanned.rules.is_empty(), "{body}: {scanned:?}");
+        assert!(
+            failed(&scanned, "unsupported forwarded return"),
+            "{body}: {scanned:?}"
+        );
+        assert_eq!(
+            scanned.failures.len(),
+            1 + usize::from(declared.is_some()),
+            "{body}: {scanned:?}"
+        );
+        if let Some(declared) = declared {
+            assert!(failed(&scanned, declared), "{body}: {scanned:?}");
+        }
+    }
+    let remote = cluster(
+        "",
+        r#"super::picker::Picker.any(|_| true).then_some("decoy")"#,
+    );
+    let scanned = ast_fixture(
+        &[
+            ("net/world_tests/cluster.rs", &remote),
+            ("net/world_tests/picker.rs", picker),
+        ],
+        false,
+    )
+    .scan();
+    assert_eq!(scanned.failures.len(), 1, "{scanned:?}");
+    assert!(
+        scanned.failures[0].starts_with("net/world_tests/picker.rs:4:27: "),
+        "{scanned:?}"
+    );
+    assert!(failed(&scanned, then_some), "{scanned:?}");
+}
+
+/// A forwarded `then_some` credits its operand on each boolean receiver
+/// form: a literal, a comparison, a lazy boolean operation, a negation of
+/// one of those, and the `any` call the cluster checker's receiver ends in.
+#[test]
+fn forwarded_then_some_reads_boolean_receivers() {
+    let source = r#"
+        impl Cluster {
+            fn binding_rule(&self, mode: u8) -> Option<&'static str> {
+                match mode {
+                    0 => true.then_some("literal receiver"),
+                    1 => (mode != self.mode).then_some("comparison receiver"),
+                    2 => (self.ready() || mode > 7).then_some("lazy receiver"),
+                    3 => (!(mode < self.mode)).then_some("negated receiver"),
+                    4 => ((mode >= 9)).then_some("nested receiver"),
+                    _ => self
+                        .uploads
+                        .range((Excluded(mode), Unbounded))
+                        .any(|(_, newer)| newer.published && newer.owner == mode)
+                        .then_some("any receiver"),
+                }
+            }
+            fn check(&self) {
+                if let Option::Some(rule) = self.binding_rule(0) { Failure::Violation(0, rule); }
+            }
+        }
+    "#;
+    assert_ast_rules(
+        ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan(),
+        &[
+            "literal receiver",
+            "comparison receiver",
+            "lazy receiver",
+            "negated receiver",
+            "nested receiver",
+            "any receiver",
+        ],
+    );
+}
+
+#[test]
+fn disabled_wrapper_declarations_leave_forwarding_in_scope() {
+    let source = r#"
+        #[cfg(any())] fn Some(_: &str) -> Option<&'static str> { None }
+        enum Choices { #[cfg(any())] Some }
+        impl Choices {
+            #[cfg(any())] fn then_some(&self, _: &str) -> Option<&'static str> { None }
+        }
+        impl Cluster {
+            fn binding_rule(&self) -> Option<&'static str> {
+                #[cfg(any())] wrap! { fn Some(_: &str) {} }
+                if active { Some("prelude rule") } else { true.then_some("boolean rule") }
+            }
+            fn check(&self) {
+                if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }
+            }
+        }
+    "#;
+    assert_ast_rules(
+        ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan(),
+        &["boolean rule", "prelude rule"],
+    );
 }
 
 /// A cataloged rule resolves from its full hash, a short and a long rule
