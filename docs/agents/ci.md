@@ -58,11 +58,10 @@ Pull requests and pushes to `main` run, in dependency order:
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
-   `select-tests` among them. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the kernel
-   crate's suite that
-   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The six cases of
+   `select-tests` among them. A held process cannot mount, even in its
+   own user namespace, so the five cases of the kernel crate's suite
+   that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
+   `not run` path held and pass without their bodies. The six cases of
    `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
    PID namespace with a `/proc` of its own print `not run` under the
    hold and pass without their bodies too; no step runs them outside it.
@@ -72,15 +71,18 @@ Pull requests and pushes to `main` run, in dependency order:
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
    suite print `skipped:` and pass without their bodies as well.
-   The lane therefore runs `MOUNT_CASE` outside the hold in every
-   run, held or not, ahead of the suite and so ahead of the suite's
-   evidence, fails where that run changed, removed or replaced a file
-   that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
-   step's output and the listings among them, and requires the case's
-   passing line in
-   `unheld.txt`; the workspace receipt requires that file of every
-   completed lane, and `verify-receipts credit` reads the
-   line again. Where the probe does not exit 0 in that time, the suite
+   Before the suite, whether it will run held or not, the workspace lane
+   runs every mount case listed in `scripts/rust-lane.sh` outside the
+   hold and fails unless each runs its body and passes. The run sets
+   `KESTRIKE_REQUIRE_BODY`, under which a case's `not run` path fails,
+   and writes a new `unheld.txt`, in which the lane requires, once for
+   each listed case, the case's passing line and its `body ran` line,
+   and no further line of either kind.
+   The lane also fails where that run changed, removed or replaced a
+   file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
+   step's output and the listings among them. A completed workspace
+   receipt binds `unheld.txt`, and credit requires one exact passing
+   line there for each listed case and no line of another case. Where the probe does not exit 0 in that time, the suite
    runs unheld and the reason goes to the lane's standard error. A
    runner offers the hold with Linux 6.2 or later and `landlock` in
    `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
@@ -188,7 +190,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `build-library`, `build-tools-library` and `build` are twice the 532,
    534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
    deadlines sum to
-   218 minutes, and the workflow's step holds 223 and the job 243. The two listings behind them name
+   298 minutes, and the workflow's step holds 303 and the job 323. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -296,15 +298,30 @@ Pull requests and pushes to `main` run, in dependency order:
    build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
    outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
    step's 2 minutes hold twice that; the lane's `tool took` line on the
-   runner class that runs the job is the figure to judge the deadline by. The lane's
+   runner class that runs the job is the figure to judge the deadline by.
+   The suite runs under a watchdog of 140 minutes. In a run on
+   2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
+   service's four-CPU quota and 12 GiB memory maximum and no swap, on
+   four test threads and from built test binaries, the suite took
+   3,990 seconds: the `tools` test executable of the tools crate 1,595
+   of them, that crate's library tests 676, the kernel library's 382,
+   the supervisor library's 376, `net_unit` 339, the simulation worker
+   197 and the simulation host's `host` executable 189. The `tools`
+   executable alone took 1,595, 1,607 and 1,633 seconds in three runs
+   there. The watchdog holds twice the suite's 3,990 seconds and at
+   most three times it, as a build step's deadline holds its build. In
+   that frame a profile of the `tools` executable read 0.13 percent of
+   its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
+   in the tools' own binary, which its cases start on fixtures, so its
+   time is that binary's work and its cases' waits and no build. The lane's
    deadlines, the
-   60 seconds of the unheld case's step, the 30 seconds of the probe
+   60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 218 minutes, and the
-   workflow's step for the lane, 223 minutes, holds them with the five
+   `same_features` among them, sum to 298 minutes, and the
+   workflow's step for the lane, 303 minutes, holds them with the five
    minutes of margin the lane's self-test asks and no more, so a step
    that needs a longer deadline moves the workflow's step and its job
-   with it; the job holds 243.
+   with it; the job holds 323.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -352,19 +369,22 @@ Pull requests and pushes to `main` run, in dependency order:
    a job's log holds of a step's time on the runner that ran it. In
    this lane `step` writes the line, and the build of the census tool
    ahead of `clippy` writes its own. The suite runs from `judge`
-   under its 60-minute watchdog, and the probe of the suite's hold runs
-   in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 218 minutes
-   of deadlines. The TLC run and a Kani batch are no steps either,
+   under its 140-minute watchdog, and `judge` writes the suite's line
+   behind it, as `suite took 3990 s of its 140m watchdog`, in this lane
+   and in each other lane whose suite it runs. The probe of the suite's
+   hold runs in `suite_hold` under its 30 seconds and through no
+   `step`, so a job's log holds no line for that half minute of the
+   lane's 298 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
    seconds of all batches beside the total. Of the figures above, those
-   of check, clippy and the seven build steps are an aarch64 host's under
-   a runner service's limits, and the
+   of check, clippy, the seven build steps and the suite are an aarch64
+   host's under a runner service's limits, and the
    listing's is of a hand run. Judge a step's
-   deadline, and change one, against the lines of the runner class
+   deadline and the suite's watchdog, and change one, against the lines
+   of the runner class
    that runs the job: for this lane `kestrike-vm-build` on a push or a
    pull request and `kestrike-ci-heavy` on the schedule and a dispatch,
    as [Runner roles](#runner-roles) lists them.
@@ -465,9 +485,12 @@ workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
-it. The gate's suite runs outside the lane's hold, so
-its own run of `MOUNT_CASE` stands for the lane's run of that case outside
-the hold, and the selection entry requires the case's `ok`. A gate command's
+it. The gate's suite runs outside the lane's hold, and
+its output shows the `ok` line of each case of `MOUNT_CASE`, which the
+selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
+that takes its `not run` path passes there too, and only the lane's
+`unheld.txt` shows that each case's body ran. A
+gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 

@@ -1964,22 +1964,22 @@ fn through_a_proc_mount(base: &Path) {
     std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
     let host = |table: Vec<u8>| {
         let proc = base.join(format!("proc-{}", table.len()));
-        std::fs::create_dir_all(proc.join("self")).unwrap();
-        std::fs::write(proc.join("self/mounts"), table).unwrap();
+        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
+        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
         Host {
             proc,
             ..Host::system()
         }
     };
-    let own = b"proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n";
-    let mut row = b"proc ".to_vec();
+    let own = b"25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
+    let mut row = b"26 25 0:25 / ".to_vec();
     for &byte in std::os::unix::ffi::OsStrExt::as_bytes(mount.as_os_str()) {
         match byte {
             b'\\' | b' ' | b'\t' | b'\n' => row.extend(format!("\\{byte:03o}").bytes()),
             _ => row.push(byte),
         }
     }
-    row.extend_from_slice(b" proc rw,relatime 0 0\n");
+    row.extend_from_slice(b" rw,relatime - proc proc rw\n");
     let (plain, mounted) = (host(own.to_vec()), host([&own[..], &row].concat()));
     for (path, read) in [
         (through.join("mappings"), through.as_path()),
@@ -1998,7 +1998,7 @@ fn through_a_proc_mount(base: &Path) {
         drop(lock);
         std::fs::remove_file(state.join("bind.lock")).unwrap();
     }
-    let torn = host(b"proc /torn\\04 proc rw 0 0\n".to_vec());
+    let torn = host(b"27 1 0:26 / /torn\\04 rw - proc proc rw\n".to_vec());
     let refused = super::bound::owner_lock_on(&torn, &state.join("mappings")).map(|_| ());
     assert!(
         refused
