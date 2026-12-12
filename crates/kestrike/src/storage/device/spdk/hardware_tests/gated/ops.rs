@@ -36,7 +36,8 @@ const WAIT_US: u64 = 5_000_000;
 const RESEND_US: u64 = 20_000;
 /// A fill or get still pending `BACKSTOP_US` after its wait expires triggers cancellation.
 const BACKSTOP_US: u64 = 100_000;
-const TTL_MS: u32 = 60_000;
+/// The TTL is approximately 49.7 days.
+const TTL_MS: u32 = u32::MAX;
 const ROUTES: u32 = 8;
 
 /// The retry budgets end a fill or get within [`WAIT_US`] when the owner stays silent.

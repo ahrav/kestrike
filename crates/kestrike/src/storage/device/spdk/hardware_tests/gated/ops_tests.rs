@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
@@ -11,7 +11,7 @@ use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::ops::{self, Link, PLANT, Plant, Seen};
-use super::owner::{Drain, Tenured};
+use super::owner::{Drain, Tenured, boot_ticks};
 use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by};
 use super::sizing::Pattern;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -108,10 +108,9 @@ fn served(
 
 fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
     (replies.iter())
-        .map(|reply| {
-            reply
-                .as_ref()
-                .map_or(Replied::Error, |reply| reply.replied.clone())
+        .map(|reply| match reply {
+            Ok(reply) => reply.replied.clone(),
+            Err(why) => panic!("the owner answered no reply: {why}"),
         })
         .collect()
 }
@@ -155,6 +154,22 @@ fn lossy(op: Op, after: u64) -> Plant {
     }
 }
 
+/// The returned clock starts at the boot ticks and advances by at most one millisecond per successful read, even
+/// after a long pause of the thread that reads it.
+fn paced() -> impl Fn() -> Option<u64> {
+    const STEP_NS: u64 = 1_000_000;
+    let last = Cell::new(None::<(u64, u64)>);
+    move || {
+        let read = boot_ticks()?;
+        let shown = match last.get() {
+            Some((before, shown)) => shown + read.saturating_sub(before).min(STEP_NS),
+            None => read,
+        };
+        last.set(Some((read, shown)));
+        Some(shown)
+    }
+}
+
 fn invalidates(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::Invalidate as u8))
 }
@@ -171,12 +186,22 @@ fn first_invalidate(net: &mut Net<'_>) -> Option<Vec<u8>> {
     first
 }
 
-fn dropping_the_first_send(acted: Rc<Cell<bool>>) -> Plant {
+/// The link drops the first INVALIDATE. It preserves other traffic and drops later INVALIDATE frames whose bytes
+/// differ from the first resend.
+fn delivering_the_first_resend_alone(acted: Rc<Cell<bool>>) -> Plant {
+    let mut resend: Option<Vec<u8>> = None;
     let link: Link = Box::new(move |(request, ended), net| {
         let asking = ended.is_none() && request.is_some_and(|request| request.op == Op::Invalidate);
-        if asking && !acted.get() {
-            acted.set(first_invalidate(net).is_some());
+        if !asking {
+            return;
         }
+        if !acted.get() {
+            acted.set(first_invalidate(net).is_some());
+            return;
+        }
+        net.retain(1, |bytes| {
+            !invalidates(bytes) || resend.get_or_insert_with(|| bytes.to_vec()).as_slice() == bytes
+        });
     });
     Plant {
         wait_us: Some(WAIT_US),
@@ -296,6 +321,37 @@ fn one_fill_and_one_get_of_the_largest_class_complete() {
     assert_eq!(seen[0], Replied::Acked, "{seen:?}");
     assert_eq!(stamped(&seen[1], false).map(<[u8]>::len), Some(largest()));
     assert_eq!(stamped(&seen[1], false), Some(&bytes(2, 1, class)[..]));
+}
+
+#[test]
+fn a_get_two_minutes_of_the_storage_clock_behind_its_fill_hits() {
+    const STEP_NS: u64 = 120_000_000_000;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let ahead_ns = Arc::new(AtomicU64::new(0));
+    let stepped = Arc::clone(&ahead_ns);
+    let link: Link = Box::new(move |(_, ended), _| {
+        if ended == Some(Outcome::Acked) {
+            stepped.store(STEP_NS, Ordering::Release);
+        }
+    });
+    let ticks = || boot_ticks().map(|ticks| ticks + ahead_ns.load(Ordering::Acquire));
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let requests = [fill(12, 1, 0), get(12, 0)];
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert_eq!(ahead_ns.load(Ordering::Acquire), STEP_NS, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(seen[0], Replied::Acked, "{tenured:?}");
+    assert_eq!(hit(&seen[1]), Some(&bytes(12, 1, 0)[..]), "{seen:?}");
 }
 
 #[test]
@@ -585,7 +641,7 @@ fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_end
 #[test]
 fn an_invalidation_is_acknowledged_by_a_resend_and_by_the_first_send_answered_behind_one() {
     let planted: [Planted; 2] = [
-        dropping_the_first_send,
+        delivering_the_first_resend_alone,
         delivering_the_first_send_in_place_of_its_resend,
     ];
     for plant in planted {
@@ -633,9 +689,14 @@ fn a_get_whose_deadline_passed_reads_error() {
         wait_us: Some(30_000),
         ..lossy(Op::Get, 0)
     });
+    let ticks = paced();
+    let second = Run {
+        ticks_ns: &ticks,
+        ..Run::of(2)
+    };
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(2),
+        second,
         plant,
         &[get(7, 0), get(7, 0)],
     );
