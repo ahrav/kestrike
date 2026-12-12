@@ -15,8 +15,9 @@ use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
 use super::{
-    borrowed, checkout, cleared, commands, digest, env_dump, exists, lane_run, made, member, names,
-    object, parsed, private_top, read_file, run_file, string, text, written,
+    PLANTED_RECORD, WORD, borrowed, checkout, cleared, commands, digest, env_dump, exists, holding,
+    lane_run, made, member, names, object, parsed, planted_config, planted_note, private_top,
+    read_file, run_file, string, text, token, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
@@ -511,4 +512,84 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ];
         assert_eq!(recorded.lines().collect::<Vec<_>>(), expected, "{name}");
     }
+}
+
+#[test]
+fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_genmc_evidence() {
+    let chain = genmc_toolchain(&key());
+    let evidence = chain.lane.path("evidence");
+    let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
+    let (config, note) = (planted_config(), planted_note());
+    let ran = chain.run(
+        &["genmc", "pr", "sb_sc"],
+        &[
+            ("STUB_RUN", run.as_os_str()),
+            ("STUB_CARGO_CONFIG", OsStr::new(&config)),
+            ("STUB_CARGO_NOTE", OsStr::new(&note)),
+        ],
+    );
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        read_file(&evidence.join("cargo-config.json")),
+        PLANTED_RECORD
+    );
+    assert_eq!(names(&evidence, "genmc-", ".argv"), ["genmc-sb_sc.argv"]);
+    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
+    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
+    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+}
+
+#[test]
+fn a_configuration_read_that_fails_leaves_no_record_of_an_earlier_run_in_the_evidence() {
+    let chain = genmc_toolchain(&key());
+    let evidence = chain.lane.path("evidence");
+    made(&evidence);
+    written(
+        &evidence.join("cargo-config.json"),
+        format!("{{\"registry\":{{\"token\":\"{}\"}}}}\n", token("earlier")),
+    );
+    let note = planted_note();
+    let ran = chain.run(
+        &["genmc", "pr", "sb_sc"],
+        &[
+            ("STUB_CARGO_CONFIG_EXIT", OsStr::new("101")),
+            ("STUB_CARGO_NOTE", OsStr::new(&note)),
+        ],
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let failure = read_file(&evidence.join("failure.txt"));
+    assert!(
+        failure.contains("cargo-config record") && failure.contains(" exited 101; "),
+        "{failure}"
+    );
+    assert!(!exists(&evidence.join("cargo-config.json")));
+    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
+    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
+    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+}
+
+#[test]
+fn a_cargo_home_whose_configuration_does_not_parse_reaches_no_genmc_evidence_through_the_launcher()
+{
+    let chain = genmc_toolchain(&key());
+    let evidence = chain.lane.path("evidence");
+    let home = chain.lane.path("cargo-home");
+    made(&home);
+    written(
+        &home.join("config.toml"),
+        format!("[registry]\ntoken = \"{}\n", token("broken")),
+    );
+    let ran = chain.run(
+        &["genmc", "pr", "sb_sc"],
+        &[("CARGO_HOME", home.as_os_str())],
+    );
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
+    assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
+    assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+    assert_eq!(
+        holding(&evidence, "Cargo could not load its configuration").len(),
+        1,
+        "one step's file holds the launcher's line"
+    );
 }

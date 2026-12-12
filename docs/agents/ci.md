@@ -833,8 +833,11 @@ when the step's test selection or the nightly pin changes.
   declaration and the installed files on the lane's host, makes `DIR` with
   its parents, writes `identity.json` and `pins.txt` there, prints
   `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
-  reads `DIR/cargo-config.json` and refuses a `build` key, an `env` name or a
-  table that shapes the build; a `target` table that equals the repository's
+  reads `DIR/cargo-config.json`, the projection of Cargo's merged
+  configuration that `cargo-config record` writes
+  ([The tool cargo-config](tools.md#the-tool-cargo-config)), and refuses a
+  `build` key, an `env` name or a
+  table that shapes the build, `paths` among them; a `target` table that equals the repository's
   aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
   with both streams empty where it admits the file.
   `derive --profile PROFILE --evidence DIR --revision SHA` judges the case

@@ -3,6 +3,7 @@
 
 pub mod case;
 pub mod command;
+pub mod configuration;
 pub mod correspondence;
 pub mod evidence;
 #[cfg(target_os = "linux")]

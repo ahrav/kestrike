@@ -218,7 +218,11 @@ prepare() {
       --target-dir "$output" 2>&1) && built=yes
   fi
   if [[ -z $built ]]; then
-    printf '%s\n' "$log" >&2 || true
+    if [[ $log == *'could not load Cargo configuration'* || $log == *'could not parse TOML configuration'* ]]; then
+      printf '%s\n' "tool.sh: Cargo could not load its configuration; its output is withheld" >&2 || true
+    else
+      printf '%s\n' "$log" >&2 || true
+    fi
     # Removing the cache file makes the next call's Cargo run its rustc probes again.
     if [[ -f $cache && ! -L $cache ]]; then
       command rm -f -- "$cache" || true

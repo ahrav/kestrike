@@ -24,6 +24,7 @@ use kestrike_tools::shell;
 use kestrike_tools::text::Text;
 
 use crate::fis_support::absent;
+use crate::planted_support::{WORD, holding, note, token, url};
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::bounded;
 use crate::rust_lane::Lane;
@@ -251,4 +252,22 @@ fn private_top(lane: &Lane) -> PathBuf {
             .unwrap_or_else(|error| panic!("{}: {error}", relative.display()));
     }
     root
+}
+
+fn planted_config() -> String {
+    format!(
+        r#"{{"registry":{{"token":"{}"}},"registries":{{"internal":{{"token":"{}"}}}},"http":{{"proxy":"{}"}},"target":{{"cfg(target_arch = \"aarch64\")":{{"rustflags":["-C","target-feature=+lse"],"rustdocflags":["-C","target-feature=+lse"]}}}}}}"#,
+        token("registry"),
+        token("internal"),
+        url("http", "alice", "proxy.example:3128")
+    )
+}
+
+const PLANTED_RECORD: &str = "{\"target\":{\"cfg(target_arch = \\\"aarch64\\\")\":{\"rustdocflags\":[\"-C\",\"target-feature=+lse\"],\"rustflags\":[\"-C\",\"target-feature=+lse\"]}}}\n";
+
+fn planted_note() -> String {
+    format!(
+        "note: The following environment variables may affect the loaded values.\n{}",
+        note()
+    )
 }
