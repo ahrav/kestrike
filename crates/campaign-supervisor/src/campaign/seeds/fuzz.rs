@@ -410,13 +410,13 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         root.join("corpus.old"),
         root.join("corpus.new"),
     );
+    merged.sync_filesystem()?;
     if !merged.named_by(&new)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "corpus.new names another directory than the one the run made for its merge",
         ));
     }
-    crate::store::sync_filesystem_host(&new)?;
     rename_host(&corpus, &old)?;
     rename_host(&new, &corpus)?;
     crate::store::sync_parent(&corpus)?;

@@ -273,6 +273,33 @@ fn a_swap_adopts_no_directory_that_took_the_merged_corpus_s_name() {
     assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
 }
 
+#[test]
+fn a_swap_adopts_no_directory_that_takes_the_merged_corpus_s_name_during_its_sync() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    std::fs::create_dir_all(root.join("corpus")).unwrap();
+    std::fs::write(root.join("corpus/old"), "old").unwrap();
+    let merged = crate::store::create_dir(&root.join("corpus.new")).unwrap();
+    std::fs::write(root.join("corpus.new/merged"), "merged").unwrap();
+    let (new, aside) = (root.join("corpus.new"), root.join("aside"));
+    let mut replaced = false;
+    let refused = crate::store::fixture::observed(
+        move |step| {
+            if step == Step::Sync && !replaced {
+                replaced = true;
+                std::fs::rename(&new, &aside).unwrap();
+                std::fs::create_dir(&new).unwrap();
+                std::fs::write(new.join("theirs"), "theirs").unwrap();
+            }
+        },
+        || swapped(&root, &merged),
+    );
+    let refused = refused.expect_err("a directory that took the name during the sync is adopted");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("theirs"));
+}
+
 /// The directory at `corpus.new` under `root`, held as the run holds the
 /// one it makes for its merge.
 fn merge_directory(root: &Path) -> crate::store::NewDir {
@@ -316,9 +343,8 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
     let (swap, reached) = cut(None);
     swap.unwrap().unwrap();
     let steps = [
-        Step::Check,
-        Step::Open,
         Step::Sync,
+        Step::Check,
         Step::Rename,
         Step::Rename,
         Step::Open,
@@ -326,9 +352,7 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
         Step::Unlink,
     ];
     assert_eq!(reached, steps);
-    let kept = [
-        "old", "old", "old", "old", "old", "merged", "merged", "merged",
-    ];
+    let kept = ["old", "old", "old", "old", "merged", "merged", "merged"];
     for (at, kept) in kept.into_iter().enumerate() {
         for kill in 0.. {
             assert!(cut(Some(at)).0.is_none(), "the swap is cut at step {at}");

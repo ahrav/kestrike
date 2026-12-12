@@ -1200,3 +1200,33 @@ fn a_vacant_entry_is_refused_where_its_parent_holds_the_name_or_the_path_has_non
     );
     assert!(parent.join("new").is_dir());
 }
+
+#[test]
+fn a_held_directory_is_named_by_its_own_name_and_by_no_symlink_to_it() {
+    let case = Case::new();
+    let root = case.root.canonicalize().expect("the case root resolves");
+    let real = root.join("real");
+    let held = super::create_dir(&real).expect("the directory is made");
+    fs::create_dir(real.join("sub")).expect("a subdirectory is made");
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&real, &link).expect("a symlink to the held directory");
+    for (path, named) in [(&real, true), (&link, false)] {
+        for tail in ["", "/", "/.", "//"] {
+            let spelled = PathBuf::from(format!("{}{tail}", path.display()));
+            assert_eq!(
+                held.named_by(&spelled).expect("the status reads"),
+                named,
+                "{}",
+                spelled.display()
+            );
+        }
+    }
+    for other in [
+        real.join("sub/.."),
+        link.join("sub/.."),
+        root.join("absent"),
+    ] {
+        let named = held.named_by(&other).expect("the status reads");
+        assert!(!named, "{}", other.display());
+    }
+}

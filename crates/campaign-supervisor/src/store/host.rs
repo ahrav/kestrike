@@ -475,7 +475,15 @@ impl NewDir {
     }
 
     pub fn named_by(&self, path: &Path) -> io::Result<bool> {
-        super::dir::names(path, self.identity)
+        let spelled: PathBuf = path.components().collect();
+        if spelled.file_name().is_none() {
+            return Ok(false);
+        }
+        super::dir::names(&spelled, self.identity)
+    }
+
+    pub fn sync_filesystem(&self) -> io::Result<()> {
+        step::call(Step::Sync, || sys::sync_filesystem(&self.held))
     }
 }
 
