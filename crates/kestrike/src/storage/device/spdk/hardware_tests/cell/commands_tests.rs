@@ -5400,14 +5400,15 @@ fn stalled_with<L>(
     printed: std::process::Stdio,
     take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
-    stalled_by(case, env, printed, |_| take())
+    stalled_by(case, env, printed, false, take)
 }
 
 fn stalled_by<L>(
     case: &str,
     (name, root): (&str, &Path),
     printed: std::process::Stdio,
-    take: impl Fn(u32) -> std::io::Result<L>,
+    signalled: bool,
+    take: impl Fn() -> std::io::Result<L>,
 ) -> (String, std::process::ExitStatus) {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
@@ -5473,7 +5474,7 @@ fn stalled_by<L>(
     }
     let began = Instant::now();
     let lock = loop {
-        match take(child.0.id()) {
+        match take() {
             Ok(lock) => break lock,
             Err(error) => assert!(
                 began.elapsed() < STALL_LIMIT,
@@ -5490,6 +5491,10 @@ fn stalled_by<L>(
     let returned = root.join("ended").exists();
     assert!(!returned, "{case}: the refusal returned past a full pipe");
     assert_eq!(fill(&mut filling), 0, "{case}: the pipe stayed full");
+    let filler = match signalled {
+        true => filler - term_behind_a_page(case, child.0.id(), &pipe, filler),
+        false => filler,
+    };
     drop((lock, filling));
     let (sent, text) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -8903,22 +8908,46 @@ fn all_sleeping(pid: u32) -> std::io::Result<bool> {
     Ok(tasks > 0)
 }
 
-fn term_blocked(pid: u32, sent: &std::cell::Cell<bool>) -> std::io::Result<()> {
-    if sent.get() {
-        return Ok(());
+fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: usize) -> usize {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+    const PAGE: usize = 4096;
+    let began = Instant::now();
+    let asleep = |what: &str| {
+        let sleeps = || all_sleeping(pid).unwrap_or(false);
+        while !(sleeps() && {
+            std::thread::sleep(Duration::from_millis(20));
+            sleeps()
+        }) {
+            let waited = began.elapsed() < STALL_LIMIT;
+            assert!(waited, "{case}: a thread of the child runs {what}");
+        }
+    };
+    asleep("with the pipe full");
+    let mut page = [1u8; PAGE];
+    let mut reader = pipe;
+    reader.read_exact(&mut page).unwrap();
+    assert!(page.iter().all(|byte| *byte == 0), "{case}: the filler");
+    let queued = || {
+        let mut bytes: libc::c_int = 0;
+        // SAFETY: `bytes` is writable for the one count the request stores.
+        let read = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &raw mut bytes) };
+        assert_eq!(read, 0, "{case}: the pipe's count");
+        usize::try_from(bytes).unwrap()
+    };
+    while queued() <= filler - PAGE {
+        let waited = began.elapsed() < STALL_LIMIT;
+        assert!(waited, "{case}: the child wrote no byte into the read page");
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let sleeping = all_sleeping(pid)?;
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    if !(sleeping && all_sleeping(pid)?) {
-        return Err(std::io::Error::other("a thread of the child runs"));
-    }
-    let pid = libc::pid_t::try_from(pid).map_err(std::io::Error::other)?;
+    asleep("behind its first write");
+    let pid = libc::pid_t::try_from(pid).unwrap();
+    assert!(pid > 1, "{case}: the child's number");
     // SAFETY: `pid` names the caller's unreaped child.
-    if pid < 2 || unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    sent.set(true);
-    Ok(())
+    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+    assert_eq!(sent, 0, "{case}: the signal");
+    PAGE
 }
 
 const STALLED_NATIVE: &str = "KESTRIKE_CELL_CASE_STALLED_NATIVE";
@@ -9052,8 +9081,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let scratch = Scratch::new();
         let root = &scratch.path().join(row);
         super::owner_tests::private(root);
-        let sent = std::cell::Cell::new(false);
-        let take = |pid: u32| {
+        let take = || {
             let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
             let (state, boot) = (std::path::PathBuf::from(read("state")?), read("boot")?);
             let mut base = base(&state);
@@ -9068,10 +9096,10 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
                     "the tenure's marks, the end record and the stop mark read {seen:?}"
                 )));
             }
-            term_blocked(pid, &sent)
+            Ok(())
         };
-        let (text, ended) = stalled_by(case, (STALLED_NATIVE, root), Stdio::null(), take);
-        assert!(sent.get() && ended.success(), "{row}: {ended}");
+        let (text, ended) = stalled_by(case, (STALLED_NATIVE, root), Stdio::null(), true, take);
+        assert!(ended.success(), "{row}: {ended}");
         let behind = state::read(root, "ended").unwrap();
         assert_eq!(behind, Some(format!("{exit} true")), "{row}: {ended}");
         let banner = "owner serving until 18446744073709551615.999999999s or SIGTERM\n";

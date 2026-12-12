@@ -86,7 +86,8 @@ shim or the environment's latch, neither of which the start commit holds. The on
 `cell/binding.rs` names the first, a `path` attribute in it names the second, and no line of
 `cell/binding_start.rs` names either, so the start tree leaves both as text. A case that needs the hold
 therefore stands in `cell/binding/held_log_tests.rs`, or returns at its first statement where the two forms of
-the binding file are one text. The case
+the binding file are one text. The usage text's sentence on the held lines states the head form: an executable
+of the start form holds no line and writes its banner at once. The case
 `binding_tests::the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone`
 holds the rule.
 

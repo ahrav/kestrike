@@ -517,6 +517,25 @@ fn a_threads_child_holds_from_two_threads_and_logs_from_five() {
         next[writer] += 1;
     }
     assert_eq!(next, [LINES; WRITERS + 1]);
+
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| {
+            hold();
+            refused_port();
+            said(ERROR, c"from the second thread")
+        });
+        assert!(second.join().unwrap());
+    });
+    said(ERROR, c"from the first thread");
+    let (held, refused) = taken(HELD);
+    let lines: Vec<&str> = held.split_inclusive('\n').collect();
+    assert_eq!((lines.len(), refused), (3, 0), "{held:?}");
+    assert_eq!(lines[0], REFUSED_PORT);
+    assert_eq!(
+        &lines[1][STAMP..],
+        format!("{SAID}from the second thread\n")
+    );
+    assert_eq!(&lines[2][STAMP..], format!("{SAID}from the first thread\n"));
     release();
 }
 
