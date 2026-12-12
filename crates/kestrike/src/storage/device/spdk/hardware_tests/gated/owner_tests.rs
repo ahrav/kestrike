@@ -475,12 +475,21 @@ fn a_stop_request_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driv
         (Opened::Refused, &Stopped::Clean),
         "{tenured:?}"
     );
+    assert!(
+        (tenured.reason.as_deref()).is_some_and(|why| why.starts_with("Exit::")),
+        "the withdrawn storage ends the bring-up: {tenured:?}"
+    );
     assert_eq!((rig.stops, drivers.get(), rig.contained), (1, 1, 0));
     assert_eq!(
         record(&setup, "cell-gated.1")["first_publish"],
         serde_json::Value::Null
     );
-    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+    let open = record(&setup, "cell-open.1");
+    assert_eq!(
+        (&open["open"], &open["reason_code"]),
+        (&"refused".into(), &tenured.code.clone().into())
+    );
+    assert_eq!(shard_record(&setup).checkpoint, None);
 }
 
 #[test]
