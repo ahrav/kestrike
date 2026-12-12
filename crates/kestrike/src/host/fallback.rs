@@ -294,7 +294,7 @@ where
         Some(Verdict::Drop) if !owner.covered() => Fallback::Held(Held::Coverage),
         Some(Verdict::Drop) if owner.observe_loss() => Fallback::Held(Held::Root),
         Some(Verdict::Drop) => {
-            let dropped = client.drop_checkpoint(read, target, named);
+            let dropped = client.drop_checkpoint(read, owner.tenure(), named);
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
                 let refused = owner.refused_load();

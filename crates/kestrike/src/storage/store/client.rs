@@ -1309,11 +1309,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
-        target: Target,
+        session: &crate::storage::Session,
         refused: NamedCheckpoint,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
-        let next = dropped(&read.value, target, refused)?;
+        if !identity(&read.value, session) {
+            return Err(StoreError::Stale(Stale::Target));
+        }
+        let next = dropped(&read.value, session.target(), refused)?;
         self.shard_write(read, &next)
     }
 

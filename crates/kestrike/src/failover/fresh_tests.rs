@@ -2933,9 +2933,10 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let key = Key::Shard(shard());
     let mut owner = client(&store);
     let read = owner.read::<ShardRecord>(key).unwrap();
-    let committed = owner.bump(&read).unwrap().committed().clone();
-    let target = Target::of(committed.value());
-    let dropped = owner.drop_checkpoint(&committed, target, named).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let committed = bumped.committed().clone();
+    let session = crate::storage::Session::activate(bumped).unwrap();
+    let dropped = owner.drop_checkpoint(&committed, &session, named).unwrap();
     owner.flip(&dropped).unwrap();
     let unnamed = ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(4).unwrap(),
