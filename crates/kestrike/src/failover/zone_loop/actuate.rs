@@ -184,8 +184,9 @@ pub enum Reason {
     Attacher,
 }
 
-/// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step stop the shard's later steps in
-/// this tick. The `Alarm` of an `End` the plan refused (`Plan::refused`) is no step's and stops none.
+/// A step's verdict. `Wait(Unknown)`, `Wait(Moved)` and every `Alarm` of a step other than a `Replace` stop the
+/// shard's later steps in this tick. The `Alarm` of an `End` the plan refused (`Plan::refused`) is no step's and
+/// stops none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// The step produced or observed its effect. The next survey plans the next phase.
@@ -632,10 +633,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.tried.push((key, survey.status.tick));
                 }
             }
-            if matches!(
+            let stops = matches!(
                 verdict,
                 Verdict::Wait(Reason::Unknown | Reason::Moved) | Verdict::Alarm(_)
-            ) {
+            );
+            // The plan orders no step of a shard behind its `Replace` step, so that step's verdict stops none.
+            if stops && !matches!(step, Step::Replace { .. }) {
                 stopped.insert(shard);
             }
             outcomes[at] = Some(Outcome {
@@ -735,9 +738,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// WRITE-YIELD: `order` with the yielding write steps moved after every other step, when the plan holds more
     /// write steps than `writes_per_tick`. A shard yields from its first tried write step on: that step and the
-    /// shard's later write steps, in plan order. Yielding shards run in the order of the last charged call of
-    /// their first tried step, the least recent first. A shard that enrolls for a fresh need keeps its places. The
-    /// release of a census entry outside `view` is no write step of this count.
+    /// shard's later write steps other than its `Replace` step, in plan order. Yielding shards run in the order of
+    /// the last charged call of their first tried step, the least recent first. A `Replace` step yields when it is
+    /// tried itself, in the order of its own last charged call. A shard that enrolls for a fresh need keeps its
+    /// places. The release of a census entry outside `view` is no write step of this count.
     fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let budget = self.bounds.config().writes_per_tick as usize;
@@ -758,16 +762,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 *held = (*tick, at);
             }
         }
-        let yielded = |at: usize| {
-            let first = yields.get(&steps[at].shard());
-            self.charged(view, &steps[at]) && first.is_some_and(|&(_, first)| at >= first)
+        let own = |at: usize| {
+            let key = tried_key(steps[at]);
+            let mark = self.tried.iter().find(|(tried, _)| *tried == key);
+            mark.map(|&(_, tick)| tick)
         };
-        let mut last: Vec<usize> = (0..steps.len()).filter(|&at| yielded(at)).collect();
-        last.sort_by_key(|&at| {
-            let shard = steps[at].shard();
-            (yields[&shard].0, shard, at)
-        });
-        let mut run: Vec<usize> = order.into_iter().filter(|&at| !yielded(at)).collect();
+        // A yielding `Replace` step takes its place in `last` from its own mark's tick.
+        let turn = |at: usize| {
+            let first = yields.get(&steps[at].shard());
+            let first = first.filter(|_| self.charged(view, &steps[at]));
+            match steps[at] {
+                Step::Replace { .. } => first.and(own(at)),
+                _ => first
+                    .filter(|&&(_, first)| at >= first)
+                    .map(|&(tick, _)| tick),
+            }
+        };
+        let mut last: Vec<usize> = (0..steps.len()).filter(|&at| turn(at).is_some()).collect();
+        last.sort_by_key(|&at| (turn(at), steps[at].shard(), at));
+        let mut run: Vec<usize> = (order.into_iter())
+            .filter(|&at| turn(at).is_none())
+            .collect();
         run.extend(last);
         run
     }

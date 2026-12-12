@@ -96,7 +96,7 @@ fn record_third(cell: &Cell) -> Host {
 }
 
 /// Records an attach entry of `third` on shard 1's volume through another reconciler; no attachment follows.
-fn record_entry(cell: &Cell, third: Host) -> Host {
+pub(super) fn record_entry(cell: &Cell, third: Host) -> Host {
     let gate = StandbyGate::qualified();
     let mut recorder = Reconciler::new(reconciler_client(cell.store()));
     let peers: Vec<crate::failover::attachments::Peer> = (1..=cell.fixture.hosts)
@@ -3365,7 +3365,7 @@ fn a_draining_slot_host_keeps_its_slot_until_its_attach_is_ended() {
     cell.clean();
 }
 
-fn spread_partitions(cell: &mut Cell) {
+pub(super) fn spread_partitions(cell: &mut Cell) {
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = matches!(entry.host.get(), 2 | 3);

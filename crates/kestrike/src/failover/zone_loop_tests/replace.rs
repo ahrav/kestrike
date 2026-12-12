@@ -894,7 +894,7 @@ pub(super) fn open_with(
     open_at(cell, lost, (layout, 1), released)
 }
 
-fn open_at(
+pub(super) fn open_at(
     cell: &mut Cell,
     lost: &ShardRecord,
     (layout, attempt): (Layout, u32),
@@ -972,7 +972,12 @@ fn issued_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
 
 /// Stores the receipt of `lost`'s shard for the loss of `lost`, issued at attempt 1 for `layout` and `released`
 /// as given, through an open receipt and the issue write over it.
-fn issued_at(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+pub(super) fn issued_at(
+    cell: &mut Cell,
+    lost: &ShardRecord,
+    layout: Layout,
+    released: bool,
+) -> Receipt {
     let open = open_with(cell, lost, layout, released);
     let issued = Receipt {
         phase: Phase::Issued,

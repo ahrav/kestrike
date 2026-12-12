@@ -1,16 +1,18 @@
 //! WRITE-YIELD and CALL-ROTATION (`zone_loop::actuate`) over schedules in which a step fails or retries on every
 //! tick: the step that waits behind it takes its write or its call within a fixed number of ticks.
 
-use crate::failover::loss::Phase;
-use crate::failover::records::{ShardRecord, VolumeId};
+use crate::failover::loss::{Phase, SettleError};
+use crate::failover::records::{Host, Layout, ShardRecord, VolumeId};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
 use super::actuate::{Cell, shard};
 use super::config::config_of;
 use super::observe::error;
-use super::replace::{open_with, receipt, record_of};
+use super::reclaim::{record_entry, spread_partitions};
+use super::replace::{issued_at, open_at, open_with, receipt, record_of};
 
 fn replace_of(outcomes: &[Outcome], number: u32) -> Option<Outcome> {
     let wanted = |outcome: &&Outcome| {
@@ -132,4 +134,160 @@ fn two_creates_that_fail_ahead_of_the_provider_leave_a_third_its_create_on_the_t
         assert_eq!(receipt(&cell, number).unwrap().phase, Phase::Open);
     }
     cell.clean();
+}
+
+fn ending(step: &Step) -> bool {
+    matches!(step, Step::End { .. })
+}
+
+/// WRITE-YIELD for a shard's `Replace` step at `writes_per_tick = 2` and `calls_per_tick = 1`. Shard 1 holds a
+/// created replacement with its attach event, and its plan ends a lost host's attach of the lost volume. A
+/// failing read of that volume's record makes the end wait `Store` on each tick it runs, so shard 1 yields from
+/// its end on. Shards 2 and 3 hold issued tokens whose settling reads end `Ambiguous` and are due on each tick.
+/// The replacement's attach request goes out on the first tick its listing reads, ahead of both tokens, each
+/// token keeps its reads in turn, and the replacement is named spare while the end still fails.
+#[test]
+fn a_shard_whose_end_fails_on_every_tick_keeps_its_replacement_s_attach_request_in_the_rotation() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 2;
+    config.create_settle_us = config.tick_us;
+    config.replacements_inflight_max = 3;
+    let mut cell = Cell::with(8, 3, true, config.validate().unwrap().with_calls(1));
+    spread_partitions(&mut cell);
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
+    let named = |host: &Host| {
+        let names = |record: &ShardRecord| record.owner == *host || record.standby == Some(*host);
+        before.iter().any(names)
+    };
+    let third = (1..=8)
+        .map(crate::failover::sim::host)
+        .find(|host| !named(host));
+    let third = third.unwrap();
+    lose_volume(&mut cell, &before[0]);
+    cell.run_until(40, |cell| {
+        made(cell, 1).is_some_and(|made| !record_of(cell, made).events.is_empty())
+    });
+    let replacement = made(&cell, 1).unwrap();
+    cell.fixture.world.faults.attachments = true;
+    let held = cell.bounds.config().replacement;
+    let wide = Layout {
+        units: held.units + 1,
+        ..held
+    };
+    cell.fixture.world.provider.volume_units = Some(held.units + 2);
+    cell.fixture.world.provider.refuses = Some(SettleError::Ambiguous);
+    for record in &before[1..] {
+        issued_at(&mut cell, record, wide, true);
+        cell.fixture.world.volume(record.active, error());
+    }
+    record_entry(&cell, third);
+    cell.lose(third.get());
+    let requests = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|(volume, _)| *volume == replacement)
+            .count()
+    };
+    let failing = |cell: &mut Cell| {
+        let survey = cell.survey();
+        let ends = survey.plan.steps.iter().any(ending);
+        cell.faults.borrow_mut().unread = ends.then_some(Key::Volume(before[0].active));
+        let outcomes = cell.actuate(&survey);
+        cell.faults.borrow_mut().unread = None;
+        cell.after_actuate();
+        outcomes
+    };
+    let failed = |outcomes: &[Outcome]| {
+        let end = outcomes.iter().find(|outcome| ending(&outcome.step));
+        end.map(|end| end.verdict) == Some(Verdict::Wait(Reason::Store))
+    };
+    let mut ended = false;
+    for _ in 0..60 {
+        ended = failed(&failing(&mut cell));
+        if ended {
+            break;
+        }
+    }
+    assert!(
+        ended,
+        "the end of the lost host's attach is planned and fails"
+    );
+    assert_eq!(requests(&cell), 0);
+    cell.fixture.world.faults.attachments = false;
+    let mut reads = [0_usize; 3];
+    let (mut sent, mut failures) = (None, 0);
+    for tick in 1..=12 {
+        let outcomes = failing(&mut cell);
+        failures += usize::from(failed(&outcomes));
+        for number in [2, 3] {
+            let settled = replace_of(&outcomes, number).and_then(|step| step.replaced);
+            reads[number as usize - 1] +=
+                usize::from(matches!(settled, Some(Replaced::Settled(_))));
+        }
+        if sent.is_none() && requests(&cell) > 0 {
+            sent = Some(tick);
+        }
+    }
+    assert_eq!(sent, Some(1), "{reads:?}");
+    assert!(reads[1] >= 3 && reads[2] >= 3, "{reads:?}");
+    assert!(failures >= 1, "{failures}");
+    let spare = cell.shard(1).spare.map(|(spare, _)| spare);
+    assert_eq!(spare, Some(replacement));
+    assert!(!record_of(&cell, before[0].active).ended(third));
+}
+
+/// A `Replace` step's verdict stops no step of its shard. At `writes_per_tick = 1`, shard 1's receipt is past
+/// `create_attempts_max`, so its `Replace` step raises `Attempts` on every tick, and its plan ends a lost host's
+/// attach. The end fails once and yields; shard 2's create fails on every tick and takes the next tick's write;
+/// the end takes the third tick's write, behind shard 1's alarm, and ends the attach.
+#[test]
+fn a_replace_step_that_alarms_on_every_tick_stops_no_yielding_step_of_its_shard() {
+    let mut config = config_of(8);
+    config.writes_per_tick = 1;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(8, 2, true, config.validate().unwrap());
+    spread_partitions(&mut cell);
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let named = |host: &Host| {
+        let names = |record: &ShardRecord| record.owner == *host || record.standby == Some(*host);
+        before.iter().any(names)
+    };
+    let third = (1..=8)
+        .map(crate::failover::sim::host)
+        .find(|host| !named(host));
+    let third = third.unwrap();
+    let layout = cell.bounds.config().replacement;
+    let limit = cell.bounds.config().create_attempts_max;
+    open_at(&mut cell, &before[0], (layout, limit + 1), true);
+    cell.fixture.world.volume(before[0].active, error());
+    lose_volume(&mut cell, &before[1]);
+    (cell.faults.borrow_mut().unwritten).push(Key::Replacement(shard(2)));
+    record_entry(&cell, third);
+    cell.lose(third.get());
+    let alarm = Some(Verdict::Alarm(Reason::Attempts));
+    let mut verdicts = Vec::new();
+    for _ in 0..60 {
+        let survey = cell.survey();
+        let ends = survey.plan.steps.iter().any(ending);
+        let fails = ends && verdicts.is_empty();
+        cell.faults.borrow_mut().unread = fails.then_some(Key::Volume(before[0].active));
+        let outcomes = cell.actuate(&survey);
+        cell.faults.borrow_mut().unread = None;
+        cell.after_actuate();
+        let end = outcomes.iter().find(|outcome| ending(&outcome.step));
+        if let Some(end) = end {
+            assert_eq!(replace_of(&outcomes, 1).map(|step| step.verdict), alarm);
+            verdicts.push(end.verdict);
+        }
+        if verdicts.len() == 3 {
+            break;
+        }
+    }
+    let store = Verdict::Wait(Reason::Store);
+    let budget = Verdict::Wait(Reason::Budget);
+    assert_eq!(verdicts, [store, budget, Verdict::Advance]);
+    assert!(cell.volume(1).ended(third));
 }
