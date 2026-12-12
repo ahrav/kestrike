@@ -1978,13 +1978,16 @@ fn an_issued_token_behind_two_ambiguous_ones_takes_its_turn_at_two_calls_a_tick(
     }
 }
 
-/// CALL-ROTATION: With `calls_per_tick = 1` and `create_settle_us = 2 * tick_us`, shard 2's created replacement
-/// sends one attach request in 12 ticks while shards 1 and 3 each receive `Err(SettleError::Ambiguous)` on at
-/// least two settling reads.
-#[test]
-fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_tick() {
+/// Runs twelve ticks at `calls_per_tick = 1` and `create_settle_us = 2 * tick_us` with shard 2's created
+/// replacement between the released issued receipts of shards 1 and 3, whose settling reads end `Ambiguous`.
+/// With `unanswered`, `attach_settle_us` is one tick and each attach request of the replacement returns
+/// `Unknown`. Returns the settling reads by shard and the count of attach requests.
+fn between_two_issued_tokens(unanswered: bool) -> ([usize; 3], usize) {
     let mut config = super::config::config_of(8);
     config.create_settle_us = 2 * config.tick_us;
+    if unanswered {
+        config.attach_settle_us = config.tick_us;
+    }
     let mut cell = Cell::with(6, 3, true, config.validate().unwrap().with_calls(1));
     cell.run_until(400, Cell::designated);
     assert!(cell.designated());
@@ -2000,11 +2003,14 @@ fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_
     let replacement = receipt(&cell, 2).and_then(|held| held.phase.volume());
     let replacement = replacement.expect("shard 2's created volume");
     assert_eq!(record_of(&cell, replacement).events.len(), 1);
-    assert!(
-        cell.attach_calls()
+    let own = |cell: &Cell| {
+        let calls = cell.attach_calls();
+        calls
             .iter()
-            .all(|(volume, _)| *volume != replacement)
-    );
+            .filter(|(volume, _)| *volume == replacement)
+            .count()
+    };
+    assert_eq!(own(&cell), 0);
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2014,6 +2020,10 @@ fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_
     for record in [&before[0], &before[2]] {
         issued_at(&mut cell, record, wide, true);
         cell.fixture.world.volume(record.active, error());
+    }
+    if unanswered {
+        let unknown = AttachFault::Unknown { attached: false };
+        cell.fixture.world.faults.attach.extend([unknown; 12]);
     }
     let mut reads = [0_usize; 3];
     let mut requested = 0;
@@ -2032,18 +2042,29 @@ fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_
             }
         }
     }
-    assert_eq!(
-        requested, 1,
-        "the created replacement's attach request: {reads:?}"
-    );
-    assert!(
-        cell.attach_calls()
-            .iter()
-            .any(|(volume, _)| *volume == replacement)
-    );
+    assert_eq!(own(&cell), requested);
+    assert_eq!(reads[1], 0);
+    (reads, requested)
+}
+
+/// CALL-ROTATION: With `calls_per_tick = 1` and `create_settle_us = 2 * tick_us`, shard 2's created replacement
+/// sends one attach request in 12 ticks while shards 1 and 3 each receive `Err(SettleError::Ambiguous)` on at
+/// least two settling reads.
+#[test]
+fn a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_tick() {
+    let (reads, requested) = between_two_issued_tokens(false);
+    assert_eq!(requested, 1, "{reads:?}");
     assert!(reads[0] > 1 && reads[2] > 1, "{reads:?}");
     assert!(reads[0].abs_diff(reads[2]) <= 1, "{reads:?}");
-    assert_eq!(reads[1], 0);
+}
+
+/// CALL-ROTATION: With `attach_settle_us = tick_us` and `Unknown` attach replies, shard 2's created replacement
+/// sends at least three attach requests in 12 ticks while shards 1 and 3 each take at least three settling reads.
+#[test]
+fn a_created_replacement_whose_attach_is_due_on_each_tick_takes_one_call_in_three() {
+    let (reads, requested) = between_two_issued_tokens(true);
+    assert!(requested >= 3, "{requested} requests, reads {reads:?}");
+    assert!(reads[0] >= 3 && reads[2] >= 3, "{reads:?}");
 }
 
 /// CREATE-AFTER-ISSUE at `calls_per_tick = 1`: shard 1's receipt read fails inside the actuation, ahead of the

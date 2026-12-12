@@ -1706,6 +1706,7 @@
             "failover::zone_loop::tests::replace::a_create_on_a_stale_survey_sends_no_token_of_another_request",
             "failover::zone_loop::tests::replace::a_created_receipt_its_listing_refuses_leaves_the_zone_s_one_unit_to_the_next_shard",
             "failover::zone_loop::tests::replace::a_created_replacement_between_two_issued_tokens_takes_its_turn_at_one_call_a_tick",
+            "failover::zone_loop::tests::replace::a_created_replacement_whose_attach_is_due_on_each_tick_takes_one_call_in_three",
             "failover::zone_loop::tests::replace::a_displaced_volume_is_retired_after_the_directory_omits_its_shard",
             "failover::zone_loop::tests::replace::a_draining_attaching_host_is_admitted_only_as_the_shard_s_owner",
             "failover::zone_loop::tests::replace::a_draining_owner_gives_the_replacement_to_the_host_of_fewest_roles",
