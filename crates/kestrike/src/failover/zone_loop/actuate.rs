@@ -49,14 +49,24 @@
 //!   is not counted among the plan's write steps, is never a tried step, and runs last in every call.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then every other attach
-//!   of a fresh need and every detach; then every other attach. Within a band the step whose last request is
-//!   oldest runs first, a step never requested before any other. A fresh need's attach so stays ahead of every
-//!   standby need's, and a detach that was never requested, or was requested earlier, runs ahead of a fresh need's
-//!   retry and of every standby need's attach. A detach goes out once per volume and instance per
-//!   `detach_settle_us`, so the detaches take a bounded share of the calls and a retrying attach cannot hold the
-//!   call budget against them. A detach keeps its request time while the plan holds it, through its settle time,
-//!   so detaches whose instances stay listed take the band's calls in turn and leave a later detach its
-//!   first request. The loop reorders `Replace` steps for pending, unheld receipts within their
+//!   of a fresh need and every detach that was never requested; then every other attach and every detach the
+//!   loop requested before. Within a band the step whose last request is oldest runs first, a step never
+//!   requested before any other. A fresh need's attach so stays ahead of every standby need's. A detach that was
+//!   never requested runs ahead of a fresh need's retry and of every standby need's attach: an instance that
+//!   leaves the zone frees its volume first. A detach whose instance stays listed comes due again each
+//!   `detach_settle_us` and then takes its turn in the third band by its last request: it keeps its request
+//!   time while the plan holds it, through its settle time. The steps of the third band so take its calls in
+//!   turn, and neither a retrying attach nor the detaches that stay listed hold the call budget against the
+//!   other or against a later detach's first request. The bound: a step of the third band that is due its
+//!   request waits behind at most one call of each other step of that band, since a step that sends its
+//!   request ranks behind it, and behind the first request of each detach never requested. A standby need's
+//!   attach that waits is so sent behind at most `d + a` such calls, within `⌈(d + a + 1) / c⌉` ticks, whatever
+//!   number of the `d` detaches the plan holds in that span stay listed: `a` counts the other attaches of the
+//!   third band and `c` the calls a tick leaves the `Attach` and `Detach` steps, `calls_per_tick` less the call
+//!   kept below. Its first request waits behind no detach requested before. The bound counts the ticks on which
+//!   no fresh need's attach takes a call and no step of the attach's shard stops it (ACKNOWLEDGED-ONLY), and
+//!   counts a step once each time it enters the plan. The loop reorders `Replace` steps for pending, unheld
+//!   receipts within their
 //!   original slots by `replace_call` rank: the step of the shard whose `Replace` step least recently spent a
 //!   call runs first, one that spent none before any other. The call is a create, a settling read or the
 //!   replacement's attach request. The loop keeps its time by shard while the shard's receipt is pending,
@@ -923,8 +933,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
     /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
-    /// `actuate` keeps while the plan holds the detach, so a detach that is due again runs behind the steps of its
-    /// band that were requested before it.
+    /// `actuate` keeps while the plan holds the detach. A detach with such a time runs in the third band, behind
+    /// the attaches and detaches of that band that were requested before it; a detach with none runs in the
+    /// second band.
     fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let fresh = |shard: Shard| fresh(survey, shard);
@@ -952,7 +963,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     };
                     (band, last)
                 }
-                Step::Detach { shard, host } => (1, detached(shard, host)),
+                Step::Detach { shard, host } => {
+                    let last = detached(shard, host);
+                    (if last.is_some() { 2 } else { 1 }, last)
+                }
                 _ => (2, None),
             };
             (band, last.map_or(0, |at| at.saturating_add(1)), at)

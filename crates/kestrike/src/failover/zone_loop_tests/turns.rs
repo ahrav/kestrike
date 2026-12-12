@@ -1,6 +1,7 @@
 //! WRITE-YIELD and CALL-ROTATION (`zone_loop::actuate`) over schedules in which a step fails or retries on every
 //! tick: the step that waits behind it takes its write or its call within a fixed number of ticks.
 
+use crate::failover::arbiter::Partition;
 use crate::failover::loss::{Phase, SettleError};
 use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -725,4 +726,168 @@ fn an_attach_step_that_waits_on_the_kept_call_still_shows_its_listing_to_the_rel
     assert_eq!(read, Some((budget, moved, false, 0)));
     let latest = cell.volume(1).latest(first).map(|(_, event)| event.kind);
     assert_eq!(latest, Some(EventKind::Ended));
+}
+
+/// The shards among 1 to 5 whose active volume a detach request named, and the count of attach requests, among
+/// the world's events from `from` on.
+fn calls_since(cell: &Cell, from: usize) -> (Vec<u32>, usize) {
+    let events = cell.fixture.world.events();
+    let detached = |event: &Event| match event {
+        Event::Detach(of, _) => (1..=5).find(|number| volume(*number) == *of),
+        _ => None,
+    };
+    let detaches = events[from..].iter().filter_map(detached).collect();
+    let attach = |event: &&Event| matches!(event, Event::Attach(..));
+    (detaches, events[from..].iter().filter(attach).count())
+}
+
+/// A zone at `calls` calls a tick, one enrollment unit, and a detach settle time and an attach wait of one tick,
+/// in which five shards' detaches stay listed: each shard's first standby was lost and replaced, its entry is
+/// ended with its pair dropped, and every detach request is accepted while the listing keeps the instance. Each
+/// of the five detaches was requested once and is due again on every tick. The five owners, hosts 2 to 6, share
+/// a partition, so no shard's standby is another shard's owner.
+fn five_detaches_listed(calls: u32) -> Cell {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    config.attach_settle_us = config.tick_us;
+    config.enroll_inflight_max = 1;
+    config.calls_per_tick = 2;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(28, 5, true, bounds.with_calls(calls));
+    let mut placed = cell.fixture.listing.clone().unwrap();
+    for entry in &mut placed.hosts {
+        let owner = (2..=6).contains(&entry.host.get());
+        entry.placement.partition = Partition(if owner { 99 } else { entry.host.get() as u32 });
+    }
+    cell.fixture.listing = Some(placed);
+    cell.run_until(600, Cell::designated);
+    let standbys = [1, 2, 3, 4, 5].map(|number| cell.shard(number).standby.unwrap());
+    cell.drops = false;
+    for standby in standbys {
+        cell.lose(standby.get());
+    }
+    cell.run_until(300, |cell| {
+        (1..=5).all(|number| {
+            let lost = standbys[number as usize - 1];
+            let named = cell.shard(number).standby;
+            cell.volume(number).ended(lost) && named.is_some_and(|named| !standbys.contains(&named))
+        })
+    });
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 256]);
+    cell.drops = true;
+    let from = cell.fixture.world.events().len();
+    cell.run_until(20, |cell| {
+        let (detaches, attaches) = calls_since(cell, from);
+        assert_eq!(attaches, 0);
+        (1..=5).all(|number| detaches.contains(&number))
+    });
+    cell
+}
+
+/// CALL-ROTATION's bound for a standby need's attach beside the fixture's five detaches. Shard 1's second standby
+/// is lost, and every attach request for its successor is accepted without landing, so the attach is due again
+/// on every tick. The attach was never requested and goes out on the first tick that plans it, ahead of the five
+/// detaches requested before. Each retry goes out `⌈(5 + 1) / calls⌉` ticks after the request before it, behind
+/// one call of each detach, and every tick spends each of its calls.
+fn attach_beside_five_listed_detaches(calls: u32) {
+    let mut cell = five_detaches_listed(calls);
+    let lost = cell.shard(1).standby.unwrap();
+    cell.drops = false;
+    cell.lose(lost.get());
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 256]);
+    let bound = 6usize.div_ceil(calls as usize);
+    let mut turns: Vec<(Vec<u32>, usize)> = Vec::new();
+    for _ in 0..80 {
+        let from = cell.fixture.world.events().len();
+        let (survey, _) = cell.tick();
+        let planned = survey.plan.steps.iter().filter(attaching).count();
+        if !turns.is_empty() || planned > 0 {
+            assert_eq!(planned, 1);
+            turns.push(calls_since(&cell, from));
+        }
+        if turns.len() == 2 * bound + 1 {
+            break;
+        }
+    }
+    let spent: Vec<usize> = (turns.iter())
+        .map(|(detaches, attaches)| detaches.len() + attaches)
+        .collect();
+    assert_eq!(spent, vec![calls as usize; 2 * bound + 1], "{turns:?}");
+    let sent = |(at, turn): (usize, &(Vec<u32>, usize))| (turn.1 > 0).then_some(at + 1);
+    let sends: Vec<usize> = turns.iter().enumerate().filter_map(sent).collect();
+    assert_eq!(sends, [1, 1 + bound, 1 + 2 * bound], "{turns:?}");
+    for retry in turns[1..].chunks(bound) {
+        let mut detaches: Vec<u32> = (retry.iter())
+            .flat_map(|(detaches, _)| detaches.clone())
+            .collect();
+        detaches.sort_unstable();
+        assert_eq!(detaches, [1, 2, 3, 4, 5], "{turns:?}");
+    }
+}
+
+#[test]
+fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_two_calls_a_tick() {
+    attach_beside_five_listed_detaches(2);
+}
+
+#[test]
+fn five_detaches_that_stay_listed_leave_a_standby_need_s_attach_its_turn_at_one_call_a_tick() {
+    attach_beside_five_listed_detaches(1);
+}
+
+/// CALL-ROTATION's place for a detach never requested, at one call a tick. Shard 2's first standby was lost and
+/// replaced, and its ended entry's pair drops on the tick shard 1 records the attach of a successor to its own
+/// lost standby. The next survey plans shard 1's attach, a standby need's that was never requested, ahead of
+/// shard 2's detach in plan order. The detach takes the call, the attach waits `Budget`, and the attach goes out
+/// on the next tick.
+#[test]
+fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_first_attach() {
+    let bounds = config_of(8).validate().unwrap().with_calls(1);
+    let mut cell = Cell::with(12, 2, true, bounds);
+    spread_partitions(&mut cell);
+    cell.run_until(400, Cell::designated);
+    let left = cell.shard(2).standby.unwrap();
+    cell.drops = false;
+    cell.lose(left.get());
+    cell.run_until(200, |cell| {
+        let named = cell.shard(2).standby;
+        cell.volume(2).ended(left) && named.is_some_and(|named| named != left)
+    });
+    let lost = cell.shard(1).standby.unwrap();
+    assert_ne!(lost, left);
+    cell.lose(lost.get());
+    let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(1));
+    let records =
+        |step: &Step| matches!(step, Step::RecordAttach { shard: of, .. } if *of == shard(1));
+    let mut planned = None;
+    for _ in 0..60 {
+        let survey = cell.survey();
+        if survey.plan.steps.iter().any(attaches) {
+            planned = Some(survey);
+            break;
+        }
+        cell.drops = survey.plan.steps.iter().any(records);
+        cell.actuate(&survey);
+        cell.after_actuate();
+        cell.drops = false;
+    }
+    let survey = planned.expect("a survey plans shard 1's attach");
+    let detach = Step::Detach {
+        shard: shard(2),
+        host: left,
+    };
+    let calling = |step: &&Step| matches!(step, Step::Attach { .. } | Step::Detach { .. });
+    let calling: Vec<&Step> = survey.plan.steps.iter().filter(calling).collect();
+    assert_eq!(calling.len(), 2, "{calling:?}");
+    assert!(attaches(calling[0]) && *calling[1] == detach, "{calling:?}");
+    let from = cell.fixture.world.events().len();
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    assert_eq!(calls_since(&cell, from), (vec![2], 0));
+    let waited = outcomes.iter().find(|outcome| attaches(&outcome.step));
+    let waited = waited.map(|outcome| outcome.verdict);
+    assert_eq!(waited, Some(Verdict::Wait(Reason::Budget)));
+    let from = cell.fixture.world.events().len();
+    cell.tick();
+    assert_eq!(calls_since(&cell, from), (Vec::new(), 1));
 }
