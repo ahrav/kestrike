@@ -1702,6 +1702,92 @@ fn a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id() {
     other.released();
 }
 
+const INTERRUPTED: &str = "KESTRIKE_TLC_INTERRUPTED_WAITS";
+
+#[test]
+fn a_wait_interrupted_on_every_call_holds_no_reap_past_its_limit() {
+    const LIMIT: Duration = Duration::from_millis(300);
+    const SLACK: Duration = Duration::from_secs(2);
+    if crate::restart::started_again(INTERRUPTED).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_wait_interrupted_on_every_call_holds_no_reap_past_its_limit",
+            INTERRUPTED,
+        );
+        return;
+    }
+    let (mut killed, killed_pin) = sleeping_java();
+    let unsignalled = sleeper();
+    let unsignalled_pin = Pinned::child(&unsignalled);
+    let mut unsignalled = LaunchedJava {
+        child: unsignalled,
+        descriptor: fs::File::open("/dev/null").map(OwnedFd::from).unwrap(),
+        started: Instant::now(),
+    };
+    let (mut unwaited, unwaited_pin) = sleeping_java();
+    crate::process_support::call_answered(libc::SYS_waitid, libc::EINTR);
+    let interrupted = process::answered(libc::P_PID, killed.child.id(), libc::WNOHANG);
+    assert_eq!(
+        interrupted.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EINTR)),
+        "premise"
+    );
+    let begun = Instant::now();
+    let failed = killed.end_by(LIMIT, |_| Err(eio()));
+    let refused = unsignalled.end_by(LIMIT, |_| Err(eio()));
+    let elapsed = begun.elapsed();
+    assert_eq!(
+        failed.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO))
+    );
+    assert!(killed_pin.reaped());
+    assert!(refused.is_ok(), "{refused:?}");
+    assert!(unsignalled_pin.reaped());
+    assert!(elapsed < SLACK, "{elapsed:?}");
+    crate::process_support::call_answered(libc::SYS_wait4, libc::EINTR);
+    let begun = Instant::now();
+    let ended = unwaited.end_by(LIMIT, |_| Err(eio()));
+    let elapsed = begun.elapsed();
+    assert_joined(&ended.expect_err("each wait is interrupted"), &unended());
+    assert!(elapsed >= LIMIT, "{elapsed:?}");
+    assert!(elapsed < LIMIT + SLACK, "{elapsed:?}");
+    assert!(unwaited_pin.ended());
+    assert!(!unwaited_pin.reaped());
+    killed_pin.released();
+    unsignalled_pin.released();
+    unwaited_pin.released();
+}
+
+const RESUMED: &str = "KESTRIKE_TLC_RESUMED_WAIT";
+
+#[test]
+fn a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java() {
+    use crate::process_support::{answering, continued, failure};
+
+    const INTERRUPTS: usize = 3;
+    if crate::restart::started_again(RESUMED).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java",
+            RESUMED,
+        );
+        return;
+    }
+    let mut child = sleeper();
+    let pin = Pinned::child(&child);
+    let answers = answering(libc::SYS_wait4, |index| match index {
+        index if index < INTERRUPTS => failure(libc::EINTR),
+        _ => continued(),
+    });
+    let ended = ended_by_id(&mut child);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(pin.reaped());
+    assert!(answers.try_iter().count() > INTERRUPTS);
+    pin.released();
+}
+
 fn trapped() -> (Child, Pinned) {
     use std::os::unix::process::CommandExt;
 

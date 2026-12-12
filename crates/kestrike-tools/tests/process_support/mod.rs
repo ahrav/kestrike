@@ -1345,7 +1345,7 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
     }
 }
 
-fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
+pub(crate) fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         error: -errno,
         ..value(0)
@@ -1353,7 +1353,7 @@ fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
 }
 
 /// The kernel runs the reported call as the thread made it.
-fn continued() -> libc::seccomp_notif_resp {
+pub(crate) fn continued() -> libc::seccomp_notif_resp {
     let flags = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).expect("the flag fits");
     libc::seccomp_notif_resp { flags, ..value(0) }
 }
@@ -1447,7 +1447,7 @@ fn number_status_refused(kept: libc::c_int) {
 /// `answering` installs on the calling thread a filter that reports each call of number `call`
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives for the call's index, and then one unit to the returned receiver.
-fn answering(
+pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {

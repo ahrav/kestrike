@@ -446,7 +446,7 @@ impl LaunchedJava {
         match process::killed_through(&self.descriptor) {
             Err(error) if java_ended(&error) => return Ok(()),
             Err(error) => {
-                return match process::held(self.child.id()) {
+                return match process::answered(libc::P_PID, self.child.id(), libc::WNOHANG) {
                     Ok(process::Held::Gone) => Err(error),
                     _ => ended_by_id(&mut self.child),
                 };
@@ -492,17 +492,28 @@ fn reaped_within(limit: Duration, step: impl FnMut() -> io::Result<Option<()>>) 
     process::polled(limit, process::POLL, &|| false, step)?.ok_or_else(unended)
 }
 
-/// `reaped_by_id` polls `id` with `waitpid` and `WNOHANG` and returns `Some(())` when the wait
-/// consumes a terminal status. `reaped_by_id` returns `None` for a reported stop. Only `Some(())`
-/// means the wait reaped the child.
+/// For a positive `id` that fits `pid_t`, `reaped_by_id` calls `waitpid` once with `WNOHANG` and
+/// returns `Some(())` when the call consumes the child's terminal status. It returns `None` when
+/// `waitpid` returns zero, reports a stop, or fails with `EINTR`.
 ///
 /// # Errors
 ///
-/// `reaped_by_id` returns the conversion error for an `id` above `pid_t::MAX` and propagates
-/// errors from `crate::peak_rss::waited`.
+/// `reaped_by_id` returns the conversion error for an `id` above `pid_t::MAX` and each `waitpid`
+/// error other than `EINTR`.
 fn reaped_by_id(id: u32) -> io::Result<Option<()>> {
     let id = libc::pid_t::try_from(id).map_err(io::Error::other)?;
-    Ok(crate::peak_rss::waited(id, libc::WNOHANG)?.map(drop))
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status through a pointer to a live local.
+    let found = unsafe { libc::waitpid(id, &raw mut status, libc::WNOHANG) };
+    if found == -1 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let ended = libc::WIFEXITED(status) || libc::WIFSIGNALED(status);
+    Ok((found == id && ended).then_some(()))
 }
 
 fn unended() -> io::Error {

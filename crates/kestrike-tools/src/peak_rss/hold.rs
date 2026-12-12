@@ -628,7 +628,7 @@ pub(super) fn stopped(
 
 /// `waited` calls `waitpid` with `pid` and `flags`, retries on `EINTR`, and returns the status of
 /// an exit or a death by signal, or `None` for a child that has not changed or has stopped.
-pub(crate) fn waited(pid: libc::pid_t, flags: libc::c_int) -> io::Result<Option<i32>> {
+fn waited(pid: libc::pid_t, flags: libc::c_int) -> io::Result<Option<i32>> {
     let mut status = 0;
     loop {
         // SAFETY: `status` is writable, and `pid` is this process's child, unreaped until a call

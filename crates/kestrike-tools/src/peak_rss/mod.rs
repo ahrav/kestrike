@@ -17,5 +17,4 @@ mod tests;
 
 pub use check::verdict;
 pub use entry::entry;
-pub(crate) use hold::waited;
 pub use hold::{Step, Tried, probe, try_create};
