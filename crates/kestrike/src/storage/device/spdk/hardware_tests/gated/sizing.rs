@@ -1,0 +1,187 @@
+//! The layout reserves checkpoint slots for the entry cap, one delta block per INSERT or REMOVE record in one
+//! tenure, and the suffix bounds' margins. The shard's one coverage page holds `INTERVALS` intervals of every key below
+//! its cap. A capturing tenure requires each class to fit within one extent's payload.
+
+use std::num::{NonZeroU16, NonZeroU32};
+
+use super::super::cell::ops::SHARDS;
+use super::super::cell::owner::{ENGINE_BUDGET, Shape};
+use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
+use crate::index::{IndexConfig, Ratio, ShardLimits};
+use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::store::ITEM_LIMIT;
+use crate::storage::{EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig};
+
+const GUARD_LIMIT: usize = 1 << 26;
+/// The layout reserves two checkpoint entries per key.
+const EXTENTS: u64 = 2;
+pub(crate) const CAPTURE_SLOTS: usize = 1 << 12;
+pub(crate) const INTERVALS: usize = 4;
+
+/// The volume record's layout and the shard record's page count and page cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sized {
+    pub(crate) layout: Layout,
+    pub(crate) pages: NonZeroU16,
+    pub(crate) page_cap: NonZeroU32,
+}
+
+/// The fills and the invalidations of one tenure of the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pattern {
+    pub(crate) fills: u64,
+    pub(crate) invalidations: u64,
+}
+
+/// # Errors
+///
+/// Sizing fails if a class exceeds `EXTENT_PAYLOAD`, a capacity calculation overflows, the prefix leaves too little
+/// payload, or the coverage page exceeds `ITEM_LIMIT`.
+pub(crate) fn sized(
+    shape: &Shape,
+    pattern: Pattern,
+    bounds: &SuffixBounds,
+) -> Result<Sized, String> {
+    let slots = shape.keys.checked_add(1).ok_or("keys: past u64")?;
+    if slots > CAPTURE_SLOTS as u64 {
+        return Err(format!(
+            "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+        ));
+    }
+    let largest = shape.largest()? as u64;
+    if largest > EXTENT_PAYLOAD {
+        return Err(format!(
+            "classes: a class of {largest} bytes passes one extent's payload of {EXTENT_PAYLOAD}"
+        ));
+    }
+    let cap = (shape.keys.checked_mul(EXTENTS)).ok_or("keys: the entry cap")?;
+    let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
+    let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
+    let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
+    let margins = (bounds.step.checked_add(bounds.margin))
+        .and_then(|margins| margins.checked_mul(2))
+        .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
+    let delta = (pattern.fills.checked_add(pattern.invalidations))
+        .zip(margins)
+        .and_then(|(records, margins)| records.checked_add(margins))
+        .ok_or("pattern: the delta blocks")?;
+    let units = (floor.checked_add(delta))
+        .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
+        .ok_or("pattern: the prefix")?;
+    let layout = Layout {
+        units,
+        slots: MIN_SLOTS as u32,
+        slot_units: slot,
+        entries,
+    };
+    shape.payload(&layout)?;
+    let entries = (usize::try_from(shape.keys).ok())
+        .and_then(|keys| keys.checked_mul(INTERVALS))
+        .ok_or("keys: the coverage page")?;
+    let page = crate::storage::page_coverage::page_len(entries.max(1));
+    let page_cap = (page <= ITEM_LIMIT)
+        .then(|| u32::try_from(page).ok().and_then(NonZeroU32::new))
+        .flatten()
+        .ok_or(format!(
+            "keys: a coverage page of {page} bytes passes the store's item limit of {ITEM_LIMIT}"
+        ))?;
+    Ok(Sized {
+        layout,
+        pages: NonZeroU16::MIN,
+        page_cap,
+    })
+}
+
+/// `carried` accepts a recorded layout when its slot count, slot size, and entry cap match `needed` and its prefix
+/// is at least as large.
+pub(crate) fn carried(recorded: &Layout, needed: &Layout) -> Result<(), String> {
+    let fits = recorded.slots == needed.slots
+        && recorded.slot_units == needed.slot_units
+        && recorded.entries == needed.entries
+        && recorded.units >= needed.units;
+    fits.then_some(()).ok_or(format!(
+        "pattern: the volume record's layout {recorded:?} carries no tenure that needs {needed:?}"
+    ))
+}
+
+/// `storage` rejects a warm-load guard larger than 64 MiB and sets `recovery.input_bytes` to at least the guard
+/// size.
+pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlatform>, String> {
+    let payload = shape.payload(layout)?;
+    let largest = shape.largest()?;
+    let slots = usize::try_from(shape.keys).map_err(|_| "keys: past usize")? + 1;
+    let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
+    let record_units = (largest / IO_UNIT) as u64 + 2;
+    volume.alloc_search_words =
+        crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
+    let values = shape.values();
+    volume.read_ops = values.read_ops;
+    volume.read_commands = values.read_commands;
+    volume.read_ahead = values.read_ahead;
+    volume.metadata_commands = values.metadata_commands;
+    volume.block_roots = 0;
+    let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
+    (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
+    if let Some(cpus) = shape.cpus {
+        volume.recovery.cpus = cpus.recovery();
+    }
+    let recovery = &mut volume.recovery;
+    let window = (values.buffer_bytes as usize).min(crate::storage::checkpoint::READ_LEN as usize);
+    let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
+    recovery.input_bytes = recovery.input_bytes.max(window);
+    recovery.output_bytes = recovery.output_bytes.max(output);
+    let words = (slots as u64).div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;
+    let guard = (usize::try_from(words).ok())
+        .and_then(|words| words.checked_mul(8))
+        .filter(|&guard| guard <= GUARD_LIMIT)
+        .ok_or("bytes: the warm load's guard")?;
+    recovery.input_bytes = recovery.input_bytes.max(guard);
+    let config = StorageConfig {
+        page_size: 4096,
+        engine_budget: ENGINE_BUDGET,
+        body_cap: (shape.classes.iter())
+            .map(|class| class.body)
+            .max()
+            .unwrap_or(0),
+        metadata_cap: Some(
+            (shape.classes.iter())
+                .map(|class| class.metadata)
+                .max()
+                .unwrap_or(0),
+        ),
+        lease_limit: 2 * shape.concurrency as usize + 16,
+        object_rights: (shape.concurrency as usize + 1).max(8),
+        reader_limit: 2,
+        volume,
+    };
+    let validated = config
+        .validate()
+        .map_err(|error| format!("storage config: {error:?}"))?;
+    let limits = [slots; SHARDS];
+    let fills = [shape.concurrency.max(1) as usize; SHARDS];
+    let index = IndexConfig {
+        shards: ShardLimits::Explicit(&limits),
+        load: Ratio {
+            numerator: 1,
+            denominator: 2,
+        },
+        overflow: Ratio {
+            numerator: 1,
+            denominator: 1,
+        },
+        depth: 1,
+        batch_max: 4,
+        fills: &fills,
+    }
+    .validate(&validated)
+    .map_err(|error| format!("index config: {error:?}"))?;
+    let charges = crate::storage::StorageCharges::of(&validated, Some(&index))
+        .map_err(|error| format!("storage: {error:?}"))?;
+    let total = charges.total().ok_or("storage: the engine charge")?;
+    (validated.engine_budget().charge(total))
+        .map_err(|error| format!("storage: {:?}", crate::storage::InitError::Envelope(error)))?;
+    let placement = PlacementConfig { control_home: 0 };
+    Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
+        .map_err(|failure| format!("storage: {:?}", failure.error))
+}
