@@ -988,6 +988,13 @@ fn a_refused_place_keeps_the_decision_reserve_and_a_refused_name_releases_it() {
         "one reserve: the place refused once, then the name refused, retried behind the \
          release of the mapping the place left, and refused again"
     );
+    let same = format!(r#"[[[[{{"{}":1}}]]]]"#, "a".repeat(place / 4));
+    assert_eq!(
+        scanned([every(place), None], &same),
+        ((Some(Fault::Memory), (3, [place, place])), true),
+        "one reserve: the place refused once, then a name of the same bytes refused, the \
+         reserve released for it, and refused again"
+    );
 
     arm_on(libc::STDERR_FILENO, "armed\n", 3);
     let armed = (
