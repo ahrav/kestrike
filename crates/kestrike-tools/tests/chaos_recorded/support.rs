@@ -480,12 +480,38 @@ impl Document {
     }
 }
 
+/// The directory of the runs of record. A base reads a file below it as the recording commit
+/// [`COMMIT`] holds it, from the checkout's history.
+const RUNS: &str = "chaos/runs/";
+
+/// `from_checkout` returns the bytes of `path`: a path below [`RUNS`] as [`COMMIT`] holds it, read
+/// from the checkout's history, and any other path as the checkout's tree holds it.
+///
 /// # Errors
 ///
 /// `from_checkout` returns an error naming `path` if the read fails or the file's SHA-1 blob ID
 /// differs from `blob`.
 pub fn from_checkout(path: &str, blob: &str) -> Result<Vec<u8>, String> {
-    let data = fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?;
+    let data = if path.starts_with(RUNS) {
+        let output = Command::new("git")
+            .args(["--no-replace-objects", "show", &format!("{COMMIT}:{path}")])
+            .current_dir(top())
+            .env_clear()
+            .envs(GIT)
+            .output()
+            .map_err(|error| format!("{path}: {error}"))?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "{path}: git returned {} for {COMMIT}: {}",
+                output.status,
+                said.trim_end()
+            ));
+        }
+        output.stdout
+    } else {
+        fs::read(top().join(path)).map_err(|error| format!("{path}: {error}"))?
+    };
     if blob_id::<Sha1>(&data) != blob {
         return Err(format!(
             "{path} is not the blob {blob} the recorded file names"
