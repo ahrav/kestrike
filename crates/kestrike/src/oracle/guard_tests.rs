@@ -767,6 +767,125 @@ extra = ["dep:plain"]
     );
 }
 
+/// `literal_spans` returns the inclusive byte offsets of each comment,
+/// string and character lexeme in `text`.
+fn literal_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let (kind, end) = lexeme(text, at);
+        if matches!(kind, Lexeme::Comment | Lexeme::Str { .. } | Lexeme::Char) {
+            found.push((at, end - 1));
+        }
+        at = end;
+    }
+    found
+}
+
+#[test]
+fn a_raw_string_is_one_literal() {
+    for (text, literals) in [
+        (r#"(r"a\", "b")"#, vec![(1, 5), (8, 10)]),
+        (r##"f(r#"a ")" b"#, c)"##, vec![(2, 13)]),
+        (r##"[br#"a"b"#, 0]"##, vec![(1, 9)]),
+        (r#"(bar"\"", "z")"#, vec![(4, 7), (10, 12)]),
+        (r###"f(r##"a "#)" b"##, c)"###, vec![(2, 16)]),
+        (r##"(r#gen, r#"x"#)"##, vec![(8, 13)]),
+        (r##"(r#"a \"#)"##, vec![(1, 8)]),
+        (r#"r"a\" (x)"#, vec![(0, 4)]),
+        (r#"(r"", x)"#, vec![(1, 3)]),
+        (r#"(b"\"", x)"#, vec![(1, 5)]),
+        (r#"(c"\"", x)"#, vec![(1, 5)]),
+        (r##"(cr#"a"b"#, 0)"##, vec![(1, 9)]),
+        (r#"(_r"\"", x)"#, vec![(3, 6)]),
+        (r#"(0r"\"", x)"#, vec![(3, 6)]),
+        (r#"(ér"\"", x)"#, vec![(4, 7)]),
+        (r#"(abr"\"", x)"#, vec![(4, 7)]),
+        (r#"('r"a\"b")"#, vec![(3, 8)]),
+        (r##"(r#r"\"")"##, vec![(4, 7)]),
+        (r#"("a"r"\"")"#, vec![(1, 4), (5, 8)]),
+        (r#"("a"br"\"")"#, vec![(1, 5), (6, 9)]),
+        (r##"(r#"a"#r"\"")"##, vec![(1, 7), (8, 11)]),
+        (r#"(#r"\")"#, vec![(2, 5)]),
+        (r##"("a"#r"\")"##, vec![(1, 3), (5, 8)]),
+        (r##"("a"r#r"\")"##, vec![(1, 4), (6, 9)]),
+        (r##"(cr#"a"r"b"#, 0)"##, vec![(1, 11)]),
+        (r##"(/* r#" */ r#"x"#, y)"##, vec![(1, 9), (11, 16)]),
+        (r#"(/* a /* b */ " */ x)"#, vec![(1, 17)]),
+        (r#"("/*", x)"#, vec![(1, 4)]),
+        (r##"("a"r"\""#r"\")"##, vec![(1, 4), (5, 8), (10, 13)]),
+        (r###"(r##"a"##r"\"")"###, vec![(1, 9), (10, 13)]),
+        (r##"(/* r#" */"a"#r"\")"##, vec![(1, 9), (10, 12), (14, 17)]),
+        (r##"(ar#r"\")"##, vec![(4, 7)]),
+        (r#"(cr"a\", x)"#, vec![(1, 6)]),
+        (r#"(/*/ x */)"#, vec![(1, 8)]),
+        (r#"(/* /*/ */ */)"#, vec![(1, 12)]),
+        (r###"f(r##"a "x# "b"##, c)"###, vec![(2, 16)]),
+        (r#"('\"', '"', "x")"#, vec![(1, 4), (7, 9), (12, 14)]),
+        (
+            r##"(r#"a"#r#"b"#r"\" "c", '"')"##,
+            vec![(1, 7), (9, 11), (13, 16), (18, 20), (23, 25)],
+        ),
+        (r##"(br#"a"#r"\"" '"')"##, vec![(1, 8), (9, 12), (14, 16)]),
+        (r##"('r#r"\" '"')"##, vec![(5, 10)]),
+        (r#"(/* /* /* */ */ */)"#, vec![(1, 17)]),
+        (r#"("", x)"#, vec![(1, 2)]),
+        (r##"f("#bigint")"##, vec![(2, 10)]),
+        ("(\u{2028}r\"a\\\", \"b\")", vec![(4, 8), (11, 13)]),
+        (r#"('\'','"')"#, vec![(1, 4), (6, 8)]),
+        (r#"('é','"')"#, vec![(1, 4), (6, 8)]),
+        (r##"(r#r#r"\", x)"##, vec![(5, 8)]),
+        (r###"(r##"a "#r"\") b"##, tail)"###, vec![(1, 18)]),
+        ("b", vec![]),
+        ("br", vec![]),
+        ("cr", vec![]),
+        ("r#", vec![]),
+        ("x r", vec![]),
+        (r#"/* r#""#, vec![(0, 5)]),
+        (r#"r"a\""#, vec![(0, 4)]),
+        (r##"r#"a\"#"##, vec![(0, 6)]),
+        (r#"cr"a\""#, vec![(0, 5)]),
+        (r#"x // r""#, vec![(2, 6)]),
+    ] {
+        assert_eq!(literal_spans(text), literals, "{text}");
+    }
+    for marks in 1..=8 {
+        let (full, short) = ("#".repeat(marks), "#".repeat(marks - 1));
+        let text = format!("r{full}\"a \"{short} \"b\"{full}");
+        assert_eq!(literal_spans(&text), [(0, text.len() - 1)], "{text}");
+        let suffixed = format!("{text}r\"\\\"\" '\"'");
+        let (string, character) = (text.len() + 1, text.len() + 6);
+        assert_eq!(
+            literal_spans(&suffixed),
+            [
+                (0, text.len()),
+                (string, string + 3),
+                (character, character + 2)
+            ],
+            "{suffixed}"
+        );
+    }
+    for ahead in (0..0x3000).filter_map(char::from_u32) {
+        let (text, at) = (format!("{ahead}r\"\""), ahead.len_utf8());
+        let literal = match ahead {
+            '"' => continue,
+            'b' | 'c' => (0, 3),
+            '_' | '\'' => (at + 1, at + 2),
+            _ if ahead.is_ascii_digit() || is_xid_start(ahead) => (at + 1, at + 2),
+            _ => (at, at + 2),
+        };
+        assert_eq!(literal_spans(&text), [literal], "{ahead:?}");
+    }
+    for open in [r##"(r#"a", "b")"##, r#"("a)"#] {
+        assert_eq!(lexeme(open, 1), (Lexeme::Unclosed, open.len()), "{open}");
+    }
+    let groups = "\"a\"#r\"x\" ".repeat(64);
+    let literals: Vec<_> = (0..64)
+        .flat_map(|group| [(group * 9, group * 9 + 2), (group * 9 + 4, group * 9 + 7)])
+        .collect();
+    assert_eq!(literal_spans(&groups), literals);
+}
+
 /// `tokens` consumes a literal's suffix with the literal and a lifetime's
 /// name with its tick. An `r`, `br` or `cr` in either position belongs to
 /// that token, and the quote behind it starts an ordinary string.

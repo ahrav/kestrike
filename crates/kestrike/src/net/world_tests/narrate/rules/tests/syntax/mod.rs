@@ -9,10 +9,11 @@ mod index;
 mod modules;
 mod resolve;
 
-pub(super) use resolve::Corpus;
+pub(super) use resolve::{Corpus, Report};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use proc_macro2::Span;
 
@@ -57,11 +58,18 @@ enum Value {
     /// The file leaves the name's rule unresolved.
     Unbound(String, Option<usize>),
     /// The value of each branch of an `if` or a `match`.
-    Branches(std::rc::Rc<[Self]>),
+    Branches(Arc<[Self]>),
+    /// The rule a local binding holds, with the record of a later write to it.
+    Binding(Arc<Bound>),
     /// The expression transfers control instead of supplying a rule value.
     Diverges,
     /// The message describes why the expression's rule value is unknown.
     Unknown(&'static str),
+}
+
+struct Bound {
+    value: Value,
+    changed: AtomicBool,
 }
 
 struct Function {
@@ -70,6 +78,7 @@ struct Function {
     visible: bool,
     method: bool,
     local: bool,
+    changed: bool,
     returns: Vec<(Site, Value)>,
 }
 
