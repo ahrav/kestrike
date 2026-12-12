@@ -96,9 +96,9 @@ write-lease retries a one-second budget. An anchor open retries a write lease un
 breaks or the check stops.
 
 A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
-check goes to standard error as one line behind `model-links: `, with a carriage return or a line
-feed inside it written as `\r` or `\n` and each other nonprintable character, an escape
-character among them, as its `\x`, `\u` or `\U` escape. A backslash prints as it stands, so a
+check goes to standard error as one line behind `model-links: `, with a carriage return, a line
+feed or a tab inside it written as `\r`, `\n` or `\t` and each other nonprintable character, an
+escape character among them, as its `\x`, `\u` or `\U` escape. A backslash prints as it stands, so a
 name that holds a line feed and a name that holds a backslash and `n` print alike. A write to
 either stream that fails ends the
 tool with exit 120, the usage, the help and a refusal of the arguments included. At SIGINT, SIGTERM
