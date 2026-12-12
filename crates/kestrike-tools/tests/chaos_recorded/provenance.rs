@@ -1,6 +1,8 @@
 //! `DOCUMENTS` lists each `*_recorded.json` file in `tests/chaos_recorded` with its pinned row
-//! count. Each checkout file a base reads must match its recorded blob, and `Document::read` refuses a file with a missing row, a
-//! missing output, another commit, another blob or zero rows.
+//! count. `from_checkout` reads each `tree` file of a base, a path below `chaos/runs/` from the
+//! recording commit in the checkout's history and any other path from the checkout, and returns an
+//! error for a file whose blob differs from its recorded blob. `Document::read` refuses a file with
+//! a missing row, a missing output, another commit, another blob or zero rows.
 
 use std::collections::BTreeMap;
 use std::fs;
