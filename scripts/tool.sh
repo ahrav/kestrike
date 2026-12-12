@@ -238,13 +238,25 @@ prepare() {
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
     # Under xtrace the shell writes each assignment's expanded value and each comparison's expanded
-    # words to standard error or to the descriptor `BASH_XTRACEFD` names. Keeping xtrace off from the
-    # build's capture to the end of the comparison keeps a withheld log and the command's standard
-    # error out of that trace, whether `bash -x`, `set -x` or an exported `SHELLOPTS` enabled it.
-    # Where the caller exports `SHELLOPTS`, the build and the command inherit its value with `xtrace`
-    # removed.
+    # words to standard error or to the descriptor `BASH_XTRACEFD` names, and it expands `PS4` ahead
+    # of each traced command, so a caller's `PS4` can name a variable of the preparation. xtrace stays
+    # off from the build's capture until `log`, `rest`, `line`, `entry`, `found` and `lines` are
+    # empty, whether `bash -x`, `set -x` or an exported `SHELLOPTS` enabled it. The build's log, the
+    # command's standard error and the lines the scan takes from them stand in those six variables,
+    # and `value` holds a fixed word of the scan's or the empty string. A log that prints whole prints
+    # inside the span.
+    # Under `functrace` the preparation's subshell inherits a caller's `DEBUG` trap, which runs the
+    # caller's code ahead of each command, and under `errtrace` its `ERR` trap, which runs after a
+    # command that fails. Either trap's code can read every variable. The span turns both options off
+    # and removes both traps, and all four stay so to the subshell's end.
+    # Where the caller exports `SHELLOPTS`, the build and the command inherit its value with `xtrace`,
+    # `functrace` and `errtrace` removed.
+    # Limit: the launcher's shell executes the caller's startup file, and that file's own code is
+    # outside what the launcher withholds. An alias it defines for `trap`, for example, keeps its
+    # `DEBUG` trap in place over the span.
     shown=$-
-    set +x
+    set +x +T +E
+    trap - DEBUG ERR
     if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
       --target-dir "$output" 2>&1); then
       built=yes
@@ -323,8 +335,17 @@ prepare() {
           found=$entry
         fi
       done
+      [[ -n $value ]] || printf '%s\n' "$log" >&2 || true
     fi
+    log=
+    rest=
+    line=
+    entry=
+    found=
+    lines=()
     [[ $shown != *x* ]] || set -x
+  else
+    printf '%s\n' "$log" >&2 || true
   fi
   if [[ -z $built ]]; then
     if [[ $value == confirmed ]]; then
@@ -336,8 +357,6 @@ in each directory above it, and config.toml and config in the Cargo home" >&2 ||
 could not load, and the launcher could not confirm their origin, so the output is withheld because it \
 can quote a line of a configuration file; to read what Cargo reports, run the pinned toolchain's cargo \
 metadata --no-deps --format-version 1 --locked --quiet in the top level" >&2 || true
-    else
-      printf '%s\n' "$log" >&2 || true
     fi
     # Removing the cache file makes the next call's Cargo run its rustc probes again.
     if [[ -f $cache && ! -L $cache ]]; then

@@ -3744,6 +3744,10 @@ struct Resumed<'a> {
     printed: &'a str,
 }
 
+/// Bash traces the command that turns xtrace off before the option takes effect, so the trace holds
+/// this line.
+const OFF: &str = "++ set +x +T +E";
+
 fn traced_otherwise(
     how: Traced,
     directory: &Path,
@@ -3765,16 +3769,16 @@ fn traced_otherwise(
         }
     }
     let lines: Vec<&str> = trace.lines().collect();
-    let off: Vec<usize> = (0..lines.len())
-        .filter(|at| lines[*at] == "++ set +x")
-        .collect();
+    let off: Vec<usize> = (0..lines.len()).filter(|at| lines[*at] == OFF).collect();
     let [off] = off[..] else {
-        faults.push(format!("the trace holds {} lines `++ set +x`", off.len()));
+        faults.push(format!("the trace holds {} lines `{OFF}`", off.len()));
         return faults;
     };
     let probed = |line: &&str| line.starts_with("+++ ") && line.ends_with(" -vV");
     if !lines[..off].iter().any(probed) {
-        faults.push("the trace holds no start of `rustc -vV` ahead of `++ set +x`".to_owned());
+        faults.push(format!(
+            "the trace holds no start of `rustc -vV` ahead of `{OFF}`"
+        ));
     }
     let (traced, plain): (Vec<&str>, Vec<&str>) = lines[off + 1..]
         .iter()
@@ -3790,7 +3794,7 @@ fn traced_otherwise(
         Traced::Descriptor => ("", Some(resumed.printed)),
     };
     if plain != mixed.lines().collect::<Vec<_>>() {
-        faults.push(format!("after `++ set +x` the trace holds {plain:?}"));
+        faults.push(format!("after `{OFF}` the trace holds {plain:?}"));
     }
     if alone.is_some_and(|alone| alone != stderr) {
         faults.push(format!("standard error is {stderr:?}"));
@@ -3888,6 +3892,299 @@ fn a_traced_call_that_builds_resumes_its_trace_and_starts_the_binary() {
         }
     }
     assert_eq!(differing, [], "each call's trace resumes after the build");
+}
+
+/// A way for a caller's startup file to read the preparation's variables while the launcher runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hook {
+    /// `PS4` names the variables, and the startup file turns xtrace on.
+    Prefix,
+    /// `PS4` names the variables, and the caller exports `SHELLOPTS=xtrace`.
+    Exported,
+    /// `PS4` names the variables, and the trace goes to the descriptor `BASH_XTRACEFD` names.
+    Descriptor,
+    /// Under `functrace`, a `DEBUG` trap prints the variables ahead of each command.
+    Debug,
+    /// The caller exports `SHELLOPTS=errtrace:functrace`, so the startup file's `DEBUG` trap runs
+    /// inside the launcher's function and its command substitutions.
+    Inherited,
+}
+
+const NAMED: [&str; 2] = [
+    "${log-}${rest-}${lines-}",
+    "${lines[*]-}${line-}${entry-}${found-}",
+];
+
+impl Hook {
+    const ALL: [Self; 5] = [
+        Self::Prefix,
+        Self::Exported,
+        Self::Descriptor,
+        Self::Debug,
+        Self::Inherited,
+    ];
+
+    /// The value of `SHELLOPTS` in the launcher's environment.
+    fn exported(self) -> Option<&'static str> {
+        match self {
+            Self::Exported => Some("xtrace"),
+            Self::Inherited => Some("errtrace:functrace"),
+            Self::Prefix | Self::Descriptor | Self::Debug => None,
+        }
+    }
+
+    /// `start` writes the hook's startup file into the tree and starts the launcher under it. With
+    /// `Descriptor` the second value is the trace, which stands on standard error for every other
+    /// hook.
+    fn start(self, tree: &Tree, names: &str) -> (Output, Option<String>) {
+        let trace = tree.at("xtrace.out");
+        let written = trace.to_str().expect("the path reads as UTF-8");
+        assert!(!written.contains('\''), "the path holds no quote");
+        let trap = format!("trap 'printf \"hook %s\\n\" \"{names}\" >&2' DEBUG\n");
+        let startup = match self {
+            Self::Prefix => format!("PS4='{names}+ '\nset -x\n"),
+            Self::Exported => format!("PS4='{names}+ '\n"),
+            Self::Descriptor => {
+                format!("exec 9>'{written}'\nBASH_XTRACEFD=9\nPS4='{names}+ '\nset -x\n")
+            }
+            Self::Debug => format!("set -T\n{trap}"),
+            Self::Inherited => trap,
+        };
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let mut env = vec![("BASH_ENV", file.as_str())];
+        env.extend(self.exported().map(|options| ("SHELLOPTS", options)));
+        let output = tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &env,
+            &["scan-weakened-tests"],
+        );
+        let trace = (self == Self::Descriptor)
+            .then(|| fs::read_to_string(&trace).expect("the trace reads"));
+        (output, trace)
+    }
+
+    /// `resumed` holds when the hook ran in the preparation's subshell and in the caller's shell
+    /// after the launcher's lines, with every named variable empty. The `DEBUG` trap stays removed
+    /// in the subshell, so its row reads the caller's shell alone.
+    fn resumed(self, stderr: &str, trace: Option<&str>) -> bool {
+        let stream = trace.unwrap_or(stderr);
+        match self {
+            Self::Prefix | Self::Exported | Self::Descriptor => {
+                stream.contains("\n++ exit 127\n") && stream.ends_with("\n+ exit 127\n")
+            }
+            Self::Debug | Self::Inherited => stream.ends_with("\nhook \n"),
+        }
+    }
+
+    /// Where the caller exports `SHELLOPTS`, `inherited` names each record of a started program's
+    /// environment in which `SHELLOPTS` is missing or its colon-separated list includes `xtrace`,
+    /// `functrace` or `errtrace`.
+    fn inherited(self, tree: &Tree, asked: bool) -> Vec<String> {
+        let mut faults = Vec::new();
+        let records = [("cargo.env", true), ("metadata.env", asked)];
+        for (record, written) in records {
+            if self.exported().is_some() && written {
+                let options = tree.environment(record).remove("SHELLOPTS");
+                let named = |options: &String| {
+                    options
+                        .split(':')
+                        .any(|name| ["xtrace", "functrace", "errtrace"].contains(&name))
+                };
+                if options.as_ref().is_none_or(named) {
+                    faults.push(format!("{record} holds SHELLOPTS as {options:?}"));
+                }
+            }
+        }
+        faults
+    }
+}
+
+/// `hooked_otherwise` returns each way a failed call under `hook` differs from `expected`. Each
+/// stream holds a token as often as the lines the launcher prints hold it and no more often, so a
+/// log that prints whole stands on standard error once. Each nonempty line the launcher prints
+/// stands on standard error as a line of its own, as often as `expected` holds it.
+fn hooked_otherwise(
+    hook: Hook,
+    tree: &Tree,
+    calls: usize,
+    (output, trace): &(Output, Option<String>),
+    expected: &Left,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    let stderr = text(&output.stderr);
+    match left(tree, calls, output) {
+        Ok(left) if left.asked == expected.asked => {
+            faults.extend(hook.inherited(tree, left.asked));
+        }
+        Ok(left) => faults.push(format!("cargo metadata started: {}", left.asked)),
+        Err(other) => faults.push(other),
+    }
+    let streams = [
+        ("standard output", Some(text(&output.stdout)), ""),
+        ("standard error", Some(stderr), expected.stderr.as_str()),
+        ("the trace", trace.as_deref(), ""),
+    ];
+    for (name, stream, printed) in streams {
+        for token in [QUOTED, PROBED] {
+            let held = stream.map_or(0, |stream| stream.matches(token).count());
+            if held != printed.matches(token).count() {
+                faults.push(format!("{name} holds the token {token} {held} times"));
+            }
+        }
+    }
+    let mut lines: Vec<&str> = expected
+        .stderr
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    for line in lines {
+        let stands = |stream: &str| stream.lines().filter(|other| *other == line).count();
+        if stands(stderr) != stands(&expected.stderr) {
+            faults.push(format!(
+                "standard error holds {} lines {line:?}",
+                stands(stderr)
+            ));
+        }
+    }
+    if trace.is_some() && stderr != expected.stderr {
+        faults.push(format!("standard error is {stderr:?}"));
+    }
+    if !hook.resumed(stderr, trace.as_deref()) {
+        faults.push("the hook ran in no command after the launcher's lines".to_owned());
+    }
+    faults
+}
+
+#[test]
+fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_log_or_of_the_command() {
+    let ahead = format!("warning: `{QUOTED}` stands ahead of the message");
+    let named =
+        format!("  could not parse TOML configuration in `/cargo-home/{QUOTED}/config.toml`");
+    let quoted = format!("  2 | token = \"{QUOTED}-unterminated");
+    let refused =
+        format!("  kestrike-tools build script: /top/{QUOTED}/stray: an entry that is no case");
+    let message = joined(&[&ahead, HEADER, "", MARKER, &named, "", MARKER, &quoted]);
+    let other = message.replace(QUOTED, PROBED);
+    let same = joined(&[
+        &ahead.replace(QUOTED, PROBED),
+        HEADER,
+        "",
+        MARKER,
+        &named,
+        "",
+        MARKER,
+        &quoted.replace(QUOTED, PROBED),
+    ]);
+    let script = joined(&[&ahead, HEADER, MARKER, &refused]);
+    let compiled = joined(&[&ahead, COMPILED, &format!("note: `{QUOTED}` ends the log")]);
+    let rows = [
+        (
+            "a log outside the shape prints whole",
+            &compiled,
+            Says::Cargo,
+            printed(&compiled),
+        ),
+        (
+            "a log in the shape prints whole where the command exits 0",
+            &message,
+            Says::Loads,
+            confirmed(&message),
+        ),
+        (
+            "the first fixed line",
+            &message,
+            Says::Answers(&same),
+            withheld(),
+        ),
+        (
+            "the second fixed line",
+            &script,
+            Says::Answers(&other),
+            unconfirmed(true),
+        ),
+    ];
+    let mut differing = Vec::new();
+    for hook in Hook::ALL {
+        for names in NAMED {
+            for (row, said, says, expected) in &rows {
+                let (tree, calls) = failing(*says, said);
+                if matches!(says, Says::Loads) {
+                    tree.answer("metadata-says", Some(&other));
+                }
+                let started = hook.start(&tree, names);
+                let faults = hooked_otherwise(hook, &tree, calls, &started, expected);
+                if !faults.is_empty() {
+                    differing.push((hook, names, *row, faults));
+                }
+            }
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's streams hold the launcher's lines and no other line of a capture"
+    );
+}
+
+/// A successful build's captured output is printed nowhere. Under each hook the call starts the
+/// binary, and no stream holds a line the stand-in Cargo wrote.
+#[test]
+fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_successful_build() {
+    let mut differing = Vec::new();
+    for hook in Hook::ALL {
+        for names in NAMED {
+            let tree = Tree::new(workflow_text("\n").as_bytes());
+            let (output, trace) = hook.start(&tree, names);
+            let stderr = text(&output.stderr);
+            let mut faults = Vec::new();
+            for (name, stream) in [
+                ("standard error", Some(stderr)),
+                ("the trace", trace.as_deref()),
+            ] {
+                if stream.is_some_and(|stream| stream.contains("stand-in cargo")) {
+                    faults.push(format!("{name} holds a line of the build's output"));
+                }
+            }
+            let stream = trace.as_deref().unwrap_or(stderr);
+            let resumed = match hook {
+                Hook::Prefix | Hook::Exported | Hook::Descriptor => {
+                    stream.contains("\n++ [[ -z yes ]]\n") && stream.contains("\n+ exec ")
+                }
+                Hook::Debug | Hook::Inherited => {
+                    stream.ends_with("\nhook \nthe binary on standard error\n")
+                }
+            };
+            if !resumed {
+                faults.push("the hook ran in no command after the build".to_owned());
+            }
+            let started = tree.take_log();
+            if output.status.code() != Some(7)
+                || !text(&output.stdout).starts_with("marker 1\n")
+                || !stderr
+                    .lines()
+                    .any(|line| line == "the binary on standard error")
+                || started != tree.resolved(PIN, ("unset", "unset"), 1)
+            {
+                faults.push(format!(
+                    "the call ended as {:?} and started {started:?}",
+                    output.status
+                ));
+            }
+            if !faults.is_empty() {
+                differing.push((hook, names, faults));
+            }
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each call starts the binary and prints no line of the build"
+    );
 }
 
 struct Scratch(PathBuf);
