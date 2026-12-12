@@ -373,35 +373,57 @@ fn capture_collects_the_log_and_restores_it() {
 }
 
 const EARLIER: &str =
-    "native::env_tests::a_capture_restores_the_stream_dpdk_s_log_had_and_the_echo_writes_to_it";
+    "native::env_tests::a_capture_restores_the_stream_a_hold_recorded_and_the_echo_writes_to_it";
 
 #[test]
-fn a_capture_restores_the_stream_dpdk_s_log_had_and_the_echo_writes_to_it() {
+fn a_capture_restores_the_stream_a_hold_recorded_and_the_echo_writes_to_it() {
     crate::exact_child::run(EARLIER, std::time::Duration::from_secs(120), || {
         use spdk_sys as sys;
-        let (mut text, mut len) = (std::ptr::null_mut::<libc::c_char>(), 0usize);
-        // SAFETY: `text` and `len` outlive the stream, which the child leaves open.
-        let earlier = unsafe { libc::open_memstream(&raw mut text, &raw mut len) };
-        assert!(!earlier.is_null(), "premise: the child's stream opened");
-        // SAFETY: `earlier` stays open for the child's life.
-        unsafe { sys::rte_openlog_stream(earlier.cast()) };
+        type Cell = (*mut libc::c_char, usize);
+        let opened = || {
+            let cell: &'static mut Cell = Box::leak(Box::new((std::ptr::null_mut(), 0)));
+            let cell: *mut Cell = cell;
+            let stream = unsafe { libc::open_memstream(&raw mut (*cell).0, &raw mut (*cell).1) };
+            assert!(!stream.is_null(), "premise: the child's stream opened");
+            (stream, cell)
+        };
         let current = || unsafe { sys::rte_log_get_stream().cast::<libc::FILE>() };
-        let ((), log) = super::env::capture(|| {
-            // SAFETY: the log stream is the capture's open memory stream.
-            unsafe { libc::fputs(c"captured\n".as_ptr(), sys::rte_log_get_stream().cast()) };
+        let captured = || {
+            super::env::capture(|| {
+                unsafe { libc::fputs(c"captured\n".as_ptr(), sys::rte_log_get_stream().cast()) };
+            })
+            .1
+        };
+
+        let (other, other_cell) = opened();
+        unsafe { sys::rte_openlog_stream(other.cast()) };
+        assert_eq!(captured(), "captured\n");
+        assert_eq!(current(), unsafe { stderr() }, "an unrecorded stream");
+        super::env::echo("unrecorded\n");
+        let written = unsafe {
+            libc::fflush(other);
+            (*other_cell).1
+        };
+        assert_eq!(written, 0, "the echo reached an unrecorded stream");
+
+        let (held, held_cell) = opened();
+        let recorded = super::env::Environment::ahead(|| {
+            let _ = unsafe { sys::rte_openlog_stream(held.cast()) };
         });
-        assert_eq!(log, "captured\n");
-        assert_eq!(current(), earlier, "the capture's restore");
+        assert!(recorded, "premise: the child's latch is clear");
+        assert_eq!(captured(), "captured\n");
+        assert_eq!(current(), held, "the capture's restore");
         let unwound = std::panic::catch_unwind(|| super::env::capture(|| panic!("inside capture")));
         assert!(unwound.is_err());
-        assert_eq!(current(), earlier, "the restore on an unwind");
-        super::env::echo("first\nsecond\n");
-        // SAFETY: the flush leaves `len` bytes at `text`, and no thread writes to `earlier` during the read.
-        let held = unsafe {
-            libc::fflush(earlier);
-            std::slice::from_raw_parts(text.cast::<u8>(), len)
-        };
-        assert_eq!(held, b"first\nsecond\n", "the echo's place");
+        assert_eq!(current(), held, "the restore on an unwind");
+        super::env::echo("first\nsecond");
+        let (text, len) = unsafe { *held_cell };
+        assert!(
+            !text.is_null() && len == 12,
+            "the echo published {len} bytes"
+        );
+        let echoed = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
+        assert_eq!(echoed, b"first\nsecond", "the echo's place");
     });
 }
 

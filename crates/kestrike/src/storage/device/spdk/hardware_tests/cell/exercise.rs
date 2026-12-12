@@ -223,7 +223,8 @@ timeout, which is a killed owner. The owner's queue holds each Rust
 line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
 and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
 of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
-so far. The owner installs the mark by a
+so far. The hold takes the lines of SPDK's log and of DPDK's log stream alone: a native library's own write to
+standard error is not held, and a stalled write there can hold the mark. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that

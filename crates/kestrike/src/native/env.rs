@@ -268,12 +268,23 @@ unsafe extern "C" {
     fn funlockfile(stream: *mut libc::FILE);
 }
 
-struct RestoreLog(*mut sys::FILE);
+#[cfg(test)]
+static HELD_STREAM: std::sync::atomic::AtomicPtr<sys::FILE> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+fn held_stream() -> *mut sys::FILE {
+    #[cfg(test)]
+    return HELD_STREAM.load(Ordering::Acquire);
+    #[cfg(not(test))]
+    std::ptr::null_mut()
+}
+
+struct RestoreLog;
 
 impl Drop for RestoreLog {
     fn drop(&mut self) {
-        // SAFETY: `self.0` must remain a valid, open stream for as long as DPDK can write to it.
-        unsafe { sys::rte_openlog_stream(self.0) };
+        // SAFETY: A null stream selects standard error. A non-null stream must stay open while DPDK can write to it.
+        unsafe { sys::rte_openlog_stream(held_stream()) };
     }
 }
 
@@ -359,14 +370,14 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let stream = captured.stream;
     // SAFETY: the stream is open for the process; the lock orders the rewind before DPDK writes.
-    let restore = unsafe {
+    // SAFETY: the stream is open for the process; the lock orders the rewind before DPDK writes.
+    unsafe {
         flockfile(stream);
         libc::rewind(stream);
         funlockfile(stream);
-        let earlier = RestoreLog(sys::rte_log_get_stream());
         sys::rte_openlog_stream(stream.cast());
-        earlier
-    };
+    }
+    let restore = RestoreLog;
     let out = f();
     drop(restore);
     let log = captured.flushed(|buf, len| {
@@ -382,9 +393,14 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
 }
 
 pub(crate) fn echo(log: &str) {
-    // SAFETY: DPDK's log stream is open, each line is readable for its length, and the C library locks the stream within each call.
+    let stream = held_stream().cast::<libc::FILE>();
+    if stream.is_null() {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(log.as_bytes());
+        return;
+    }
+    // SAFETY: `stream` must stay open through `fflush`. Each `line` provides `line.len()` readable bytes to `fwrite`.
     unsafe {
-        let stream = sys::rte_log_get_stream().cast::<libc::FILE>();
         for line in log.split_inclusive('\n') {
             libc::fwrite(line.as_ptr().cast(), 1, line.len(), stream);
         }
@@ -409,7 +425,16 @@ impl Environment {
 
     #[cfg(test)]
     pub(crate) fn ahead(install: impl FnOnce()) -> bool {
-        ahead_of(&INITIALIZED, install)
+        ahead_of(&INITIALIZED, || {
+            // SAFETY: `rte_log_get_stream` reads only the pointer to DPDK's log stream.
+            let earlier = unsafe { sys::rte_log_get_stream() };
+            install();
+            // SAFETY: `rte_log_get_stream` reads only the pointer to DPDK's log stream.
+            let installed = unsafe { sys::rte_log_get_stream() };
+            if installed != earlier {
+                HELD_STREAM.store(installed, Ordering::Release);
+            }
+        })
     }
 
     /// Initializes the process's environment on the calling thread.

@@ -526,6 +526,7 @@ fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    tree.sort();
     for read in ["binding_start.rs", "commands_tests.rs", "measure.rs"] {
         let found = tree.iter().filter(|(path, _)| path == read).count();
         assert_eq!(found, 1, "premise: the scan reads {read}");
@@ -9274,6 +9275,7 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
         .join("src/storage/device/spdk/hardware_tests/cell");
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    tree.sort();
     assert!(tree.iter().any(|(path, _)| path == "binding_start.rs"));
     let cases = ("binding/held_log.rs".to_owned(), "[path=".to_owned());
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {

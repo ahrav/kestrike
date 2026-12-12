@@ -8917,12 +8917,16 @@ fn term_behind_a_page(case: &str, pid: u32, pipe: &std::io::PipeReader, filler: 
     let began = Instant::now();
     let asleep = |what: &str| {
         let sleeps = || all_sleeping(pid).unwrap_or(false);
-        while !(sleeps() && {
-            std::thread::sleep(Duration::from_millis(20));
-            sleeps()
-        }) {
+        let mut slept = false;
+        loop {
+            let sleeps = sleeps();
+            if slept && sleeps {
+                break;
+            }
+            slept = sleeps;
             let waited = began.elapsed() < STALL_LIMIT;
             assert!(waited, "{case}: a thread of the child runs {what}");
+            std::thread::sleep(Duration::from_millis(20));
         }
     };
     asleep("with the pipe full");
@@ -9062,11 +9066,18 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
     );
     let unread = "cell: release: the block node's read answered Short 512\n";
     let rows = [
-        ("spdk", ["true", "true true"], Ok(Some(0)), false, "", "0"),
+        (
+            "spdk",
+            ["true", "true true"],
+            Ok(Some((0, true))),
+            false,
+            "",
+            "0",
+        ),
         (
             "dpdk",
             ["true", "false false"],
-            Ok(Some(1)),
+            Ok(Some((1, false))),
             true,
             unproven,
             "1",
@@ -9074,7 +9085,7 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         (
             "read",
             ["true", "false true"],
-            Ok(Some(1)),
+            Ok(Some((1, false))),
             false,
             unread,
             "1",
@@ -9092,8 +9103,8 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             base.limit_s = 2;
             let seen = (
                 [read("logged")?, read("parted")?],
-                end_status(&state, 1, &base),
-                custody_held(&state, &boot),
+                super::exercise::ending(&state, 1, &base),
+                std::fs::read(state.join("cell-unstopped")).ok() == Some(boot.into_bytes()),
             );
             if (seen.0.each_ref().map(String::as_str), &seen.1, seen.2) != (marks, &end, mark) {
                 return Err(std::io::Error::other(format!(
