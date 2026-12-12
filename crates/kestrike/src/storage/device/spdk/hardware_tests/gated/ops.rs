@@ -286,6 +286,7 @@ impl Invalidating {
 
 struct Getting {
     lengths: (u32, u32),
+    largest: usize,
     get: Option<RequestId>,
     bytes: Vec<u8>,
     ordered: bool,
@@ -316,7 +317,11 @@ impl Getting {
             }
             return Step::default();
         };
-        let outcome = fetched(fetched_as, self.ordered);
+        let outcome = bounded(
+            fetched(fetched_as, self.ordered),
+            self.bytes.len(),
+            self.largest,
+        );
         let seen = Seen::Fetched(fetched_as, self.bytes.len());
         let verified = (outcome == Outcome::Hit).then(|| Verified {
             version: 0,
@@ -361,6 +366,13 @@ pub(super) fn fetched(outcome: Fetched, ordered: bool) -> Outcome {
     }
 }
 
+pub(super) fn bounded(outcome: Outcome, taken: usize, largest: usize) -> Outcome {
+    match outcome {
+        Outcome::Hit if taken > largest => Outcome::Error,
+        outcome => outcome,
+    }
+}
+
 pub(super) fn acknowledges(
     key: &[u8; 32],
     high: u64,
@@ -382,6 +394,8 @@ pub(super) struct Wire<'m, 'c> {
     /// The largest metadata length and the largest body length among the shape's classes; every get uses them as
     /// its caps.
     caps: (u32, u32),
+    /// `largest` limits accepted hits to the maximum combined metadata and body length of any class.
+    largest: usize,
     plant: Plant,
     wait_us: u64,
     turn: u64,
@@ -424,6 +438,10 @@ impl<'m, 'c> Wire<'m, 'c> {
             .fold((0, 0), |(metadata, body), (m, b)| {
                 (metadata.max(m), body.max(b))
             });
+        let largest = (classes.iter())
+            .map(|class| class.metadata.saturating_add(class.body))
+            .max()
+            .unwrap_or(0);
         Ok(Self {
             client,
             net,
@@ -432,6 +450,7 @@ impl<'m, 'c> Wire<'m, 'c> {
             seed,
             classes,
             caps,
+            largest,
             wait_us: plant.wait_us.unwrap_or(WAIT_US),
             plant,
             turn: 0,
@@ -543,31 +562,33 @@ impl Ops for Wire<'_, '_> {
         self.verified = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
         let class = self.classes.get(request.class).copied();
-        let Some((class, lengths)) = class.and_then(|class| Some((class, lengths(class)?))) else {
-            self.last = Some(request);
-            self.ended = Some((id, Outcome::Error));
-            return None;
-        };
-        let stage = match request.op {
-            Op::Invalidate => Stage::Invalidate(Invalidating {
+        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
+        let stage = match (request.op, class, shaped) {
+            (Op::Invalidate, Some(_), _) => Stage::Invalidate(Invalidating {
                 key: key_bytes(request.key),
                 high: request.version,
                 sent: Vec::new(),
                 due_us: self.now_us,
             }),
-            Op::Fill => Stage::Fill(Filling {
+            (Op::Fill, _, Some((class, lengths))) => Stage::Fill(Filling {
                 lengths,
                 body: content(self.seed, request.key, request.version, class.staged()),
                 put: None,
                 prepared: false,
                 next: 0,
             }),
-            Op::Get => Stage::Get(Getting {
+            (Op::Get, _, Some(_)) => Stage::Get(Getting {
                 lengths: self.caps,
+                largest: self.largest,
                 get: None,
                 bytes: Vec::new(),
                 ordered: true,
             }),
+            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
+                self.last = Some(request);
+                self.ended = Some((id, Outcome::Error));
+                return None;
+            }
         };
         self.flight = Some(Flight {
             id,

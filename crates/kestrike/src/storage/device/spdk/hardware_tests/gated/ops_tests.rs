@@ -1220,6 +1220,25 @@ fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
 }
 
 #[test]
+fn an_invalidation_of_a_class_past_the_wire_s_lengths_is_sent() {
+    let memory = ops::Memory::new().unwrap();
+    let pool = memory.pool().unwrap();
+    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let wide = super::super::cell::ops::Class {
+        metadata: 64,
+        body: usize::MAX,
+    };
+    let classes = [shape().classes[0], wide];
+    let ends = (near, net);
+    let mut wire = ops::Wire::new((&memory, &pool), ends, shard, (SEED, &classes)).unwrap();
+    let mut ended = Vec::new();
+    assert_eq!(wire.start(3, asked(Op::Invalidate, 1, 1, 1)), None);
+    wire.settle(&mut ended);
+    assert_eq!((ended.len(), wire.in_flight()), (0, 1), "{ended:?}");
+}
+
+#[test]
 fn an_invalidated_acknowledges_only_its_key_its_interval_and_a_request_it_sent() {
     let key = key_bytes(9);
     let of = |request, key, high| Invalidated {
@@ -1255,4 +1274,7 @@ fn an_upload_reads_acked_only_when_published_and_a_get_hits_only_when_complete_i
     assert_eq!(ops::fetched(timed_out, true), Outcome::Error);
     let short = Fetched::Incomplete(Status::TimedOut);
     assert_eq!(ops::fetched(short, true), Outcome::Error);
+    assert_eq!(ops::bounded(Outcome::Hit, 9, 9), Outcome::Hit);
+    assert_eq!(ops::bounded(Outcome::Hit, 10, 9), Outcome::Error);
+    assert_eq!(ops::bounded(Outcome::Miss, 10, 9), Outcome::Miss);
 }
