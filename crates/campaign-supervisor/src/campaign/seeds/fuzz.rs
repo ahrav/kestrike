@@ -383,8 +383,8 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// The file under a fuzz root that records a pending swap: the device and
-/// inode of the directory the swap installs at `corpus/`.
+/// The file under a fuzz root that records a pending swap: the inode of
+/// the directory the swap installs at `corpus/`.
 const PENDING: &str = "corpus.swap";
 
 fn entry(text: &str) -> crate::store::Name {
@@ -398,16 +398,15 @@ fn foreign(name: &str) -> io::Error {
     )
 }
 
-/// The identity [`PENDING`] records under `root`, or `None` when `root`
+/// The inode [`PENDING`] records under `root`, or `None` when `root`
 /// holds no record.
 ///
 /// # Errors
 ///
-/// The record is `<device> <inode>` and one newline. Each field must
-/// match its parsed `u64`'s `to_string()` output. `pending` propagates
-/// `Unreadable::Io` errors and maps other read failures to `InvalidData`.
-fn pending(root: &Path) -> io::Result<Option<(u64, u64)>> {
-    let bytes = match crate::store::read_host(&root.join(PENDING), 64) {
+/// The record is `<inode>` and one newline. The field must match its
+/// parsed `u64`'s `to_string()` output.
+fn pending(root: &Path) -> io::Result<Option<u64>> {
+    let bytes = match crate::store::read_entry_host(&root.join(PENDING), 64) {
         Ok(None) => return Ok(None),
         Ok(Some(bytes)) => bytes,
         Err(crate::store::Unreadable::Io(error)) => return Err(error),
@@ -422,11 +421,10 @@ fn pending(root: &Path) -> io::Result<Option<(u64, u64)>> {
     };
     std::str::from_utf8(&bytes)
         .ok()
-        .and_then(|text| text.strip_suffix('\n')?.split_once(' '))
-        .and_then(|(device, inode)| Some((number(device)?, number(inode)?)))
+        .and_then(|text| number(text.strip_suffix('\n')?))
         .map(Some)
         .ok_or_else(|| {
-            let reason = format!("{PENDING} holds no directory identity");
+            let reason = format!("{PENDING} holds no directory inode");
             io::Error::new(io::ErrorKind::InvalidData, reason)
         })
 }
@@ -459,7 +457,7 @@ fn recovered(root: &Path) -> io::Result<()> {
     };
     let back = || crate::store::HeldDir::open(root)?.moved(&entry("corpus.old"), &entry("corpus"));
     match pending(root)? {
-        Some(candidate) if crate::store::named_host(&corpus, candidate)? => {
+        Some(inode) if crate::store::directory_host(&corpus, inode)? => {
             crate::store::sync_parent(&corpus)?;
             settled(root)?;
         }
@@ -499,11 +497,12 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         return Err(foreign("corpus.new"));
     }
     let held = crate::store::HeldDir::open(root)?;
-    let (device, inode) = merged.identity();
-    let record = format!("{device} {inode}\n");
+    let record = format!("{}\n", merged.identity().1);
     crate::store::replace_host(&root.join(PENDING), record.as_bytes())?;
     if let Err(error) = held.moved(&current, &old) {
-        settled(root)?;
+        if present_host(&corpus)? {
+            settled(root)?;
+        }
         return Err(error);
     }
     let installed = held.moved(&candidate, &current).and_then(|()| {
@@ -517,10 +516,11 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 held.exchanged(&current, &old)?;
                 match held.moved(&old, &candidate) {
-                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                        return Err(error);
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                        crate::store::sync_parent(&corpus)?;
+                        return Err(refused);
                     }
-                    _ => {}
+                    moved => moved?,
                 }
             }
             restored => restored?,

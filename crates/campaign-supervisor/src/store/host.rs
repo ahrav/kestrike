@@ -293,6 +293,32 @@ pub(super) fn read_host_sized(
     Ok(Some(bytes))
 }
 
+/// Reads the regular file at `path` when it holds at most `bound` bytes;
+/// `None` when no entry has the path.
+///
+/// # Errors
+///
+/// Opening `path` yields `None` for `NotFound`, [`Unreadable::Symlink`]
+/// for `ELOOP`, [`Unreadable::CrossMount`] for `EXDEV`, and
+/// [`Unreadable::Io`] for remaining errors.
+/// An opened nonregular file yields [`Unreadable::NotRegular`].
+/// A file past `bound` yields [`Unreadable::Oversize`].
+pub fn read_entry_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable> {
+    let open = || {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
+            .open(path)
+    };
+    let file = match step::call(Step::Open, open) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    let opened = Opened::new(file)?;
+    let bytes = capped(&opened.file, bound, 0)?.ok_or(Unreadable::Oversize)?;
+    Ok(Some(bytes))
+}
+
 /// `path` as an absolute path whose parent is canonical, for an entry that
 /// does not exist yet.
 ///
@@ -1015,10 +1041,26 @@ impl HeldDir {
     }
 }
 
-/// Returns whether `path` names the directory with the given
-/// `(device, inode)` identity.
-pub fn named_host(path: &Path, identity: (u64, u64)) -> io::Result<bool> {
-    super::dir::names(path, identity)
+/// Returns whether `path` names a directory whose inode is `inode` and
+/// whose device is the device of the directory that holds `path`.
+///
+/// # Errors
+///
+/// A failed status query of `path`, other than `NotFound`, or of the
+/// directory that holds it.
+pub fn directory_host(path: &Path, inode: u64) -> io::Result<bool> {
+    let above = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    step::call(Step::Check, || {
+        let status = match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            status => status?,
+        };
+        let device = above.metadata()?.dev();
+        Ok(status.is_dir() && (status.dev(), status.ino()) == (device, inode))
+    })
 }
 
 /// Whether host path `path` names an entry, a dangling symlink included.

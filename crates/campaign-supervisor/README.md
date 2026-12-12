@@ -1223,8 +1223,8 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
-ROOT/corpus.swap      while a merge's swap runs: the device and inode of the
-                      merged directory
+ROOT/corpus.swap      while a merge's swap runs: the inode of the merged
+                      directory
 ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
