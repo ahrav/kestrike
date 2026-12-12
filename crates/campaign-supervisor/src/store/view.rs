@@ -68,7 +68,7 @@ impl View {
         Self::over(path, file)
     }
 
-    pub(crate) fn open_unlinked(path: &Path) -> Result<Self, Error> {
+    pub(crate) fn open_no_symlinks(path: &Path) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let absolute = step::call(Step::Open, || std::path::absolute(path)).map_err(unreadable)?;
         let spelled = std::ffi::CString::new(absolute.as_os_str().as_encoded_bytes())

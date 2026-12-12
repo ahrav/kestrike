@@ -1602,13 +1602,15 @@ fn a_publication_goes_through_no_symlink_that_takes_its_parent_s_place() {
     let parent = probe.root.join("parent");
     fs::create_dir(&parent).expect("the parent is made");
     let output = parent.join("archive");
-    let (clean, steps) = scripted([], || super::vacant(&output).map(drop));
-    assert!(
-        clean.expect("the check returns").is_ok(),
-        "premise: an undisturbed check admits the output's path"
-    );
     let built = built();
-    for (at, step) in steps.iter().enumerate() {
+    let (clean, steps) = scripted([], || publish(&output, &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication of this shape succeeds"
+    );
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the publication makes its output");
+    for (at, step) in steps[..=made].iter().enumerate() {
         let case = Case::new();
         let (parent, aside) = (case.root.join("parent"), case.root.join("aside"));
         fs::create_dir(&parent).expect("the parent is made");

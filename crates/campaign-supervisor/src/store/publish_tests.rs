@@ -1185,6 +1185,12 @@ fn a_vacant_entry_is_refused_where_its_parent_holds_the_name_or_the_path_has_non
             "{taken}"
         );
     }
+    let mounted = super::vacant_entry(Path::new("/proc")).map(drop);
+    assert_eq!(
+        mounted.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a mount point at the name"
+    );
     let nameless = super::vacant_entry(&parent.join("..")).map(drop);
     assert_eq!(
         nameless.map_err(|error| error.kind()),
@@ -1326,4 +1332,22 @@ fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     );
     super::remove_tree(&tree).expect("the tree is removed once no mount stands in it");
     assert!(!tree.exists());
+}
+
+#[test]
+fn a_vacant_name_is_made_in_the_parent_that_was_opened_for_it() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let (parent, aside) = (case.root.join("parent"), case.root.join("aside"));
+    fs::create_dir(&parent).expect("the parent is made");
+    let vacant = super::vacant_entry(&parent.join("new")).expect("a vacant name");
+    fs::rename(&parent, &aside).expect("the parent moves aside");
+    fs::create_dir(&parent).expect("a plain directory takes the parent's path");
+    let made = vacant.create_dir().expect("the name is made");
+    let moved = fs::symlink_metadata(aside.join("new")).expect("the moved parent holds the name");
+    assert_eq!(made.identity(), (moved.dev(), moved.ino()));
+    assert!(
+        snapshot(&parent).is_empty(),
+        "the creation went to the directory that took the parent's path"
+    );
 }

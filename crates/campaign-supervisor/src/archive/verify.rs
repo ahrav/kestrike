@@ -152,7 +152,7 @@ impl Archive {
 
     fn load_checked(path: &Path, expected: Option<(u64, u64)>) -> Result<Self, Invalid> {
         let opened = match expected {
-            Some(_) => View::open_unlinked(path),
+            Some(_) => View::open_no_symlinks(path),
             None => View::open(path),
         };
         let view = opened.map_err(|error| match error {
