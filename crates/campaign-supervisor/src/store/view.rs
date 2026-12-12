@@ -68,6 +68,8 @@ impl View {
         Self::over(path, file)
     }
 
+    /// A symlink in any component of `path` prevents `open_no_symlinks`
+    /// from opening the directory.
     pub(crate) fn open_no_symlinks(path: &Path) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let absolute = step::call(Step::Open, || std::path::absolute(path)).map_err(unreadable)?;
