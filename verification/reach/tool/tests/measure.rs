@@ -501,6 +501,7 @@ impl Sleeper {
     fn start() -> Self {
         let mut sleep = Command::new("sleep");
         sleep.arg("300").stdin(Stdio::null());
+        sleep.stdout(Stdio::null()).stderr(Stdio::null());
         Self(sleep.spawn().expect("premise: a child starts"))
     }
 }
@@ -520,10 +521,16 @@ impl Drop for Sleeper {
 fn a_panic_that_unwinds_past_a_sleeper_ends_its_child() {
     let unwound = std::panic::catch_unwind(|| {
         let sleeper = Sleeper::start();
-        std::panic::panic_any(sleeper.0.id());
+        let id = sleeper.0.id();
+        std::panic::panic_any((id, send_to_child(0, std::process::id(), id)));
     });
-    let id = unwound.expect_err("premise: the panic unwinds");
-    let id = *id.downcast::<u32>().expect("premise: the sleeper's ID");
+    let payload = unwound.expect_err("premise: the panic unwinds");
+    let payload = payload.downcast::<(u32, bool)>();
+    let (id, reached) = *payload.expect("premise: the sleeper's ID and the probe's answer");
+    assert!(
+        reached,
+        "premise: the probe reaches the running sleeper {id}"
+    );
     let left = send_to_child(0, std::process::id(), id);
     assert!(!left, "the sleeper {id} outlives its guard");
 }
@@ -734,6 +741,29 @@ fn an_open_adopts_no_number_that_names_no_descriptor() {
     assert!(
         !stands(dead),
         "the refused open left a descriptor at {dead}"
+    );
+}
+
+#[test]
+fn an_open_owns_no_zero_that_a_filter_answers_while_descriptor_zero_is_closed() {
+    const ID: &str = "an_open_owns_no_zero_that_a_filter_answers_while_descriptor_zero_is_closed";
+    if !alone(ID) {
+        return;
+    }
+    let closed =
+        || !stands(0) && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+    let child = Sleeper::start();
+    // SAFETY: the case runs alone in its process and is the one user of
+    // descriptor 0 there.
+    let shut = unsafe { libc::close(0) };
+    assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
+    let installed = filtered(libc::SECCOMP_RET_ERRNO, 0);
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+    let opened = Process::open(child.0.id()).is_some();
+    assert_eq!(
+        (opened, closed()),
+        (false, true),
+        "an owner of the answered 0, and descriptor 0 still closed"
     );
 }
 
