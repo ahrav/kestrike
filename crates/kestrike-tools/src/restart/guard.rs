@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use super::bounded::bounded;
+use super::case_id;
 use super::claimed_line;
 use super::own::Own;
 use super::ran::Ran;
@@ -18,13 +19,6 @@ use super::token::{claimed, expect_child, started_again};
 use crate::paths::tests::{Scratch, names_in};
 
 const LIMIT: Duration = Duration::from_secs(120);
-
-pub(super) fn case_id(module: &str, name: &str) -> String {
-    let (_, path) = module
-        .split_once("::")
-        .expect("a test module lies under the crate");
-    format!("{path}::{name}")
-}
 
 /// `profile` returns `true` for a name the profile runtime writes under the prefix `default_`:
 /// one, two or three parts joined by `_`, each one or more ASCII digits, and the suffix

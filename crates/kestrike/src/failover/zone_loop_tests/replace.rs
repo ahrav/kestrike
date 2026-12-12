@@ -31,7 +31,7 @@ pub(super) fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
     item.map(|item| Receipt::decode(&item.value).unwrap())
 }
 
-fn record_of(cell: &Cell, volume: VolumeId) -> VolumeRecord {
+pub(super) fn record_of(cell: &Cell, volume: VolumeId) -> VolumeRecord {
     stored(cell.store(), Key::Volume(volume))
 }
 
@@ -407,7 +407,7 @@ fn creates_repeat_their_token_and_back_off_within_the_attempt_bound() {
     assert_eq!(
         verdicts,
         [Verdict::Wait(Reason::Unknown), Verdict::Advance],
-        "an unknown create stops the shard's later steps of its tick"
+        "the create reads unknown once and then advances under the same token"
     );
     let events = &cell.zone.telemetry.events;
     assert_eq!(events.creates[at(CREATES, Create::Unknown)], 1);
@@ -964,7 +964,7 @@ fn each_phase_of_the_tick_feeds_the_status_events() {
 }
 
 /// A reconciler over the cell's store beside the loop's own, as a second loop or the operator.
-fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
+pub(super) fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(reconciler_client(cell.store()))
 }
 
@@ -1081,11 +1081,16 @@ fn a_create_on_a_stale_survey_sends_no_attempt_past_the_bound() {
     assert_eq!((now.attempt, now.phase), (max + 1, Phase::Open));
 }
 
-fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+pub(super) fn open_with(
+    cell: &mut Cell,
+    lost: &ShardRecord,
+    layout: Layout,
+    released: bool,
+) -> Receipt {
     open_at(cell, lost, (layout, 1), released)
 }
 
-fn open_at(
+pub(super) fn open_at(
     cell: &mut Cell,
     lost: &ShardRecord,
     (layout, attempt): (Layout, u32),
@@ -1163,7 +1168,12 @@ fn issued_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
 
 /// Stores the receipt of `lost`'s shard for the loss of `lost`, issued at attempt 1 for `layout` and `released`
 /// as given, through an open receipt and the issue write over it.
-fn issued_at(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+pub(super) fn issued_at(
+    cell: &mut Cell,
+    lost: &ShardRecord,
+    layout: Layout,
+    released: bool,
+) -> Receipt {
     let open = open_with(cell, lost, layout, released);
     let issued = Receipt {
         phase: Phase::Issued,
@@ -1987,7 +1997,7 @@ fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unreco
 
 /// LOSS-NEEDS-EVIDENCE for a step admitted for its settling read alone: shard 1's issued receipt stands over an
 /// active volume that reads in use again, so no survey admits its loss, and the provider refuses the layout to the
-/// replace step and then admits it to the create step. The create step's create reaches no provider: the step
+/// kept-call read (`ZoneLoop::calls`) and to the replace step and then admits it to the create step. The create step's create reaches no provider: the step
 /// waits `Unknown`, the provider counts zero creates and zero settling reads, and the receipt stays issued.
 #[test]
 fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
@@ -1997,7 +2007,7 @@ fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
     cell.fixture.world.volume(lost.active, in_use());
     let mut waited = 0;
     for _ in 0..20 {
-        cell.fixture.world.provider.refuse_next.set(1);
+        cell.fixture.world.provider.refuse_next.set(2);
         let (_, outcomes) = cell.tick();
         let verdict = replace_verdict(&outcomes);
         waited += usize::from(verdict == Some(Verdict::Wait(Reason::Unknown)));
@@ -2472,7 +2482,7 @@ fn a_refused_layout_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
         cell.zone
             .tried
             .iter()
-            .all(|(step, _)| step.shard() != shard(2))
+            .all(|(step, ..)| step.shard() != shard(2))
     );
     assert_eq!(receipt(&cell, 2), Some(refused));
 }
@@ -2552,7 +2562,7 @@ fn a_step_that_only_raises_an_alarm_is_no_tried_step() {
             .count();
         let tried = &cell.zone.tried;
         assert!(
-            tried.iter().all(|(step, _)| step.shard() != shard(1)),
+            tried.iter().all(|(step, ..)| step.shard() != shard(1)),
             "{tried:?} after {alarmed} alarms"
         );
         if receipt(&cell, 2).is_some_and(|second| second.phase != Phase::Open) {
@@ -4242,16 +4252,16 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 2) {
-                let first = Some(Key::Shard(shard(2)));
-                fail_next_write_to(&cell, Key::Volume(before[1].active), first);
+            if !moved(&cell, 1) {
+                let first = Some(Key::Shard(shard(1)));
+                fail_next_write_to(&cell, Key::Volume(before[0].active), first);
             } else {
                 *cell.hook.borrow_mut() = None;
                 *cell.after.borrow_mut() = None;
                 cell.faults.borrow_mut().at = None;
             }
             let pending =
-                moved(&cell, 2) && record_of(&cell, before[1].active).state != VolumeState::Retired;
+                moved(&cell, 1) && record_of(&cell, before[0].active).state != VolumeState::Retired;
             let calls_before = calls(&cell) + cell.attach_calls().len();
             let (_, outcomes) = cell.tick();
             let sent = calls(&cell) + cell.attach_calls().len() - calls_before;
@@ -4280,7 +4290,7 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
             over_budget += (outcomes.iter())
                 .filter(|outcome| outcome.verdict == Verdict::Wait(Reason::Budget))
                 .count();
-            let retired = record_of(&cell, before[1].active).state == VolumeState::Retired;
+            let retired = record_of(&cell, before[0].active).state == VolumeState::Retired;
             if pending && wrote == 1 {
                 waited += 1;
                 retried_beside_a_write += usize::from(retired);
@@ -4655,11 +4665,13 @@ fn a_hold_latched_after_the_survey_stops_the_create() {
     assert_eq!((now.attempt, now.phase, now.held), (1, Phase::Open, true));
 }
 
-/// The call budget leaves a call to a replacement: `ZoneConfig::validate` admits `calls_per_tick` only above
-/// `enroll_inflight_max`. Two enrollments are in flight and each sends its attach request on every tick, since the
-/// control plane answers unknown and `attach_settle_us` is one tick; shard 3's active volume then reads lost. At
-/// the first admitted budget, three calls, the replacement's create is sent on a tick on which both enrollments
-/// request. At two calls, the budget validation refuses, the create waits on the budget on every such tick.
+/// `ZoneConfig::validate` requires `calls_per_tick > enroll_inflight_max`, so the call the `Replace` steps keep
+/// (CALL-ROTATION) leaves every enrollment in flight its attach request. Two enrollments are in flight and each
+/// sends its attach request on every tick, since the control plane answers unknown and `attach_settle_us` is one
+/// tick; shard 3's active volume then reads lost. At the first admitted budget, three calls, the replacement's
+/// create is sent on a tick on which both enrollments request, and no attach step waits on the budget. At two
+/// calls, the budget validation refuses, the create is sent beside one enrollment's request, and the other
+/// enrollment's attach step waits on the budget.
 #[test]
 fn a_replacement_s_create_is_sent_on_a_tick_on_which_every_enrollment_requests() {
     for budget in [3, 2] {
@@ -4684,28 +4696,33 @@ fn a_replacement_s_create_is_sent_on_a_tick_on_which_every_enrollment_requests()
             }
         }
         cell.fixture.world.volume(volume(3), error());
-        let (mut created, mut waits) = (None, 0);
+        let (mut created, mut waits, mut withheld) = (None, 0, 0);
         for _ in 0..40 {
             let (requests, outcomes) = ticked(&mut cell);
+            let attach_waits = |outcome: &&Outcome| {
+                matches!(outcome.step, Step::Attach { .. })
+                    && outcome.verdict == Verdict::Wait(Reason::Budget)
+            };
+            let waiting = outcomes.iter().filter(attach_waits).count();
+            withheld += waiting;
             assert_eq!(
-                requests, 2,
-                "each enrollment in flight requests on every tick"
+                requests + waiting,
+                2,
+                "each enrollment in flight requests or waits on the budget"
             );
             let replace = |outcome: &&Outcome| matches!(outcome.step, Step::Replace { .. });
             let step = outcomes.iter().find(replace);
             if step.is_some_and(|outcome| outcome.replaced == Some(Replaced::Created(Ok(())))) {
-                created = Some(requests);
+                created = Some((requests, waiting));
                 break;
             }
             let budgeted = Some(Verdict::Wait(Reason::Budget));
             waits += usize::from(step.map(|outcome| outcome.verdict) == budgeted);
         }
+        assert_eq!((calls(&cell), waits), (1, 0), "{budget} calls");
         match budget {
-            3 => assert_eq!((created, calls(&cell), waits), (Some(2), 1, 0)),
-            _ => {
-                assert_eq!((created, calls(&cell)), (None, 0));
-                assert!(waits >= 30, "{waits} ticks waited on the budget");
-            }
+            3 => assert_eq!((created, withheld), (Some((2, 0)), 0)),
+            _ => assert_eq!(created, Some((1, 1))),
         }
     }
 }
