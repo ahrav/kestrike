@@ -31,7 +31,7 @@ pub(super) fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
     item.map(|item| Receipt::decode(&item.value).unwrap())
 }
 
-fn record_of(cell: &Cell, volume: VolumeId) -> VolumeRecord {
+pub(super) fn record_of(cell: &Cell, volume: VolumeId) -> VolumeRecord {
     stored(cell.store(), Key::Volume(volume))
 }
 
@@ -885,7 +885,12 @@ fn a_create_on_a_stale_survey_sends_no_attempt_past_the_bound() {
     assert_eq!((now.attempt, now.phase), (max + 1, Phase::Open));
 }
 
-fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+pub(super) fn open_with(
+    cell: &mut Cell,
+    lost: &ShardRecord,
+    layout: Layout,
+    released: bool,
+) -> Receipt {
     open_at(cell, lost, (layout, 1), released)
 }
 

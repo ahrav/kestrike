@@ -623,7 +623,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             self.count(step, verdict, reply, reclaim);
             if ran && self.charged(view, &step) {
                 let key = tried_key(step);
-                self.tried.retain(|(tried, _)| *tried != key);
+                // WRITE-YIELD: a charged step keeps its tried mark when it runs with zero write budget and returns
+                // a verdict other than `Verdict::Advance`.
+                if left > 0 || verdict == Verdict::Advance {
+                    self.tried.retain(|(tried, _)| *tried != key);
+                }
                 if budget.writes < left && verdict != Verdict::Advance {
                     self.tried.push((key, survey.status.tick));
                 }
