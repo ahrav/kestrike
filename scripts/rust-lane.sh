@@ -140,8 +140,7 @@ unset COPY_PID
 # reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
-# Ahead of that `wait -n`, `stop_group` looks every 50 milliseconds until the leader or the grace timer has ended,
-# as `deadline` does and for its reason, so the `wait -n` meets an ended job and waits for no later child.
+# `stop_group` skips the grace wait if the shell has already reaped the leader.
 #
 # Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
 # a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
@@ -150,7 +149,7 @@ unset COPY_PID
 # shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
 # `stop_group` reads each record whole because a process name can contain a newline.
 stop_group() {
-  local leader=$1 grace now record='' entry fields held='' IFS=' '
+  local leader=$1 grace now record='' entry fields held='' seen='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) " IFS=' '
   # A `/proc` of another PID namespace numbers other processes, so its records say nothing of this leader. Where
   # `/proc` does not show this shell under its own ID, or cannot be read, `stop_group` prints a line and sends
   # no signal.
@@ -175,13 +174,25 @@ stop_group() {
       for entry in "$leader" "$grace"; do
         record=''
         builtin read -r -d '' record 2>/dev/null < "/proc/$entry/stat" || true
-        [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+        record=${record##*) }
+        [[ $record != [!Z]" $BASHPID "* ]] || continue
+        if [[ $record =~ $threads ]]; then
+          [ "${BASH_REMATCH[2]}" = 1 ] || continue
+        elif [ -z "$record" ] && builtin kill -0 "$entry" 2>/dev/null; then
+          continue
+        fi
+        seen=$entry
+        break 2
       done
       now=0
       builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
       [ "$now" -gt 128 ] || break
     done
-    wait -n "$leader" "$grace" || true
+    if [ -n "$seen" ]; then
+      wait "$seen" 2>/dev/null || true
+    else
+      wait -n "$leader" "$grace" || true
+    fi
   fi
   # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
   # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
@@ -212,8 +223,8 @@ stop_group() {
     done 2>/dev/null
   fi
   [ -z "$held" ] || kill -KILL -- "-$leader" 2>/dev/null || true
-  # The timer gets its KILL only where its record shows a child of this shell: the `wait -n` reaps a timer that
-  # ended first, and the kernel can then reuse its number.
+  # `stop_group` sends KILL only if the timer's recorded parent is this shell. If the wait reaped the timer, the
+  # kernel can reuse its PID.
   record=''
   read -r -d '' record 2>/dev/null < "/proc/$grace/stat" || true
   [[ ${record##*) } != ?" $BASHPID "* ]] || kill -KILL "$grace" 2>/dev/null || true
@@ -302,8 +313,10 @@ drain_group() {
 # holds it as running, and a `wait` for it would last until the command ends,
 # which the handler has not stopped yet. A `kill` that finds no process at
 # the timer's ID names a timer the shell has reaped, with no exit to wait for.
+# Where `/proc` shows this shell under its own ID, the handler signals the
+# timer only if the timer's record names this shell as its parent.
 on_signal() {
-  local copier
+  local copier record
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
@@ -311,10 +324,17 @@ on_signal() {
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$TIMER" ]; then
-    ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+    record=''
+    builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+    if [ "${record%% *}" = "$BASHPID" ]; then
+      record=''
+      builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
+      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+    else
+      ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+    fi
   fi
-  # `stop_group` reads from the process table whether this shell has reaped CHILD's leader: it sends TERM and
-  # runs `wait -n` only behind a parent-ID check that matches `$BASHPID`.
+  # `stop_group` sends TERM and waits only if the leader's recorded parent PID equals `$BASHPID`.
   if [ -n "$CHILD" ]; then
     stop_group "$CHILD"
   fi
@@ -333,21 +353,24 @@ trap on_signal TERM INT
 # `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
 # timer, and a stop the handler put off in between runs on the line behind.
 #
-# Bash's `wait -n` looks through its job table for an ended job and then blocks in `waitpid` for any child. Its
-# SIGCHLD handler reaps a job that ends between the look and the block, and the block then lasts until another
-# child of the shell ends: the timer, at the limit. So `deadline` calls `wait -n` only once this shell has reaped
-# the command or the timer has ended. Until then it reads both records every 50 milliseconds: a record with this
-# shell as its parent and a state other than `Z` shows a child that runs. A record in state `Z` is an ended child
-# the shell has yet to reap, which the `waitpid` of the `wait -n` returns at once, and a reaped child is an ended
-# job in the table, which the look finds. The stop handler can run inside the pause's `read`, where Bash holds
-# SIGCHLD blocked, so its `stop_group` meets the state `Z` where `deadline` meets a record that is gone. The pause
-# between two looks is a `read` with a timeout on a new pseudoterminal, which no process writes to, so a look
-# starts no process. A command's end reaches `deadline` within one pause, whatever ended beside it. Where
-# `/dev/ptmx` cannot be opened, or `/proc` shows no record of the two, `deadline` goes to the `wait -n` at once,
-# and an end in its window then waits for the timer. The reads are the builtin's, whatever function a caller
-# defines over `read`.
+# Where `/proc` shows this shell under its own ID, `deadline` reads the timer's record and then the command's every
+# 50 milliseconds. For a child in state `Z`, `deadline` treats a thread count of 1 as an unreaped exit and
+# continues polling at higher counts. `deadline` treats the child as reaped if its record names another parent or
+# if the record is missing and `kill -0` finds no process at the child's PID. `deadline` waits for the child
+# whose exit it observed. For the timer, `deadline` reports a timeout; for the command, `deadline` returns the
+# command's exit status. The first observed exit fixes `deadline`'s result. `deadline` reads the timer first, so
+# a command and a timer that both end inside one pause count as a timeout. With SIGCHLD blocked during `read`,
+# `stop_group` can observe an unreaped child in state `Z`; a later `deadline` poll can observe that the shell has
+# reaped it. The pause between two looks is a `read` with a timeout on a new pseudoterminal: the shell builtin
+# handles the polling delay within the shell process. Where `/proc` shows another process under this shell's ID,
+# or `/dev/ptmx` cannot be opened, `deadline` calls `wait -n` for both IDs. If the command exits between the
+# job-table scan and the `waitpid` call, `wait -n` can remain blocked until the timer exits. A `wait -n` that
+# names no job returns Bash's 127 and tells nothing of the command's exit: `deadline` then prints one line and
+# returns 125, the lane's code for a command whose exit `deadline` could not read, as 124 is its code for a
+# timeout. After the command exits, `deadline` signals the timer only if the timer's record names this shell as
+# its parent. `deadline` uses Bash's builtin `read` even when the caller defines a `read` function.
 deadline() {
-  local limit code=0 finished drain= started id record pause
+  local limit code=0 ended='' drain= started id record pause polled='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
@@ -357,24 +380,49 @@ deadline() {
   sleep "$limit" &
   TIMER=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
-  while :; do
-    for id in "$CHILD" "$TIMER"; do
+  record=''
+  builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  [ "${record%% *}" != "$BASHPID" ] || polled=1
+  while [ -n "$polled" ]; do
+    for id in "$TIMER" "$CHILD"; do
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
-      [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+      record=${record##*) }
+      [[ $record != [!Z]" $BASHPID "* ]] || continue
+      if [[ $record =~ $threads ]]; then
+        [ "${BASH_REMATCH[2]}" = 1 ] || continue
+      elif [ -z "$record" ] && builtin kill -0 "$id" 2>/dev/null; then
+        continue
+      fi
+      ended=$id
+      break 2
     done
     pause=0
     builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
     [ "$pause" -gt 128 ] || break
   done
-  wait -n -p finished "$CHILD" "$TIMER" || code=$?
-  if [ "$finished" = "$TIMER" ]; then
+  if [ "$ended" = "$CHILD" ]; then
+    wait "$CHILD" || code=$?
+  elif [ -z "$ended" ]; then
+    wait -n -p ended "$CHILD" "$TIMER" || code=$?
+    ended=${ended-}
+    if [ -z "$ended" ]; then
+      echo "deadline: the wait for $1 named no job; its exit is unknown" >&2
+      code=125
+    fi
+  fi
+  if [ "$ended" = "$TIMER" ]; then
     TIMER=''
+    wait "$ended" 2>/dev/null || true
     echo "deadline: $1 passed $limit; stopping it" >&2
     stop_group "$CHILD"
     code=124
   else
-    kill "$TIMER" 2>/dev/null || true
+    record=''
+    [ -z "$polled" ] || builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
+    if [ -z "$polled" ] || [[ ${record##*) } == ?" $BASHPID "* ]]; then
+      kill "$TIMER" 2>/dev/null || true
+    fi
     if [ -n "$drain" ]; then
       TIMER=''
       drain_group "$CHILD"
@@ -1613,14 +1661,15 @@ kani_setup() {
   # root, where the run starts. The `cargo install` that builds `cargo-kani`
   # reads the same variables, so they are cleared ahead of provisioning.
   # Cargo also reads target-scoped overrides (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`,
-  # `_LINKER`, `_RUNNER`) and subcommand aliases (`CARGO_ALIAS_KANI`) from the
+  # `_LINKER`, `_RUNNER`), subcommand aliases (`CARGO_ALIAS_KANI`) and the path
+  # of the lock file it resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`) from the
   # environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
     CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-    RUSTUP_TOOLCHAIN "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}"
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_ALIAS_)' || true; } \
+    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}"
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | cut -d= -f1 | sort | tr '\n' ' ')
-  [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
+  [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
   # caller's worker count, two for the pr profile and a comparison and four
   # for the scheduled profile, or to the bound where it is lower; KANI_JOBS
@@ -1845,19 +1894,21 @@ genmc() {
     [ "$member" -eq 1 ] || fail "$case is named more than once"
   done
   [ "$#" -eq 0 ] || cases=("$@")
-  # Cargo replaces or wraps rustc, retargets and reflags a build from these
-  # variables and from every config file it discovers under CARGO_HOME and
-  # the ancestors of its working directory. RUSTC names the identified
-  # toolchain's compiler and the empty wrappers disable a configured one,
-  # both ahead of any config file; GenMC's own `cargo build` inherits them.
+  # Cargo replaces or wraps rustc, retargets and reflags a build, and takes
+  # the lock file it resolves from, from these variables and from every config
+  # file it discovers under CARGO_HOME and the ancestors of its working
+  # directory. RUSTC names the identified toolchain's compiler and the empty
+  # wrappers disable a configured one, both ahead of any config file; GenMC's
+  # own `cargo build` inherits them.
   # `cargo-config record` writes a projection of Cargo's merged file
   # configuration for the judge, which refuses entries that shape the build.
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
-    CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
+    CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_RESOLVER_LOCKFILE_PATH \
+    "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_)' || true; } \
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
-  [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
+  [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees

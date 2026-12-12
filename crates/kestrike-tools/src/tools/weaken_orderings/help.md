@@ -1158,7 +1158,13 @@ reads the merged Cargo
 configuration with `cargo +NIGHTLY config get` in the copy, and in the
 kernel package when a GenMC case is selected, and refuses an entry the
 GenMC judge's `check_config` refuses, a `LOOM_*` environment entry when a
-loom test is selected, or a read that fails, quoting Cargo's last lines.
+loom test is selected, or a read that fails, with Cargo's exit code or
+signal. Each read has 60 seconds and 1 MiB of Cargo's standard output, and
+records under `DIR/evidence` the configuration's projection: the entries
+those rules read, each with `null` in the place of its value. Cargo's
+standard error goes to the null device. The configuration and that stream
+can hold a registry token or a URL with credentials, so the run writes
+neither to a file or to its own streams.
 When a GenMC case is selected it refuses a copy whose declaration the
 copy's GenMC judge refuses on the unweakened sources:
 `check_transcription`, a binding whose kernel or production operation

@@ -491,8 +491,8 @@ to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serv
 0, `shard --shard N` prints that shard's case names one a line, `artifact --shard N` the name of the directory a
 join reads the shard from, and `host-run` a host run's name. `sources --revision SHA` prints nothing at exit 0
 where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
-the root `.cargo/config`, and each file under the paths the lane's two builds read (`BUILT` of
-`crates/kestrike-tools/src/judge_quint/sources.rs`) is tracked, unchanged from the commit and held by an index
+the root `.cargo/config`, and each file under the paths the lane's two builds and the runner's cases read (`BUILT` of
+`crates/kestrike-tools/src/judge_quint/sources.rs`, the models' directory `quint` among them) is tracked, unchanged from the commit and held by an index
 entry Git compares; the lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`
@@ -1978,8 +1978,11 @@ bash scripts/tool.sh cargo-config check --directory DIR [--toolchain NAME] [--as
 The Kani, GenMC and `quint` lanes read Cargo's merged configuration through this tool, so no lane
 writes what `cargo config get` prints. Both words start
 `cargo [+NAME] -Zunstable-options config get --format json` in `DIR`, with `RUSTC_BOOTSTRAP=1` set for
-that child and the null device as its standard error, under a bound of 60 seconds, and read its standard
-output in the tool's own process. The
+that child and the null device as its standard error, and read its standard output in the tool's own
+process: `printed` of `crates/kestrike-tools/src/tools/cargo_config/merged.rs` gives Cargo 60 seconds to
+exit and to end that output, and takes at most 1 MiB of it. An output past either bound ends the tool
+with exit 1 and one line. The tool `weaken-orderings` gives the Cargo it starts in its copy to the same
+`printed` and records the projection in its own evidence directory. The
 configuration holds every value Cargo merged from the files above `DIR` and under `CARGO_HOME`, a
 registry token and a proxy URL with credentials included, and Cargo's standard error lists the
 `CARGO_*` variables with their values. The tool writes none of it: a Cargo that fails ends the tool with
@@ -2010,4 +2013,6 @@ The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary 
 and one case over the host's Cargo with a configuration file above the directory and one under a
 scratch `CARGO_HOME`. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
 `crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
-`STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error.
+`STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error. The cases of
+`crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the
+projection and to a refusal with none of Cargo's output.
