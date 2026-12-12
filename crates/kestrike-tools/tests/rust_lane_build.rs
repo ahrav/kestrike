@@ -1031,7 +1031,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
                WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
-               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 60m --cfg ordinary\n";
+               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 140m --cfg ordinary\n";
     assert!(lane_text.contains(run), "{lane_text}");
     first(
         r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n",

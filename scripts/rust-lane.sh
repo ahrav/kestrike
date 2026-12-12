@@ -614,9 +614,12 @@ listings() {
 # until it ends, and the lane reads the other: a process that outlives the suite with the suite's pipe open holds
 # the lane 30 seconds, after which the lane kills the copier, says so on standard error and judges what the suite
 # had printed by then. A copier that ended at anything but the pipe's end, on a signal or a failed write, fails the
-# lane: run.txt may lack lines the suite printed.
+# lane: run.txt may lack lines the suite printed. Behind the suite the lane writes one line to its own output, which
+# a job's log keeps: the whole seconds from the suite's start to its end, or to the end of its stop at the watchdog,
+# and the watchdog it ran under, as `step` writes a step's. A watchdog holds a multiple of its suite's measured run
+# on the runner class that runs the lane, and that line is the measure for the runner of the job.
 judge() {
-  local watchdog=$1 code copier out ended waited
+  local watchdog=$1 code copier out ended waited began=$SECONDS
   shift
   code=0 waited=0
   coproc COPY { exec cat 3>&1 > "$EVIDENCE/run.txt"; }
@@ -624,6 +627,7 @@ judge() {
   exec {out}>&"${COPY[1]-}"- {ended}<&"${COPY[0]-}"-
   deadline "$watchdog" bash -c 'exec "$@" 2>&1' bash "${RUN[@]}" >&"$out" || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  echo "suite took $((SECONDS - began)) s of its $watchdog watchdog"
   exec {out}>&-
   read -r -t 30 -u "$ended" || waited=$?
   exec {ended}<&-
@@ -854,9 +858,14 @@ workspace() {
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
   # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
   # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. The lane's
+  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. On such a host
+  # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
+  # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
+  # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
+  # 1,595 s, 1,607 s and 1,633 s in three runs. The suite's watchdog of 140 minutes holds twice the suite's
+  # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the unheld case's step, the 30 s of the probe of the suite's hold and the 30 s of
-  # those listings among them, sum to 218 minutes, leaving 5 minutes in the workflow's 223-minute step.
+  # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -911,7 +920,7 @@ workspace() {
   RUN=(env "$RUNNER=$BUILT . peak-rss run" PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt" WEAKEN_BUILD_RECORD="$record" "${HELD[@]}"
     "${STABLE_CARGO[@]}" test --locked --workspace --no-fail-fast)
   rm -f "$EVIDENCE/peak-rss.txt"
-  judge 60m --cfg ordinary
+  judge 140m --cfg ordinary
   # The census check runs after judge writes the suite's evidence, so a census break fails the lane
   # with the Rust evidence in place.
   step census deadline 1m bash scripts/tool.sh classify-atomics check
