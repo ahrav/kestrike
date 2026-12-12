@@ -1132,7 +1132,7 @@ under `crates/kestrike/src/storage/`, run
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
 builds the target in its step `build-storage`, with a deadline of 11
 minutes, twice the 325 s the step took behind the steps ahead of it; the
-lane's deadlines sum to 215.5 minutes in the workflow's 223-minute step. In
+lane's deadlines sum to 218 minutes in the workflow's 223-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and

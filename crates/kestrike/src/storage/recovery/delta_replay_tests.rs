@@ -10,8 +10,10 @@ use std::collections::HashMap;
 use super::capture::CaptureEntry;
 use super::delta::*;
 use super::delta_replay::*;
-use super::delta_tests::{SESSION, block, packed, packed_at, push, remove, shard, wide};
-use super::load_guard::LoadLimits;
+use super::delta_tests::{
+    SESSION, block, packed, packed_as, packed_at, packed_sectored, push, remove, shard, wide,
+};
+use super::load_guard::{LoadCause, LoadLimits};
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
 use crate::storage::extent::ExtentLocator;
@@ -1512,6 +1514,165 @@ fn an_empty_patch_keeps_every_entry() {
     assert_eq!(patch.fate_of(&owner(0, &[(3, 2)])), Fate::Kept);
 }
 
+fn hole(lsn: u64) -> Vec<Hole> {
+    vec![Hole {
+        lsn,
+        cause: BlockHole::Content,
+    }]
+}
+
+#[test]
+fn a_hole_of_an_insert_past_only_the_limits_is_counted_limited_and_every_other_damage_is_not() {
+    let past = || Record::Insert(wide(limits().slot_count, 0, 1));
+    let foreign = || {
+        let mut foreign = wide(1, 8, 1);
+        foreign.session += 1 << 32;
+        Record::Insert(foreign)
+    };
+    let both = || {
+        let mut both = wide(limits().slot_count, 0, 1);
+        both.session += 1 << 32;
+        Record::Insert(both)
+    };
+    let paired = |deadline_ns, lifetime_ms| {
+        let mut paired = wide(limits().slot_count, 0, 1);
+        (paired.deadline_ns, paired.lifetime_ms) = (deadline_ns, lifetime_ms);
+        Record::Insert(paired)
+    };
+    let cases = [
+        (vec![past()], 1),
+        (vec![foreign()], 0),
+        (vec![past(), foreign()], 1),
+        (vec![foreign(), past()], 0),
+        (vec![both()], 0),
+        (vec![paired(5_000_000_000, 0)], 0),
+        (vec![paired(1_000_000, 1)], 0),
+        (vec![paired(5_000_000_000, 1_000)], 1),
+        (vec![paired(0, 0)], 1),
+    ];
+    for (at, (records, limited)) in cases.into_iter().enumerate() {
+        let mut medium = Medium::default();
+        let head = medium.write(3, packed_as(block(3), &records));
+        let load = medium.replay(&[], 0, &[suffix(3, head, head)]);
+        assert_eq!(load.report.damage, hole(3), "case {at}");
+        assert_eq!(load.report.limited, limited, "case {at}");
+        let cause = [LoadCause::Saved, LoadCause::Limit][limited as usize];
+        assert_eq!(load.report.damage_cause(), Some(cause), "case {at}");
+    }
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
+    medium.damage(0);
+    let load = medium.replay(&[], 0, &[suffix(0, head, head)]);
+    assert_eq!(load.report.damage.len(), 1);
+    assert_eq!(load.report.limited, 0, "a failed crc is no limit");
+    assert_eq!(load.report.damage_cause(), Some(LoadCause::Saved));
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
+    let head = medium.write(1, packed_at(block(1), [(1, &past())]));
+    medium.damage(0);
+    let load = medium.replay(&[], 0, &[suffix(0, head, head)]);
+    let first = vec![Hole {
+        lsn: 0,
+        cause: BlockHole::Chunk,
+    }];
+    assert_eq!(load.report.damage, first);
+    assert_eq!(
+        load.report.limited, 0,
+        "the suffix's first hole keeps its class"
+    );
+}
+
+#[test]
+fn a_replace_whose_new_entry_fits_the_limits_is_admitted_with_a_present_malformed_pair() {
+    let old = wide(1, 8, 1);
+    let mut new = wide(2, 16, 1);
+    (new.deadline_ns, new.lifetime_ms) = (5_000_000_000, 0);
+    assert!(
+        crate::storage::portable::recovery::malformed((new.deadline_ns, new.lifetime_ms)),
+        "premise: the pair is present and malformed"
+    );
+    let replace = Record::Replace {
+        old: identity_of(&old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[replace]));
+    let load = medium.replay(std::slice::from_ref(&old), 0, &[suffix(0, head, head)]);
+    assert_eq!(load.entries, vec![new]);
+    assert_eq!(load.report.excluded, ids(&[old]));
+    assert_eq!(load.report.damage_cause(), None);
+    assert_eq!(
+        (load.report.damage, load.report.limited, load.report.dropped),
+        (vec![], 0, vec![])
+    );
+}
+
+#[test]
+fn the_damage_cause_is_limit_only_when_every_damage_hole_is_counted_limited() {
+    let past = Record::Insert(wide(limits().slot_count, 0, 1));
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, std::slice::from_ref(&past)));
+    medium.write(4, packed_as(block(4), &[past]));
+    let limited = medium.replay(&[], 0, &[suffix(0, 1, 1), suffix(4, 5, 5)]);
+    assert_eq!(limited.report.damage.len(), 2);
+    assert_eq!(limited.report.limited, 2);
+    assert_eq!(limited.report.damage_cause(), Some(LoadCause::Limit));
+    medium.damage(4);
+    let mixed = medium.replay(&[], 0, &[suffix(0, 1, 1), suffix(4, 5, 5)]);
+    assert_eq!(mixed.report.damage.len(), 2);
+    assert_eq!(mixed.report.limited, 1);
+    assert_eq!(mixed.report.damage_cause(), Some(LoadCause::Saved));
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
+    let whole = medium.replay(&[], 0, &[suffix(0, head, head)]);
+    assert!(whole.installable());
+    assert_eq!(whole.report.damage_cause(), None);
+    medium.write(1, packed(9, &[Record::Insert(wide(3, 24, 1))]));
+    let tail = medium.replay(&[], 0, &[suffix(0, 1, 2)]);
+    assert_eq!(tail.report.tails.len(), 1);
+    assert_eq!(tail.report.damage_cause(), None);
+}
+
+#[test]
+fn a_block_of_the_other_encoding_below_the_certified_end_is_a_damage_hole_counted_limited() {
+    let records = [Record::Insert(wide(2, 16, 1))];
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed_sectored(0, &records));
+    let below = medium.replay(&[], 0, &[suffix(0, head, head)]);
+    assert_eq!(below.report.damage.len(), 1);
+    assert!(matches!(below.report.damage[0].cause, BlockHole::Header(_)));
+    assert_eq!((below.report.limited, below.report.other.len()), (1, 0));
+    assert_eq!(below.report.damage_cause(), Some(LoadCause::Limit));
+    let above = medium.replay(&[], 0, &[suffix(0, 0, head)]);
+    assert_eq!(above.report.other, vec![0]);
+    assert_eq!(above.report.limited, 0);
+    medium.damage(0);
+    let damaged = medium.replay(&[], 0, &[suffix(0, head, head)]);
+    assert_eq!(damaged.report.damage.len(), 1);
+    assert_eq!(damaged.report.limited, 0, "a block of neither encoding");
+    assert_eq!(damaged.report.damage_cause(), Some(LoadCause::Saved));
+}
+
+#[test]
+fn a_suffix_past_its_region_is_counted_overlong_and_a_failed_read_is_counted_missed() {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    let counts = |load: &SuffixLoad| {
+        let report = &load.report;
+        (report.unread.clone(), report.overlong, report.missed)
+    };
+    let load = medium.replay_in(4, &[], 0, &[suffix(0, 1, 6)], |_| true);
+    assert_eq!(counts(&load), (vec![4], 1, 0));
+    let load = medium.replay_in(4, &[], 0, &[suffix(0, 1, 6)], |lsn| lsn != 2);
+    assert_eq!(counts(&load), (vec![4, 2], 1, 1));
+    let load = medium.replay_in(4, &[], 0, &[suffix(0, 1, 4)], |lsn| lsn != 0);
+    assert_eq!(counts(&load), (vec![0], 0, 1));
+    let both = [suffix(0, 1, 6), suffix(0, 1, 7)];
+    let load = medium.replay_in(4, &[], 0, &both, |_| true);
+    assert_eq!(counts(&load), (vec![4, 4], 2, 0));
+}
+
 #[test]
 fn a_block_whose_header_verifies_and_whose_chunk_crc_fails_is_the_tail_above_the_certified_end() {
     let (a, b) = (wide(0, 0, 1), wide(1, 8, 1));
@@ -1545,4 +1706,169 @@ fn a_block_whose_header_verifies_and_whose_chunk_crc_fails_is_the_tail_above_the
             cause: BlockHole::Chunk
         }]
     );
+}
+
+#[test]
+fn a_malformed_body_and_an_insert_past_only_the_limits_in_one_block_keep_the_class_of_the_first() {
+    let past = Record::Insert(wide(limits().slot_count, 0, 1));
+    let (kind, insert) = past.body().unwrap();
+    let (_, removal) = remove(&wide(1, 8, 1), Cause::Evict).body().unwrap();
+    let cases = [
+        ([&insert, &removal], 1, LoadCause::Limit),
+        ([&removal, &insert], 0, LoadCause::Saved),
+    ];
+    for (at, (bodies, limited, cause)) in cases.into_iter().enumerate() {
+        let mut packer = Packer::default();
+        for (seq, body) in (0..).zip(bodies) {
+            push(&mut packer, seq, (kind, body));
+        }
+        packer.seal();
+        let payload = packer.sealed.pop_front().unwrap();
+        assert!(packer.sealed.is_empty(), "case {at}: one block");
+        let mut medium = Medium::default();
+        let unit = seal(Crc32c::detect(), block(3), &payload);
+        medium.units.insert(3, unit);
+        let load = medium.replay(&[], 0, &[suffix(3, 4, 4)]);
+        assert_eq!(load.report.damage, hole(3), "case {at}");
+        assert_eq!(load.report.limited, limited, "case {at}");
+        assert_eq!(load.report.damage_cause(), Some(cause), "case {at}");
+    }
+}
+
+#[test]
+fn each_failed_read_inside_a_suffix_past_its_region_is_counted_missed() {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(0, 0, 1))]));
+    let overlong = [suffix(0, 1, 6)];
+    let load = medium.replay_in(4, &[], 0, &overlong, |lsn| lsn != 2 && lsn != 3);
+    let report = &load.report;
+    assert_eq!(report.unread, vec![4, 2, 3]);
+    assert_eq!((report.overlong, report.missed), (1, 2));
+}
+
+fn written_by(session: u64, lsn: u64, slot: usize) -> (Suffix, Vec<Box<[u8; UNIT_LEN]>>) {
+    let mut insert = wide(slot, 0, 1);
+    insert.session = session;
+    let first = Block {
+        session,
+        ..block(lsn)
+    };
+    let suffix = Suffix {
+        session,
+        ..suffix(lsn, lsn + 1, lsn + 1)
+    };
+    (suffix, packed_as(first, &[Record::Insert(insert)]))
+}
+
+#[test]
+fn the_counts_accumulate_across_suffixes_of_two_sessions() {
+    let older = SESSION - 2;
+    let past = limits().slot_count;
+    let mut medium = Medium::default();
+    let (first, units) = written_by(older, 0, past);
+    medium.write(0, units);
+    let (second, units) = written_by(SESSION, 4, past);
+    medium.write(4, units);
+    let limited = medium.replay(&[], 0, &[first, second]);
+    assert_eq!(limited.report.damage, [hole(0), hole(4)].concat());
+    assert_eq!(limited.report.limited, 2);
+    assert_eq!(limited.report.damage_cause(), Some(LoadCause::Limit));
+    medium.damage(4);
+    let mixed = medium.replay(&[], 0, &[first, second]);
+    assert_eq!(mixed.report.damage.len(), 2);
+    assert_eq!(mixed.report.limited, 1);
+    assert_eq!(mixed.report.damage_cause(), Some(LoadCause::Saved));
+    let (mut early, units) = written_by(older, 0, 0);
+    let mut medium = Medium::default();
+    medium.write(0, units);
+    let (mut late, units) = written_by(SESSION, 6, 1);
+    medium.write(6, units);
+    (early.end, late.end) = (6, 13);
+    let load = medium.replay_in(4, &[], 0, &[early, late], |_| true);
+    let report = &load.report;
+    assert_eq!(report.unread, vec![4, 10]);
+    assert_eq!((report.overlong, report.missed), (2, 0));
+}
+
+#[test]
+fn a_damage_hole_of_a_failed_read_gives_no_damage_cause() {
+    let mut medium = Medium::default();
+    medium.write(0, packed(0, &[Record::Insert(wide(2, 16, 1))]));
+    let unread = vec![Hole {
+        lsn: 0,
+        cause: BlockHole::Unread,
+    }];
+    let load = medium.replay_in(1 << 20, &[], 0, &[suffix(0, 1, 1)], |_| false);
+    assert_eq!(load.report.damage, unread);
+    assert_eq!(
+        (load.report.unread.clone(), load.report.missed),
+        (vec![0], 1)
+    );
+    assert_eq!(load.report.damage_cause(), None);
+    assert!(!load.installable());
+    let past = Record::Insert(wide(limits().slot_count, 0, 1));
+    medium.write(4, packed_as(block(4), std::slice::from_ref(&past)));
+    let both = [suffix(0, 1, 1), suffix(4, 5, 5)];
+    let load = medium.replay_in(1 << 20, &[], 0, &both, |lsn| lsn != 0);
+    assert_eq!(load.report.damage, [unread, hole(4)].concat());
+    assert_eq!(load.report.damage_cause(), Some(LoadCause::Limit));
+    medium.damage(4);
+    let load = medium.replay_in(1 << 20, &[], 0, &both, |lsn| lsn != 0);
+    assert_eq!(load.report.damage.len(), 2);
+    assert_eq!(load.report.damage_cause(), Some(LoadCause::Saved));
+}
+
+#[test]
+fn a_block_of_the_other_encoding_at_the_certified_end_that_a_later_block_promotes_is_counted_limited()
+ {
+    let mut medium = Medium::default();
+    medium.write(0, packed_sectored(0, &[Record::Insert(wide(2, 16, 1))]));
+    let later = Record::Insert(wide(3, 24, 1));
+    medium.write(1, packed_at(block(1), [(1, &later)]));
+    let load = medium.replay(&[], 0, &[suffix(0, 0, 2)]);
+    assert_eq!(load.report.other, vec![0]);
+    assert_eq!(load.report.damage.len(), 1);
+    assert!(matches!(load.report.damage[0].cause, BlockHole::Header(_)));
+    assert_eq!(load.report.limited, 1);
+    assert_eq!(load.report.damage_cause(), Some(LoadCause::Limit));
+    let tail = medium.replay(&[], 0, &[suffix(0, 0, 1)]);
+    assert_eq!((tail.report.tails.len(), tail.report.limited), (1, 0));
+    assert_eq!(tail.report.damage_cause(), None);
+}
+
+#[test]
+fn the_other_encoding_is_verified_once_per_suffix_below_the_certified_end_and_at_no_block_that_opens()
+ {
+    let records: Vec<Record> = (0..3)
+        .map(|at| Record::Insert(wide(at, 8 * at as u64, 1)))
+        .collect();
+    let probed = |medium: &Medium, certified: u64| {
+        PROBES.with(|probes| probes.set(0));
+        let load = medium.replay(&[], 0, &[suffix(0, certified, 3)]);
+        (load, PROBES.with(Cell::get))
+    };
+    let mut sealed = Medium::default();
+    for (lsn, record) in (0..).zip(&records) {
+        let units =
+            super::delta_tests::packed_sectored_from(lsn, lsn, std::slice::from_ref(record));
+        assert_eq!(sealed.write(lsn, units), lsn + 1, "one block a record");
+    }
+    let (below, probes) = probed(&sealed, 3);
+    assert_eq!(probes, 1, "the suffix's first hole alone");
+    assert_eq!(below.report.damage.len(), 1);
+    assert_eq!(below.report.damage[0].lsn, 0);
+    assert_eq!(below.report.damage_cause(), Some(LoadCause::Limit));
+    let (above, probes) = probed(&sealed, 0);
+    assert_eq!(probes, 3, "each block at or above the certified end");
+    assert_eq!(above.report.other, vec![0, 1, 2]);
+    let mut atomic = Medium::default();
+    for (lsn, record) in (0..).zip(&records) {
+        let units = packed_at(block(lsn), [(lsn, record)]);
+        assert_eq!(atomic.write(lsn, units), lsn + 1, "one block a record");
+    }
+    atomic.damage(2);
+    let (whole, probes) = probed(&atomic, 0);
+    assert_eq!(probes, 0, "no block that opens or fails its chunk crc");
+    assert!(whole.report.other.is_empty() && whole.installable());
+    assert_eq!(whole.report.tails.len(), 1);
 }
