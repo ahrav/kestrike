@@ -1188,17 +1188,17 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
 #[test]
 fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_repeats_the_marker_s_identity()
  {
-    use super::super::cell::owner::REPEATED;
+    use super::super::cell::owner::Repeating;
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let marker = "7 11\n";
     state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
-    REPEATED.with(|repeated| *repeated.borrow_mut() = Some(marker.to_owned()));
+    let repeating = Repeating::of(marker);
     let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
     let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
-    REPEATED.with(|repeated| *repeated.borrow_mut() = None);
+    drop(repeating);
     assert_eq!(
         (first.open, second.open),
         (Opened::Cold, Opened::Warm),

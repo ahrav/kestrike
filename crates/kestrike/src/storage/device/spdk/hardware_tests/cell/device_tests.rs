@@ -19,8 +19,8 @@ use super::measure::{
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CellRig, Cut, KEEPING, KEPT, Opened, REPEATED, RETIRING, Refused, Shape, Storages, admit_store,
-    clean_stop, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
+    CellRig, Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Repeating, Shape, Storages,
+    admit_store, clean_stop, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
     remove_store, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
@@ -2113,20 +2113,27 @@ fn cut_removal(dir: &Path, place: usize) -> Result<(), Cut> {
     scripted(script, Box::new(|_| {}), || remove_store(dir)).0
 }
 
-/// While a `Repeating` lives, every directory reads its line as its identity on this thread: a filesystem that gives a directory made behind a removal the removed directory's inode number and birth time.
-struct Repeating;
-
-impl Repeating {
-    fn of(line: &str) -> Self {
-        REPEATED.with(|repeated| *repeated.borrow_mut() = Some(line.to_owned()));
-        Self
-    }
-}
-
-impl Drop for Repeating {
-    fn drop(&mut self) {
-        REPEATED.with(|repeated| *repeated.borrow_mut() = None);
-    }
+/// A `Repeating` puts back the line that stood when it was made: the outer guard's line behind a guard that a panic unwinds, and each directory's own identity behind the outer guard.
+#[test]
+fn a_repeating_guard_puts_back_the_line_that_stood_before_it_on_return_and_on_unwind() {
+    let scratch = BuildScratch::new();
+    let own = identity_of(scratch.path());
+    let outer = Repeating::of("1 2\n");
+    assert_eq!(identity_of(scratch.path()), "1 2\n");
+    let unwound = std::panic::catch_unwind(|| {
+        let _inner = Repeating::of("3 4\n");
+        assert_eq!(identity_of(scratch.path()), "3 4\n");
+        panic!("the guarded call panics");
+    });
+    assert!(unwound.is_err());
+    assert_eq!(identity_of(scratch.path()), "1 2\n", "behind the unwind");
+    let spawned = std::thread::scope(|scope| {
+        let read = scope.spawn(|| identity_of(scratch.path()));
+        read.join().unwrap()
+    });
+    assert_eq!(spawned, own, "a thread the guarded call spawns");
+    drop(outer);
+    assert_eq!(identity_of(scratch.path()), own, "behind the outer guard");
 }
 
 /// A removal that ends between the staging directory's removal and the marker's unlink leaves a marker that names no directory. The next draw makes a store, which here repeats the removed store's identity. The draw removes the marker ahead of the store's making, so it gives both sessions of the new store and the store stays drawable.

@@ -1765,9 +1765,26 @@ fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
 
 #[cfg(test)]
 thread_local! {
-    /// While `REPEATED` holds a line, [`identity`] returns it on this thread for every directory. A case sets it to the identity of a removed directory, so the next directory made reads as one the filesystem gave that directory's inode number and birth time.
-    pub(crate) static REPEATED: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
+    /// While `REPEATED` holds a line, [`identity`] returns it on this thread for every directory. [`Repeating`] alone sets it.
+    static REPEATED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// While a `Repeating` lives, [`identity`] returns its line on the thread that made it for every directory. A case makes one of the identity of a removed directory, so the next directory made reads as one the filesystem gave that directory's inode number and birth time. Its drop, on return and on unwind, puts back the line that stood when it was made, so a guard made inside another's life ends with the outer line standing. A thread the guarded call spawns reads each directory's own identity.
+#[cfg(test)]
+pub(crate) struct Repeating(Option<String>);
+
+#[cfg(test)]
+impl Repeating {
+    pub(crate) fn of(line: &str) -> Self {
+        Self(REPEATED.replace(Some(line.to_owned())))
+    }
+}
+
+#[cfg(test)]
+impl Drop for Repeating {
+    fn drop(&mut self) {
+        REPEATED.set(self.0.take());
+    }
 }
 
 /// `identity` returns the device of the directory `root` and its identity line: its inode number and its birth time in nanoseconds. Two directories that stand on one device at one time differ in the line. A directory made behind another's removal can repeat the line: a filesystem hands a freed inode number out again, and it stamps birth times from a clock that steps in whole ticks.
