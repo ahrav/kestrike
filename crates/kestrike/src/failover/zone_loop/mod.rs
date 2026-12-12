@@ -188,7 +188,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh_us: self.bounds.fresh_us(),
             stuck_us: self.bounds.config().attach_stuck_us,
         };
-        let view = survey.observation.zone.as_ref().ok();
+        let view = survey.observation().zone.as_ref().ok();
         let reports = &self.reports;
         let hosts = view.into_iter().flat_map(|view| &view.hosts).map(|host| {
             let silence = reports.silence(host.entry.host, now_us);
@@ -198,7 +198,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             )
         });
         let mut builder = Builder::new(
-            (zone, &survey.status),
+            (zone, survey.status()),
             hosts,
             &mut self.telemetry,
             self.bounds.bounds(),
@@ -206,13 +206,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clock,
         );
         let shards = view.map_or(&[][..], |view| &view.shards[..]);
-        let reserved: std::collections::BTreeSet<_> = (survey.plan.steps.iter())
+        let reserved: std::collections::BTreeSet<_> = (survey.plan().steps.iter())
             .filter_map(|step| match step {
                 Step::Reserve { shard, .. } => Some(*shard),
                 _ => None,
             })
             .collect();
-        for row in &survey.status.shards {
+        for row in &survey.status().shards {
             let records = (shards
                 .binary_search_by_key(&row.shard, |shard| shard.shard)
                 .ok())

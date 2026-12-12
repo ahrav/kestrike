@@ -129,8 +129,8 @@ impl Held {
     /// Whether `host`'s live entry of shard `number`'s volume is in the stuck set or the overdue set of `survey`.
     fn waited(&mut self, survey: &Survey, number: u32, host: Host) -> bool {
         let now_us = self.now_us;
-        let stuck = self.zone.stuck(&survey.observation, now_us);
-        let overdue = self.zone.overdue(&survey.observation, now_us);
+        let stuck = self.zone.stuck(survey.observation(), now_us);
+        let overdue = self.zone.overdue(survey.observation(), now_us);
         let held = self.volume(number);
         let entry = held.live(host).map(|seq| (held.volume, seq));
         entry.is_some_and(|entry| stuck.contains(&entry) || overdue.contains(&entry))
@@ -141,7 +141,7 @@ impl Held {
     /// in the survey's stuck set or past its bound.
     fn owed(&mut self, survey: &Survey) -> BTreeSet<u32> {
         let mut owed = BTreeSet::new();
-        for step in &survey.plan.steps {
+        for step in &survey.plan().steps {
             let (Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. }) = *step
             else {
                 continue;
@@ -157,7 +157,7 @@ impl Held {
     /// The shards of `survey` whose census slot waits for a unit (U3).
     fn waiting(&mut self, survey: &Survey) -> BTreeSet<u32> {
         let mut waiting = BTreeSet::new();
-        for held in (survey.plan.shards.iter()).filter(|held| held.unit != Unit::Held) {
+        for held in (survey.plan().shards.iter()).filter(|held| held.unit != Unit::Held) {
             let ShardState::Enrolling { phase, host, .. } = held.state else {
                 continue;
             };
@@ -176,8 +176,8 @@ impl Held {
 
     /// What `survey` breaks of U at a limit of `limit`, read before the survey's actuation.
     fn breaks(&mut self, survey: &Survey, limit: usize) -> Option<String> {
-        let plan = &survey.plan;
-        survey.status.inflight?;
+        let plan = survey.plan();
+        survey.status().inflight?;
         let marks = (plan.shards.iter()).filter(|held| held.unit == Unit::Held);
         let marked: BTreeSet<u32> = marks.map(|held: &ShardPlan| held.shard.get()).collect();
         if plan.inflight > limit || plan.inflight != marked.len() {
@@ -512,11 +512,11 @@ fn attaches(survey: &Survey, number: u32) -> bool {
         matches!(step, Step::RecordAttach { shard: held, .. } | Step::Attach { shard: held, .. }
             if *held == shard(number))
     };
-    survey.plan.steps.iter().any(attach)
+    survey.plan().steps.iter().any(attach)
 }
 
 fn protected(survey: &Survey, number: u32) -> bool {
-    let mut shards = survey.plan.shards.iter();
+    let mut shards = survey.plan().shards.iter();
     shards.any(|held| held.shard == shard(number) && held.state == ShardState::Protected)
 }
 
@@ -534,7 +534,7 @@ fn other_start_in_flight(cell: &mut Held, ticks: usize) {
     for _ in 0..ticks {
         stall_other(cell);
         let survey = tick(cell).unwrap();
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
     }
 }
 
@@ -545,8 +545,8 @@ fn waits_behind_the_other_start(cell: &mut Held, ticks: usize) {
     for _ in 0..ticks {
         stall_other(cell);
         let survey = tick(cell).unwrap();
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-        assert!(!attaches(&survey, 1), "{:?}", survey.plan.steps);
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        assert!(!attaches(&survey, 1), "{:?}", survey.plan().steps);
     }
 }
 
@@ -562,7 +562,7 @@ fn takes_its_unit_behind_the_other_start(cell: &mut Held) {
             return;
         }
         if !protected(&survey, 1) {
-            assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
+            assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
         }
     }
     panic!("the shards do not end protected");
@@ -572,12 +572,12 @@ fn takes_its_unit_behind_the_other_start(cell: &mut Held) {
 /// host for shard 2.
 fn gives_its_unit_to_the_other_start(cell: &mut Held) {
     let survey = tick(cell).unwrap();
-    assert_eq!(survey.plan.inflight, 0, "{:?}", survey.plan);
-    let started: Vec<_> = (survey.plan.steps.iter())
+    assert_eq!(survey.plan().inflight, 0, "{:?}", survey.plan());
+    let started: Vec<_> = (survey.plan().steps.iter())
         .filter(|step| reserves(step))
         .map(Step::shard)
         .collect();
-    assert_eq!(started, [shard(2)], "{:?}", survey.plan);
+    assert_eq!(started, [shard(2)], "{:?}", survey.plan());
 }
 
 /// A named standby whose sighting aged on its own slot while a readable listing showed its instance gives its
@@ -681,7 +681,7 @@ fn a_released_named_standby_on_its_own_slot_takes_its_unit_only_when_one_is_free
     config.enroll_inflight_max = 1;
     let mut cell = Held::of(Cell::with(6, 2, true, config.validate().unwrap()));
     cell.run_until(80, Cell::designated);
-    assert_eq!(tick(&mut cell).unwrap().plan.inflight, 0);
+    assert_eq!(tick(&mut cell).unwrap().plan().inflight, 0);
     for number in [1, 2] {
         let standby = cell.shard(number).standby.unwrap();
         assert_eq!(slot_host(&cell, number), Some(standby));
@@ -693,7 +693,7 @@ fn a_released_named_standby_on_its_own_slot_takes_its_unit_only_when_one_is_free
             cell.clean();
             return;
         }
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
         assert!(!attaches(&survey, 1) || !attaches(&survey, 2));
         assert!(protected(&survey, 1) || !attaches(&survey, 2));
     }
@@ -713,9 +713,9 @@ fn restarted(cell: &mut Held, done: impl Fn(&Survey) -> bool) -> usize {
         if done(&survey) {
             return planned;
         }
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-        assert!(!attaches(&survey, 2), "{:?}", survey.plan.steps);
-        planned += usize::from(!survey.plan.holds.warm_up);
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        assert!(!attaches(&survey, 2), "{:?}", survey.plan().steps);
+        planned += usize::from(!survey.plan().holds.warm_up);
     }
     panic!("shard 2's start does not get its unit back");
 }
@@ -751,7 +751,7 @@ fn a_restarted_loop_counts_at_most_the_limit_beside_a_standby_whose_sighting_age
     row_of(&mut cell).push(own.clone());
     gives_its_unit_to_the_other_start(&mut cell);
     other_start_in_flight(&mut cell, 3);
-    let waited = restarted(&mut cell, |survey| survey.plan.inflight == 0);
+    let waited = restarted(&mut cell, |survey| survey.plan().inflight == 0);
     assert!(waited <= STUCK_TICKS + 1, "{waited}");
     row_of(&mut cell).retain(|id| *id != own);
     takes_its_unit_behind_the_other_start(&mut cell);
@@ -769,7 +769,7 @@ fn a_relisted_shard_counts_at_most_the_limit_beside_a_standby_past_its_bound() {
     for _ in 0..=STUCK_TICKS {
         tick(&mut cell).unwrap();
     }
-    assert_eq!(tick(&mut cell).unwrap().plan.inflight, 0);
+    assert_eq!(tick(&mut cell).unwrap().plan().inflight, 0);
     let mut left_out = None;
     relist(&mut cell, |shards| {
         let at = shards.iter().position(|held| held.shard == shard(1));
@@ -811,10 +811,10 @@ fn an_unread_shard_keeps_a_returned_slot_returned() {
     cell.fixture.store.schedule(Arm::Pass);
     cell.fixture.store.schedule(Arm::Unavailable);
     let survey = tick(&mut cell).unwrap();
-    let view = survey.observation.zone.as_ref().unwrap();
+    let view = survey.observation().zone.as_ref().unwrap();
     assert!(view.census.is_ok() && view.shards[0].records.is_err());
     assert!(view.shards[1].records.is_ok());
-    assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
+    assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
     waits_behind_the_other_start(&mut cell, 2);
     takes_its_unit_behind_the_other_start(&mut cell);
 }
@@ -827,9 +827,9 @@ fn a_survey_with_no_census_keeps_a_returned_slot_returned() {
     stall_other(&mut cell);
     cell.fixture.store.schedule(Arm::Unavailable);
     let survey = tick(&mut cell).unwrap();
-    assert!(survey.observation.zone.as_ref().unwrap().census.is_err());
-    assert_eq!(survey.status.inflight, None);
-    assert!(survey.plan.steps.is_empty(), "{:?}", survey.plan.steps);
+    assert!(survey.observation().zone.as_ref().unwrap().census.is_err());
+    assert_eq!(survey.status().inflight, None);
+    assert!(survey.plan().steps.is_empty(), "{:?}", survey.plan().steps);
     waits_behind_the_other_start(&mut cell, 2);
     takes_its_unit_behind_the_other_start(&mut cell);
 }
@@ -842,13 +842,13 @@ fn a_returned_slot_with_no_other_start_takes_its_unit_back_at_once() {
     close(&mut cell, standby);
     for _ in 0..4 {
         let survey = tick(&mut cell).unwrap();
-        assert_eq!(survey.plan.inflight, 0, "{:?}", survey.plan);
-        assert!(protected(&survey, 2) && survey.plan.steps.is_empty());
+        assert_eq!(survey.plan().inflight, 0, "{:?}", survey.plan());
+        assert!(protected(&survey, 2) && survey.plan().steps.is_empty());
     }
     open(&mut cell);
     let survey = tick(&mut cell).unwrap();
-    assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-    assert!(survey.plan.steps.iter().any(requests_of(standby)));
+    assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+    assert!(survey.plan().steps.iter().any(requests_of(standby)));
     takes_its_unit_behind_the_other_start(&mut cell);
 }
 
@@ -862,7 +862,7 @@ fn a_returned_slot_takes_the_unit_of_a_start_that_returned_its_own() {
     let mut returned = false;
     for _ in 0..2 * STUCK_TICKS {
         stall_other(&mut cell);
-        returned = tick(&mut cell).unwrap().plan.inflight == 0;
+        returned = tick(&mut cell).unwrap().plan().inflight == 0;
         if returned {
             break;
         }
@@ -871,8 +871,8 @@ fn a_returned_slot_takes_the_unit_of_a_start_that_returned_its_own() {
     open(&mut cell);
     stall_other(&mut cell);
     let survey = tick(&mut cell).unwrap();
-    assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-    assert!(survey.plan.steps.iter().any(requests_of(standby)));
+    assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+    assert!(survey.plan().steps.iter().any(requests_of(standby)));
     takes_its_unit_behind_the_other_start(&mut cell);
 }
 
@@ -887,17 +887,17 @@ fn a_returned_slot_takes_its_unit_back_under_a_limit_of_two() {
             stall_other(cell);
         }
         let survey = cell.survey();
-        assert_eq!(cell.round(&survey, 2), None, "{:?}", survey.plan);
+        assert_eq!(cell.round(&survey, 2), None, "{:?}", survey.plan());
         survey
     };
     under_two(&mut cell);
     for _ in 0..3 {
-        assert_eq!(under_two(&mut cell).plan.inflight, 1);
+        assert_eq!(under_two(&mut cell).plan().inflight, 1);
     }
     open(&mut cell);
     let survey = under_two(&mut cell);
-    assert_eq!(survey.plan.inflight, 2, "{:?}", survey.plan);
-    assert!(survey.plan.steps.iter().any(requests_of(standby)));
+    assert_eq!(survey.plan().inflight, 2, "{:?}", survey.plan());
+    assert!(survey.plan().steps.iter().any(requests_of(standby)));
 }
 
 /// The one exception to "a slot with a step holds a unit": a named standby whose first attach request is
@@ -923,8 +923,8 @@ fn a_named_standby_past_its_bound_beside_another_start() {
         if protected(&survey, 1) {
             break;
         }
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-        requested += usize::from(survey.plan.steps.iter().any(requests_of(standby)));
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        requested += usize::from(survey.plan().steps.iter().any(requests_of(standby)));
     }
     assert!(requested >= 2, "{requested}");
     assert!(cell.volume(1).enrolled(standby).is_some());
@@ -946,16 +946,16 @@ fn a_fresh_need_is_admitted_on_the_first_survey_with_a_unit_free_and_no_returned
     cell.lose(fresh.standby.unwrap().get());
     for _ in 0..60 {
         let survey = tick(&mut cell).unwrap();
-        let ShardState::Enrolling { need, .. } = survey.plan.shards[1].state else {
+        let ShardState::Enrolling { need, .. } = survey.plan().shards[1].state else {
             continue;
         };
         assert_eq!(need, Need::Fresh);
-        assert_eq!(survey.plan.inflight, 0, "{:?}", survey.plan);
-        let started: Vec<_> = (survey.plan.steps.iter())
+        assert_eq!(survey.plan().inflight, 0, "{:?}", survey.plan());
+        let started: Vec<_> = (survey.plan().steps.iter())
             .filter(|step| reserves(step))
             .map(Step::shard)
             .collect();
-        assert_eq!(started, [shard(2)], "{:?}", survey.plan);
+        assert_eq!(started, [shard(2)], "{:?}", survey.plan());
         return;
     }
     panic!("shard 2 reads no need");
@@ -979,8 +979,8 @@ fn a_returned_slot_is_asked_ahead_of_a_fresh_need() {
     let mut waited = false;
     for _ in 0..60 {
         let survey = tick(&mut cell).unwrap();
-        assert_eq!(survey.plan.inflight, 0, "{:?}", survey.plan);
-        let held = survey.plan.shards[1];
+        assert_eq!(survey.plan().inflight, 0, "{:?}", survey.plan());
+        let held = survey.plan().shards[1];
         waited = (held.state, held.blocker) == refused;
         if waited {
             break;
@@ -998,13 +998,17 @@ fn a_returned_slot_is_asked_ahead_of_a_fresh_need() {
         let need = Need::Fresh;
         let unreserved = EnrollPhase::Unreserved;
         assert!(
-            matches!(survey.plan.shards[1].state, ShardState::Enrolling { need: held, phase, .. }
+            matches!(survey.plan().shards[1].state, ShardState::Enrolling { need: held, phase, .. }
                 if held == need && phase == unreserved),
             "{:?}",
-            survey.plan.shards
+            survey.plan().shards
         );
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-        assert!(!survey.plan.steps.iter().any(reserves), "{:?}", survey.plan);
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        assert!(
+            !survey.plan().steps.iter().any(reserves),
+            "{:?}",
+            survey.plan()
+        );
         asked += 1;
     }
     assert!(asked > 0 && cell.volume(1).enrolled(standby).is_some());
@@ -1018,7 +1022,7 @@ fn a_returned_slot_is_asked_ahead_of_the_ticks_new_starts() {
     let (mut cell, standby, _) = reserved_standby(1, false);
     close(&mut cell, standby);
     let survey = tick(&mut cell).unwrap();
-    assert_eq!(survey.plan.inflight, 0, "{:?}", survey.plan);
+    assert_eq!(survey.plan().inflight, 0, "{:?}", survey.plan());
     let other = cell.shard(2).standby.unwrap();
     release_named(&mut cell, 2, other);
     open(&mut cell);
@@ -1027,8 +1031,12 @@ fn a_returned_slot_is_asked_ahead_of_the_ticks_new_starts() {
         if protected(&survey, 1) {
             break;
         }
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-        assert!(!survey.plan.steps.iter().any(reserves), "{:?}", survey.plan);
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        assert!(
+            !survey.plan().steps.iter().any(reserves),
+            "{:?}",
+            survey.plan()
+        );
         assert_eq!(slot_host(&cell, 2), None);
     }
     assert!(cell.volume(1).enrolled(standby).is_some());
@@ -1077,10 +1085,10 @@ fn a_returned_slot_behind_a_start_under_a_device_hold_waits_and_counts_as_enroll
         let inner = &mut cell.cell;
         let round = (inner.zone).tick(directory, &mut inner.fixture.world, now_us);
         let survey = &round.survey;
-        assert_eq!(cell.round(survey, 1), None, "{:?}", survey.plan);
-        assert_eq!(survey.plan.inflight, 1, "{:?}", survey.plan);
-        assert!(survey.plan.steps.is_empty(), "{:?}", survey.plan.steps);
-        let (waiting, held) = (survey.plan.shards[0], survey.plan.shards[1]);
+        assert_eq!(cell.round(survey, 1), None, "{:?}", survey.plan());
+        assert_eq!(survey.plan().inflight, 1, "{:?}", survey.plan());
+        assert!(survey.plan().steps.is_empty(), "{:?}", survey.plan().steps);
+        let (waiting, held) = (survey.plan().shards[0], survey.plan().shards[1]);
         assert!(
             matches!(waiting.state, ShardState::Enrolling { host, .. } if host == standby),
             "{waiting:?}"
@@ -1112,12 +1120,14 @@ fn a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_propert
         cell.last.clone_from(&last);
         cell.breaks(&changed, 1).unwrap_or_default()
     };
-    let counted = broken(&mut cell, &|survey| survey.plan.inflight = 2);
+    let counted = broken(&mut cell, &|survey| survey.edit().plan.inflight = 2);
     assert!(
         counted.starts_with("U1: 2 units at a limit of 1"),
         "{counted}"
     );
-    let marked = broken(&mut cell, &|survey| survey.plan.shards[0].unit = Unit::Held);
+    let marked = broken(&mut cell, &|survey| {
+        survey.edit().plan.shards[0].unit = Unit::Held
+    });
     assert!(
         marked.starts_with("U1: 1 units at a limit of 1"),
         "{marked}"
@@ -1127,15 +1137,15 @@ fn a_survey_that_counts_a_second_unit_or_steps_a_waiting_slot_breaks_the_propert
         host: standby,
         target: Target::of(&cell.shard(1)),
     };
-    let stepped = broken(&mut cell, &|survey| survey.plan.steps.push(attach));
+    let stepped = broken(&mut cell, &|survey| survey.edit().plan.steps.push(attach));
     assert!(
         stepped.starts_with("U2: attach steps of shards [1]"),
         "{stepped}"
     );
     let robbed = broken(&mut cell, &|survey| {
-        survey.plan.steps.clear();
-        survey.plan.shards[0].unit = Unit::Held;
-        survey.plan.shards[1].unit = Unit::Waiting;
+        survey.edit().plan.steps.clear();
+        survey.edit().plan.shards[0].unit = Unit::Held;
+        survey.edit().plan.shards[1].unit = Unit::Waiting;
     });
     assert!(
         robbed.starts_with("U3: the slots of shards [2]"),

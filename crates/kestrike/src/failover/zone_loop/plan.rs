@@ -2400,7 +2400,8 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
-    pub(super) issued: Option<Arc<()>>,
+    /// The identity the loop issued its last survey under, until [`Memory::revoke`] withdraws it.
+    issued: Option<Arc<()>>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2412,19 +2413,118 @@ pub(crate) struct Memory {
     pub(super) units: Vec<(Shard, Host, Target)>,
 }
 
+/// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
+/// reading of the moves the plan was made under and the identity the loop issued the survey under.
+///
+/// ISSUED-WHOLE: a survey's parts are private to this module and [`ZoneLoop::survey`] is their one writer, so the
+/// plan a caller hands to `ZoneLoop::actuate` is the plan the loop made over that observation. A clone shares the
+/// identity and holds equal parts. `Survey::edit`, the one way to change a part, is compiled into test builds
+/// alone.
+///
+/// A caller outside the crate reads each part through its accessor:
+///
+/// ```
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn steps(survey: &Survey) -> usize {
+///     let _ = (survey.observation(), survey.status());
+///     survey.plan().steps.len()
+/// }
+/// ```
+///
+/// It borrows no part as a field, and it finds no editor:
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.plan;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.observation;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.status;
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = survey.edit();
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct Survey {
-    pub observation: Observation,
-    pub plan: Plan,
-    pub status: ZoneStatus,
-    pub(super) moves: Moves,
-    pub(super) issued: Arc<()>,
+    observation: Observation,
+    plan: Plan,
+    status: ZoneStatus,
+    moves: Moves,
+    issued: Arc<()>,
+}
+
+impl Survey {
+    pub fn observation(&self) -> &Observation {
+        &self.observation
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub fn status(&self) -> &ZoneStatus {
+        &self.status
+    }
+
+    /// The reading of the moves outside the gate the plan was made under (SERVED in `zone_loop::deploy`).
+    pub(super) fn moves(&self) -> &Moves {
+        &self.moves
+    }
+
+    /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
+    /// of the moves, so `ZoneLoop::actuate` admits it as it admits the survey the loop issued. The method is public
+    /// under `cfg(test)`, so the doctest of [`Survey`] that calls it compiles only where a build outside the
+    /// crate's tests holds it.
+    #[cfg(test)]
+    pub fn edit(&mut self) -> Edit<'_> {
+        Edit {
+            observation: &mut self.observation,
+            plan: &mut self.plan,
+            status: &mut self.status,
+        }
+    }
+}
+
+/// The parts of a [`Survey`] that a case changes through [`Survey::edit`].
+#[cfg(test)]
+pub struct Edit<'a> {
+    pub(crate) observation: &'a mut Observation,
+    pub(crate) plan: &'a mut Plan,
+    pub(crate) status: &'a mut ZoneStatus,
 }
 
 impl Memory {
     pub(crate) fn times(&self) -> Option<(u64, u64, u64)> {
         let (started_us, last_us) = self.started_us.zip(self.last_us)?;
         Some((self.tick, started_us, last_us))
+    }
+
+    /// Whether `survey` carries the identity the loop issued its last survey under and no
+    /// [`Memory::revoke`] followed that survey (TICK-ORDER in `zone_loop::actuate`).
+    pub(super) fn issued(&self, survey: &Survey) -> bool {
+        (self.issued.as_ref()).is_some_and(|issued| Arc::ptr_eq(issued, &survey.issued))
+    }
+
+    /// Withdraws the identity of the loop's last survey, as the loop's next survey does, so
+    /// `ZoneLoop::actuate` refuses that survey `Superseded`.
+    pub(super) fn revoke(&mut self) {
+        self.issued = None;
     }
 
     /// Keeps the exposure clocks of the shards `directory` lists and drops every other clock.
