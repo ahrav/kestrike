@@ -127,6 +127,9 @@ fn every_output_exposes_register_report_acquire_and_their_types() {
             [
                 "layout_table",
                 "log_disable_syslog",
+                "log_hold",
+                "log_release",
+                "log_take",
                 "nvme_cc_en_mask",
                 "nvme_csts_rdy_mask",
                 "registry_query",
