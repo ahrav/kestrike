@@ -800,6 +800,86 @@ fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
 }
 
 #[test]
+fn the_open_record_waits_for_the_operations_session_and_route() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let opened = setup.state.join("cell-open.1");
+    let early = Rc::new(Cell::new(false));
+    let downed = Rc::new(Cell::new(0_u32));
+    let (seen_early, seen_down) = (Rc::clone(&early), Rc::clone(&downed));
+    let mut started = None;
+    let link: Link = Box::new(move |_, net| {
+        let start = *started.get_or_insert_with(std::time::Instant::now);
+        let down = start.elapsed() < Duration::from_millis(300);
+        for side in [0, 1] {
+            net.set_faults(side, faults(if down { 100 } else { 0 }));
+        }
+        if down {
+            seen_down.set(seen_down.get() + 1);
+            seen_early.set(seen_early.get() || opened.exists());
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(22, 1, 0), get(22, 0)],
+    );
+    assert!(downed.get() > 1, "the link stayed down for some turns");
+    assert!(
+        !early.get(),
+        "the open record stood while the link was down"
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean)
+    );
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(22, 1, 0)[..]), "{told:?}");
+}
+
+#[test]
+fn a_failed_link_ends_the_tenure_through_the_operations() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let link: Link = Box::new(move |(request, ended), net| {
+        if ended.is_none() && request.is_some() {
+            let failing = Faults {
+                error: 100,
+                ..Faults::default()
+            };
+            net.set_faults(0, failing);
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let (tenured, _) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(23, 1, 0)],
+    );
+    let ended = tenured.ended.as_deref().unwrap_or_default();
+    assert!(ended.contains("operations the link failed"), "{tenured:?}");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    assert!(
+        matches!(tenured.stopped, Stopped::Unfinished(_)),
+        "{tenured:?}"
+    );
+}
+
+#[test]
 fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
 {
     let setup = owner_setup();

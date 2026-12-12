@@ -14,6 +14,8 @@
 //! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
 //!   result.
 //! - DRAIN-BEFORE-STOP: A clean stop requires zero in-flight operations and an idle suffix.
+//! - READY-BEFORE-OPEN: The serving loop waits for the operations' session to read `Active` and their shard route
+//!   to read `Bound` before submitting the open record.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
