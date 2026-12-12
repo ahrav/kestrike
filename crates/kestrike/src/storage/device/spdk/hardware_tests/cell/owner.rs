@@ -1770,7 +1770,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// `identity` returns the device of the directory `root` and its identity line: its inode number and its birth time in nanoseconds. Two directories that stand at one time differ in the line. A directory made behind another's removal can repeat the line: a filesystem hands a freed inode number out again, and it stamps birth times from a clock that steps in whole ticks.
+/// `identity` returns the device of the directory `root` and its identity line: its inode number and its birth time in nanoseconds. Two directories that stand on one device at one time differ in the line. A directory made behind another's removal can repeat the line: a filesystem hands a freed inode number out again, and it stamps birth times from a clock that steps in whole ticks.
 pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let meta = root.metadata()?;
