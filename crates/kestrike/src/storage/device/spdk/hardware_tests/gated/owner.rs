@@ -1334,6 +1334,7 @@ where
             gated.patience_us,
         );
         drop(submit);
+        let closed = (gated.clock_us)();
         let (exit, released) = match served {
             Served::Ended { exit, shutdown } => {
                 let crate::net::Shutdown { disk, .. } = *shutdown;
@@ -1344,7 +1345,6 @@ where
                 kept: owner,
             } => (ending, kept(&rig, owner, "shutdown")),
         };
-        let closed = (gated.clock_us)();
         let released = match serving.ok().and_then(|serving| serving.closed(closed)) {
             Some(cut) => Err(Cut::new(cut).behind(released)),
             None => released,
