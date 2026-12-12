@@ -3,7 +3,7 @@
 
 use crate::failover::arbiter::Partition;
 use crate::failover::attachments::InstanceId;
-use crate::failover::loss::{Phase, Receipt, Request, SettleError};
+use crate::failover::loss::{Phase, Provider, Receipt, Request, SettleError};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler};
 use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::retire::Target;
@@ -22,7 +22,7 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{S, ZONE, error, in_use, volume};
 use super::reclaim::{record_entry, record_on, release_named, spread_partitions};
-use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of};
+use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of, warning};
 use super::units::{empty_census, slot_host};
 use super::world::{AttachFault, DetachFault, Event};
 
@@ -1763,6 +1763,82 @@ fn a_naming_that_failed_over_an_attachment_the_survey_s_row_omitted_leaves_the_a
     (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Shard(shard(1)));
     assert_eq!(request_turns(&mut cell, 6), [[1, 0], [0, 1]].repeat(3));
     assert_eq!(cell.shard(1).spare, None);
+}
+
+/// A latch's mark ends when a survey reads the correlated hold no longer due. Shard 2's replacement, started
+/// alone under an unreleased receipt, sends its attach request on every tick. Shard 1 holds an issued receipt of
+/// a layout the provider refuses, and each settling read of its token fails, so its `Replace` step spends a
+/// write and a call on every tick and holds a mark. Shard 3's active volume then reads impaired. Shard 2's
+/// `Replace` step spends a write on the correlated hold, the write returns unknown, and the receipt stays
+/// unheld. Shard 3's volume reads in use again before the next survey, which so reads the hold no longer due.
+/// With one write and one call per tick, that survey clears shard 2's mark and shard 1's stands: shard 2 sends
+/// its attach request on that tick, and the request and the settling read then take the call on alternate
+/// ticks.
+#[test]
+fn a_latch_that_failed_for_a_hold_no_longer_due_leaves_the_attach_request_its_turn() {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.create_settle_us = config.tick_us;
+    config.writes_per_tick = 2;
+    config.replacements_inflight_max = 2;
+    let bounds = config.clone().validate().unwrap().with_calls(2);
+    let mut cell = Cell::with(12, 4, true, bounds);
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2), cell.shard(3)];
+    let unknown = AttachFault::Unknown { attached: false };
+    cell.fixture.world.faults.attach.extend([unknown; 256]);
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[1], layout, false);
+    cell.fixture.world.volume(before[1].active, error());
+    cell.run_until(60, |cell| replacement_requests(cell, 2) > 0);
+    let wide = Layout {
+        units: layout.units + 1,
+        ..layout
+    };
+    let provider = &mut cell.fixture.world.provider;
+    provider.volume_units = Some(layout.units + 2);
+    assert!(provider.admits(&wide).is_err());
+    provider.refuses = Some(SettleError::Unread);
+    issued_at(&mut cell, &before[0], wide, true);
+    let calls = |cell: &Cell| {
+        [
+            replacement_requests(cell, 2),
+            cell.fixture.world.provider.reads,
+        ]
+    };
+    let turn = |cell: &mut Cell| {
+        let earlier = calls(cell);
+        let (_, outcomes) = cell.tick();
+        let sent = calls(cell);
+        let verdict = |number: u32| replace_of(&outcomes, number).map(|step| step.verdict);
+        ([sent[0] - earlier[0], sent[1] - earlier[1]], verdict(2))
+    };
+    let mut both = false;
+    for _ in 0..6 {
+        both = turn(&mut cell).0 == [1, 1] && replace_marked(&cell, 1);
+        if both {
+            break;
+        }
+    }
+    assert!(
+        both,
+        "the attach request and the failing settling read share a tick"
+    );
+    assert!(!replace_marked(&cell, 2));
+    let unlatched = receipt(&cell, 2).unwrap();
+    assert_eq!((unlatched.held, unlatched.released), (false, false));
+    cell.fixture.world.volume(before[2].active, warning());
+    (cell.faults.borrow_mut().unwritten).push(Key::Replacement(shard(2)));
+    let latching = turn(&mut cell);
+    assert_eq!(latching, ([0, 1], Some(Verdict::Wait(Reason::Unknown))));
+    assert!(replace_marked(&cell, 1) && replace_marked(&cell, 2));
+    assert_eq!(receipt(&cell, 2), Some(unlatched.clone()));
+    cell.fixture.world.volume(before[2].active, in_use());
+    (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Replacement(shard(2)));
+    one_write_one_call(&mut cell, config);
+    let turns: Vec<[usize; 2]> = (0..6).map(|_| turn(&mut cell).0).collect();
+    assert_eq!(turns, [[1, 0], [0, 1]].repeat(3));
+    assert_eq!(receipt(&cell, 2), Some(unlatched));
 }
 
 /// WRITE-YIELD marks survive a survey whose census read fails. At `writes_per_tick = 1`, each of three shards

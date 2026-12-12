@@ -577,21 +577,24 @@ pub(crate) type Stage = Option<Staged>;
 /// The readings of one survey that [`Staged::stands`] compares across surveys. `receipt` holds the pending
 /// receipt's request, attempt and phase and three flags: the receipt's `held`, its `released`, and whether the
 /// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
-/// `landed` holds the attachment reading for the created volume
+/// `hold` holds whether the survey's records make the correlated hold due ([`hold_due`]), which decides whether
+/// the step's effect is the hold's write. `landed` holds the attachment reading for the created volume
 /// ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the reading of the
 /// listing that step read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
     recorded: Option<(VolumeState, usize)>,
+    hold: bool,
     landed: Option<bool>,
 }
 
 impl Staged {
-    /// Whether `read`, a later survey's value, is this stage: `receipt` and `recorded` are equal, and the two
-    /// `landed` values are equal or one of them is `None`.
+    /// Whether `read`, a later survey's value, is this stage: `receipt`, `recorded` and `hold` are equal, and
+    /// the two `landed` values are equal or one of them is `None`.
     fn stands(&self, read: &Self) -> bool {
-        let records = (self.receipt, self.recorded) == (read.receipt, read.recorded);
+        let records =
+            (self.receipt, self.recorded, self.hold) == (read.receipt, read.recorded, read.hold);
         records && (self.landed.is_none() || read.landed.is_none() || self.landed == read.landed)
     }
 }
@@ -625,6 +628,7 @@ fn stage(view: &ZoneView, shard: Shard) -> Stage {
     Some(Staged {
         receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
         recorded: volume.map(|volume| (volume.state, volume.events.len())),
+        hold: hold_due(held),
         landed: made.and_then(|made| landed(view, held, made)),
     })
 }
