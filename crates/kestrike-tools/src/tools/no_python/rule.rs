@@ -95,37 +95,56 @@ pub fn starts(line: &[u8]) -> bool {
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone.
 pub fn findings(path: &[u8], held: Option<&[u8]>) -> Vec<Finding> {
+    let mut room = u64::MAX;
+    bounded(path, held, &mut room).unwrap_or_default()
+}
+
+/// `Finding::Starts` owns two buffers: a copy of the path and a copy of the matching line.
+const ALLOCATION: usize = 32;
+
+pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Option<Vec<Finding>> {
+    let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok()?;
+    let mut charged = |bytes: usize| -> Option<()> {
+        let cost = record.checked_add(u64::try_from(bytes).ok()?)?;
+        *room = room.checked_sub(cost)?;
+        Some(())
+    };
     let mut found = Vec::new();
     let named = |ending: &&str| {
         let from = path.len().saturating_sub(ending.len());
         path[from..].eq_ignore_ascii_case(ending.as_bytes())
     };
     if ENDINGS.iter().any(named) {
+        charged(path.len())?;
         found.push(Finding::Named(path.to_vec()));
     }
     let Some(held) = held else {
         if shell(path, b"") {
+            charged(path.len())?;
             found.push(Finding::Shell(path.to_vec()));
         }
-        return found;
+        return Some(found);
     };
     let mut lines = held.split(|&byte| byte == b'\n');
     let first = lines.next().unwrap_or_default();
     let letters = |piece: &[u8]| piece.eq_ignore_ascii_case(b"python");
     if script(first) && first.windows(6).any(letters) {
+        charged(path.len())?;
         found.push(Finding::Interpreter(path.to_vec()));
     }
     if scanned(path, first) {
         for line in std::iter::once(first).chain(lines) {
             if starts(line) {
+                charged(path.len().checked_add(line.len())?)?;
                 found.push(Finding::Starts(path.to_vec(), line.to_vec()));
             }
         }
     }
     if shell(path, first) {
+        charged(path.len())?;
         found.push(Finding::Shell(path.to_vec()));
     }
-    found
+    Some(found)
 }
 
 /// `shown` writes `bytes` as one line of UTF-8: each byte sequence outside it as U+FFFD and each

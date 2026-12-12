@@ -6,7 +6,7 @@
 //! holds at [`LEFT_PATH`], which [`LEFT`] is in the tree this crate was built from. Each entry
 //! calls it on its own tree: `--staged` on the index, which the pre-commit hook starts,
 //! `--pushed` on the tip of each ref line of standard input, which the pre-push hook starts,
-//! `--commit` on one commit, which the hosted job starts on its checkout's head, and the build
+//! `--commit` on one commit, and the build
 //! script of the package `no-python` on the index of the checkout that Cargo builds. With
 //! `--since BASE`, [`ranged`] judges the head if `BASE` reaches it. Otherwise, it judges each
 //! commit on the head's first-parent chain that `BASE` cannot reach. [`judged`] serves the
@@ -30,19 +30,24 @@ use std::process::Stdio;
 
 pub use left::LEFT;
 pub use range::{chain, gained, ranged};
-pub use rule::{ENDINGS, Finding, faults, findings, listed, scanned, starts};
+pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
+use tree::STALL;
 pub use tree::{
-    Held, LEFT_PATH, SETS, STALL, Start, Tree, WHOLE, is_object_id, judged, output, output_within,
+    FOUND, Held, LEFT_PATH, SETS, Start, Tree, WHOLE, is_object_id, judged, output, output_within,
     read, read_within, rows, verdict,
 };
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::{caller_environ, git_spawned};
 use crate::hook::Failure;
+use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::text::{Text, escaped};
 
 const USAGE: &str = "usage: no-python [-h] (--staged | --pushed | --commit COMMIT [--since BASE])";
+
+/// [`PREVIEW`] caps the bytes of a malformed ref line that the refusal shows.
+const PREVIEW: usize = 1024;
 
 const OPTIONS: [Opt; 5] = [
     Opt {
@@ -97,31 +102,26 @@ fn help() -> String {
          commit with no parent is read by its tree alone.\n\n\
          Exit 0 with one line on standard output for each tree read. Exit 1 with one line on\n\
          standard error for each fault. Exit 2 with one line on standard error where Git fails\n\
-         or gives no sign for 120 seconds, where a reply of Git has another form than the tool\n\
-         reads, where the rule would hold more than 134217728 bytes of one file, where COMMIT\n\
+         or gives no sign for {} seconds, where a reply of Git has another form than the tool\n\
+         reads, where the rule would hold more than {WHOLE} bytes of one file, where COMMIT\n\
          or BASE names no single commit, where a ref line has another form than Git writes and\n\
-         where a pushed id has another length than the repository's object ids.\n\n\
+         where the listing of a pushed id holds ids of another length.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read the index\n  \
          --pushed         read the tip of each ref line Git gives a pre-push hook on standard\n                   \
          input, a deleted ref's line aside\n  \
          --commit COMMIT  read the tree of one commit\n  \
-         --since BASE     with --commit, read each commit of its first-parent chain above BASE\n"
+         --since BASE     with --commit, read each commit of its first-parent chain above BASE\n",
+        STALL.as_secs()
     )
 }
 
 /// `tips` returns the local object id of each ref line of `input`, the lines Git writes to a
-/// pre-push hook: a local ref name, the local id, a remote ref name and the remote id. Git
-/// separates fields with one ASCII space and ends each line with LF, so a ref name that holds
-/// other white space is one field. `tips` returns each id in lowercase and skips an empty
+/// pre-push hook: the push source, the local id, the remote ref name and the remote id. Git
+/// separates fields with one ASCII space and terminates each line with LF. `tips` returns each id in lowercase and skips an empty
 /// line, a line whose local id is all zeros, which deletes the remote ref, and a second line
 /// with the same local id.
-///
-/// # Errors
-///
-/// `tips` reports the offending line when validation fails: a line of other than four fields,
-/// an empty ref name, an id that is no full object id, or two ids of different lengths.
 pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
@@ -130,37 +130,33 @@ pub fn tips(input: &[u8]) -> Result<Vec<String>, String> {
             continue;
         }
         let id = |field: &[u8]| {
-            let id = field.to_ascii_lowercase();
-            is_object_id(&id)
-                .then(|| String::from_utf8(id).ok())
+            let digits = matches!(field.len(), 40 | 64).then(|| field.to_ascii_lowercase())?;
+            is_object_id(&digits)
+                .then(|| String::from_utf8(digits).ok())
                 .flatten()
         };
-        let fields: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
-        let ids = match fields.as_slice() {
-            [[_, ..], local, [_, ..], remote] => id(local).zip(id(remote)),
+        let named = |name: &[u8]| !name.is_empty() && !name.iter().any(u8::is_ascii_control);
+        let mut fields = line.rsplitn(4, |&byte| byte == b' ');
+        let fields = [fields.next(), fields.next(), fields.next(), fields.next()];
+        let ids = match fields {
+            [Some(remote), Some(name), Some(local), Some([_, ..])] if named(name) => {
+                id(local).zip(id(remote))
+            }
             _ => None,
         };
         let Some((local, _)) = ids.filter(|(local, remote)| local.len() == remote.len()) else {
-            let line = Text::from_os(OsStr::from_bytes(line));
-            return Err(Failure::Malformed(line).to_string());
+            let cut = line.len().min(PREVIEW);
+            let shown = Failure::Malformed(Text::from_os(OsStr::from_bytes(&line[..cut])));
+            return Err(match line.len() - cut {
+                0 => shown.to_string(),
+                more => format!("{shown} and {more} more bytes"),
+            });
         };
         if local.bytes().any(|byte| byte != b'0') && seen.insert(local.clone()) {
             found.push(local);
         }
     }
     Ok(found)
-}
-
-/// `digits` returns the length of this repository's object ids, 40 for SHA-1 and 64 for
-/// SHA-256. The push check requires ids of that length because Git can interpret a hexadecimal
-/// string of another length as a ref name or an abbreviated object id.
-fn digits(start: Start<'_>) -> Result<usize, String> {
-    let args = ["rev-parse", "--show-object-format"];
-    match output(start, &args)?.as_slice() {
-        b"sha1\n" => Ok(40),
-        b"sha256\n" => Ok(64),
-        _ => Err("git rev-parse --show-object-format: the reply names no known format".to_owned()),
-    }
 }
 
 /// The trees one command line names.
@@ -202,18 +198,7 @@ fn verdicts(start: Start<'_>, mode: &Mode) -> Result<Vec<(String, Vec<String>)>,
                 .lock()
                 .read_to_end(&mut input)
                 .map_err(|error| format!("standard input: {error}"))?;
-            let tips = tips(&input)?;
-            if !tips.is_empty() {
-                let digits = digits(start)?;
-                if let Some(tip) = tips.iter().find(|tip| tip.len() != digits) {
-                    return Err(format!(
-                        "the pushed id {tip} has {} digits and an object id of this repository \
-                         has {digits}",
-                        tip.len()
-                    ));
-                }
-            }
-            tips.into_iter().map(tree).collect()
+            tips(&input)?.into_iter().map(tree).collect()
         }
         Mode::Commit(rev, None) => Ok(vec![tree(commit(start, "--commit", rev)?)?]),
         Mode::Commit(rev, Some(base)) => {
@@ -272,6 +257,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
         Parsed::Refused { code, text } => return fail(&text, code),
     };
+    let refused = |sentence: &str| fail(&format!("{NAME}: {}\n", escaped(sentence)), 2);
+    if let Err(sentence) = refuse_ignored_sigchld() {
+        return refused(&sentence);
+    }
     let environ = caller_environ();
     let start = |args: &[&str], piped: bool| {
         git_spawned(&environ, |git| {
@@ -284,7 +273,6 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             Ok(())
         })
     };
-    let refused = |sentence: &str| fail(&format!("{NAME}: {}\n", escaped(sentence)), 2);
     let judged = match verdicts(&start, &mode) {
         Ok(judged) => judged,
         Err(sentence) => return refused(&sentence),

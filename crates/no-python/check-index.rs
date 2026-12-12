@@ -15,6 +15,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 
+// The build script expects a dead_code warning for rule::findings.
+#[expect(dead_code)]
 #[path = "../kestrike-tools/src/tools/no_python/rule.rs"]
 mod rule;
 // The script reads the index alone, so the variant that names a commit is never built here.
@@ -50,9 +52,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Cargo reruns a build script when a path the script names is missing. `build.rs` is a regular
-/// file, so the path below it is missing in every checkout and every build runs the script.
-const EVERY_BUILD: &str = "cargo::rerun-if-changed=build.rs/every-build";
+/// Cargo reruns the build script whenever its `rerun-if-changed` path is missing. `/dev/null`
+/// is a device, so `/dev/null/every-build` stays missing on Unix.
+const EVERY_BUILD: &str = "cargo::rerun-if-changed=/dev/null/every-build";
 
 fn judged() -> Result<Vec<String>, String> {
     // Cargo names the package's directory to each run of the script, so a script built for

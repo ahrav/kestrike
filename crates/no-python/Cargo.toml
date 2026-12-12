@@ -6,9 +6,10 @@ description = "Fails the workspace's build in a checkout whose index holds Pytho
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
+build = "check-index.rs"
 
-# The package holds the build script alone. It is a package of its own so that
-# a change of the index, which reruns the script, rebuilds no other crate. The
+# Cargo runs the index check on every build of `no-python`. Keeping the check
+# in its own package confines rebuilds caused by the check to `no-python`. The
 # library keeps its test target, which holds no case, so that
 # `cargo test --workspace` builds the package and runs the script.
 [lib]

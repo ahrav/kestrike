@@ -294,7 +294,7 @@ pub(super) fn workspaced(repo: &Repo) -> (Vec<(String, String)>, String) {
     )];
     for path in [
         "crates/no-python/Cargo.toml",
-        "crates/no-python/build.rs",
+        "crates/no-python/check-index.rs",
         "crates/no-python/src/lib.rs",
         "crates/kestrike-tools/src/tools/no_python/left.rs",
         "crates/kestrike-tools/src/tools/no_python/rule.rs",
@@ -679,6 +679,13 @@ fn a_batch_that_fills_its_standard_error_ends_with_the_verdict() {
         run.stderr.contains("; git cat-file --batch: eeee"),
         "the line holds Git's words"
     );
+    let words = run
+        .stderr
+        .trim_end()
+        .rsplit_once("; git cat-file --batch: ");
+    let (_, words) = words.expect("the line holds Git's words");
+    assert_eq!(words.len(), 65_536, "the first bytes of the megabyte");
+    assert!(words.bytes().all(|byte| byte == b'e'));
     assert_eq!(run.stderr.matches('\n').count(), 1);
 }
 

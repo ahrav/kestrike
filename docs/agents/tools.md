@@ -1544,50 +1544,74 @@ replaces while it waits behind a running one of the workflow's concurrency group
 push reads its own head. `main` moves by one merge for each pull request, whose test merge the step
 read ahead of it.
 
-The package `no-python` holds the build script and a library with no item, whose test target holds
-no case and makes a test build of the workspace build the package. The script compiles the rule's two source
-files `rule.rs` and `tree.rs`, which name only the standard library, and reads the port list from
-the index as every entry does. It runs Git in the
-checkout's top directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
-`GIT_OBJECT_DIRECTORY`. Cargo runs the script in every build that holds the package and rebuilds no
-other crate for it: the script names Cargo a path below its own source file, which no checkout
-holds, and Cargo runs a script again when a path it names is missing. The verdict is therefore the
-index's at each build. A second checkout that builds into the same target directory gets the
-verdict of its own index, and so does an index file whose modification time is older than the last
-build. A build of the workspace with nothing else to do takes 0.80 s on the campaign's aarch64
-host against 0.10 s with a watched index (the median of five runs of `cargo check --workspace`
-each, 7,077 tracked files), since Git reads every blob of
-the index. It stops the build with one line for
-each fault, and with `the index has no verdict` where the directory is not the top of a Git work
-tree: a copy of the tree without its repository, or below another repository's top, does not build
-the workspace.
+The package `no-python` holds the build script `check-index.rs` and a library with no item, whose
+test target holds no case and makes a test build of the workspace build the package. The script
+compiles the rule's two source files `rule.rs` and `tree.rs`, which name only the standard library,
+and reads the port list from the index as every entry does. It runs Git in the checkout's top
+directory without `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and
+`GIT_OBJECT_DIRECTORY`. Cargo runs the script in every build that holds the package and rebuilds
+the package's empty library behind it and no other crate: the script names Cargo the path
+`/dev/null/every-build`, which is missing on every Unix host, and Cargo runs a script again when a
+path it names is missing. The path is absolute because Cargo leaves a path below
+`$CARGO_HOME/git` or `$CARGO_HOME/registry` unchecked. The verdict is therefore the index's at each
+build. A second checkout that builds into the same target directory gets the verdict of its own
+index, and so does an index file whose modification time is older than the last build. The script
+is not named `build.rs`: a target directory that holds a run of a script of that name, as the
+script was before it ran in every build, compiles and runs this one anew.
+
+Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
+takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
+in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
+2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured.
+
+The script stops the build with one line for each fault, and with `the index has no verdict` where
+the directory is not the top of a Git work tree: a copy of the tree without its repository, or
+below another repository's top, does not build the workspace.
 
 Each entry lists the index with `git --no-literal-pathspecs ls-files --stage -z --full-name -- :/`,
 which reads the whole index from any directory of the work tree, under a relative `GIT_DIR` or
-`GIT_WORK_TREE` and under any pathspec mode of the environment, and expands a sparse index. A
-listing passes only in Git's order: paths ascend by their bytes, a path at stage 0 has one record,
-and the stages of an unmerged path ascend. Of a regular file whose lines the rule does not read, an
-entry reads the first two bytes. Where those are `#!`, it reads the first line, which says whether
-the file is a script, and reads a script whole. The rule holds at most 134,217,728 bytes of one
-file: a larger file that the rule reads whole, and a larger first line, give no verdict. Every entry starts
-Git with `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`, so it
-reads each object as the repository stores it, and an object that a partial clone lacks is a failed
-read with no verdict. A Git older than 2.45.0 does not read `GIT_NO_LAZY_FETCH` and starts the
-fetch, which the empty protocol list refuses. Each stream of a Git child is read on a thread of its
-own. A child that gives no sign for 120 seconds (the end of a listing, one reply of the batch, or
-its exit after its last byte) is killed and reaped with no verdict, and so is the child of every
-read that ends in an error. `--pushed` reads a ref line as Git writes it, four fields with one
-space between two, so a ref name may hold any other white space, and refuses an id whose length is
-not the repository's: Git would read such a run of digits as a ref name or an abbreviation. The
-hook's second reader, `pre-push-checks`, cuts a line at any white space and refuses such a ref
-name. A file that is in the work tree and not in the
+`GIT_WORK_TREE`, and expands a sparse index. A listing passes only in Git's order: paths ascend by
+their bytes, a path at stage 0 has one record, and the stages of an unmerged path ascend. A path
+with an empty component, `.` or `..` gives no verdict, and so does a commit's listing whose ids
+have another length than the id the entry named: Git then read the name as a ref or an
+abbreviation. Git sends each regular blob in full. The reader keeps the whole blob for the port
+list, for a file the rule selects by its path, and for a script. Of any other file it keeps the
+first two bytes, or the first line where the file starts with `#!`, and drains the rest. It keeps
+at most 134,217,728 bytes of one file: a larger file that the rule reads whole, and a larger first
+line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
+each with its path and its line, and a tree whose findings take more has no verdict.
+
+Every entry starts Git with `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
+`GIT_ALLOW_PROTOCOL`, the four pathspec variables set to 0 and `LC_ALL=C`. Git then reads each
+object as the repository stores it, and an object that a partial clone lacks is a failed read with
+no verdict. A Git older than 2.45.0 does not read `GIT_NO_LAZY_FETCH` and starts the fetch, which
+the empty protocol list refuses. A Git child that exits with success and writes a line that opens
+with `error:` or `fatal:` to standard error has no verdict: Git lists a sparse index whose folded
+tree it cannot read without that directory and exits 0.
+
+A child that gives no sign for 120 seconds is killed, and the tree has no verdict. A sign is the
+end of a listing, one reply of the batch read and judged, or the child's exit after its last byte,
+so the limit runs from one sign to the next and is no limit on the whole read. Every read that
+ends in an error kills its child where the child's status says it still runs, and waits at most
+five seconds for its exit; a child whose status cannot be read gets no signal, and the refusal
+says what the stop found. The threads that read a child's streams are not joined, so a refusal
+returns while another process holds a stream open, and such a thread stays until that process
+closes the stream or the tool exits. The tool refuses a start with SIGCHLD ignored, under which
+the kernel reaps a child and may give its process id to another process.
+
+`--pushed` reads a ref line from its right: the remote id, the remote ref name and the local id
+are its last three fields with one space between two, and every byte before them is the push
+source, which may hold spaces. A remote ref name may hold any white space but an ASCII control
+byte. The local id's tree is listed by that id, and the listing's ids must have its length. The
+hook's second reader, `pre-push-checks`, cuts a line at any white space and refuses a line that
+this reader takes for its white space. A file that is in the work tree and not in the
 index is outside every entry until `git add` stages it.
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
 | 0 | Every tree read passes | One line on standard output for each tree: `no-python: TREE: the tree holds no Python`, where `TREE` is `the index` or the commit's full id |
 | 1 | A tree holds a fault | One line on standard error for each fault, by path: `no-python: TREE: PATH: FAULT`. A control character of a path or a line is written as its escape |
-| 2 | A tree has no verdict: Git does not start, fails or gives no sign for 120 seconds, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path or breaks Git's order, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line is not two ref names and two full object ids of one length in four fields, or a pushed id has another length than the repository's object ids | One line on standard error |
+| 2 | A tree has no verdict: Git does not start, fails, gives no sign for 120 seconds or reports an error line with a successful exit, a record of a listing or a reply of `git cat-file --batch` has another form than Git writes, a listing repeats a path, breaks Git's order or holds ids of another length than the commit's id, the tree's port list has another form than the rule reads, the rule would hold more than 134,217,728 bytes of one file or of the tree's findings, or the file does not fit in memory, `COMMIT` or `BASE` names no single commit, a ref line does not end in a local id, a remote ref name and a remote id of the local id's length, or SIGCHLD is ignored | One line on standard error |
 | 2 | The command line is refused | The usage line and the refusal on standard error |
 | 120 | A write to standard output or standard error fails | What reached the stream |
 
