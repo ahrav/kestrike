@@ -385,9 +385,7 @@ fn detaching(view: &ZoneView, shard: Shard, host: Host) -> Option<(VolumeId, Ins
     Some((active.volume, active.latest(host)?.1.instance?))
 }
 
-/// Whether `view` leaves open that a detach on `volume` of `shard` is due: it lists the shard and holds no records
-/// of it, or reads `volume` as the shard's active volume and holds no whole listing of it. The plan holds a
-/// `Detach` step only over both reads.
+/// A `true` result means `view` leaves a possible `Detach` of `shard` from `volume` unresolved.
 fn unread(view: &ZoneView, shard: Shard, volume: VolumeId) -> bool {
     let Some(held) = view.shards.iter().find(|held| held.shard == shard) else {
         return false;
@@ -756,19 +754,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             stands && steps.iter().any(|held| tried_key(*held) == *tried)
         });
-        let planned = |step: &Step| match *step {
-            Step::Detach { shard, host } => detaching(view, shard, host),
-            _ => None,
-        };
-        let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
-        let delisted_us = config.attach_stuck_us.max(config.detach_settle_us);
-        let omitted = |shard: Shard, at: u64| {
-            let listed = view.shards.iter().any(|held| held.shard == shard);
-            !listed && now_us.saturating_sub(at) < delisted_us
-        };
-        self.detach_turns.retain(|entry, &mut (shard, at)| {
-            planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, at)
-        });
         let order = self.order(survey, view, now_us);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step, &*effects)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
@@ -1051,9 +1036,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
     /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
-    /// `actuate` keeps while the plan holds the detach, the survey leaves it [`unread`], or the directory omits
-    /// its shard and the request is younger than the longer of `attach_stuck_us` and `detach_settle_us`. A
-    /// detach with such a
+    /// [`ZoneLoop::turns`] keeps while the plan holds the detach, the survey leaves it [`unread`], or the
+    /// directory omits its shard and the request is younger than the longer of `attach_stuck_us` and
+    /// `detach_settle_us`. A detach with such a
     /// time runs in the third band, behind the attaches and detaches of that band that were requested before it;
     /// a detach with none runs in the second band. A fresh need's retry runs in the third band when its last
     /// request is later than that of a detach of the plan that is due again at `now_us`, which is where the
@@ -1322,6 +1307,26 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             (now_us.saturating_sub(first_us) >= stuck_us).then_some(entry)
         })
         .collect()
+    }
+
+    /// `turns` retains a detach request time when `planned` contains its key, when [`unread`] returns true, or
+    /// when `view` omits its shard and the request is younger than the longer of `attach_stuck_us` and
+    /// `detach_settle_us` at `now_us`.
+    pub(super) fn turns(&mut self, view: &ZoneView, steps: &[Step], now_us: u64) {
+        let planned = |step: &Step| match *step {
+            Step::Detach { shard, host } => detaching(view, shard, host),
+            _ => None,
+        };
+        let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
+        let config = self.bounds.config();
+        let delisted_us = config.attach_stuck_us.max(config.detach_settle_us);
+        let omitted = |shard: Shard, at: u64| {
+            let listed = view.shards.iter().any(|held| held.shard == shard);
+            !listed && now_us.saturating_sub(at) < delisted_us
+        };
+        self.detach_turns.retain(|entry, &mut (shard, at)| {
+            planned.contains(entry) || unread(view, shard, entry.0) || omitted(shard, at)
+        });
     }
 
     fn admits(&self, survey: &Survey, now_us: u64) -> Result<(u64, u64), Discard> {

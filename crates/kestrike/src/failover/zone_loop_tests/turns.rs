@@ -1174,6 +1174,20 @@ fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_
 /// them.
 #[test]
 fn a_volume_listing_that_fails_on_every_fourth_tick_leaves_each_listed_detach_its_place() {
+    detaches_beside_a_failing_read(|cell, unread| cell.fixture.world.faults.volumes = unread);
+}
+
+/// A failed census read skips planning for that tick and preserves each listed detach's place in the call
+/// rotation.
+#[test]
+fn a_census_read_that_fails_on_every_fourth_tick_leaves_each_listed_detach_its_place() {
+    let census = Key::Standbys(ZONE);
+    detaches_beside_a_failing_read(|cell, unread| {
+        cell.faults.borrow_mut().unread = unread.then_some(census);
+    });
+}
+
+fn detaches_beside_a_failing_read(fail: impl Fn(&mut Cell, bool)) {
     let mut cell = five_detaches_listed(1);
     let lost = cell.shard(1).standby.unwrap();
     cell.drops = false;
@@ -1183,7 +1197,7 @@ fn a_volume_listing_that_fails_on_every_fourth_tick_leaves_each_listed_detach_it
     for _ in 0..80 {
         let from = cell.fixture.world.events().len();
         let unread = turns.len() % 4 == 3;
-        cell.fixture.world.faults.volumes = unread;
+        fail(&mut cell, unread);
         let (survey, _) = cell.tick();
         let planned = survey.plan.steps.iter().filter(attaching).count();
         if !turns.is_empty() || planned > 0 {
@@ -1205,7 +1219,7 @@ fn a_volume_listing_that_fails_on_every_fourth_tick_leaves_each_listed_detach_it
         assert_eq!(detaches, [1, 2, 3, 4, 5], "{turns:?}");
     }
     assert_eq!(cell.zone.detach_turns.len(), 5);
-    cell.fixture.world.faults.volumes = false;
+    fail(&mut cell, false);
     cell.fixture.world.faults.detach.clear();
     cell.run_until(40, |cell| cell.zone.detach_turns.is_empty());
 }
@@ -1742,6 +1756,39 @@ fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_w
     assert_eq!(ended, Some(4), "{turns:?}");
     assert_eq!(turns[..4], [vec![1], vec![2], vec![], vec![]], "{turns:?}");
     assert!(turns[4..].iter().flatten().count() >= 2, "{turns:?}");
+}
+
+/// A survey clears a detach's recorded request time as soon as its plan omits that detach. At one call a tick,
+/// shard 1's detach sends its repeat request, so its request is the latest of the fixture's five. The survey
+/// plan omits shard 1's detach, and the test restores the attachment before the next actuation. The returning
+/// detach takes that tick's call ahead of the four detaches requested before it.
+#[test]
+fn a_detach_an_unactuated_survey_planned_away_returns_as_never_requested() {
+    let mut cell = five_detaches_listed(1);
+    let mut latest = false;
+    for _ in 0..10 {
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        latest = calls_since(&cell, from) == (vec![1], 0);
+        if latest {
+            break;
+        }
+    }
+    assert!(latest, "shard 1's detach sends its repeat request");
+    let mut turns = cell.zone.detach_turns.keys();
+    let entry = *turns.find(|(of, _)| *of == volume(1)).unwrap();
+    let detaches = |step: &Step| matches!(step, Step::Detach { shard: of, .. } if *of == shard(1));
+    cell.fixture.world.detach(entry.0, entry.1);
+    let survey = cell.survey();
+    assert!(!survey.plan.steps.iter().any(detaches));
+    assert_eq!(cell.zone.detach_turns.len(), 4);
+    assert!(!cell.zone.detach_turns.contains_key(&entry));
+    cell.now_us += 10 * S;
+    cell.fixture.world.attach(entry.0, entry.1);
+    let from = cell.fixture.world.events().len();
+    let (survey, _) = cell.tick();
+    assert!(survey.plan.steps.iter().any(detaches));
+    assert_eq!(calls_since(&cell, from), (vec![1], 0));
 }
 
 /// `spare_host` selects a listed host free of shard assignments and active-volume entries.
