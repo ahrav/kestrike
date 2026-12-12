@@ -1515,8 +1515,7 @@ fn the_command_holds_behind_its_own_unproven_stop_alone_and_ahead_of_its_parting
         "            mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));\n",
         "        }\n",
         "    };\n",
-        "    let out = &mut std::io::stdout().lock();\n",
-        "    let exit = finished_held(&sealed_in, ended, locked, out, hold);\n",
+        "    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);\n",
         "    parted(sealing, unstopped);\n",
     );
     assert!(command.contains(tail), "{command}");
