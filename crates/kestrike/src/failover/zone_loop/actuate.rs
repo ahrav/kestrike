@@ -34,8 +34,10 @@
 //!   positions, and every gone mark still follows every attach and detach. A step leaves the tried steps when it
 //!   advances, leaves the plan, or runs with a write left and takes none. A `Replace` step's mark also ends once a
 //!   survey reads another stage of the shard's replacement than the marked call's survey read: the receipt's
-//!   request, attempt and phase, the spare naming, and the created volume's state and event count. A write that
-//!   committed with its reply lost so holds the step's next effect back no longer. A step that ran with no write left,
+//!   request, attempt and phase, its hold and its release, the spare naming, and the created volume's state and
+//!   event count. A write that committed with its reply lost so holds the step's next effect back no longer, and
+//!   neither does the write of a correlated hold, which the next survey reads latched or, where the operator
+//!   released it meanwhile, released. A step that ran with no write left,
 //!   waited on the budget or behind its shard's stop stays, whatever wait the step itself returned: a `Replace`
 //!   step runs while a call is left, and its wait for a write there keeps its mark. The bound: a yielding step
 //!   runs behind every write step that does not yield and behind every yielding step whose mark is older. So `f`
@@ -518,9 +520,10 @@ impl Found {
 pub(crate) type Tried = Vec<(Step, u64, Option<Stage>)>;
 
 /// What a survey read of the records a shard's `Replace` step writes: the pending receipt's request, attempt and
-/// phase, whether the shard record names the receipt's created volume spare, and that volume's state and event
-/// count. `None` for a shard with no pending receipt. A write of the step that commits changes the value.
-pub(crate) type Stage = Option<(Request, u32, Phase, bool, Option<(VolumeState, usize)>)>;
+/// phase; three flags, the receipt's `held`, its `released`, and whether the shard record names the receipt's
+/// created volume spare; and that volume's state and event count. `None` for a shard with no pending receipt. A
+/// write of the step that commits changes the value, and so does the operator's release of a hold.
+pub(crate) type Stage = Option<(Request, u32, Phase, [bool; 3], Option<(VolumeState, usize)>)>;
 
 /// The record the survey read of `made`, the volume a shard's pending receipt records as created.
 fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
@@ -536,11 +539,12 @@ fn stage(view: &ZoneView, shard: Shard) -> Stage {
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
     let recorded = volume.map(|volume| (volume.state, volume.events.len()));
+    let flags = [receipt.held, receipt.released, named];
     Some((
         receipt.request,
         receipt.attempt,
         receipt.phase,
-        named,
+        flags,
         recorded,
     ))
 }

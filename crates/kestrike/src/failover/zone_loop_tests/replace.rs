@@ -768,7 +768,7 @@ fn each_phase_of_the_tick_feeds_the_status_events() {
 }
 
 /// A reconciler over the cell's store beside the loop's own, as a second loop or the operator.
-fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
+pub(super) fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(reconciler_client(cell.store()))
 }
 

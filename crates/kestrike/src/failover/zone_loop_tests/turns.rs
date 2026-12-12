@@ -3,6 +3,7 @@
 
 use crate::failover::arbiter::Partition;
 use crate::failover::loss::{Phase, SettleError};
+use crate::failover::reconcile::OperatorRelease;
 use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId};
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -15,9 +16,9 @@ use crate::storage::store::sim::Arm;
 use super::actuate::{Cell, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
-use super::observe::{S, ZONE, error, volume};
+use super::observe::{S, ZONE, error, in_use, volume};
 use super::reclaim::{record_entry, release_named, spread_partitions};
-use super::replace::{issued_at, open_at, open_with, receipt, record_of};
+use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of};
 use super::units::{empty_census, slot_host};
 use super::world::{AttachFault, DetachFault, Event};
 
@@ -621,6 +622,127 @@ fn a_replace_step_whose_marked_write_committed_takes_its_call_in_the_rotation() 
     }
     assert_eq!(sent, Some(1));
     assert_eq!(requests(&cell, 1) + requests(&cell, 2) - others, 6);
+}
+
+/// WRITE-YIELD's mark ends with a hold the operator released. Shard 1's replacement, started alone, holds its
+/// attach event under an unreleased receipt, and shard 2's holds its attach event under a released one. Each
+/// sent an attach request while its shard's active volume read lost and waits while that volume reads in use
+/// again. Both active volumes then read in error from one survey on. On the tick that confirms both losses,
+/// shard 1's step spends a write on the correlated hold and waits `Held` with a mark, and shard 2's step sends
+/// its attach request. The operator releases the hold ahead of the next survey, which so reads the receipt
+/// unheld, as the marked call's survey read it, and released. From there the tick has one write, which shard
+/// 4's fresh need takes with a census write that returns unknown, and one call. The release ends the mark, and
+/// shard 1's request, whose last call is the older, takes the next tick's call; over six ticks the two
+/// replacements take the call in turn.
+#[test]
+fn a_hold_released_between_two_surveys_leaves_the_replace_step_its_call_in_the_rotation() {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.writes_per_tick = 2;
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(
+        12,
+        4,
+        true,
+        config.clone().validate().unwrap().with_calls(2),
+    );
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let fresh = cell.shard(4);
+    let unknown = AttachFault::Unknown { attached: false };
+    cell.fixture.world.faults.attach.extend([unknown; 256]);
+    let requests = |cell: &Cell, number: u32| {
+        let made = made(cell, number);
+        let calls = cell.attach_calls();
+        calls
+            .iter()
+            .filter(|(volume, _)| Some(*volume) == made)
+            .count()
+    };
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &before[0], layout, false);
+    cell.fixture.world.volume(before[0].active, error());
+    cell.run_until(60, |cell| requests(cell, 1) > 0);
+    cell.fixture.world.volume(before[0].active, in_use());
+    cell.tick();
+    lose_volume(&mut cell, &before[1]);
+    cell.run_until(60, |cell| requests(cell, 2) > 0);
+    cell.fixture.world.volume(before[1].active, in_use());
+    cell.lose(fresh.owner.get());
+    cell.lose(fresh.standby.unwrap().get());
+    (cell.faults.borrow_mut().unwritten).push(Key::Standbys(ZONE));
+    let reserve_fails = |outcomes: &[Outcome]| {
+        let reserve = |outcome: &&Outcome| {
+            outcome.step.shard() == shard(4) && matches!(outcome.step, Step::Reserve { .. })
+        };
+        let verdict = outcomes.iter().find(reserve).map(|step| step.verdict);
+        verdict == Some(Verdict::Wait(Reason::Unknown))
+    };
+    let unconfirmed = |outcomes: &[Outcome]| {
+        let waits = Some(Verdict::Wait(Reason::Unconfirmed));
+        [1, 2].map(|number| replace_of(outcomes, number).map(|step| step.verdict)) == [waits; 2]
+    };
+    let mut contended = false;
+    for _ in 0..60 {
+        let (_, outcomes) = cell.tick();
+        contended = reserve_fails(&outcomes) && unconfirmed(&outcomes);
+        if contended {
+            break;
+        }
+    }
+    assert!(
+        contended,
+        "the fresh need's write fails beside two waiting replacements"
+    );
+    let unlatched = receipt(&cell, 1).unwrap();
+    assert_eq!((unlatched.held, unlatched.released), (false, false));
+    let sent = [requests(&cell, 1), requests(&cell, 2)];
+    for record in &before {
+        cell.fixture.world.volume(record.active, error());
+    }
+    let marked = |cell: &Cell| {
+        let mut tried = cell.zone.tried.iter();
+        tried.any(|(step, ..)| step.shard() == shard(1) && matches!(step, Step::Replace { .. }))
+    };
+    let mut latched = None;
+    for _ in 0..6 {
+        let (_, outcomes) = cell.tick();
+        let first = replace_of(&outcomes, 1).unwrap();
+        if first.replaced == Some(Replaced::Latched) {
+            latched = Some((first.verdict, reserve_fails(&outcomes), marked(&cell)));
+            break;
+        }
+        assert!(unconfirmed(&outcomes), "{outcomes:?}");
+    }
+    let held = Verdict::Wait(Reason::Held);
+    assert_eq!(latched, Some((held, true, true)));
+    assert_eq!(
+        [requests(&cell, 1), requests(&cell, 2)],
+        [sent[0], sent[1] + 1]
+    );
+    let latched = receipt(&cell, 1).unwrap();
+    assert!(latched.held);
+    let released = peer(&cell).release_hold(&OperatorRelease::diagnosed(), latched.request);
+    let released = released.unwrap().into_value();
+    assert_eq!(
+        released,
+        crate::failover::loss::Receipt {
+            released: true,
+            ..unlatched
+        }
+    );
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap().with_calls(1);
+    cell.zone.bounds = bounds.clone();
+    cell.bounds = bounds;
+    let mut turns = Vec::new();
+    for tick in 1..=6 {
+        let earlier = [requests(&cell, 1), requests(&cell, 2)];
+        let (_, outcomes) = cell.tick();
+        assert!(reserve_fails(&outcomes), "tick {tick}: {outcomes:?}");
+        turns.push([1, 2].map(|number| requests(&cell, number) - earlier[number as usize - 1]));
+    }
+    assert_eq!(turns, [[1, 0], [0, 1]].repeat(3));
 }
 
 /// CALL-ROTATION among detaches whose instances stay listed, at one call a tick and a detach settle time of one
