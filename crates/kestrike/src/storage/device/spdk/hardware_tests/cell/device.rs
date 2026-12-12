@@ -199,7 +199,7 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
     Ok(taken(lock, drawn)?.session().get())
 }
 
-/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker. Every draw passes `drawable`, and the call that makes a store where none stands is that draw or a take of it, with no removal between the two. So [`condemned_at_draw`] has removed a marker that names no standing directory ahead of the store's making.
+/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker. `authorities` passes `drawable` ahead of its draws and `taken` ahead of its take, so [`condemned_at_draw`] removes a marker that names no standing directory before either makes a store.
 fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
     match condemned_at_draw(lock.0.state_dir()) {
         Ok(false) => Ok(()),
