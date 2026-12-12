@@ -1172,3 +1172,15 @@ macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
 pub(crate) use head_form;
+
+pub(crate) enum HeldLog {}
+
+impl HeldLog {
+    pub(crate) unsafe fn begin() -> Option<Self> {
+        None
+    }
+
+    pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
+        None
+    }
+}
