@@ -467,12 +467,16 @@ fn a_refused_reply_is_reported_while_another_process_holds_the_batch_s_streams()
     let start = scripted(&repo, &batch, &started);
     let refused = read_within(&start, Tree::Staged, PROMPT);
     let elapsed = began.elapsed();
-    let holder = fs::read_to_string(repo.repo.join("holder")).expect("the holder is recorded");
-    let holder = holder.trim().parse().expect("the holder's process id");
+    let holder = fs::read_to_string(repo.repo.join("holder")).unwrap_or_else(|error| {
+        panic!("the holder is recorded: {error}; the read gave {refused:?}")
+    });
+    let holder = holder.trim().parse().unwrap_or_else(|error| {
+        panic!("the holder's process id: {error}; the read gave {refused:?}")
+    });
     // Dropping `holder` attempts to send SIGKILL through its pidfd, including during panic
     // unwinding.
-    let holder =
-        Pinned::carrying(holder, "HOLDER", OsStr::new(&token)).expect("the holder is pinned");
+    let holder = Pinned::carrying(holder, "HOLDER", OsStr::new(&token))
+        .unwrap_or_else(|error| panic!("the holder is pinned: {error}; the read gave {refused:?}"));
     let sentence = refused.expect_err("the reply is refused");
     assert!(
         sentence.contains("which is not that blob's header and bytes"),
