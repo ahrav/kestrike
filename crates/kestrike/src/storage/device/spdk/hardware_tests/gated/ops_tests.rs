@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::measure::{Stopped, clock_us};
-use super::super::cell::ops::{Op, Ops, Outcome, Request, content, key_bytes};
+use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, content, key_bytes};
 use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
@@ -15,9 +15,10 @@ use super::owner::{Drain, Tenured, boot_ticks};
 use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by};
 use super::sizing::Pattern;
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::failover::records::CoveragePage;
+use crate::failover::records::{CoveragePage, Layout};
 use crate::net::link::{Faults, Net, TxRelease};
 use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
+use crate::storage::DomainReport;
 use crate::storage::device::disk::CommandToken;
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -834,27 +835,16 @@ fn holding_delta_writes(
     held
 }
 
-#[test]
-fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_and_hits_warm() {
-    let setup = owner_setup();
-    let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let mut doubled = Doubled::new();
-    let class = largest_class();
-    let mut requests: Vec<_> = (0..4).map(|key| fill(key, 1, class)).collect();
-    requests.extend((0..3).map(|key| invalidate(key, 1)));
-    let refill = fill(0, 2, class);
-    requests.push(refill);
-    let pattern = Pattern {
-        fills: 5,
-        invalidations: 3,
-    };
-    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
-        .unwrap()
-        .layout;
+type AtRefill = Rc<Cell<Option<(Option<DomainReport>, usize)>>>;
+
+fn holding_removals_until(
+    rig: &mut Sim<'_>,
+    layout: &Layout,
+    refill: Request,
+) -> (Plant, AtRefill, Rc<RefCell<Vec<CommandToken>>>) {
     let first = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
     let holding = Rc::new(Cell::new(false));
-    let held = holding_delta_writes(&mut rig, first..layout.units, Rc::clone(&holding));
+    let held = holding_delta_writes(rig, first..layout.units, Rc::clone(&holding));
     let (refilling, at_refill) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
     let (asking, counted, seen_held) = (
         Rc::clone(&refilling),
@@ -883,13 +873,39 @@ fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_a
         link: Some(link),
         ..Plant::default()
     };
+    (plant, at_refill, held)
+}
+
+fn unhooked() {
+    super::owner::DOMAIN.with(|domain| domain.borrow_mut().take());
+    super::owner::SERVICING.with(|hook| hook.borrow_mut().take());
+}
+
+#[test]
+fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_and_hits_warm() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let mut requests: Vec<_> = (0..4).map(|key| fill(key, 1, class)).collect();
+    requests.extend((0..3).map(|key| invalidate(key, 1)));
+    let refill = fill(0, 2, class);
+    requests.push(refill);
+    let pattern = Pattern {
+        fills: 5,
+        invalidations: 3,
+    };
+    let layout = super::sizing::sized(&shape(), pattern, &super::owner::BOUNDS)
+        .unwrap()
+        .layout;
+    let (plant, at_refill, held) = holding_removals_until(&mut rig, &layout, refill);
     let run = Run {
         pattern,
         ..Run::of(1)
     };
     let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
-    super::owner::DOMAIN.with(|domain| domain.borrow_mut().take());
-    super::owner::SERVICING.with(|hook| hook.borrow_mut().take());
+    unhooked();
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let told = replied(&replies);
     assert!(told.iter().all(|told| *told == Replied::Acked), "{told:?}");
@@ -926,6 +942,102 @@ fn a_refill_behind_invalidations_whose_removals_stay_unwritten_is_acknowledged_a
     assert_eq!(hit(&told[0]), Some(&bytes(0, 2, class)[..]), "{told:?}");
     assert_eq!(told[1..3], [Replied::Miss, Replied::Miss], "{told:?}");
     assert_eq!(hit(&told[3]), Some(&bytes(3, 1, class)[..]), "{told:?}");
+}
+
+#[test]
+fn a_warm_tenure_under_other_class_pairs_retires_restored_objects_and_judges_an_oversized_get() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (half, small) = (16_000, 64);
+    let pair = |metadata, body| Class { metadata, body };
+    let whole = Shape {
+        classes: vec![pair(half, half)],
+        ..shape()
+    };
+    let split = Shape {
+        classes: vec![pair(half, small), pair(small, half)],
+        ..shape()
+    };
+    let filled = Pattern {
+        fills: 3,
+        invalidations: 0,
+    };
+    let first = Run {
+        shape: whole.clone(),
+        pattern: filled,
+        ..Run::of(1)
+    };
+    let fills: Vec<_> = (0..3).map(|key| fill(key, 1, 0)).collect();
+    let served_by = (&mut rig, &mut doubled, &setup);
+    let (tenured, replies) = served(served_by, first, Plant::default(), &fills);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(replied(&replies), vec![Replied::Acked; 3]);
+
+    let pattern = Pattern {
+        fills: 1,
+        invalidations: 2,
+    };
+    let bounds = &super::owner::BOUNDS;
+    let recorded = super::sizing::sized(&whole, filled, bounds).unwrap().layout;
+    let needed = super::sizing::sized(&split, pattern, bounds)
+        .unwrap()
+        .layout;
+    assert_eq!(super::sizing::carried(&recorded, &needed), Ok(()));
+    let refill = fill(3, 1, 0);
+    let (plant, at_refill, held) = holding_removals_until(&mut rig, &recorded, refill);
+    let (plant, log) = logged(plant);
+    let requests = [
+        invalidate(0, 1),
+        invalidate(1, 1),
+        refill,
+        get(2, 0),
+        get(3, 0),
+    ];
+    let second = Run {
+        shape: split.clone(),
+        pattern,
+        ..Run::of(2)
+    };
+    let served_by = (&mut rig, &mut doubled, &setup);
+    let (tenured, replies) = served(served_by, second, plant, &requests);
+    unhooked();
+    assert_eq!(
+        (tenured.open, &tenured.stopped, tenured.installed),
+        (Opened::Warm, &Stopped::Clean, 3),
+        "{tenured:?}"
+    );
+    let (told, seen) = (replied(&replies), seen(&log));
+    assert_eq!(told[..3], vec![Replied::Acked; 3], "{seen:?}");
+    let Some((Some(domain), writes)) = at_refill.get() else {
+        panic!(
+            "no domain report as the refill started: {:?}",
+            at_refill.get()
+        );
+    };
+    assert!(
+        writes > 0,
+        "a REMOVE block stayed unwritten as the refill started"
+    );
+    let class_units = (split.largest().unwrap() / crate::storage::IO_UNIT) as u64 + 2;
+    let restored = (2 * half).div_ceil(crate::storage::IO_UNIT) as u64;
+    assert!(restored > class_units, "{restored} {class_units}");
+    assert!(domain.retired_units >= 2 * restored, "{domain:?}");
+    assert!(domain.retired_units < domain.retired_limit, "{domain:?}");
+    assert!(domain.free_slots > domain.min_free_slots, "{domain:?}");
+    assert!(domain.claimable_units >= class_units, "{domain:?}");
+    assert!(held.borrow().is_empty(), "the hold ended with the refill");
+
+    let over = Seen::Fetched(Fetched::Complete, 2 * half);
+    assert!(seen.contains(&over), "{seen:?}");
+    let judged = matches!(
+        &told[3],
+        Replied::Hit { version: 0, bytes, judged_error: true, .. } if bytes.is_empty()
+    );
+    assert!(judged, "{told:?}");
+    let fresh = content(SEED, 3, 1, split.classes[0].staged());
+    assert_eq!(hit(&told[4]), Some(&fresh[..]), "{told:?}");
 }
 
 fn raising(

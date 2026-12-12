@@ -53,7 +53,7 @@ pub(crate) fn sized(
         ));
     }
     let slots = object_slots(shape)?;
-    backlog_units(shape, pattern)?;
+    let records = retirements(shape, pattern)?;
     let cap = (shape.keys.checked_mul(EXTENTS))
         .ok_or("keys: the entry cap")?
         .max(slots);
@@ -68,9 +68,7 @@ pub(crate) fn sized(
     let margins = (bounds.step.checked_add(bounds.margin))
         .and_then(|margins| margins.checked_mul(2))
         .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
-    let delta = (pattern.fills.checked_add(pattern.invalidations))
-        .zip(margins)
-        .and_then(|(records, margins)| records.checked_add(margins))
+    let delta = (margins.and_then(|margins| records.checked_add(margins)))
         .ok_or("pattern: the delta blocks")?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
@@ -111,27 +109,29 @@ pub(crate) fn carried(recorded: &Layout, needed: &Layout) -> Result<(), String> 
     ))
 }
 
-/// `record_units` is the largest class's charge in units, the gated storage's `Cmax`.
+/// `record_units` bounds the unit charge for one object in the shape's largest class.
 fn record_units(shape: &Shape) -> Result<u64, String> {
     Ok((shape.largest()? / IO_UNIT) as u64 + 2)
 }
 
-/// `retired_slots` is two of the largest class's charges; the slot pool keeps that many slots for retired objects.
 fn retired_slots(shape: &Shape) -> Result<u64, String> {
     Ok(record_units(shape)?.saturating_mul(2).max(1))
 }
 
-/// `backlog_units` is one largest charge for each fill and each invalidation of `pattern`, and at least two largest
-/// charges. `backlog_units` refuses a pattern whose fills and invalidations outnumber [`retired_slots`].
-fn backlog_units(shape: &Shape, pattern: Pattern) -> Result<u64, String> {
+fn retirements(shape: &Shape, pattern: Pattern) -> Result<u64, String> {
     let retirements = (pattern.fills.checked_add(pattern.invalidations))
         .ok_or("pattern: the retirement backlog")?;
-    let (charge, slots) = (record_units(shape)?, retired_slots(shape)?);
+    let slots = retired_slots(shape)?;
     if retirements > slots {
         return Err(format!(
             "pattern: {retirements} fills and invalidations pass the slot pool's {slots} slots for retired objects"
         ));
     }
+    Ok(retirements)
+}
+
+/// The retired watermark holds every retirement of the pattern at `charge` units, with a floor of two charges.
+fn backlog_units(retirements: u64, charge: u64) -> Result<u64, String> {
     let backlog = (retirements.checked_mul(charge)).ok_or("pattern: the retirement backlog")?;
     Ok(backlog.max(charge.saturating_mul(2)))
 }
@@ -207,8 +207,8 @@ pub(crate) fn storage(
         reader_limit: 2,
         volume,
     };
-    let backlog = backlog_units(shape, pattern)?;
-    let validated = watermarked(&mut config, backlog)?;
+    let retirements = retirements(shape, pattern)?;
+    let (validated, backlog) = watermarked(&mut config, (retirements, record_units))?;
     resident(shape, &validated, (slots as u64, backlog))?;
     let limits = [slots; SHARDS];
     let fills = [shape.concurrency.max(1) as usize; SHARDS];
@@ -267,8 +267,15 @@ fn resident(
     }
 }
 
-fn watermarked(config: &mut StorageConfig, retired_units: u64) -> Result<ValidatedConfig, String> {
+fn watermarked(
+    config: &mut StorageConfig,
+    (retirements, class_units): (u64, u64),
+) -> Result<(ValidatedConfig, u64), String> {
     let refused = |error| format!("storage config: {error:?}");
+    config.volume.maintenance = None;
+    let bare = config.validate().map_err(refused)?;
+    let charge = bare.largest_geometry().units(0).max(class_units);
+    let retired_units = backlog_units(retirements, charge)?;
     let marks = |low_units| {
         Some(VolumeWatermarks {
             low_units,
@@ -276,13 +283,11 @@ fn watermarked(config: &mut StorageConfig, retired_units: u64) -> Result<Validat
             retired_units,
         })
     };
-    config.volume.maintenance = None;
-    let ceiling = config.validate().map_err(refused)?.placeable_ceiling();
-    config.volume.maintenance = marks(ceiling);
+    config.volume.maintenance = marks(bare.placeable_ceiling());
     let puts = crate::net::owner_tests::OWNER.put.puts;
     let floor = (config.validate().map_err(refused)?)
         .structural_floor(puts)
         .map_err(refused)?;
     config.volume.maintenance = marks(floor);
-    config.validate().map_err(refused)
+    Ok((config.validate().map_err(refused)?, retired_units))
 }
