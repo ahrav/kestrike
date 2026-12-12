@@ -1818,6 +1818,59 @@ fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_l
     assert_eq!(retagged, Err(Unlisted), "two readable copies that differ");
 }
 
+#[test]
+fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
+    let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
+    let unread = format!("{first}<item><key><k>Name</k></key><value>x</value></item>");
+    let id = "vol-00000000000000d01";
+    let row = |tags: &str| {
+        let row = volume_row(id, "in-use", &[]);
+        let tags = format!("<size>500</size><tagSet>{tags}</tagSet>");
+        row.replacen("<size>500</size>", &tags, 1)
+    };
+    let one_page = |copies: [&str; 3]| {
+        let rows: String = copies.iter().map(|tags| row(tags)).collect();
+        let volumes = ok(&format!(
+            "<DescribeVolumesResponse><volumeSet>{rows}</volumeSet></DescribeVolumesResponse>"
+        ));
+        let statuses =
+            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+        zone(vec![volumes, statuses], 1).0
+    };
+    let three_pages = |copies: [&str; 3]| {
+        let mut bodies = zone_bodies();
+        for (page, tags) in copies.iter().enumerate() {
+            bodies[page] = prepended(&bodies[page], "volumeSet", &row(tags));
+        }
+        zone(answers(&bodies), 3).0
+    };
+    let differing = [
+        [&first, &unread, &second],
+        [&unread, &first, &second],
+        [&first, &second, &unread],
+        [&second, &unread, &first],
+    ];
+    for order in differing {
+        let copies = order.map(String::as_str);
+        assert_eq!(one_page(copies), Err(Unlisted), "{copies:?}");
+        assert_eq!(three_pages(copies), Err(Unlisted), "{copies:?}");
+    }
+    let agreeing = [
+        [&first, &unread, &first],
+        [&unread, &first, &first],
+        [&first, &first, &unread],
+    ];
+    for order in agreeing {
+        let copies = order.map(String::as_str);
+        for view in [one_page(copies), three_pages(copies)] {
+            let view = view.unwrap();
+            let own = view.iter().filter(|row| row.volume.as_str() == id);
+            let layouts: Vec<Option<Layout>> = own.map(|row| row.layout).collect();
+            assert_eq!(layouts, [None; 3], "{copies:?}");
+        }
+    }
+}
+
 /// An item whose key is repeated or nested can hide a second layout tag,
 /// so a row that holds one beside a well-formed `kestrike:layout` item
 /// lists with its capacity and the stated layout `None`. The same layout

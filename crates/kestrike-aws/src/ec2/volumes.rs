@@ -149,6 +149,7 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
         let deadline = self.client.deadline_from_now();
         let mut listed: Vec<(VolumeId, Row)> = Vec::new();
         let mut rows = BTreeMap::new();
+        let mut stated = BTreeMap::new();
         self.listing
             .read(&mut self.client, &ZONE_VOLUMES, deadline, |item| {
                 let volume = volume_id(item)?;
@@ -159,13 +160,19 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     units: capacity(item)?,
                     tags: stated_layout(item)?,
                 };
-                match rows.insert(volume, listed.len()) {
-                    Some(prior) if !same_row(&listed[prior].1, &row) => Err(Unlisted),
-                    _ => {
-                        listed.push((volume, row));
-                        Ok(())
+                let prior = rows.insert(volume, listed.len());
+                let moved = prior.is_some_and(|prior| !same_row(&listed[prior].1, &row));
+                let restated = match row.tags {
+                    Tags::Read(layout) => {
+                        (stated.insert(volume, layout)).is_some_and(|first| first != layout)
                     }
+                    Tags::Unread => false,
+                };
+                if moved || restated {
+                    return Err(Unlisted);
                 }
+                listed.push((volume, row));
+                Ok(())
             })?;
         let mut statuses = BTreeMap::new();
         self.listing
@@ -222,9 +229,7 @@ enum Tags {
 }
 
 fn same_row(first: &Row, second: &Row) -> bool {
-    let tags = [first.tags, second.tags];
     (first.state, first.units) == (second.state, second.units)
-        && (tags[0] == tags[1] || tags.contains(&Tags::Unread))
         && sorted(&first.attachments) == sorted(&second.attachments)
 }
 
