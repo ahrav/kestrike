@@ -121,9 +121,12 @@ fn retired_units(shape: &Shape) -> Result<u64, String> {
 /// The object slot pool holds one object of every key, one object of each PUT the endpoint admits at once, the
 /// retired objects the allowance admits at one unit each, and the one slot the watermarks keep free.
 pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
-    let puts = u64::from(crate::net::owner_tests::OWNER.put.puts);
+    let (puts, retired) = (
+        u64::from(crate::net::owner_tests::OWNER.put.puts),
+        retired_units(shape)?,
+    );
     (shape.keys.checked_add(puts))
-        .and_then(|slots| slots.checked_add(retired_units(shape).ok()?))
+        .and_then(|slots| slots.checked_add(retired))
         .and_then(|slots| slots.checked_add(1))
         .ok_or_else(|| "keys: past u64".to_owned())
 }
@@ -213,11 +216,12 @@ fn resident(shape: &Shape, validated: &ValidatedConfig) -> Result<(), String> {
     let refused = |error| format!("storage config: {error:?}");
     let puts = crate::net::owner_tests::OWNER.put.puts;
     let low = validated.structural_floor(puts).map_err(refused)?;
+    let retired = retired_units(shape)?;
     let charge = (validated.structural_floor(1).map_err(refused)?)
         .saturating_sub(validated.structural_floor(0).map_err(refused)?);
     let charged = (shape.keys.checked_add(u64::from(puts)))
         .and_then(|objects| objects.checked_mul(charge))
-        .and_then(|units| units.checked_add(retired_units(shape).ok()?));
+        .and_then(|units| units.checked_add(retired));
     let lost = object_slots(shape)?.checked_mul(charge.saturating_sub(1));
     let needed = (charged.zip(lost))
         .and_then(|(charged, lost)| charged.checked_add(lost))

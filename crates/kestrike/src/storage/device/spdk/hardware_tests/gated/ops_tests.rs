@@ -670,6 +670,63 @@ fn a_refill_of_every_resident_key_evicts_none_and_a_warm_tenure_hits_each_refill
     }
 }
 
+#[test]
+fn a_refill_behind_a_cut_get_of_the_same_key_evicts_no_other_key() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let keys = shape().keys;
+    let class = |key: u64| usize::from(key.is_multiple_of(4));
+    let mut requests: Vec<_> = (0..keys).map(|key| fill(key, 1, class(key))).collect();
+    for key in (0..keys).step_by(4) {
+        requests.extend([get(key, class(key)), fill(key, 2, class(key))]);
+    }
+    let refills = keys.div_ceil(4);
+    let pattern = Pattern {
+        fills: keys + refills,
+        invalidations: 0,
+    };
+    let first = Run {
+        pattern,
+        ..Run::of(1)
+    };
+    let (plant, log) = logged(lossy(Op::Get, 3));
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), first, plant, &requests);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    let fills = |told: &&Replied| **told != Replied::Error;
+    assert!(
+        told.iter()
+            .filter(fills)
+            .all(|told| *told == Replied::Acked),
+        "{told:?}"
+    );
+    let short = |seen: &Seen| matches!(seen, Seen::Fetched(fetched, taken) if *fetched != Fetched::Complete && *taken > 0);
+    assert!(seen(&log).iter().any(short), "{:?}", log.borrow());
+
+    let gets: Vec<_> = (0..keys).map(|key| get(key, class(key))).collect();
+    let second = Run {
+        pattern,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    for (key, told) in (0..keys).zip(replied(&replies)) {
+        let version = if key.is_multiple_of(4) { 2 } else { 1 };
+        assert_eq!(
+            hit(&told),
+            Some(&bytes(key, version, class(key))[..]),
+            "key {key}"
+        );
+    }
+}
+
 fn raising(
     flags: Vec<Arc<AtomicBool>>,
     at: impl Fn(Request, Option<Outcome>) -> bool + 'static,

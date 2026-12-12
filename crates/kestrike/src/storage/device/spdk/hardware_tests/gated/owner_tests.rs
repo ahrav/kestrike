@@ -755,10 +755,7 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
     let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
     for keys in [1, shape().keys, 100] {
         let slots = sizing::object_slots(&keyed(keys)).unwrap();
-        assert!(
-            slots > keys + puts + retired,
-            "{keys} keys: {slots} slots"
-        );
+        assert!(slots > keys + puts + retired, "{keys} keys: {slots} slots");
     }
 
     let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
