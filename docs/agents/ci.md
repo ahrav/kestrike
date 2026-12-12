@@ -144,8 +144,9 @@ Pull requests and pushes to `main` run, in dependency order:
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
-   library test executable's close-on-exec marking and Linux 6.9 for its
-   watcher's group signal: on an older kernel the cases of
+   library test executable's close-on-exec marking, Linux 6.9 for its
+   watcher's group signal, and a user namespace that its user can make for
+   one run of the in-flight case: on an older kernel the cases of
    `restart::watcher::tests` that end a role and require its stand-ins' end
    fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
@@ -856,8 +857,11 @@ when the step's test selection or the nightly pin changes.
   declaration and the installed files on the lane's host, makes `DIR` with
   its parents, writes `identity.json` and `pins.txt` there, prints
   `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
-  reads `DIR/cargo-config.json` and refuses a `build` key, an `env` name or a
-  table that shapes the build; a `target` table that equals the repository's
+  reads `DIR/cargo-config.json`, the projection of Cargo's merged
+  configuration that `cargo-config record` writes
+  ([The tool cargo-config](tools.md#the-tool-cargo-config)), and refuses a
+  `build` key, an `env` name or a
+  table that shapes the build, `paths` among them; a `target` table that equals the repository's
   aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
   with both streams empty where it admits the file.
   `derive --profile PROFILE --evidence DIR --revision SHA` judges the case
@@ -3535,7 +3539,8 @@ require:
   (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
   process holds the lock's descriptor itself and a program its cases start
   holds no copy of it. When the kernel or a policy refuses the call, such a
-  program inherits the descriptor and holds a copy of the lock while it runs. After
+  program inherits a copy of the descriptor, and the lock stays held until
+  that copy closes too or a holder unlocks. After
   the abrupt end of a test process, a watcher ends the stand-ins that the
   process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
   process groups they lead; on an older kernel it ends each stand-in alone.
@@ -3543,7 +3548,10 @@ require:
   `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
   which fails the row when the marking, the fork handlers or the watcher's
   start failed in the process that runs the row's cases; it does not read
-  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`). In a
+  run that includes the case, such as the workspace suite, the case also
+  fails when no filter of the row's command selects it; the row itself
+  runs without the case once its filter stops selecting it.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
@@ -4697,6 +4705,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
+  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
+  on standard error, ahead of their cleanup and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds

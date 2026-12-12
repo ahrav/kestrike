@@ -183,7 +183,11 @@ impl BuildScratch {
 
 impl Drop for BuildScratch {
     fn drop(&mut self) {
-        Self::told(&self.cleared(), std::io::stderr().lock());
+        let mut lines = Vec::new();
+        Self::told(&self.cleared(), &mut lines);
+        if !super::said::kept(format_args!("{}", String::from_utf8_lossy(&lines))) {
+            let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), &lines);
+        }
     }
 }
 
