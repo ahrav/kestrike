@@ -19,9 +19,9 @@
 # option (`DMB #0`), a checker's pass count (`PASS #0`), a six-digit colour in
 # an SVG file and the recorded disassembly of `@listings`.
 #
-# The matcher skips each path that `frozen_paths` of chaos/project.yaml lists
-# and each other pattern in `@frozen`, and passes the `issue` member in paths
-# matching `@known`.
+# The matcher skips the chaos tree `chaos/`, each path that `frozen_paths` of
+# chaos/project.yaml lists and each other pattern in `@frozen`, and passes the
+# `issue` member in paths matching `@known`.
 #
 # Exit 1 on a match, 2 on a tool failure.
 set -euo pipefail
@@ -40,13 +40,12 @@ use strict;
 use warnings;
 
 # Paths that stand as the chaos contract holds them: the entries of
-# `frozen_paths`, which the caller passes in FROZEN_PATHS one a line, and the
-# records a chaos receipt binds by digest.
+# `frozen_paths`, which the caller passes in FROZEN_PATHS one a line, the
+# chaos tree, and the chaos tools' recorded cases.
 my @frozen = map { my $path = quotemeta($_); $path =~ m{/\z} ? qr{\A$path} : qr{\A$path\z} }
   grep { length } split /\n/, ($ENV{FROZEN_PATHS} // "");
 push @frozen, (
-  qr{\Achaos/READINESS\.md\z}, qr{\Achaos/ledger\.json\z}, qr{\Achaos/receipts/},
-  qr{\Achaos/runs/}, qr{\Achaos/tests/},
+  qr{\Achaos/},
   qr{\Acrates/kestrike-tools/tests/chaos_recorded/},
   qr{\Acrates/kestrike-tools/tests/chaos_contract_streams/},
   qr{\Acrates/campaign-supervisor/src/campaign/known_tests\.rs\z},

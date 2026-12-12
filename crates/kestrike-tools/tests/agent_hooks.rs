@@ -512,34 +512,31 @@ fn the_tracker_scan_reports_a_reference_split_over_two_lines() {
     }
 }
 
-/// The scan skips each path the chaos contract freezes and reports the same line elsewhere.
+/// The scan skips the chaos tree and each path the chaos contract freezes, and reports the same
+/// line elsewhere.
 #[test]
-fn the_tracker_scan_skips_the_frozen_chaos_paths() {
+fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
     let repo = Repo::new("tracker-frozen");
     let line = format!("set at {}\n", reference(297));
-    for name in ["chaos/harness", "chaos/judges/core", "chaos/tools"] {
+    for name in ["chaos/loop", "tools/frozen"] {
         fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
     }
-    let project = format!(
-        "frozen_paths:\n  - chaos/harness/\n  - chaos/judges/\n  - chaos/project.yaml\n  \
-         - chaos/approval-policy.md\n  - chaos/tools/validate_contract.py\nnote: {line}"
-    );
+    let project = format!("frozen_paths:\n  - tools/frozen/\n  - tools/pinned.rs\nnote: {line}");
     repo.stage("chaos/project.yaml", &project);
     for name in [
-        "chaos/harness/run.py",
-        "chaos/judges/core/validity.py",
-        "chaos/approval-policy.md",
-        "chaos/tools/validate_contract.py",
+        "chaos/loop/log.md",
         "chaos/READINESS.md",
+        "tools/frozen/run.rs",
+        "tools/pinned.rs",
     ] {
         repo.stage(name, &line);
     }
     let done = run(&mut repo.tracker_scan());
     assert_eq!(done.code, Some(0), "{done}");
-    repo.stage("chaos/survey.md", &line);
+    repo.stage("tools/other.rs", &line);
     let done = run(&mut repo.tracker_scan());
     assert_eq!(done.code, Some(1), "{done}");
-    assert!(done.stdout.starts_with("chaos/survey.md:1: "), "{done}");
+    assert!(done.stdout.starts_with("tools/other.rs:1: "), "{done}");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-# Final report: the rehearsal chaos loop of registered-escape-enrolled-chaos
+# Final report: the rehearsal chaos loop of #304
 
 The rehearsal campaign ran under the rehearsal freeze
 `4626ec2457a1ce6fe2b376216a0503b2f917043c`, from its first iteration at
@@ -14,7 +14,7 @@ merge of start-c05 changed the runs, the receipts and the frozen paths after it,
 ## The end
 
 The campaign ended when the workstream's lead limited this step's runs at 22:32 UTC.
-chaos-contract sends a unit's stop conditions and the rehearsal freeze to the workstream's lead
+#297 sends a unit's stop conditions and the rehearsal freeze to the workstream's lead
 ("Stop conditions", M0-5) and names no delegation of a campaign's end. The run rules'
 rule 11 names four ends, and this end is none of them: it is the lead's ruling, relayed to
 this session by the campaign, and no owner message or commit outside the sessions
@@ -23,7 +23,7 @@ this step build the whole of your ticket and prove the path end to end (the esca
 enrollment, the render, a short loop with the audit, the guide), open your draft, and say
 at its top that the rehearsal of record, with its freeze id, is run again by a later step
 of this chain that I add once the three tickets below you are final. Keep this step's
-runs few: two or three, not the budget of twelve." The body of the escape-chaos-scenario-rehearsal change quotes
+runs few: two or three, not the budget of twelve." The body of pull request blotter pull request 2126 quotes
 it too. This ticket's reading of the loop's rule on ends is
 `runs_required` decided runs of the rehearsal's build for each scenario, or the budget;
 the campaign stopped before it, with one scenario at its count. The lead adds a later
@@ -63,14 +63,14 @@ audited it with `chaos-finding-audit` and returned accept, with a command or a f
 each check: `chaos/loop/audits/loop-escape-1.md`. Its brief was `worker-prompt.md`, with
 the path of `run-rules.md` and its one item, the audit of the run `loop-escape-1`, as the
 tool text states; the contract paths came from those files. That worker wrote no part of the
-history, which escape-registered-scripted-history added. The finding, in the report format of
+history, which #303 added. The finding, in the report format of
 `docs/agents/simulation.md`, is `chaos/loop/findings/2075-fill-admitted-after-close.md`.
 The fix changes cache behavior, which stops for the owner: `chaos/loop/stops/2075-fix.md`
-is open. The pre-PR review of registered-escape-enrolled-chaos found that the invariant row's `oracle` text
+is open. The pre-PR review of #304 found that the invariant row's `oracle` text
 overstates when its check fails; the row is frozen, so that is the stop note
 `chaos/loop/stops/oracle-text.md`, also open and the owner's to answer, since
 `chaos/approval-policy.md` stops a change to an invariant for the owner. The review of
-the escape-chaos-scenario-rehearsal change found that `trusted_base` described two invariants. The merge of
+pull request blotter pull request 2126 found that `trusted_base` described two invariants. The merge of
 start-c05 replaced those items with ones that cover every invariant's check and control,
 and the stop note `chaos/loop/stops/trusted-base.md`, open for the owner, asks for the
 scope of the 64-pass item and the wording for a control that plants no defect. No change
@@ -90,7 +90,7 @@ whole campaign, a working value the owner has not adopted, which the claim print
 `ks-upload-no-fault` and `ks-cluster-link-faults` have no run at the rehearsal's build,
 so the campaign states no hold for them. No derived scenario ran. The sibling histories
 `k9-placement-across-storage-close` and `k9-promise-after-close` are in no scenario row
-and were not swept here; escape-registered-scripted-history records their 500-root tally.
+and were not swept here; #303 records their 500-root tally.
 
 ## The render
 

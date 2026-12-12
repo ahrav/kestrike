@@ -1,8 +1,8 @@
 # Stop: the 64-pass item of trusted_base reads as every scenario's witness minimum
 
-Rehearsal campaign of registered-escape-enrolled-chaos, under the rehearsal freeze
+Rehearsal campaign of #304, under the rehearsal freeze
 `4626ec2457a1ce6fe2b376216a0503b2f917043c`. Request: the contract is wrong. Found by
-the review of the escape-chaos-scenario-rehearsal change, after the campaign's run. Rewritten at
+the review of pull request blotter pull request 2126, after the campaign's run. Rewritten at
 2026-11-24T04:15Z: the merge of `bsw/bsw-ct1/start-c05` (commit `d09a4bb92`) replaced the
 `trusted_base` items the first text quoted, and commit `74b137023` holds that text.
 

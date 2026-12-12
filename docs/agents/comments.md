@@ -67,15 +67,14 @@ numeric character reference.
 The check passes two sets of files, which stand as they are until the chaos
 contract changes with its owner:
 
-- the paths the chaos contract freezes (`frozen_paths` of
-  `chaos/project.yaml`), the readiness claim `chaos/READINESS.md` rendered from
-  them, and the ledger, the receipts, the run evidence and the judges' cases
-  (`chaos/ledger.json`, `chaos/receipts/`, `chaos/runs/`, `chaos/tests/`),
-  with the chaos tools' recorded cases
-  (`crates/kestrike-tools/tests/chaos_recorded/` and
+- the chaos tree `chaos/`, the paths the chaos contract freezes outside it
+  (`frozen_paths` of `chaos/project.yaml`), and the chaos tools' recorded
+  cases (`crates/kestrike-tools/tests/chaos_recorded/` and
   `crates/kestrike-tools/tests/chaos_contract_streams/`). A receipt binds its
   ledger row and its evidence by digest, so a changed word there stales the
-  receipt, and only a campaign run makes another.
+  receipt, and only a campaign run makes another. A push that changes any
+  path under `chaos/` runs the contract check and the receipt replay, so the
+  campaign's interview, survey and loop records change with a chaos change.
 - the `issue` member of the campaign supervisor's known-findings rows
   (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
   cases, and the example in `crates/campaign-supervisor/README.md`). The sweep

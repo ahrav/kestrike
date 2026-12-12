@@ -8,7 +8,7 @@ sweep of the entry gate below, which ran before any other run.
 
 ## Entry gate: no worker process opens a network connection
 
-The gate, from chaos-contracts-base-stands: before any other run, a sweep's worker processes open no network
+The gate, from #301: before any other run, a sweep's worker processes open no network
 connection. Result: none did. A sweep of `upload` for 60 s with 28 workers ran in a
 new network namespace whose one interface, `lo`, was down, under a trace of every
 network system call, and exited 0.
@@ -23,7 +23,7 @@ script, verbatim:
 
 ```sh
 #!/bin/bash
-# Entry gate of chaos-contracts-base-stands: a sweep of `upload` for 60 s in a network namespace
+# Entry gate of #301: a sweep of `upload` for 60 s in a network namespace
 # with no interface up, traced for every network syscall.
 set -u
 D=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
@@ -83,7 +83,7 @@ What the run printed:
   verified by `sweep` before its first run and after its last
   (`crates/campaign-supervisor/README.md`, "Explore seeds with a sweep").
 - A run is one `campaign sweep` of a new root under its own campaign name, then
-  `sweep-status`, `confirm` and `findings` (chaos-contract, "Words"). The root, its archive and
+  `sweep-status`, `confirm` and `findings` (#297, "Words"). The root, its archive and
   its state live under `/data/tsw/campaigns`, mode 0700, on xfs, as "Host
   requirements" asks.
 - The two profiles of the first ledger: `upload`, a single-owner upload and read-back
@@ -96,12 +96,12 @@ What the run printed:
 
 | Entry point | Does | Real rate | Source |
 | --- | --- | --- | --- |
-| `campaign sweep` | runs seeds of the named profiles in worker processes, with their controls and the scripted histories in turn | no production figure applies: runs go at the rate the worker's cores allow | README, "Explore seeds with a sweep"; chaos-contract, KTD8 |
+| `campaign sweep` | runs seeds of the named profiles in worker processes, with their controls and the scripted histories in turn | no production figure applies: runs go at the rate the worker's cores allow | README, "Explore seeds with a sweep"; #297, KTD8 |
 | `campaign confirm` | admits each listed suspect as a supervised job and records a finding when it fails | one job a suspect | README, "Explore seeds with a sweep" |
 | `campaign fuzz` | runs the worker's fuzz target under libFuzzer | outside this contract | README, "Fuzz the archived worker" |
 
-chaos-contract, "Run sizing": about 349 seed runs a worker-second for `upload` and 74 for
-`cluster-broad` with 28 workers; chaos-contract does not say which runs and which worker time
+#297, "Run sizing": about 349 seed runs a worker-second for `upload` and 74 for
+`cluster-broad` with 28 workers; #297 does not say which runs and which worker time
 its figures divide. The gate above is one 60 s sweep, traced by `strace` in the
 network namespace, with no spread measured. It ran 625,749 runs of every kind in
 60.7 s with 28 workers, about 368 a worker-second on the status document's
@@ -125,7 +125,7 @@ control and history batches.
 | --- | --- | --- | --- |
 | Storage device | the cache's own simulated device | `storage::device::sim`, with the differences of `crates/kestrike/src/storage/device/fidelity_tests.rs` | `docs/agents/simulation.md`, "Determinism lint" and the paragraph on the differences table |
 | Network | the simulated datagram links of each world | the world's links, in one process | README, "Explore seeds with a sweep", on `cluster-swarm` |
-| Clock, entropy, threads | the simulation's controlled interfaces | virtual time and seeded choices; the determinism lint matches listed paths only, and its production-code exceptions leave unverified whether a result depends on host hash keys, host nonces, a contended sleep or warm workers (`project.yaml`, `differs_from_production`) | deterministic-long-horizon-campaigns, C5; `crates/kestrike/clippy.toml`; `docs/agents/simulation.md`, "Determinism lint" |
+| Clock, entropy, threads | the simulation's controlled interfaces | virtual time and seeded choices; the determinism lint matches listed paths only, and its production-code exceptions leave unverified whether a result depends on host hash keys, host nonces, a contended sleep or warm workers (`project.yaml`, `differs_from_production`) | #31, C5; `crates/kestrike/clippy.toml`; `docs/agents/simulation.md`, "Determinism lint" |
 | AWS | the owner's account | not reached by the traced `upload` sweep of the entry gate; no traced sweep covered `cluster-broad`; the worker's role answers the credential probes | the entry gate; "Reach" below |
 | GitHub | the owner | not reached by the traced `upload` sweep of the entry gate; `gh` and `git` push this work | "Reach" below |
 
@@ -140,12 +140,12 @@ in-process datagram links of one world.
   worker in a cgroup of its own with one CPU, 2 GiB and 64 pids by default (README,
   "Controls in a sweep", the paragraph on worker cgroups).
 - Inside a run, owners and clients are logical nodes of one deterministic process
-  (deterministic-long-horizon-campaigns, "Goal"). Production runs a fleet of hosts with EBS volumes and the native
+  (#31, "Goal"). Production runs a fleet of hosts with EBS volumes and the native
   driver, which no sweep runs.
 
 ## Failure history
 
-- chaos-contract, "Problem": 47 cache bugs proven since 2026-11-19 were found by code reading
+- #297, "Problem": 47 cache bugs proven since 2026-11-19 were found by code reading
   and proof lanes, none by a sweep. M0-4 registers one escape.
 - `KNOWN` in `crates/campaign-supervisor/src/campaign/known.rs` is empty at this
   commit: no open finding is registered.
@@ -157,7 +157,7 @@ in-process datagram links of one world.
   `missed`, `covered`, `reached`, `replays`, `suspect_keys` and `uncredited`, and the
   keys `alarm`, `no_pass` and `unreached` when they hold (README, "Explore seeds with
   a sweep" to "Known findings in a sweep"; `caught_rules` from
-  `crates/campaign-supervisor/src/campaign/seeds.rs` and chaos-contract, P-CC-E2). The gate's
+  `crates/campaign-supervisor/src/campaign/seeds.rs` and #297, P-CC-E2). The gate's
   document was 139 KB.
 - `suspects.jsonl` under the root, one line for each listed suspect with its `key`.
 - The output of `campaign findings` after `campaign confirm`.
@@ -176,7 +176,7 @@ in-process datagram links of one world.
 - The guards `every_listed_difference_is_pinned`, `every_row_is_complete`,
   `every_armed_point_is_reached_and_fires_in_the_pinned_roots`,
   `chaos::no_binary_holds_a_chaos_point`, `every_drawn_device_fault_is_honest` and
-  `each_history_replays_in_a_fresh_process` (chaos-contract, "Constraints and Invariants").
+  `each_history_replays_in_a_fresh_process` (#297, "Constraints and Invariants").
 
 ## Deploy and rollback
 
@@ -238,7 +238,7 @@ or by id, stay unprobed, and
 `trusted_base` lists that limit. The workstream's lead was asked for a named fleet
 resource (request `2078-fence-targets`) and ruled that the account-level probes
 stand and that no fleet name enters the repository (decision L037, stated in pull
-request the enroll-simulated-image-cache change, "Asking the lead for help"). Only the owner
+request blotter pull request 2104, "Asking the lead for help"). Only the owner
 can name the fleets; the read or dry run on them then runs on this worker as the
 campaign's identity, `tsw` with the role `bsw-ct1-worker-host`, and the owner records
 that identity with the result. As L037 asked, one
@@ -265,7 +265,7 @@ survey, not a fifth fence.
 | A GET never returns a version older than one collected or removed before it | array `CLUSTER`, judged by `cluster-broad`, caught under `cluster-stale-read` | row `ks-get-not-older-than-collected`; OQ-6 open |
 | A bound slot's record passes its header and chunk checks | array `OBSERVER`, caught under `corrupted` | row `ks-bound-record-passes-its-checks`; OQ-6 open |
 | A healed owner keeps no resources of finished work | the rule caught under `cluster-swarm-leak` | excluded as a hypothesis: OQ-5 open |
-| A required event is reached at its measured rate | the required-event table | excluded: M2-4 added `ks-required-events-reached`, which judges reach at all, and the rate stays excluded until the owner adopts a rate a sweep must sustain |
+| A required event is reached at its measured rate | the required-event table | excluded: M2-4 (#315) added `ks-required-events-reached`, which judges reach at all, and the rate stays excluded until the owner adopts a rate a sweep must sustain |
 | The owner storage's tables agree after every turn | the conservation rule, caught under `leaked` | excluded as `no-oracle` |
 | A recovery profile passes the restart check | the oracle's restart verdict | excluded as `no-control` |
 | Lying and out-of-contract device faults | `every_drawn_device_fault_is_honest`; the row `fault-kinds` | excluded as `out-of-envelope` for M4-4 |

@@ -1,8 +1,8 @@
-# Stop: the fix of several-extent-fill-promised has no run under the contract's declared identity
+# Stop: the fix of #298 has no run under the contract's declared identity
 
-Fix of several-extent-fill-promised, the preserve-tlc-runner-checks change, under the freeze
+Fix of #298, pull request #2326, under the freeze
 `71df2c967b1ab3e6cb99e1c3295db0bd35370600`. Request: a question for the owner, and four
-texts of the contract that are wrong after the fix. The review of the preserve-tlc-runner-checks change at
+texts of the contract that are wrong after the fix. The review of pull request #2326 at
 `a44555e73` found the first two, which item 2 names. A review of the merged pull request,
 read on `main` at `4929e5ad90f5`, found the other two, which item 3 names. This note was
 written again on 2026-11-30 to name them, and commit `82f99ca0b` holds its first text.
@@ -12,7 +12,7 @@ in its status.
 
 ## The finding
 
-**1. No run of record on the fixed build.** the preserve-tlc-runner-checks change fixes the cache and flips
+**1. No run of record on the fixed build.** Pull request #2326 fixes the cache and flips
 the history `k9-placement-across-close` to a pass. A session of the workstream that
 follows the contract's own made three runs of `ks-escape-2075` on the fixed build
 (`016a24a66b00`, the archive of commit `5ead12bce`): each held `ks-escape-2075` and
@@ -60,7 +60,7 @@ item's quote and its "reads the other way" describe the module's text of 25 Nove
 
 The second text is `witness.check` of `ks-no-fill-admitted-after-close` in
 `chaos/ledger.json`: "a run of a scenario whose history declares this violation: the
-history reaches the defect of several-extent-fill-promised with no plant, so a live run of the unfixed cache is
+history reaches the defect of #298 with no plant, so a live run of the unfixed cache is
 broken through the row's rule". With the fix the history expects a pass, so a live run of
 `ks-escape-2075` on the fixed build witnesses the row by holding it, and the caught runs
 under the row's rule come from the control `k9-placement-judged-open` alone. A search of
@@ -73,7 +73,7 @@ which each receipt that names the row records.
 
 1. **A run of record under the declared identity.** A session of the workstream that
    holds the declared role makes the live runs of `ks-escape-2075` on an archive of
-   `main` after the preserve-tlc-runner-checks change merges, after its own fence check, and a pull request
+   `main` after pull request #2326 merges, after its own fence check, and a pull request
    of that workstream records `fixed` as "Statuses" of `docs/agents/chaos.md` states.
    The frozen texts stay as they are until the next freeze. Undo: remove those runs.
 2. **A new freeze that names the identity another way.** The fence rows' `enforced_by`
