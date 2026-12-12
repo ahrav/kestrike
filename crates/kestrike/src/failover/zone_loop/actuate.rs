@@ -94,7 +94,8 @@
 //!   of them runs, reads its listing, and waits `Budget` where it would send its request with one call left. A
 //!   ranked step keeps a call where the survey reads it able to send one: an issued receipt; an open receipt
 //!   over a loss the survey admits; and a created receipt over such a loss whose volume lists available and
-//!   holds its attach event, short of its naming as spare. A step whose effect on the tick is the hold's write
+//!   holds its attach event, short of its naming as spare, while the survey's listing of the volume does not
+//!   show the attach landed. A step whose effect on the tick is the hold's write, the spare naming
 //!   or an alarm that needs no budget keeps none. The call is kept whether or not the step sends one on the
 //!   tick, as behind a settle time. A validated configuration so leaves the `Attach` and `Detach` steps
 //!   `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call moves its `Replace` step
@@ -140,7 +141,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
+use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted, check};
 use crate::failover::loss::{Health, Phase, Provider, Request};
 use crate::failover::reconcile::{
     Binding, ReconcileError, StandbyGate, bindings_hold, reservable, unused,
@@ -845,8 +846,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// outside `Self::free` that the survey reads able to send a call. An issued receipt keeps one: its settling
     /// read needs no admitted loss, and the view does not hold the provider's answer on its layout. An open
     /// receipt keeps one over a loss `complete_loss` admits. A created receipt keeps one over such a loss while
-    /// its volume lists available, holds its attach event short of retired, and the shard record does not name
-    /// it spare, which is where the step's effect is the attach request.
+    /// its volume lists available, holds its attach event short of retired, the shard record does not name it
+    /// spare, and the survey's listing row of the volume fails `attachments::check` for the attaching host's
+    /// instance, which is where the step's effect is the attach request. A row that passes the check shows the
+    /// attach landed: the step's effect is then the spare naming, a write, which a replacement record that
+    /// names another shard or none refuses on every tick.
     fn calls(&self, view: &ZoneView, step: &Step) -> bool {
         let shard = step.shard();
         if self.replace_call(view, step).is_none() || self.free(view, shard) {
@@ -875,7 +879,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
                 let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
-                admitted && available && live && requests
+                let rows = view.volumes.as_ref().ok();
+                let row = rows.and_then(|rows| rows.iter().find(|row| row.volume == made));
+                let listed = attacher.and_then(|host| view.directory.host(host));
+                let landed = row.zip(listed).is_some_and(|(row, entry)| {
+                    check(&row.attachments, &entry.instance, []).is_ok()
+                });
+                admitted && available && live && requests && !landed
             }
         }
     }

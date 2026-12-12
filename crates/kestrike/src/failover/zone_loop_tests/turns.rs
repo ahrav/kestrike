@@ -16,7 +16,7 @@ use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
-use super::actuate::{Cell, reconciler_client, relist, shard};
+use super::actuate::{Cell, plant_record, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::{S, ZONE, error, in_use, volume};
@@ -541,6 +541,7 @@ enum Short {
     Attacher,
     Rejected,
     Ahead,
+    Foreign,
 }
 
 /// CALL-ROTATION keeps a call only for a `Replace` step with a call to send. In each [`Short`] state, shard 3's
@@ -555,6 +556,10 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
         (Short::Attacher, Verdict::Alarm(Reason::Attacher)),
         (Short::Rejected, Verdict::Wait(Reason::Unknown)),
         (Short::Ahead, conflict),
+        (
+            Short::Foreign,
+            Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)),
+        ),
     ];
     for (short, wanted) in cases {
         let (mut cell, before, _) = two_attaches_requesting();
@@ -612,6 +617,11 @@ fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_st
                     (cell.faults.borrow_mut().unwritten).push(Key::Volume(replacement));
                     cell.tick();
                     assert!(cell.zone.rejected.contains_key(&replacement));
+                }
+                Short::Foreign => {
+                    plant_record(&cell, replacement, |held| held.shard = Some(shard(1)));
+                    let attacher = instance(event.host.get());
+                    cell.fixture.world.attach(replacement, attacher);
                 }
                 Short::Ahead => {}
             }

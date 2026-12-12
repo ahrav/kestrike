@@ -2603,7 +2603,12 @@ fn request_times_end_with_the_shards_volume_and_outlast_a_failed_read() {
 }
 
 pub(super) fn plant_volume(cell: &Cell, number: u32, change: impl FnOnce(&mut VolumeRecord)) {
-    let key = Key::Volume(volume(number));
+    plant_record(cell, volume(number), change);
+}
+
+/// Stores `volume`'s record with `change` applied, by a store write that asks no successor rule.
+pub(super) fn plant_record(cell: &Cell, volume: VolumeId, change: impl FnOnce(&mut VolumeRecord)) {
+    let key = Key::Volume(volume);
     let mut store = cell.store().clone();
     let item = store.0.borrow().current(&key).cloned().unwrap();
     let mut planted: VolumeRecord = stored(&store, key);
