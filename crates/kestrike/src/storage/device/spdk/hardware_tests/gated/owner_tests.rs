@@ -724,6 +724,33 @@ fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver
 }
 
 #[test]
+fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_object() {
+    let keyed = |keys| Shape { keys, ..shape() };
+    let puts = u64::from(crate::net::owner_tests::OWNER.put.puts);
+    let largest = shape().largest().unwrap() as u64;
+    let retired = 2 * (largest / crate::storage::IO_UNIT as u64 + 2);
+    for keys in [1, shape().keys, 100] {
+        let slots = sizing::object_slots(&keyed(keys)).unwrap();
+        assert!(
+            slots >= keys + puts + retired + 1,
+            "{keys} keys: {slots} slots"
+        );
+    }
+
+    let sized = sizing::sized(&shape(), PATTERN, &BOUNDS).unwrap();
+    assert!(sizing::storage(&shape(), &sized.layout).is_ok());
+    let packed = Shape {
+        keys: 300,
+        ..shape()
+    };
+    let sized = sizing::sized(&packed, PATTERN, &BOUNDS).unwrap();
+    let refused = sizing::storage(&packed, &sized.layout)
+        .err()
+        .unwrap_or_default();
+    assert!(refused.contains("the resident pattern"), "{refused}");
+}
+
+#[test]
 fn the_sizing_admits_one_extent_refuses_more_and_a_seeded_store_refuses_a_larger_pattern() {
     let class = |body| Shape {
         classes: vec![Class { metadata: 64, body }],
@@ -1233,7 +1260,8 @@ fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_th
 #[test]
 fn the_sizing_refuses_a_key_count_past_the_capture_s_slot_bound_ahead_of_every_store_write() {
     let keyed = |keys| Shape { keys, ..shape() };
-    let bound = sizing::CAPTURE_SLOTS as u64;
+    let overhead = sizing::object_slots(&keyed(0)).unwrap();
+    let bound = sizing::CAPTURE_SLOTS as u64 - overhead + 1;
     let past = sizing::sized(&keyed(bound), PATTERN, &BOUNDS).unwrap_err();
     assert!(past.contains("capture's slot bound"), "{past}");
     let below = sizing::sized(&keyed(bound - 1), PATTERN, &BOUNDS);

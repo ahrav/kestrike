@@ -499,6 +499,57 @@ fn the_pattern_is_acknowledged_and_a_warm_tenure_serves_its_last_fills_and_misse
     }
 }
 
+#[test]
+fn a_refill_of_every_resident_key_evicts_none_and_a_warm_tenure_hits_each_refill() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let keys = shape().keys;
+    let class = |key: u64| usize::from(key % 4 == 0);
+    let requests: Vec<_> = (1..=2)
+        .flat_map(|version| (0..keys).map(move |key| fill(key, version, class(key))))
+        .collect();
+    let fills = requests.len() as u64;
+    let pattern = Pattern {
+        fills,
+        invalidations: 0,
+    };
+    let first = Run {
+        pattern,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        first,
+        Plant::default(),
+        &requests,
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let told = replied(&replies);
+    assert!(told.iter().all(|told| *told == Replied::Acked), "{told:?}");
+
+    let gets: Vec<_> = (0..keys).map(|key| get(key, class(key))).collect();
+    let second = Run {
+        pattern,
+        ..Run::of(2)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        second,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    for (key, told) in (0..keys).zip(replied(&replies)) {
+        assert_eq!(
+            hit(&told),
+            Some(&bytes(key, 2, class(key))[..]),
+            "key {key}"
+        );
+    }
+}
+
 fn raising(
     flags: Vec<Arc<AtomicBool>>,
     at: impl Fn(Request, Option<Outcome>) -> bool + 'static,
