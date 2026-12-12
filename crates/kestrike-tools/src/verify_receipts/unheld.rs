@@ -1,5 +1,6 @@
 //! `lane-read unheld` and the workspace receipt's credit read `MOUNT_CASE` and `unheld.txt`
-//! through these functions: one parse of the list and one count of a passing line serve both.
+//! through these functions: one parse of the list, one reading of a case's line and one count of
+//! a passing line serve both.
 
 use std::sync::LazyLock;
 
@@ -32,6 +33,15 @@ pub fn repeated<'c>(cases: &[&'c str]) -> Option<&'c str> {
     (cases.iter().enumerate())
         .find(|(at, case)| cases[..*at].contains(case))
         .map(|(_, case)| *case)
+}
+
+/// `case_lines` returns each line of `output` that the selection judge's `STARTED` matches, the
+/// test harness's line for a case in any outcome, without its leading `test `. A line ends at a
+/// line feed or at the end of `output`.
+pub fn case_lines(output: &str) -> impl Iterator<Item = &str> {
+    (output.split('\n'))
+        .filter(|line| crate::selector::STARTED.is_match(line))
+        .map(|line| &line["test ".len()..])
 }
 
 /// `stands_once` returns whether exactly one line of `output` equals `line`. A line ends at a line

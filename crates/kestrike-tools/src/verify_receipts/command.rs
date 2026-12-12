@@ -23,7 +23,7 @@ use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::receipt_shape_gap;
 use super::shared::{Crash, dict_of, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
-use super::unheld::{LANE_SCRIPT, mount_cases, passed_once, repeated};
+use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
 use super::values::said;
 use super::workspace::bound_bytes;
 use crate::args::Values;
@@ -129,11 +129,7 @@ fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Te
             )));
         }
     };
-    let found: Vec<&str> = text
-        .split('\n')
-        .filter(|line| crate::selector::STARTED.is_match(line))
-        .map(|line| &line["test ".len()..])
-        .collect();
+    let found: Vec<&str> = case_lines(&text).collect();
     if found.len() == cases.len() && cases.iter().all(|case| passed_once(&text, case)) {
         return Ok(None);
     }

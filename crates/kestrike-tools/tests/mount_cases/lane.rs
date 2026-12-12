@@ -398,16 +398,6 @@ fn a_run_that_fails_behind_five_passing_cases_fails_the_lane_with_its_exit() {
 }
 
 #[test]
-fn a_run_that_passes_another_case_as_well_fails_the_lane_with_the_count_of_lines() {
-    let cases = cases();
-    let mut outcomes = passing(&cases);
-    outcomes.push("bind::another::case ... ok".to_owned());
-    let reason = "unheld.txt holds 11 outcome and body lines, more than one of each for each of the 5 \
-                  cases that mount; see unheld.txt in the evidence";
-    assert_fails_for(&Plan::printing(output(&outcomes, &cases)), reason);
-}
-
-#[test]
 fn a_run_that_changes_a_listing_fails_the_lane_with_five_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);

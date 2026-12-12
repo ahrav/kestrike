@@ -167,6 +167,77 @@ fn the_gap_names_the_first_listed_case_that_did_not_run() {
     assert_eq!(gap(&script(&CASES), ""), unrun(CASES[0]));
 }
 
+fn further(found: usize) -> String {
+    format!(
+        "unheld.txt holds {found} outcome and body lines, more than one of each for each of the 5 \
+         cases that mount"
+    )
+}
+
+/// `word` starts the word on a script that lists `CASES` and on a file that holds `output`.
+fn word(output: &str) -> Result<String, Stop> {
+    let scratch = Scratch::new("unheld-further");
+    let file = |name: &str, text: &str| {
+        let path = scratch.0.join(name);
+        File::create_new(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        path.into_os_string()
+    };
+    unheld(
+        &file("rust-lane.sh", &script(&CASES)),
+        &file("unheld.txt", output),
+    )
+}
+
+/// The file shows the two lines of each listed case once, so the further passing line alone is
+/// the gap.
+#[test]
+fn a_run_that_passes_another_case_as_well_fails_the_lane_with_the_count_of_lines() {
+    let mut outcomes = passing(&CASES);
+    outcomes.push("bind::another::case ... ok".to_owned());
+    let another = output(&outcomes, &CASES);
+    assert_eq!(gap(&script(&CASES), &another), Some(further(11)));
+    assert_eq!(
+        word(&another),
+        Err(Stop::exit(1, "").after(format!("{}\n", further(11))))
+    );
+    assert_eq!(word(&green(&CASES)), Ok(String::new()));
+}
+
+/// Each file shows the two lines of each listed case once and one further line of another case,
+/// in each form the credit reads as a case's line and as a body's line.
+#[test]
+fn one_more_outcome_or_body_line_of_another_case_is_the_gap_and_the_word_exits_1_with_it() {
+    for outcome in [
+        "bind::another::case ... FAILED",
+        "bind::another::case ... ignored",
+        "bind::another::case ... ok, with a note",
+        "bind::another::case - should panic ... ok",
+        "bind::another::case ...",
+        "another case ... ok",
+    ] {
+        let mut outcomes = passing(&CASES);
+        outcomes.push(outcome.to_owned());
+        let stopped = word(&output(&outcomes, &CASES)).expect_err("the word stops");
+        let sentence = format!("{}\n", further(11));
+        assert_eq!((stopped.code, stopped.stdout), (1, sentence), "{outcome}");
+    }
+    for body in ["bind::another::case", ""] {
+        let bodies = [CASES.as_slice(), &[body]].concat();
+        let stopped = word(&output(&passing(&CASES), &bodies)).expect_err("the word stops");
+        let sentence = format!("{}\n", further(11));
+        assert_eq!((stopped.code, stopped.stdout), (1, sentence), "{body:?}");
+    }
+    let mut outcomes = passing(&CASES);
+    outcomes.push("bind::another::case ... ok".to_owned());
+    let bodies = [CASES.as_slice(), &["bind::another::case"]].concat();
+    assert_eq!(
+        word(&output(&outcomes, &bodies)),
+        Err(Stop::exit(1, "").after(format!("{}\n", further(12))))
+    );
+}
+
 /// Each script lacks a declaration of either accepted form, and the output shows the five cases'
 /// lines, so the declaration alone is the gap.
 #[test]

@@ -76,7 +76,8 @@ Pull requests and pushes to `main` run, in dependency order:
    hold and fails unless each runs its body and passes. The run sets
    `KESTRIKE_REQUIRE_BODY`, under which a case's `not run` path fails,
    and writes a new `unheld.txt`, in which the lane requires, once for
-   each listed case, the case's passing line and its `body ran` line.
+   each listed case, the case's passing line and its `body ran` line,
+   and no further line of either kind.
    The lane also fails where that run changed, removed or replaced a
    file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
    step's output and the listings among them. A completed workspace

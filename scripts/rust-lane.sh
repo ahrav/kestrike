@@ -702,8 +702,8 @@ standing() {
 # wherever this host mounts. The command sets KESTRIKE_REQUIRE_BODY, under which a `not run` path of a case fails
 # the case, and passes `--show-output`, which prints what a passing case wrote: a case of the list prints
 # `body ran <case>` once its child has returned from its body through no `not run` path. The lane fails with the
-# gap `lane-read unheld` prints for MOUNT_CASE or for a case's two lines, with the command's exit status where
-# it is other than 0, and with the count where unheld.txt holds a further outcome or body line. Where the suite
+# gap `lane-read unheld` prints for MOUNT_CASE, for a case's two lines or for the count where unheld.txt holds a
+# further outcome or body line, and with the command's exit status where it is other than 0. Where the suite
 # runs held, the suite's own run of each case passes without its body; where it runs unheld the suite repeats this
 # run, and the lane makes it all the same: the workspace receipt requires unheld.txt of every completed lane, and
 # the tool `verify-receipts credit` reads each case's passing line there again, so no evidence stands for a suite
@@ -722,7 +722,7 @@ standing() {
 # comparison reads the lines behind the run by the name of their input and not by a count of lines, so a run that
 # left no regular file to list fails every line.
 unheld_case() {
-  local listed changed name found gap code=0 began=$SECONDS
+  local listed changed name gap code=0 began=$SECONDS
   listed=$(standing)
   for name in list.txt ignored.txt selection.json; do
     [[ $'\n'"$listed"$'\n' =~ $'\n'[0-9a-f]{64}"  ./$name"$'\n' ]] \
@@ -745,11 +745,6 @@ unheld_case() {
   [ "$code" -eq 0 ] || {
     tail -n 40 "$EVIDENCE/unheld.txt"
     fail "the run of the cases that mount outside the hold exited $code; see unheld.txt in the evidence"
-  }
-  found=$(awk '/^test [^[:space:]]+ \.\.\. / || /^body ran / { count++ } END { print count + 0 }' "$EVIDENCE/unheld.txt")
-  [ "$found" -eq $((2 * ${#MOUNT_CASE[@]})) ] || {
-    tail -n 40 "$EVIDENCE/unheld.txt"
-    fail "unheld.txt holds $found outcome and body lines, more than one of each for each of the ${#MOUNT_CASE[@]} cases that mount; see unheld.txt in the evidence"
   }
   for name in "${MOUNT_CASE[@]}"; do
     summary "- $name, a case that mounts, ran its body outside the hold, through no runner, and passed"
