@@ -12,7 +12,7 @@ use crate::failover::report::Gauge;
 use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need};
-use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
+use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Context, Moves, Step, Survey, plan};
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, Exposure, ShardState};
@@ -2016,15 +2016,13 @@ fn a_plan_under_warm_up_withholds_a_refused_end_and_the_first_tick_outside_it_re
     assert_eq!(refused, REFUSED);
 }
 
-/// The instance an end binds is the one the survey's directory lists for the host, and the step reads that row
-/// again before it writes. In the scene of [`unrequestable_slot_host`] the candidate's entry binds no instance
-/// and is stuck at the bound. The survey at the bound plans its end; then the directory takes a later version in
-/// which the candidate's row reads draining, and the loop admits it in an observation ahead of the survey's
-/// actuation. The end step finds the row changed behind the survey, waits `Moved` and writes nothing. The next
-/// tick surveys the row as it stands and its end binds the candidate's instance, which no admitted directory can
-/// change (ONE-IDENTITY), in the one write that ends the entry.
+/// An end binds the instance the admitted survey's directory lists for the host.
+/// At the attach-stuck bound, the survey plans an end for the candidate's unbound entry.
+/// Because the candidate enters `Draining` after the survey plans the end,
+/// `actuate` returns `Discard::Superseded`.
+/// The next survey's end binds the candidate's instance.
 #[test]
-fn an_end_that_binds_waits_where_the_hosts_directory_row_changed_behind_the_survey_and_runs_on_the_next()
+fn a_survey_that_plans_an_end_is_refused_behind_a_drain_of_its_host_and_the_next_survey_s_end_binds()
  {
     let (mut cell, candidate, entry, sighted_us) =
         unrequestable_slot_host(|cell, candidate| rebind(cell, candidate, None));
@@ -2050,12 +2048,10 @@ fn an_end_that_binds_waits_where_the_hosts_directory_row_changed_behind_the_surv
     let row = view.directory.host(candidate).unwrap();
     let draining = crate::failover::zone_loop::directory::DirectoryState::Draining;
     assert_eq!(row.state, draining);
-    let outcomes = cell.actuate(&survey);
-    let ended = outcomes.iter().find(|outcome| outcome.step == end).unwrap();
-    assert_eq!(
-        (ended.verdict, ended.reclaim),
-        (Verdict::Wait(Reason::Moved), None)
-    );
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &survey, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
     assert_eq!(cell.volume(1), before);
     cell.after_actuate();
 

@@ -593,9 +593,4 @@ impl Directory<ReconcilerProjection> {
             .map(|entry| entry.host)
             .collect()
     }
-
-    /// Whether a host `prior` lists holds another planned-request key here, or none.
-    pub fn request_rekeyed(&self, prior: &Self) -> bool {
-        (prior.hosts.iter()).any(|entry| !self.keys.same_request_key(&prior.keys, entry.host))
-    }
 }

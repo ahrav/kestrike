@@ -101,10 +101,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// END-BINDS: the instance the end of `host`'s entry `seq` binds to it, `None` for an entry that binds its
     /// own. An entry that binds none ends with the instance the directory lists for its host, in the row the
-    /// survey read. The step reads that row again in the loop's last admitted directory and waits `Moved` where
-    /// the two differ, so the end runs again on a survey of the row as it stands; a chain of admitted directories
-    /// never gives a host another instance (ONE-IDENTITY in `zone_loop::directory`), so the row a later survey
-    /// reads names the same one. Where the directory lists no entry for the host, or an attach or ended entry of
+    /// survey read. Across a chain of admitted directories, every row for a given host names the same instance
+    /// (ONE-IDENTITY in `zone_loop::directory`). Where the directory lists no entry for the host, or an attach or ended entry of
     /// the surveyed record binds the instance it lists (`end_binds`), the end has no instance to bind. The plan
     /// decides that from the same directory and record, plans no `End` for such an entry (`Zone::ends`) and names
     /// its host in `Plan::refused` (`Zone::refused`). A step that is handed one all the same alarms `Binding` on
@@ -114,7 +112,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ///
     /// The step's verdict where it binds nothing and ends nothing.
     fn binding(
-        &self,
         view: &ZoneView,
         held: &VolumeRecord,
         host: Host,
@@ -129,10 +126,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(row) = view.directory.host(host) else {
             return Err(Verdict::Alarm(Reason::Binding));
         };
-        let admitted = self.directory.as_ref();
-        if admitted.and_then(|directory| directory.host(host)) != Some(row) {
-            return Err(Verdict::Wait(Reason::Moved));
-        }
         if end_binds(held, host, row.instance).is_none() {
             return Err(Verdict::Alarm(Reason::Binding));
         }
@@ -153,7 +146,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(seq) = records.active.live(host) else {
             return (Verdict::Wait(Reason::Moved), None);
         };
-        let lookup = match self.binding(tick.view, &records.active, host, seq) {
+        let lookup = match Self::binding(tick.view, &records.active, host, seq) {
             Ok(lookup) => lookup,
             Err(verdict) => return (verdict, None),
         };

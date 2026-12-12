@@ -557,14 +557,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 return Ok(next);
             }
             next.succeeds(held).map_err(Source::Succession)?;
-            let rekeyed = next.rekeyed(held);
-            // TICK-ORDER: the latest survey planned without this hold, read its reports under the earlier report
-            // keys, and seals its requests under the earlier request keys.
-            let held_on = next.zone_hold() && !held.zone_hold();
-            if held_on || !rekeyed.is_empty() || next.request_rekeyed(held) {
-                self.survey.revoke();
-            }
-            for host in rekeyed {
+            // TICK-ORDER: the latest survey's plan reads `held`, and `next` replaces `held` as the loop's directory.
+            self.survey.revoke();
+            for host in next.rekeyed(held) {
                 self.reports.forget(host);
                 self.tags.remove(&host);
                 self.refused.remove(&host);
@@ -585,7 +580,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let zone: Vec<Host> = directory.zone_hosts().map(|entry| entry.host).collect();
         self.telemetry.track(&zone);
         let (mut unanswered, mut dropped) = (BTreeSet::new(), 0);
-        let mut accepted = false;
         for entry in directory.zone_hosts() {
             let host = entry.host;
             let standing = self.refused.remove(&host);
@@ -605,8 +599,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         self.tags.insert(host, tag);
                     }
                     self.telemetry.forget(host);
+                    self.survey.revoke();
                     self.reports.accepted(report, admission, now_us);
-                    accepted = true;
                 }
                 Err(ReportError::Duplicate) if self.tags.get(&host).copied() == tag => {
                     self.telemetry.forget(host);
@@ -628,11 +622,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for &host in &unanswered {
             self.reports.unanswered(host, now_us);
-        }
-        // TICK-ORDER: the latest survey holds the report this one replaces, and the deploy phase reads a host's
-        // freshness from the loop's report memory at the actuation.
-        if accepted {
-            self.survey.revoke();
         }
         (unanswered, dropped)
     }

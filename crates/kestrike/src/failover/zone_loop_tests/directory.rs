@@ -697,11 +697,8 @@ fn a_request_key_change_alone_breaks_the_repeat_and_keeps_the_host_s_report_stat
     let requested = Directory::<ReconcilerProjection>::new(listing.clone(), requested).unwrap();
     assert!(!requested.repeats(&held));
     assert_eq!(requested.rekeyed(&held), Vec::<Host>::new());
-    assert!(requested.request_rekeyed(&held));
-    assert!(!held.request_rekeyed(&held));
     let reported = swap(report_keys(&listing), report_key);
     let reported = Directory::<ReconcilerProjection>::new(listing.clone(), reported).unwrap();
     assert!(!reported.repeats(&held));
     assert_eq!(reported.rekeyed(&held), [host(1)]);
-    assert!(!reported.request_rekeyed(&held));
 }

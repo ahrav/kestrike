@@ -244,6 +244,13 @@ impl Zone {
         }
     }
 
+    fn publish_only(&mut self, only: u64) {
+        let others = (1..=self.fixture.hosts).filter(|&number| number != only);
+        let silent = std::mem::replace(&mut self.silent, others.collect());
+        self.publish();
+        self.silent = silent;
+    }
+
     /// Surveys and actuates one tick over the reports the hosts last published.
     fn surveyed(&mut self) -> Survey {
         let survey = self.survey();
@@ -2056,6 +2063,204 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_the_operator_s_hold()
     assert_eq!(stored(&cell), before);
 }
 
+/// TICK-ORDER: The loop revokes the survey when it admits a successor directory because the survey's plan reads
+/// the previous directory.
+#[test]
+fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_later_directory() {
+    use crate::failover::zone_loop::actuate::Discard;
+    use crate::failover::zone_loop::directory::HostEntry;
+    type Change = fn(&mut Listing, usize, usize);
+    let changes: [(&str, Change, bool); 5] = [
+        (
+            "drained",
+            |listing, chosen, _| listing.hosts[chosen].state = DirectoryState::Draining,
+            true,
+        ),
+        (
+            "retired",
+            |listing, chosen, _| listing.hosts[chosen].state = DirectoryState::Retired,
+            true,
+        ),
+        (
+            "owner placed beside the reserved host",
+            |listing, chosen, owner| {
+                listing.hosts[owner].placement.partition =
+                    listing.hosts[chosen].placement.partition;
+            },
+            true,
+        ),
+        (
+            "roles limit lowered",
+            |listing, _, _| listing.host_roles_max -= 1,
+            false,
+        ),
+        ("version alone", |_, _, _| {}, false),
+    ];
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let gate = StandbyGate::qualified();
+    let mut read = Vec::new();
+    for (name, change, displaces) in changes {
+        let mut cell = Actuated::new(6, 1);
+        let planned = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+        let chosen = reserved(&planned).unwrap();
+        let owner = cell.shard(1).owner;
+        let mut listing = cell.fixture.listing.clone().unwrap();
+        let held = listing.clone();
+        let at = |host| {
+            let found = |entry: &HostEntry| entry.host == host;
+            held.hosts.iter().position(found).unwrap()
+        };
+        listing.version += 1;
+        change(&mut listing, at(chosen), at(owner));
+        let version = listing.version;
+        cell.fixture.listing = Some(listing);
+        let later = Ok(cell.fixture.directory());
+        let observed = (cell.zone).observe(later, &mut cell.fixture.world, cell.now_us);
+        let admitted = observed.zone.as_ref().unwrap().directory.version();
+        assert_eq!(admitted, version, "{name}");
+        let (before, events) = (stored(&cell), cell.fixture.world.events().len());
+        assert_eq!(
+            same_tick_and_moves(&cell, &planned),
+            Some(Moves::NONE),
+            "{name}"
+        );
+        let world = &mut cell.fixture.world;
+        let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+        let quiet = cell.fixture.world.events().len() == events && stored(&cell) == before;
+        let next = cell.survey();
+        let displaced = !displaces || reserved(&next) != Some(chosen);
+        let world = &mut cell.fixture.world;
+        let admitted = cell.zone.actuate(&gate, &next, cell.now_us, world);
+        read.push((name, refused.err(), quiet, displaced, admitted.err()));
+    }
+    let refused = |name| (name, Some(Discard::Superseded), true, true, None);
+    let expected = changes.map(|(name, ..)| refused(name));
+    assert_eq!(read, expected);
+}
+
+/// TICK-ORDER: The survey stays admitted when the loop reads a repeat of its directory, no directory, or a
+/// directory it refuses as a successor.
+#[test]
+fn actuate_admits_a_survey_behind_an_observe_that_admits_no_later_directory() {
+    use crate::failover::zone_loop::actuate::{Outcome, Verdict};
+    use crate::failover::zone_loop::sources::Unreachable;
+    let mut cell = Actuated::new(6, 1);
+    let planned = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let chosen = reserved(&planned).unwrap();
+    let repeat = cell.fixture.directory();
+    let listing = cell.fixture.listing.clone().unwrap();
+    let mut held_on = listing.clone();
+    held_on.zone_hold = true;
+    cell.fixture.listing = Some(held_on);
+    let same_version = cell.fixture.directory();
+    cell.fixture.listing = Some(listing);
+    assert!(!same_version.repeats(&repeat));
+    let world = &mut cell.fixture.world;
+    let repeated = (cell.zone).observe(Ok(repeat), world, cell.now_us);
+    assert!(repeated.zone.is_ok());
+    let unread = (cell.zone).observe(Err(Unreachable), world, cell.now_us);
+    assert!(unread.zone.is_err());
+    let refused = (cell.zone).observe(Ok(same_version), world, cell.now_us);
+    assert!(refused.zone.is_err());
+    let census = cell.snapshot().census;
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let outcomes = (cell.zone)
+        .actuate(&gate, &planned, cell.now_us, world)
+        .unwrap();
+    let reservation =
+        |outcome: &&Outcome| matches!(outcome.step, Step::Reserve { host, .. } if host == chosen);
+    let reservation = outcomes.iter().find(reservation).unwrap();
+    assert_eq!(reservation.verdict, Verdict::Advance);
+    assert_ne!(cell.snapshot().census, census);
+}
+
+struct Unwinds<'a> {
+    world: &'a mut super::world::World,
+    at: crate::failover::records::Host,
+}
+
+impl crate::failover::zone_loop::sources::ReportSource for Unwinds<'_> {
+    fn latest(
+        &mut self,
+        host: crate::failover::records::Host,
+    ) -> Result<Option<Vec<u8>>, crate::failover::zone_loop::sources::Unreachable> {
+        assert_ne!(host, self.at, "the source unwinds at this host");
+        self.world.latest(host)
+    }
+}
+
+impl crate::failover::zone_loop::sources::InstanceSource for Unwinds<'_> {
+    fn instances(
+        &mut self,
+        zone: crate::failover::standbys::Zone,
+    ) -> Result<
+        Vec<crate::failover::zone_loop::evidence::Instance>,
+        crate::failover::attachments::Unlisted,
+    > {
+        self.world.instances(zone)
+    }
+}
+
+impl crate::failover::zone_loop::sources::VolumeSource for Unwinds<'_> {
+    fn volumes(
+        &mut self,
+        zone: crate::failover::standbys::Zone,
+    ) -> Result<
+        Vec<crate::failover::zone_loop::sources::ListedVolume>,
+        crate::failover::attachments::Unlisted,
+    > {
+        self.world.volumes(zone)
+    }
+}
+
+/// TICK-ORDER: Accepting a report revokes the survey, so a source that unwinds at a
+/// later host leaves the survey revoked.
+#[test]
+fn actuate_refuses_a_survey_taken_before_an_observe_that_accepted_a_report_and_unwound() {
+    use crate::failover::zone_loop::actuate::Discard;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+    let mut cell = Actuated::new(6, 1);
+    let planned = cell.planned(|step| matches!(step, Step::Reserve { .. }));
+    let view = planned.observation().zone.as_ref().unwrap();
+    let first = view.hosts.iter().find(|view| view.entry.host == host(1));
+    let earlier = first.unwrap().report.clone().unwrap();
+    assert!(Arc::ptr_eq(
+        cell.zone.reports.latest(host(1)).unwrap(),
+        &earlier
+    ));
+    cell.fixture.publish(1, &[]);
+    let directory = Ok(cell.fixture.directory());
+    let now_us = cell.now_us;
+    let mut sources = Unwinds {
+        world: &mut cell.fixture.world,
+        at: host(2),
+    };
+    let zone = &mut cell.zone;
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        zone.observe(directory, &mut sources, now_us);
+    }));
+    assert!(unwound.is_err());
+    assert!(!Arc::ptr_eq(
+        cell.zone.reports.latest(host(1)).unwrap(),
+        &earlier
+    ));
+    let stored = |cell: &Actuated| {
+        let now = cell.snapshot();
+        (now.shards, now.census)
+    };
+    let before = stored(&cell);
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &planned, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(stored(&cell), before);
+}
+
 /// The directory of `zone`'s listing one version later, with `owner`'s request key or report key derived from
 /// another host key and every other key as the fixture derives it.
 fn rekeyed_directory(
@@ -2135,6 +2340,65 @@ fn actuate_refuses_a_survey_taken_before_the_loop_admitted_a_host_s_new_request_
     assert_eq!(refused.err(), Some(Discard::Superseded));
 }
 
+/// TICK-ORDER: The loop revokes the survey when it admits a directory that gives the transfer's target a
+/// new color, so `actuate` skips the due copy.
+#[test]
+fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_admitted_the_target_s_new_color() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let gate = StandbyGate::qualified();
+    let mut zone = Zone::new();
+    zone.open(100);
+    zone.rebuild(Vec::new());
+    zone.step();
+    zone.fixture.zone.command(zone.handoff(7)).unwrap();
+    zone.step();
+    assert_eq!(zone.unreleased(), 1);
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    let due = zone.survey();
+    let recolor = |zone: &mut Zone, color: Color| {
+        let listing = zone.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        let target = |entry: &&mut crate::failover::zone_loop::directory::HostEntry| {
+            entry.host == host(TARGET)
+        };
+        let target = listing.hosts.iter_mut().find(target).unwrap();
+        std::mem::replace(&mut target.placement.color, color)
+    };
+    let owner = zone
+        .fixture
+        .directory()
+        .host(host(OWNER))
+        .unwrap()
+        .placement;
+    let apart = recolor(&mut zone, owner.color);
+    assert_ne!(apart, owner.color);
+    let recolored = Ok(zone.fixture.directory());
+    let world = &mut zone.fixture.world;
+    let observed = (zone.fixture.zone).observe(recolored, world, zone.now_us);
+    assert!(observed.zone.is_ok());
+    let world = &mut zone.fixture.world;
+    let refused = (zone.fixture.zone).actuate(&gate, &due, zone.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(zone.fixture.world.requests.len(), 0);
+    let own = zone.survey();
+    zone.actuated(own);
+    assert_eq!(
+        zone.fixture.world.requests.len(),
+        0,
+        "the gate holds the delivery while the target shares the owner's color"
+    );
+    recolor(&mut zone, apart);
+    let sent = (0..10).any(|_| {
+        zone.step();
+        !zone.fixture.world.requests.is_empty()
+    });
+    assert!(
+        sent,
+        "the copy leaves once the target's color differs from the owner's"
+    );
+    assert_eq!(zone.requests().len(), 1);
+}
+
 /// TICK-ORDER, for a report the loop accepts behind a survey. The owner's last report is older than the fresh
 /// window when a survey is taken, so that survey's gate view would refuse a handoff `Stale`. The owner then
 /// publishes a report that names a self-suspicion dwell, a standalone `observe` accepts it, and the directory and
@@ -2160,7 +2424,7 @@ fn actuate_refuses_a_survey_taken_before_the_loop_accepted_a_newer_report() {
     let before = zone.fixture.zone.deployed().cloned();
     zone.silent.clear();
     zone.fixture.suspects.insert(OWNER, 1);
-    zone.publish();
+    zone.publish_only(OWNER);
     let directory = Ok(zone.fixture.directory());
     let world = &mut zone.fixture.world;
     let observed = (zone.fixture.zone).observe(directory, world, zone.now_us);
@@ -2198,7 +2462,7 @@ fn actuate_sends_no_due_copy_on_a_survey_taken_before_the_loop_accepted_a_newer_
     zone.publish();
     let due = zone.survey();
     zone.fixture.suspects.insert(BYSTANDER, 1);
-    zone.publish();
+    zone.publish_only(BYSTANDER);
     let directory = Ok(zone.fixture.directory());
     let world = &mut zone.fixture.world;
     let observed = (zone.fixture.zone).observe(directory, world, zone.now_us);
