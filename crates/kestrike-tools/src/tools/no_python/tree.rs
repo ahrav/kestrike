@@ -38,6 +38,10 @@ pub const SETS: [(&str, &str); 8] = [
     ("LC_ALL", "C"),
 ];
 
+/// [`STORED`] overrides a repository's `core.useReplaceRefs=true` setting so Git reads the
+/// stored object.
+pub const STORED: [&str; 2] = ["-c", "core.useReplaceRefs=false"];
+
 /// [`STALL`] caps the wait for the next sign of a Git child.
 pub const STALL: Duration = Duration::from_secs(120);
 

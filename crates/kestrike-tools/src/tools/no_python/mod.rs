@@ -33,8 +33,8 @@ pub use range::{chain, gained, ranged};
 pub use rule::{ENDINGS, Finding, bounded, faults, findings, listed, scanned, starts};
 use tree::STALL;
 pub use tree::{
-    FOUND, Held, LEFT_PATH, SETS, Start, Tree, WHOLE, is_object_id, judged, output, output_within,
-    read, read_within, rows, verdict,
+    FOUND, Held, LEFT_PATH, SETS, STORED, Start, Tree, WHOLE, is_object_id, judged, output,
+    output_within, read, read_within, rows, verdict,
 };
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
@@ -267,7 +267,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let start = |args: &[&str], piped: bool| {
         git_spawned(&environ, |git| {
             let input = if piped { Stdio::piped() } else { Stdio::null() };
-            git.args(args)
+            git.args(STORED)
+                .args(args)
                 .envs(SETS)
                 .stdin(input)
                 .stdout(Stdio::piped())

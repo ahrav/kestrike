@@ -538,6 +538,42 @@ fn a_start_with_sigchld_ignored_is_refused_in_one_line() {
     assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
 }
 
+const REPLACING_GIT: &str = r#"#!/bin/sh
+unset GIT_NO_REPLACE_OBJECTS
+PATH=$STAND_PATH
+export PATH
+exec git "$@"
+"#;
+
+#[test]
+fn a_git_that_follows_a_replace_ref_under_the_repository_s_setting_gives_the_stored_blob() {
+    let repo = passing("no-python-replaced");
+    added(&repo, "scripts/x", "python3 -c 1\n");
+    let head = repo.commit(&[] as &[(&str, &str)]);
+    let stored = repo.git(&["rev-parse", ":scripts/x"]);
+    fs::write(repo.temp.join("clean"), "true\n").expect("the file is written");
+    let clean = repo.git(&[
+        std::ffi::OsStr::new("hash-object"),
+        std::ffi::OsStr::new("-w"),
+        repo.temp.join("clean").as_os_str(),
+    ]);
+    repo.git(&["update-ref", &format!("refs/replace/{stored}"), &clean]);
+    repo.git(&["config", "core.useReplaceRefs", "true"]);
+    assert_eq!(repo.git(&["cat-file", "blob", &stored]), "true");
+    let fault = ["scripts/x: the line starts a Python interpreter: python3 -c 1"];
+    for (args, words) in [
+        (&["--staged"][..], "the index"),
+        (&["--commit", &head], &head),
+    ] {
+        let mut command = repo.command(BINARY);
+        command.arg(&repo.temp).arg(NAME).args(args);
+        stood(&mut command, &repo, REPLACING_GIT);
+        let run = finished(spawn_with_input(&mut command, ""));
+        let caught = (Some(1), String::new(), lines(words, &fault));
+        assert_eq!(read(run), caught, "{args:?}");
+    }
+}
+
 #[test]
 fn a_listed_path_with_a_dot_component_has_no_verdict() {
     let repo = passing("no-python-dotted");

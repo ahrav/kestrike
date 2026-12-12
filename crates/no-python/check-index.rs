@@ -64,7 +64,8 @@ fn judged() -> Result<Vec<String>, String> {
     writeln!(io::stdout(), "{EVERY_BUILD}").map_err(|error| format!("standard output: {error}"))?;
     let start = |args: &[&str], piped: bool| -> io::Result<Child> {
         let mut git = Command::new("git");
-        git.args(args)
+        git.args(tree::STORED)
+            .args(args)
             .current_dir(&top)
             .envs(tree::SETS)
             .stdin(if piped { Stdio::piped() } else { Stdio::null() })

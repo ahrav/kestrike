@@ -644,7 +644,7 @@ fn a_file_outside_the_scanned_ones_is_read_whole_only_where_it_opens_as_a_script
 const LOUD_GIT: &str = r#"#!/bin/sh
 PATH=$STAND_PATH
 export PATH
-if [ "$1" = cat-file ]; then
+if [ "$3" = cat-file ]; then
   head -c 1048576 /dev/zero | tr '\0' 'e' >&2
   if [ -n "${LOUD_EXIT-}" ]; then exit "$LOUD_EXIT"; fi
 fi

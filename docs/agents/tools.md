@@ -1592,9 +1592,11 @@ at most 134,217,728 bytes of one file: a larger file that the rule reads whole, 
 line, give no verdict. The findings of one tree are charged against 134,217,728 bytes as well,
 each with its path and its line, and a tree whose findings take more has no verdict.
 
-Every entry starts Git with `GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
+Every entry starts Git with `-c core.useReplaceRefs=false` ahead of the subcommand and with
+`GIT_NO_REPLACE_OBJECTS=1`, `GIT_NO_LAZY_FETCH=1`, an empty
 `GIT_ALLOW_PROTOCOL`, the four pathspec variables set to 0 and `LC_ALL=C`. Git then reads each
-object as the repository stores it, and an object that a partial clone lacks is a failed read with
+object as the repository stores it, also where the repository's configuration sets
+`core.useReplaceRefs=true`, and an object that a partial clone lacks is a failed read with
 no verdict. A Git older than 2.45.0 does not read `GIT_NO_LAZY_FETCH` and starts the fetch, which
 the empty protocol list refuses. A Git child that exits with success and writes a line that opens
 with `error:` or `fatal:` to standard error has no verdict: Git lists a sparse index whose folded
