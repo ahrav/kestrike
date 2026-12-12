@@ -1293,44 +1293,33 @@ fn a_tree_removal_refuses_a_file_at_its_path_and_leaves_it() {
 }
 
 #[test]
-fn a_tree_removal_goes_on_past_a_directory_removed_during_its_walk() {
-    let listings = |tree: &Path, removed: Option<PathBuf>| {
-        let seen = Rc::new(RefCell::new(0));
-        let counted = Rc::clone(&seen);
-        let tree = tree.to_path_buf();
-        let result = observed(
-            move |step| {
-                if step != Step::List {
-                    return;
-                }
-                *counted.borrow_mut() += 1;
-                if let Some(removed) = removed.as_ref().filter(|_| *counted.borrow() == 3) {
-                    fs::remove_dir(removed).expect("premise: another party removes the directory");
-                }
-            },
-            || super::remove_tree(&tree),
-        );
-        (result.map_err(|error| error.to_string()), *seen.borrow())
-    };
+fn a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent() {
+    use std::os::fd::AsRawFd;
+    const ID: &str = "store::publish_tests::\
+        a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent";
+    let _processes = super::fixture::processes();
+    if !kept_threads::child::enters(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
     let case = Case::new();
-    let planted = |name: &str| {
-        let tree = case.root.join(name);
-        fs::create_dir_all(tree.join("sub")).expect("the tree is made");
-        fs::write(tree.join("file"), b"file").expect("a file beside the directory");
-        tree
-    };
-    let twin = planted("twin");
+    let tree = case.root.join("tree");
+    fs::create_dir_all(tree.join("sub")).expect("the tree is made");
+    fs::write(tree.join("file"), b"file").expect("a file beside the directory");
+    let free: Vec<fs::File> = (0..3)
+        .map(|_| fs::File::open("/dev/null").expect("premise: a file opens"))
+        .collect();
+    let third = free[2].as_raw_fd();
+    drop(free);
+    sys::tests::listing_is_refused_as_absent(third);
+    let removal = super::remove_tree(&tree);
     assert_eq!(
-        listings(&twin, None),
-        (Ok(()), 4),
-        "premise: the third listing step of such a tree is the first of `sub`"
-    );
-    let tree = planted("tree");
-    let (removal, _) = listings(&tree, Some(tree.join("sub")));
-    assert_eq!(
-        (removal, tree.exists()),
-        (Ok(()), false),
-        "the removal's result, and whether the tree stands behind it"
+        (
+            removal.map_err(|error| error.raw_os_error()),
+            tree.join("file").exists(),
+            tree.join("sub").exists(),
+        ),
+        (Err(Some(libc::ENOTEMPTY)), false, true),
+        "the removal's result, the file beside `sub`, and `sub`"
     );
 }
 

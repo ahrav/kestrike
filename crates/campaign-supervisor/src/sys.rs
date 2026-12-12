@@ -1575,6 +1575,33 @@ pub(crate) mod tests {
         install(filter);
     }
 
+    /// A seccomp filter on this thread fails each `getdents64` of
+    /// descriptor `number` with `ENOENT` and allows every other call. The
+    /// number is the low word of the call's first argument, at offset 16
+    /// of the filter's data on a little-endian target.
+    pub(crate) fn listing_is_refused_as_absent(number: libc::c_int) {
+        let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf,
+            k,
+        };
+        let (load, equal) = (
+            libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        );
+        let refused = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOENT).unwrap();
+        let filter = [
+            statement(load, 0, 0, 0),
+            statement(equal, 0, 3, u32::try_from(libc::SYS_getdents64).unwrap()),
+            statement(load, 0, 0, 16),
+            statement(equal, 0, 1, u32::try_from(number).unwrap()),
+            statement(libc::BPF_RET, 0, 0, refused),
+            statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        install(filter);
+    }
+
     fn install<const N: usize>(mut filter: [libc::sock_filter; N]) {
         let program = libc::sock_fprog {
             len: u16::try_from(filter.len()).unwrap(),

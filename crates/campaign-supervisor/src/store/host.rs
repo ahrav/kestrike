@@ -934,7 +934,7 @@ fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> 
     let mut buffer = vec![0; 32 << 10];
     loop {
         // `getdents64` returns `ENOENT` for a directory removed while held.
-        let filled = match step::call(Step::List, || sys::entries(&dir, &mut buffer)) {
+        let filled = match sys::entries(&dir, &mut buffer) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             filled => filled?,
         };
