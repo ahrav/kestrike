@@ -5,8 +5,8 @@
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
+use super::configuration::{NotTable, shaping};
 use super::refusal::{
     Error, listed, member, openable, parse_json, read_strict, string, strings, tool_failure,
 };
@@ -57,30 +57,6 @@ fn relative_to<'p>(path: &'p str, root: &str) -> Option<Vec<&'p str>> {
     let (root_root, prefix) = parts(root);
     (path_root == root_root && names.starts_with(&prefix)).then(|| names[prefix.len()..].to_vec())
 }
-
-const SHAPING_TABLES: [&str; 5] = ["profile", "target", "unstable", "patch", "source"];
-
-const SHAPING_BUILD_KEYS: [&str; 8] = [
-    "rustc",
-    "rustc-wrapper",
-    "rustc-workspace-wrapper",
-    "target",
-    "target-dir",
-    "build-dir",
-    "rustflags",
-    "rustdocflags",
-];
-
-const SHAPING_ENV_PREFIXES: [&str; 3] = ["CASE", "RUST", "CARGO"];
-
-/// The one `target` table a recorded configuration may hold: the aarch64 table of the repository's
-/// `.cargo/config.toml`, which enables LSE atomics. It changes with that file.
-static ADMITTED_TARGET: LazyLock<Value> = LazyLock::new(|| {
-    crate::json::parse(
-        r#"{"cfg(target_arch = \"aarch64\")": {"rustflags": ["-C", "target-feature=+lse"], "rustdocflags": ["-C", "target-feature=+lse"]}}"#,
-    )
-    .expect("the admitted target table is JSON")
-});
 
 /// `check_config` rejects build-shaping entries in `evidence/cargo-config.json`: a shaping table, a
 /// shaping `build` key and an `[env]` name with a shaping prefix. A `target` table equal to
@@ -133,51 +109,15 @@ pub(super) fn config_held(read: Option<Result<String, Error>>) -> Result<(), Err
             "the recorded cargo configuration is not a table".to_owned(),
         ));
     };
-    let empty = Object::new();
-    let table = |key: &str| match config.get(key) {
-        None => Ok(&empty),
-        Some(Value::Object(table)) => Ok(table),
-        Some(_) => Err(tool_failure(format!(
-            "malformed evidence: the recorded cargo configuration's {key} is not a table"
-        ))),
-    };
-    let build = table("build")?;
-    let env = table("env")?;
-    let mut entries: Vec<String> = SHAPING_TABLES
-        .iter()
-        .filter(|&&table| {
-            config
-                .get(table)
-                .is_some_and(|value| !(table == "target" && equal(value, &ADMITTED_TARGET)))
-        })
-        .map(|&table| table.to_owned())
-        .collect();
-    entries.extend(
-        SHAPING_BUILD_KEYS
-            .iter()
-            .filter(|key| build.get(key).is_some())
-            .map(|key| format!("build.{key}")),
-    );
-    let mut names: Vec<_> = env.iter().map(|(name, _)| name.clone()).collect();
-    names.sort();
-    entries.extend(
-        names
-            .iter()
-            .filter(|name| {
-                let name = name.to_string();
-                SHAPING_ENV_PREFIXES
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-            })
-            .map(|name| format!("env.{name}")),
-    );
-    if entries.is_empty() {
-        Ok(())
-    } else {
-        Err(tool_failure(format!(
+    match shaping(config) {
+        Ok(entries) if entries.is_empty() => Ok(()),
+        Ok(entries) => Err(tool_failure(format!(
             "the cargo configuration sets {}",
             entries.join(", ")
-        )))
+        ))),
+        Err(NotTable(key)) => Err(tool_failure(format!(
+            "malformed evidence: the recorded cargo configuration's {key} is not a table"
+        ))),
     }
 }
 

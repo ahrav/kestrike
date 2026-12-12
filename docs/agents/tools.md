@@ -1967,3 +1967,47 @@ stream exits 120. The cases `tools::fuzz_credit::tests::each_recorded_judgment_e
 and `tools::lane_summary::tests::each_recorded_summary_holds_the_program_s_lines` replay 78 and 84 rows
 recorded from the lane's inline programs under Python 3.9.25, with the record and the summary each
 program left. The differences of [The lane's reads](#the-lanes-reads) hold here too.
+
+## The tool cargo-config
+
+```sh
+bash scripts/tool.sh cargo-config record --directory DIR --output FILE [--toolchain NAME]
+bash scripts/tool.sh cargo-config check --directory DIR [--toolchain NAME] [--assigned NAME]...
+```
+
+The Kani, GenMC and `quint` lanes read Cargo's merged configuration through this tool, so no lane
+writes what `cargo config get` prints. Both words start
+`cargo [+NAME] -Zunstable-options config get --format json` in `DIR`, with `RUSTC_BOOTSTRAP=1` set for
+that child and the null device as its standard error, under a bound of 60 seconds, and read its standard
+output in the tool's own process. The
+configuration holds every value Cargo merged from the files above `DIR` and under `CARGO_HOME`, a
+registry token and a proxy URL with credentials included, and Cargo's standard error lists the
+`CARGO_*` variables with their values. The tool writes none of it: a Cargo that fails ends the tool with
+exit 1 and one line that holds `DIR` and Cargo's exit code or signal. The tool runs on Linux; on another
+system it exits 2 with `cargo-config: error: the run needs Linux`.
+
+`record` writes the projection of the configuration to `FILE` as one line of JSON with sorted keys and
+prints nothing at exit 0. The projection is `projected` of
+`crates/kestrike-tools/src/genmc/configuration.rs`: the members and keys that the lanes' rules read,
+each with `null` in the place of its value, and the repository's aarch64 LSE `target` table where the
+configuration holds exactly that table. `shaping` of that file names the same entries for a
+configuration and for its projection, so `judge-genmc config`, the GenMC and Kani judgments and the
+receipt verifier read `cargo-config.json` by the rule they held. `FILE` is written through
+`hit_gate::write_receipt`: an entry at `FILE` that is no regular file, a link included, ends the tool
+and stays as it is.
+
+`check` writes nothing. It exits 1 with one line, `cargo-config: the environment sets <names>, ...`, for
+each variable of its environment that `shapes_as_variable` of the same file matches and no `--assigned`
+names, and starts no Cargo then. Otherwise it exits 1 with `cargo-config: the cargo configuration sets
+<entries>` for each entry `shaping` names in the projection and for every other `[env]` name, and 0 with
+nothing printed where it finds neither. A name that holds a quote, a backslash or a nonprintable code
+point stands in either line as Python's `repr` writes it. `--assigned NAME` names a variable the caller assigned itself
+ahead of the start; a name that `shapes_as_variable` does not match is a usage fault. The `quint` lane
+names its two profile variables and `CARGO_TARGET_DIR`. A command line of another form exits 2 with the
+usage.
+
+The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary over a stand-in `cargo`,
+and one case over the host's Cargo with a configuration file above the directory and one under a
+scratch `CARGO_HOME`. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
+`crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
+`STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error.

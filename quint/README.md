@@ -253,10 +253,20 @@ modified tracked file, and with no untracked or ignored file under the sources
 the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
 `crates/spdk-sys`, `crates/kestrike-tools`, `crates/kept-threads`,
 `crates/unit-test-attribute`, `scripts/tool.sh`, `.cargo/config.toml` and
-`.github/workflows/agent-checks.yml`): the lane ends at any such
+`.github/workflows/agent-checks.yml`): the
+lane ends at any such
 entry, ahead of its tools' build and again behind its runner, and it ends
 where the checkout's commit behind the runner is another than the one it read
-ahead of the identity. The lane script reads the pinned toolchain's name from
+ahead of the identity. Ahead of its fetch of the Quint tools and again behind
+its runner, the lane starts
+`bash scripts/tool.sh cargo-config check`, which ends it at a variable of the
+environment that Cargo or rustc reads as a compiler, flag, target, profile or
+source override (`RUSTFLAGS`, `RUSTC_WRAPPER`, `CARGO_BUILD_TARGET`, a
+`CARGO_PROFILE_*` other than the lane's own two, and their like), by name, and
+at an entry of Cargo's merged configuration that shapes a build, an `[env]`
+entry of any name included, in a file above the checkout or under
+`CARGO_HOME` as in the checkout's own. Unset such a variable and move such a
+file ahead of a run. The lane script reads the pinned toolchain's name from
 `STABLE` for every lane, and only the workflow sets it, so each shell that runs
 the script exports it first, and each host installs that toolchain. The replay
 cases build `kestrike`'s library tests, which link the pinned SPDK install, so
