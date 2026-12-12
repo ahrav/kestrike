@@ -185,10 +185,12 @@ pub struct ZoneConfig {
     /// A correlated hold's write spends a unit when one is left and proceeds at zero.
     pub writes_per_tick: u32,
     /// The attach requests, detach requests and replacement creates one actuation sends (ONE-ATTEMPT in
-    /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: at most that many enrollments
-    /// hold an in-flight unit, so their requests leave a call of every tick to the detaches and to a replacement.
-    /// A named standby whose first attach request is `attach_stuck_us` old holds no unit and still takes one request
-    /// each settle time.
+    /// `zone_loop::actuate`). Validation requires it above `enroll_inflight_max`: the attach and detach steps
+    /// leave one call of a tick to a `Replace` step the survey reads able to send one (CALL-ROTATION in
+    /// `zone_loop::actuate`),
+    /// and the calls that remain number at least the enrollments that hold an in-flight unit. A named standby
+    /// whose first attach request is `attach_stuck_us` old holds no unit and still takes one request each settle
+    /// time, from those calls.
     pub calls_per_tick: u32,
 }
 
@@ -268,8 +270,8 @@ pub enum ConfigRefusal {
     HostHold,
     /// `population_cap` is above [`MAX_SLOTS`], which no census can hold.
     PopulationCap,
-    /// `calls_per_tick` is not above `enroll_inflight_max`, so the attach requests of the enrollments in flight
-    /// could take every call of every tick and leave none to a replacement's create or attach request.
+    /// `calls_per_tick` is not above `enroll_inflight_max`, so the call a tick keeps for a replacement's create
+    /// or attach request would leave the enrollments in flight fewer calls than they number.
     Calls,
     /// A window `periods × report_period_us` does not fit `u64`.
     Overflow,
