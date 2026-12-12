@@ -1266,6 +1266,7 @@ fn a_tree_removal_takes_files_directories_and_links_and_follows_no_link() {
 
 #[test]
 fn a_tree_removal_refuses_a_file_at_its_path_and_leaves_it() {
+    use std::os::unix::fs::FileTypeExt;
     let case = Case::new();
     let file = case.root.join("file");
     fs::write(&file, b"kept").expect("a file at the removal's path");
@@ -1278,6 +1279,58 @@ fn a_tree_removal_refuses_a_file_at_its_path_and_leaves_it() {
     assert_eq!(
         refused.map_err(|error| error.raw_os_error()),
         Err(Some(libc::ENOTDIR))
+    );
+    let root = fs::File::open(&case.root).expect("the case's root opens");
+    sys::mkfifo(&root, c"pipe").expect("a FIFO at the removal's path");
+    let pipe = case.root.join("pipe");
+    let refused = super::remove_tree(&pipe);
+    let kept = fs::symlink_metadata(&pipe).map(|status| status.file_type().is_fifo());
+    assert_eq!(
+        (refused.map_err(|error| error.raw_os_error()), kept.ok()),
+        (Err(Some(libc::ENOTDIR)), Some(true)),
+        "the removal's result for a FIFO at its path, and whether the FIFO stands"
+    );
+}
+
+#[test]
+fn a_tree_removal_goes_on_past_a_directory_removed_during_its_walk() {
+    let listings = |tree: &Path, removed: Option<PathBuf>| {
+        let seen = Rc::new(RefCell::new(0));
+        let counted = Rc::clone(&seen);
+        let tree = tree.to_path_buf();
+        let result = observed(
+            move |step| {
+                if step != Step::List {
+                    return;
+                }
+                *counted.borrow_mut() += 1;
+                if let Some(removed) = removed.as_ref().filter(|_| *counted.borrow() == 3) {
+                    fs::remove_dir(removed).expect("premise: another party removes the directory");
+                }
+            },
+            || super::remove_tree(&tree),
+        );
+        (result.map_err(|error| error.to_string()), *seen.borrow())
+    };
+    let case = Case::new();
+    let planted = |name: &str| {
+        let tree = case.root.join(name);
+        fs::create_dir_all(tree.join("sub")).expect("the tree is made");
+        fs::write(tree.join("file"), b"file").expect("a file beside the directory");
+        tree
+    };
+    let twin = planted("twin");
+    assert_eq!(
+        listings(&twin, None),
+        (Ok(()), 4),
+        "premise: the third listing step of such a tree is the first of `sub`"
+    );
+    let tree = planted("tree");
+    let (removal, _) = listings(&tree, Some(tree.join("sub")));
+    assert_eq!(
+        (removal, tree.exists()),
+        (Ok(()), false),
+        "the removal's result, and whether the tree stands behind it"
     );
 }
 

@@ -868,7 +868,8 @@ pub fn remove_host(path: &Path) -> io::Result<()> {
 }
 
 /// Removes the directory tree at host path `path` and unlinks each symlink
-/// in the tree. A missing `path` counts as removed.
+/// in the tree. A missing `path` counts as removed, as does an entry that
+/// another process removes during the walk.
 ///
 /// # Errors
 ///
@@ -880,10 +881,7 @@ pub fn remove_host(path: &Path) -> io::Result<()> {
 /// [`TREE_DEPTH`] directory levels below `path`.
 /// Entries removed before a failure stay removed.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    match step::call(Step::Unlink, || removed(path)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    step::call(Step::Unlink, || removed(path))
 }
 
 /// The most directory levels [`remove_tree`] descends below its path.
@@ -898,10 +896,15 @@ fn removed(path: &Path) -> io::Result<()> {
         .file_name()
         .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let parent = fs::File::open(above)?;
-    let kind = sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
-        .metadata()?
-        .file_type();
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let parent = match fs::File::open(above) {
+        Err(error) if absent(&error) => return Ok(()),
+        parent => parent?,
+    };
+    let kind = match sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+        Err(error) if absent(&error) => return Ok(()),
+        top => top?.metadata()?.file_type(),
+    };
     if !kind.is_dir() && !kind.is_symlink() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
@@ -930,7 +933,11 @@ fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> 
     let mut entries = Vec::new();
     let mut buffer = vec![0; 32 << 10];
     loop {
-        let filled = sys::entries(&dir, &mut buffer)?;
+        // `getdents64` returns `ENOENT` for a directory removed while held.
+        let filled = match step::call(Step::List, || sys::entries(&dir, &mut buffer)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            filled => filled?,
+        };
         if filled == 0 {
             break;
         }
