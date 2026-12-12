@@ -780,8 +780,8 @@ fn a_srcversion_or_a_pat_table_a_mount_covers_is_no_evidence() {
             manifest.modules.push(module);
         }
         match tail {
-            Some(tail) => fixture.file("proc/self/mounts", &mounts(tail)),
-            None => fs::remove_file(fixture.root.join("proc/self/mounts")).unwrap(),
+            Some(tail) => fixture.mounts(&mounts(tail)),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }
         fixture.host.check_wc_loaded(&manifest)
     };
@@ -819,8 +819,8 @@ fn a_srcversion_or_a_pat_table_a_mount_covers_is_no_evidence() {
             "PAT memtype list:\nPAT: [mem 0x00000000fe800000-0x00000000fe900000] write-combining\n",
         );
         match tail {
-            Some(tail) => fixture.file("proc/self/mounts", &mounts(tail)),
-            None => fs::remove_file(fixture.root.join("proc/self/mounts")).unwrap(),
+            Some(tail) => fixture.mounts(&mounts(tail)),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }
         fixture
             .host
@@ -865,11 +865,10 @@ fn a_kernel_release_a_mount_covers_does_not_pass_the_manifest() {
         let fixture = Fixture::new(512);
         let manifest = Fixture::manifest_of(&fixture.host);
         match mounts {
-            Some(tail) => fixture.file(
-                "proc/self/mounts",
-                &format!("/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"),
-            ),
-            None => fs::remove_file(fixture.root.join("proc/self/mounts")).unwrap(),
+            Some(tail) => fixture.mounts(&format!(
+                "/dev/nvme0n1p1 / xfs rw 0 0\nproc /proc proc rw 0 0\n{tail}"
+            )),
+            None => fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap(),
         }
         fixture.host.check_wc(&manifest)
     };
@@ -908,7 +907,7 @@ fn an_unapproved_module_under_a_covered_module_directory_is_not_read_as_unloaded
             fs::create_dir_all(&covered).unwrap();
             mounts.push_str("tmpfs /sys/module/vfio tmpfs rw 0 0\n");
         }
-        fixture.file("proc/self/mounts", &mounts);
+        fixture.mounts(&mounts);
         assert!(
             !manifest.modules.iter().any(|m| m.name == "vfio"),
             "premise: vfio unapproved"
@@ -953,7 +952,7 @@ fn an_unapproved_module_missing_beside_an_unreadable_mount_table_is_not_read_as_
     let covered = fixture.root.join("sys/module/vfio");
     fs::remove_dir_all(&covered).unwrap();
     fs::create_dir_all(&covered).unwrap();
-    fs::remove_file(fixture.root.join("proc/self/mounts")).unwrap();
+    fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap();
     assert_eq!(
         fixture.host.check_wc_loaded(&manifest),
         Err(WcError::Loaded("vfio".into())),

@@ -53,7 +53,7 @@ fn loaded_after(edit: impl FnOnce(&Fixture)) -> Result<(), WcError> {
         fixture.file(&attribute(name), &format!("{}\n", module.srcversion));
         manifest.modules.push(module);
     }
-    fixture.file("proc/self/mounts", &mounts(""));
+    fixture.mounts(&mounts(""));
     edit(&fixture);
     let outcome = fixture.host.check_wc_loaded(&manifest);
     drop(fixture);
@@ -80,15 +80,16 @@ fn an_approved_module_that_reports_no_srcversion_is_refused_loaded() {
         }
         let covered = loaded_after(|fixture| {
             let cover = format!("tmpfs /sys/module/{module} tmpfs rw 0 0\n");
-            fixture.file("proc/self/mounts", &mounts(&cover));
+            fixture.mounts(&mounts(&cover));
         });
         if covered != refused(module) {
             wrong.push(format!("{module} under a mount: {covered:?}"));
         }
     }
     // With no mount table every approved module's attribute is unverifiable, so the first of the manifest is named.
-    let unreadable =
-        loaded_after(|fixture| fs::remove_file(fixture.root.join("proc/self/mounts")).unwrap());
+    let unreadable = loaded_after(|fixture| {
+        fs::remove_file(fixture.root.join("proc/thread-self/mountinfo")).unwrap()
+    });
     if unreadable != refused(MODULES[0]) {
         wrong.push(format!("beside an unreadable mount table: {unreadable:?}"));
     }

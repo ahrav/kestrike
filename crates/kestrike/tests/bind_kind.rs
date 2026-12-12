@@ -26,7 +26,10 @@ fn host(model: &str, device: u16, serial: &str) -> (PathBuf, Host) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    file("proc/self/mounts", "/dev/nvme0n1p1 / xfs rw 0 0\n");
+    file(
+        "proc/thread-self/mountinfo",
+        "20 1 0:20 / / rw - xfs /dev/nvme0n1p1 rw\n21 1 0:21 / /sys rw - sysfs sysfs rw\n",
+    );
     file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0f\n");
     file(
         &format!("sys/bus/pci/devices/{BDF}/device"),

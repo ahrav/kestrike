@@ -2298,12 +2298,25 @@ impl Directory {
 
     /// The status the kernel reports for `path` relative to this directory,
     /// or the error when it cannot be read.
-    fn stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
+    pub(super) fn stat_of(&self, path: &CStr) -> io::Result<libc::stat> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();
         // SAFETY: `path` is NUL-terminated and `stat` is writable for one `stat` record.
         let result =
             unsafe { libc::fstatat(self.as_raw_fd(), path.as_ptr(), stat.as_mut_ptr(), 0) };
         if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a zero result means the kernel filled the whole record.
+        Ok(unsafe { stat.assume_init() })
+    }
+
+    /// `status` can read the directory's metadata even when the caller
+    /// lacks search permission on the directory. Looking up `.` through
+    /// [`stat_of`](Self::stat_of) requires that permission.
+    pub(super) fn status(&self) -> io::Result<libc::stat> {
+        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `stat` is writable for one `stat` record.
+        if unsafe { libc::fstat(self.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: a zero result means the kernel filled the whole record.
