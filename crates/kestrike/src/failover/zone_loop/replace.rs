@@ -55,7 +55,10 @@
 //!   check refuses holds no unit of `replacements_inflight_max`, and its step names no host, so it takes no
 //!   host's attachment headroom and reads as no designation to the deploy phase (REPLACE in `zone_loop::plan`);
 //!   this step reads the attaching host from the replacement's attach event. The step runs on a tick whose
-//!   budgets are spent.
+//!   budgets are spent. The step reads the replacement's health from the loop's volume memory at the actuation.
+//!   `ZoneLoop::observe` is that memory's one writer and revokes the survey on entry (TICK-ORDER in
+//!   `zone_loop::actuate`), so the health is the one the survey's own listing gave beside the row the check
+//!   reads, and the abandon of a lost replacement reads the same value beside the survey's run of complete views.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone

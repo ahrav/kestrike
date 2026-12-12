@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::failover::loss::{CreateError, Decision, Phase, Provider, Receipt, SettleError};
+use crate::failover::loss::{CreateError, Decision, Health, Phase, Provider, Receipt, SettleError};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
     EventKind, Layout, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
@@ -513,6 +513,158 @@ fn actuate_makes_no_provider_call_on_a_refused_survey_whose_create_is_due() {
     let refused = cell.zone.actuate(&gate, &due, cell.now_us, world);
     assert_eq!(refused.err(), Some(Discard::Superseded));
     assert_eq!(effects(&cell), before);
+}
+
+/// Sets the status and the layout tag of `volume`'s row of the zone listing.
+fn relist(cell: &mut Cell, volume: VolumeId, status: VolumeStatus, tag: Option<Layout>) {
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume).unwrap();
+    (row.condition.status, row.layout) = (status, tag);
+}
+
+/// TICK-ORDER beside LAYOUT-LISTED, ahead of each effect of a created replacement's step: the attach record, the
+/// attach request, the naming and the flip. The step reads the replacement's health from the loop's volume memory
+/// and its capacity and layout tag from the survey's listing. A survey lists the replacement `Warning` under the
+/// tag of its layout, and an `observe` at the same time, over the same directory and reports, lists it `Ok` with no
+/// tag. Neither listing admits the effect: a twin loop that actuates the first survey with no later `observe`
+/// waits `Unhealthy`, and the loop's next survey raises the `Layout` alarm of a row with no tag. The later
+/// `observe` revokes the first survey, so its actuation is refused with no store or provider request and leaves
+/// the replacement's record, the attach requests and the shard record as they stood.
+#[test]
+fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_s_layout() {
+    use crate::failover::records::LayoutRefusal;
+    use crate::failover::zone_loop::actuate::Discard;
+    let gate = StandbyGate::qualified();
+    type Reach = fn(&mut Cell) -> VolumeId;
+    let stages: [(&str, Reach); 4] = [
+        ("attach record", created),
+        ("attach request", recorded),
+        ("naming", attached),
+        ("flip", named),
+    ];
+    for (stage, reach) in stages {
+        let staged = || {
+            let (mut cell, lost) = lost_zone();
+            let replacement = reach(&mut cell);
+            let held = cell.bounds.config().replacement;
+            relist(&mut cell, replacement, VolumeStatus::Warning, Some(held));
+            let survey = cell.survey();
+            (cell, lost, replacement, survey)
+        };
+        let listed = |survey: &Survey, volume: VolumeId| {
+            let view = survey.observation().zone.as_ref().unwrap();
+            let mut rows = view.volumes.as_ref().unwrap().iter();
+            let row = rows.find(|row| row.volume == volume).unwrap();
+            (row.condition.status, row.units, row.layout)
+        };
+        let stands = |cell: &Cell, volume: VolumeId| {
+            let requested = cell.attach_calls().len();
+            (record_of(cell, volume), cell.shard(1), requested)
+        };
+
+        let (mut twin, _, replacement, survey) = staged();
+        let before = stands(&twin, replacement);
+        let outcomes = twin.actuate(&survey);
+        let unhealthy = Some(Verdict::Wait(Reason::Unhealthy));
+        assert_eq!(replace_verdict(&outcomes), unhealthy, "{stage}");
+        assert_eq!(stands(&twin, replacement), before, "{stage}");
+
+        let (mut cell, lost, replacement, survey) = staged();
+        let held = cell.bounds.config().replacement;
+        let warning = (VolumeStatus::Warning, UNITS, Some(held));
+        assert_eq!(listed(&survey, replacement), warning, "{stage}");
+        let health = cell.zone.volumes.health(replacement, cell.zone.ticks);
+        assert_eq!(health, Some(Health::Impaired), "{stage}");
+        let replaces = |step: &Step| matches!(step, Step::Replace { .. });
+        assert!(survey.plan().steps.iter().any(replaces), "{stage}");
+        relist(&mut cell, replacement, VolumeStatus::Ok, None);
+        let directory = Ok(cell.fixture.directory());
+        let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+        let view = observed.zone.as_ref().unwrap();
+        let mut rows = view.volumes.as_ref().unwrap().iter();
+        let row = rows.find(|row| row.volume == replacement).unwrap();
+        let tagless = (VolumeStatus::Ok, UNITS, None);
+        assert_eq!((row.condition.status, row.units, row.layout), tagless);
+        let health = cell.zone.volumes.health(replacement, cell.zone.ticks);
+        assert_eq!(health, Some(Health::Available), "{stage}");
+        let effects = |cell: &Cell| {
+            let now = cell.snapshot();
+            let world = &cell.fixture.world;
+            let provider = (world.provider.calls, world.provider.reads);
+            (now.shards, now.census, world.events().len(), provider)
+        };
+        let before = (effects(&cell), stands(&cell, replacement));
+        let world = &mut cell.fixture.world;
+        let refused = cell.zone.actuate(&gate, &survey, cell.now_us, world);
+        assert_eq!(refused.err(), Some(Discard::Superseded), "{stage}");
+        let after = (effects(&cell), stands(&cell, replacement));
+        assert_eq!(after, before, "{stage}");
+
+        let (next, outcomes) = cell.tick();
+        assert_eq!(listed(&next, replacement), tagless, "{stage}");
+        let clause = LayoutRefusal::Tag { listed: None };
+        let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+        assert_eq!(replace_verdict(&outcomes), Some(alarm), "{stage}");
+        assert_eq!(stands(&cell, replacement), before.1, "{stage}");
+        assert_eq!(cell.shard(1).generation, lost.generation, "{stage}");
+    }
+}
+
+/// TICK-ORDER beside ABANDON-ENTRY: the abandon of a created replacement reads the replacement's loss from the
+/// loop's volume memory and the run of complete views from the survey. A survey lists the replacement in `error`
+/// for the first time, which reads impaired, so a twin loop that actuates it with no later `observe` waits
+/// `Unhealthy`. An `observe` half a tick later lists the replacement in `error` again, which reads lost. That
+/// `observe` revokes the survey, so its actuation is refused with no store or provider request and keeps the
+/// replacement unretired and the receipt at its first attempt.
+#[test]
+fn a_created_replacement_s_abandon_reads_no_later_listing_s_loss() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let staged = || {
+        let (mut cell, _) = lost_zone();
+        let replacement = created(&mut cell);
+        cell.fixture.world.volume(replacement, error());
+        let survey = cell.survey();
+        (cell, replacement, survey)
+    };
+    let stands = |cell: &Cell, volume: VolumeId| (record_of(cell, volume), receipt(cell, 1));
+
+    let (mut twin, replacement, survey) = staged();
+    let before = stands(&twin, replacement);
+    let outcomes = twin.actuate(&survey);
+    let unhealthy = Some(Verdict::Wait(Reason::Unhealthy));
+    assert_eq!(replace_verdict(&outcomes), unhealthy);
+    assert_eq!(stands(&twin, replacement), before);
+
+    let (mut cell, replacement, survey) = staged();
+    let health = |cell: &Cell| cell.zone.volumes.health(replacement, cell.zone.ticks);
+    assert_eq!(health(&cell), Some(Health::Impaired));
+    cell.now_us += cell.bounds.config().tick_us.div_ceil(2);
+    let directory = Ok(cell.fixture.directory());
+    let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+    assert!(observed.zone.is_ok());
+    assert_eq!(health(&cell), Some(Health::Lost));
+    let effects = |cell: &Cell| {
+        let now = cell.snapshot();
+        let world = &cell.fixture.world;
+        let provider = (world.provider.calls, world.provider.reads);
+        (now.shards, now.census, world.events().len(), provider)
+    };
+    let before = (effects(&cell), stands(&cell, replacement));
+    assert!(before.1.0.state < VolumeState::Retired);
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &survey, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!((effects(&cell), stands(&cell, replacement)), before);
+
+    let outcomes = cell.run_until(4, |cell| {
+        record_of(cell, replacement).state == VolumeState::Retired
+    });
+    let abandoned = |outcome: &Outcome| outcome.replaced == Some(Replaced::Abandoned);
+    assert_eq!(
+        outcomes.iter().filter(|outcome| abandoned(outcome)).count(),
+        1
+    );
 }
 
 /// FLIP-ENTRY oracle: the shard advanced its generation to a volume other than the one its receipt records as
