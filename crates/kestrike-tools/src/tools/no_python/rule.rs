@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 /// The endings of a Python file's name, compared in any ASCII case.
 pub const ENDINGS: [&str; 4] = [".py", ".pyi", ".pyw", ".ipynb"];
 
-/// One fact of one entry that the tree's verdict depends on.
+/// [`faults`] evaluates `Named`, `Interpreter`, and `Starts`; the range check compares `Shell`
+/// paths between a commit and its first parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Finding {
     /// The path ends in one of [`ENDINGS`].
@@ -23,6 +24,7 @@ pub enum Finding {
     /// A line that [`starts`] takes, in a regular file that [`scanned`] takes: the path and the
     /// line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
+    /// The entry is a shell file by [`shell`].
     Shell(Vec<u8>),
 }
 
@@ -35,6 +37,9 @@ fn script(first: &[u8]) -> bool {
     })
 }
 
+/// `shell` returns `true` if `path` ends in `.sh` or `first` starts with `#!` and a token after
+/// `#!` ends in `sh`. `shell` splits tokens at whitespace, `/`, `=`, and quote marks. Either
+/// shebang token (`wish` or `--flush`) satisfies the suffix test.
 pub fn shell(path: &[u8], first: &[u8]) -> bool {
     let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
     let named = || first[2..].split(cut).any(|piece| piece.ends_with(b"sh"));
@@ -194,8 +199,9 @@ const OPENS: &str = "pub const LEFT: &[(&str, &str)] = &[";
 
 /// `listed` reads the rows of the port list from `source`, the text of its source file: after
 /// the one [`OPENS`], which opens a line, each row is `(`, the path between double quotes, a comma, the line
-/// between `r#"` and `"#`, an optional comma, `)` and a comma, with white space between the
-/// pieces, and `];` ends the list with white space alone behind it. It returns `None` for a
+/// between `r#"` and `"#`, an optional comma and `)`, with white space between the pieces.
+/// Commas separate rows. The final comma is optional. `];` ends the list. The parser accepts
+/// only whitespace after `];`. It returns `None` for a
 /// text of any other form, a path that holds a backslash or a line feed and a line that holds
 /// a line feed among them.
 pub fn listed(source: &str) -> Option<Vec<(String, String)>> {

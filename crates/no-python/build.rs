@@ -5,14 +5,14 @@
 //!
 //! Git runs in the checkout's top directory without the variables that point it at another
 //! repository, work tree, index or object store, so the script reads the index of the checkout
-//! Cargo builds whatever the caller's environment names. Git runs with `GIT_NO_REPLACE_OBJECTS=1`
-//! and `GIT_NO_LAZY_FETCH=1`, so it reads each object as the repository stores it and fetches
-//! none. Cargo runs the script again when that
-//! index file changes. A directory that is not the top of a Git work tree gets no verdict and
+//! Cargo builds whatever the caller's environment names. Git runs with the variables of
+//! `tree::SETS`. Cargo runs the script in every build of the package, so each verdict is of
+//! the index at that build, whatever checkout the target directory built before and whatever
+//! modification time the index file has. A directory that is not the top of a Git work tree gets no verdict and
 //! stops the build.
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 
 #[path = "../kestrike-tools/src/tools/no_python/rule.rs"]
@@ -33,35 +33,38 @@ const REPOSITORY_VARIABLES: [&str; 5] = [
 ];
 
 fn main() -> ExitCode {
+    let mut errors = io::stderr();
     match judged() {
         Ok(faults) if faults.is_empty() => ExitCode::SUCCESS,
         Ok(faults) => {
             for fault in faults {
-                eprintln!("no-python: the index: {fault}");
+                let _ = writeln!(errors, "no-python: the index: {fault}");
             }
             ExitCode::FAILURE
         }
         Err(sentence) => {
             let sentence = rule::shown(sentence.as_bytes());
-            eprintln!("no-python: the index has no verdict: {sentence}");
+            let _ = writeln!(errors, "no-python: the index has no verdict: {sentence}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// `judged` returns the faults of the index of the checkout two directories above the package,
-/// and tells Cargo to watch that index file.
+/// Cargo reruns a build script when a path the script names is missing. `build.rs` is a regular
+/// file, so the path below it is missing in every checkout and every build runs the script.
+const EVERY_BUILD: &str = "cargo::rerun-if-changed=build.rs/every-build";
+
 fn judged() -> Result<Vec<String>, String> {
     // Cargo names the package's directory to each run of the script, so a script built for
     // one checkout reads the checkout it runs for.
     let package = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is not set")?;
     let top = Path::new(&package).join("../..");
+    writeln!(io::stdout(), "{EVERY_BUILD}").map_err(|error| format!("standard output: {error}"))?;
     let start = |args: &[&str], piped: bool| -> io::Result<Child> {
         let mut git = Command::new("git");
         git.args(args)
             .current_dir(&top)
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .env("GIT_NO_LAZY_FETCH", "1")
+            .envs(tree::SETS)
             .stdin(if piped { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -70,19 +73,8 @@ fn judged() -> Result<Vec<String>, String> {
         }
         git.spawn()
     };
-    // An empty answer says that the directory is the top of a work tree. In a directory below
-    // one, the listing of the index would hold that directory's paths alone.
     if tree::output(&start, &["rev-parse", "--show-cdup"])? != b"\n" {
         return Err("the checkout's top directory is not the top of a Git work tree".to_owned());
     }
-    let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
-    let reply = tree::output(&start, &args)?;
-    let index = reply
-        .strip_suffix(b"\n")
-        .and_then(|path| std::str::from_utf8(path).ok())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && !path.to_string_lossy().contains('\n'))
-        .ok_or("git rev-parse --git-path index: the reply is no absolute path of one line")?;
-    println!("cargo::rerun-if-changed={}", index.display());
     tree::judged(&start, tree::Tree::Staged)
 }
