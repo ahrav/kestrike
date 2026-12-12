@@ -6149,7 +6149,7 @@ fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_
     assert!(cuts >= 6, "{cuts} syncs of a keep were cut");
 }
 
-/// A draw's read of the marker admits the entry at the kept and at the staging name before it reads the entry's identity. An entry that is a mount point, whose mount state does not read, or that is no directory refuses the read under the entry's own name, and the marker and the entry stand with no live store made. A removal's read of a leftover marker admits the kept entry the same way. With the entry read as a directory that is no mount point, the same read removes the marker, which names no directory.
+/// A draw's read of the marker admits the entry at the kept and at the staging name before it compares the entry's identity with the marker. An entry that is a mount point or no directory refuses the read under the entry's own name, and one whose mount state does not read refuses it as `soak-store` with the error's kind. The marker and the entry stand with no live store made. A removal's read of a leftover marker admits the kept entry the same way. With the entry read as a directory that is no mount point, the same read removes the marker, which names no directory.
 #[test]
 fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_and_keeps_the_marker()
  {
@@ -6188,6 +6188,27 @@ fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_
         let unmounted = mount_at(&side, false);
         assert_eq!(owner::condemned_at_draw_with(dir, &unmounted), Ok(false));
         assert_eq!((marker(), live.exists()), (None, false), "{name}");
+    }
+}
+
+/// A draw's read of the marker holds the entry at the live name to the rule of the side entries. A live store that is a mount point, or whose mount state does not read, refuses the read whether or not the marker holds its identity, since a mount covers the directory the marker may name. Read as a directory that is no mount point, the live store reads as named where the marker holds its identity and as unnamed where it holds another, and the marker stands in both.
+#[test]
+fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let live = dir.join(crate::soak::STORE_DIR);
+    private(&live);
+    let (mounted, unmounted) = (mount_at(&live, true), mount_at(&live, false));
+    for (marker, named) in [("7 11\n".to_owned(), false), (identity_of(&live), true)] {
+        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
+        assert_eq!(cut.what, "soak-store is a mount point", "{named}");
+        let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{named}");
+        let read = owner::condemned_at_draw_with(dir, &unmounted);
+        assert_eq!(read, Ok(named));
+        assert_eq!(state::read(dir, RETIRING).unwrap(), Some(marker), "{named}");
     }
 }
 

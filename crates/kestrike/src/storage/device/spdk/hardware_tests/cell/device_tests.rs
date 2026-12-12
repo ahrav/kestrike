@@ -2339,7 +2339,7 @@ fn a_draw_beside_a_kept_store_the_marker_names_is_refused_where_the_staging_name
     assert_eq!(entries(dir), stands, "a refused draw wrote the directory");
 }
 
-/// A draw removes a marker that names no directory by a sync of the state directory, the marker's unlink and a second sync. The first sync makes the staging directory's removal durable ahead of the unlink, so a step that fails ahead of the unlink leaves the marker, and one that fails behind it leaves none. A draw that any of the five steps fails is refused as `store` and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.
+/// A draw removes a marker that names no directory by a sync of the state directory, the marker's unlink and a second sync. The first sync runs ahead of the unlink, so a crash between the two leaves no staging directory without its marker; a step that fails ahead of the unlink leaves the marker, and one that fails behind it leaves none. A draw that any of the five steps fails is refused as `store` and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.
 #[test]
 fn a_draw_whose_removal_of_a_marker_that_names_no_directory_fails_is_refused_and_makes_no_store() {
     use RecordStep::{DirectoryOpen, DirectorySync, Unlink};

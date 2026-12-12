@@ -2038,7 +2038,7 @@ fn keeping(dir: &Path) -> Result<Option<String>, Cut> {
     Ok(line)
 }
 
-/// `unmarked` syncs the state directory, then removes the marker `name`. Its callers reach it with no entry at the name of the store the marker recorded, so the sync makes the rename or the removal that took that store from its name durable ahead of the marker's removal, and a crash between the two leaves no store without its marker. A failed sync leaves the marker in place. The order covers a crash alone: behind a directory sync that an earlier call reported as failed, a later sync that passes leaves that removal's durability unproven.
+/// `unmarked` syncs the state directory, then removes the marker `name`. Its callers reach it with the directory the marker recorded standing at none of the store's names, so the sync makes the rename or the removal that took that directory from its name durable ahead of the marker's removal, and a crash between the two leaves no store without its marker. A failed sync leaves the marker in place. The order covers a crash alone: behind a directory sync that an earlier call reported as failed, a later sync that passes leaves that removal's durability unproven.
 fn unmarked(dir: &Path, name: &str) -> Result<(), Cut> {
     state::sync_directory(dir)
         .and_then(|()| state::remove(dir, name))
@@ -2111,11 +2111,11 @@ pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
 
-/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync ahead of the unlink makes the staging directory's removal durable first. It removes the marker from a private directory of this user alone ([`state_private`]), as every removal, keep and recovery of the store holds the state directory to that rule ahead of its first change. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
+/// `condemned_at_draw` is [`condemned`] as a draw reads it. With no retirement marker it returns `Ok(false)` and reads no other entry. With a marker and an entry at the live name, it returns whether the marker names that directory, read through [`names`], and reads neither side name. With a marker and no entry at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory, through [`unmarked`]: the sync runs ahead of the unlink, so a crash between the two leaves no staging directory without its marker. It removes the marker from a private directory of this user alone ([`state_private`]), as every removal, keep and recovery of the store holds the state directory to that rule ahead of its first change. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: [`names`] holds that directory to the state directory's device and refuses a mount point, and the new store stands beside it on that device, so the two differ in their inode numbers.
 ///
 /// # Errors
 ///
-/// A marker that does not read, the refusal of [`names`] for the entry at the kept or the staging name, a state directory that is no private directory of this user where the marker is to be removed, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
+/// A marker that does not read, the refusal of [`names`] for the entry at the live name or, with no entry there, for the entry at the kept or the staging name, a state directory that is no private directory of this user where the marker is to be removed, and a failed sync or unlink of the marker's removal, where a sync that fails ahead of the unlink leaves the marker in place. The caller refuses the draw, so no store is made beside a marker whose reading is unknown.
 pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
     condemned_at_draw_with(dir, &mount_root)
 }
@@ -2125,13 +2125,14 @@ pub(super) fn condemned_at_draw_with(dir: &Path, mounted: Mounted<'_>) -> Result
     let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
         return Ok(false);
     };
-    if let Some(root) = held(&dir.join(crate::soak::STORE_DIR), "soak-store")? {
-        return Ok(identity(&root).map_err(failed)?.1 == marker);
+    let live = (crate::soak::STORE_DIR, "soak-store");
+    if let Some(named) = names(dir, live, &marker, mounted)? {
+        return Ok(named);
     }
     let staged = format!("{}.removed", crate::soak::STORE_DIR);
     let kept = names(dir, (KEPT, "the kept soak-store"), &marker, mounted)?;
     let staged = names(dir, (&staged, "the removed soak-store"), &marker, mounted)?;
-    if !kept && !staged {
+    if kept != Some(true) && staged != Some(true) {
         state_private(dir)?;
         unmarked(dir, RETIRING)?;
     }
@@ -2142,12 +2143,15 @@ pub(super) fn condemned_at_draw_with(dir: &Path, mounted: Mounted<'_>) -> Result
 fn retirement_names(dir: &Path, name: &str, mounted: Mounted<'_>) -> Result<bool, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     match state::read(dir, RETIRING).map_err(failed)? {
-        Some(marker) => names(dir, (name, "soak-store"), &marker, mounted),
+        Some(marker) => {
+            let named = names(dir, (name, "soak-store"), &marker, mounted)?;
+            Ok(named == Some(true))
+        }
         None => Ok(false),
     }
 }
 
-/// `names` returns true when `marker` is the identity of the directory at `name` in `dir`, and false where no entry stands there. The directory must stand on the device of `dir` and be no mount point: an [`identity`] line tells two directories apart on one device alone, and a mount at `name` covers the entry that the marker may name. `what` names the entry in a refusal.
+/// `names` returns `Some(true)` when `marker` is the identity of the directory at `name` in `dir`, `Some(false)` for a directory of another identity there, and `None` where no entry stands there. The directory must stand on the device of `dir` and be no mount point: an [`identity`] line tells two directories apart on one device alone, and a mount at `name` covers the entry that the marker may name. A refusal of an entry that is no directory, that stands on another device or is a mount point names the entry as `what`; a read that fails reports `soak-store` with the error's kind.
 ///
 /// # Errors
 ///
@@ -2157,18 +2161,18 @@ fn names(
     (name, what): (&str, &str),
     marker: &str,
     mounted: Mounted<'_>,
-) -> Result<bool, Cut> {
+) -> Result<Option<bool>, Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let Some(root) = held(&dir.join(name), what)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let (on, line) = identity(&root).map_err(failed)?;
     if on != std::fs::metadata(dir).map_err(failed)?.dev() {
         return Err(Cut::new(format!("{what} is on another device")));
     }
     admitted(&root, what, mounted)?;
-    Ok(line == marker)
+    Ok(Some(line == marker))
 }
 
 /// `retire_marked` resumes removal only when the `RETIRING` marker identifies the admitted live store.
