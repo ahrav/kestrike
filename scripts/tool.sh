@@ -237,6 +237,14 @@ prepare() {
   value=
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
+    # Under xtrace the shell writes each assignment's expanded value and each comparison's expanded
+    # words to standard error or to the descriptor `BASH_XTRACEFD` names. Keeping xtrace off from the
+    # build's capture to the end of the comparison keeps a withheld log and the command's standard
+    # error out of that trace, whether `bash -x`, `set -x` or an exported `SHELLOPTS` enabled it.
+    # Where the caller exports `SHELLOPTS`, the build and the command inherit its value with `xtrace`
+    # removed.
+    shown=$-
+    set +x
     if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
       --target-dir "$output" 2>&1); then
       built=yes
@@ -316,6 +324,7 @@ prepare() {
         fi
       done
     fi
+    [[ $shown != *x* ]] || set -x
   fi
   if [[ -z $built ]]; then
     if [[ $value == confirmed ]]; then

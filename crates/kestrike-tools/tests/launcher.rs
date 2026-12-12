@@ -2634,12 +2634,9 @@ fn asked(tree: &Tree) -> String {
     )
 }
 
-/// `failed_call` runs the launcher once in a tree containing an old binary and a cache file. The
-/// launcher's Bash process reads `startup` as shell code through `BASH_ENV`. `Ok` holds what the call
-/// left when the launcher exits 127 with empty standard output, starts each program up to the failing
-/// one, and removes the cache file. An optional final `cargo metadata` call must use the build's
-/// environment. `Err` describes any other call.
-fn failed_call(says: Says<'_>, said: &str, startup: &str) -> Result<Left, String> {
+/// `failing` returns a tree with an old binary, a cache file and the stand-ins' answers for `says` and
+/// `said`. The count includes every program the launcher starts through the failing program.
+fn failing(says: Says<'_>, said: &str) -> (Tree, usize) {
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::write(tree.cache(), "{}").expect("the cache is written");
     let (answer, calls) = match says {
@@ -2663,17 +2660,15 @@ fn failed_call(says: Says<'_>, said: &str, startup: &str) -> Result<Left, String
             tree.answer("metadata-prints", Some(bytes));
         }
     }
-    fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
-    let file = tree.at("startup.sh").display().to_string();
-    let output = tree.start(
-        &tree.launcher(),
-        &tree.at("caller"),
-        &tree.default_path(),
-        &[("BASH_ENV", file.as_str())],
-        &["scan-weakened-tests"],
-    );
+    (tree, calls)
+}
+
+/// `left` returns `Ok` when the launcher exits with status 127, writes nothing to standard output,
+/// starts each program through the failing one, and removes the cache file. An optional final
+/// `cargo metadata` call must use the build's environment.
+fn left(tree: &Tree, calls: usize, output: &Output) -> Result<Left, String> {
     let mut started = tree.take_log();
-    let asked = started.len() > calls && started.last() == Some(&asked(&tree));
+    let asked = started.len() > calls && started.last() == Some(&asked(tree));
     if asked {
         started.pop();
     }
@@ -2694,6 +2689,21 @@ fn failed_call(says: Says<'_>, said: &str, startup: &str) -> Result<Left, String
              {cached}"
         ))
     }
+}
+
+/// The launcher's Bash process reads `startup` as shell code through `BASH_ENV`.
+fn failed_call(says: Says<'_>, said: &str, startup: &str) -> Result<Left, String> {
+    let (tree, calls) = failing(says, said);
+    fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+    let file = tree.at("startup.sh").display().to_string();
+    let output = tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        &[("BASH_ENV", file.as_str())],
+        &["scan-weakened-tests"],
+    );
+    left(&tree, calls, &output)
 }
 
 fn failed_with(row: &str, says: Says<'_>, said: &str, startup: &str) -> Left {
@@ -3668,6 +3678,218 @@ fn a_quoted_workflow_field_that_reads_cause_withholds_no_output() {
     }
 }
 
+const PROBED: &str = "nasturtium";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Traced {
+    Option,
+    /// Bash enables tracing at startup when it inherits `SHELLOPTS=xtrace`.
+    Exported,
+    /// Bash writes trace output to the descriptor named by `BASH_XTRACEFD`.
+    Descriptor,
+}
+
+impl Traced {
+    const ALL: [Self; 3] = [Self::Option, Self::Exported, Self::Descriptor];
+
+    /// Call `turn_on` after `env_clear` and before appending the launcher's path. `Descriptor` writes
+    /// its startup file and its trace into `directory`.
+    fn turn_on(self, command: &mut Command, directory: &Path) {
+        match self {
+            Self::Option => {
+                command.arg("-x");
+            }
+            Self::Exported => {
+                command.env("SHELLOPTS", "xtrace");
+            }
+            Self::Descriptor => {
+                let trace = directory.join("xtrace.out");
+                let trace = trace.to_str().expect("the path reads as UTF-8");
+                assert!(!trace.contains('\''), "the path holds no quote");
+                let startup = directory.join("xtrace.sh");
+                fs::write(
+                    &startup,
+                    format!("exec 9>'{trace}'\nBASH_XTRACEFD=9\nset -x\n"),
+                )
+                .expect("the startup file is written");
+                command.env("BASH_ENV", startup);
+            }
+        }
+    }
+
+    fn trace(self, directory: &Path, output: &Output) -> String {
+        match self {
+            Self::Option | Self::Exported => text(&output.stderr).to_owned(),
+            Self::Descriptor => {
+                fs::read_to_string(directory.join("xtrace.out")).expect("the trace reads")
+            }
+        }
+    }
+
+    fn start(self, tree: &Tree) -> Output {
+        let mut command = Command::new(bash());
+        command
+            .current_dir(tree.at("caller"))
+            .env_clear()
+            .env("PATH", tree.default_path());
+        self.turn_on(&mut command, &tree.root);
+        command.arg(tree.launcher()).arg("scan-weakened-tests");
+        finish(command, b"")
+    }
+}
+
+struct Resumed<'a> {
+    first: &'a str,
+    later: &'a str,
+    printed: &'a str,
+}
+
+fn traced_otherwise(
+    how: Traced,
+    directory: &Path,
+    output: &Output,
+    resumed: &Resumed<'_>,
+) -> Vec<String> {
+    let trace = how.trace(directory, output);
+    let stderr = text(&output.stderr);
+    let mut faults = Vec::new();
+    for (name, stream) in [
+        ("standard output", text(&output.stdout)),
+        ("standard error", stderr),
+        ("the trace", trace.as_str()),
+    ] {
+        for token in [QUOTED, PROBED] {
+            if stream.contains(token) {
+                faults.push(format!("{name} holds the token {token}"));
+            }
+        }
+    }
+    let lines: Vec<&str> = trace.lines().collect();
+    let off: Vec<usize> = (0..lines.len())
+        .filter(|at| lines[*at] == "++ set +x")
+        .collect();
+    let [off] = off[..] else {
+        faults.push(format!("the trace holds {} lines `++ set +x`", off.len()));
+        return faults;
+    };
+    let probed = |line: &&str| line.starts_with("+++ ") && line.ends_with(" -vV");
+    if !lines[..off].iter().any(probed) {
+        faults.push("the trace holds no start of `rustc -vV` ahead of `++ set +x`".to_owned());
+    }
+    let (traced, plain): (Vec<&str>, Vec<&str>) = lines[off + 1..]
+        .iter()
+        .partition(|line| line.starts_with('+'));
+    if traced.first() != Some(&resumed.first) {
+        faults.push(format!("the trace resumes at {:?}", traced.first()));
+    }
+    if !traced.iter().any(|line| line.starts_with(resumed.later)) {
+        faults.push(format!("the trace holds no later {:?}", resumed.later));
+    }
+    let (mixed, alone) = match how {
+        Traced::Option | Traced::Exported => (resumed.printed, None),
+        Traced::Descriptor => ("", Some(resumed.printed)),
+    };
+    if plain != mixed.lines().collect::<Vec<_>>() {
+        faults.push(format!("after `++ set +x` the trace holds {plain:?}"));
+    }
+    if alone.is_some_and(|alone| alone != stderr) {
+        faults.push(format!("standard error is {stderr:?}"));
+    }
+    faults
+}
+
+#[test]
+fn a_traced_call_writes_no_byte_of_a_withheld_log_or_of_the_command_s_standard_error() {
+    let message = unparsed(HEADER);
+    let probed = message.replace(QUOTED, PROBED);
+    let script = joined(&[HEADER, MARKER, REFUSED]);
+    let rows = [
+        (
+            "a malformed configuration's line in the log, and another in the command's standard error",
+            &message,
+            WITHHELD,
+        ),
+        (
+            "a script's lines in the log, and a malformed configuration's line in the command's \
+             standard error",
+            &script,
+            UNCONFIRMED,
+        ),
+    ];
+    let mut differing = Vec::new();
+    for how in Traced::ALL {
+        for (row, said, line) in rows {
+            let (tree, calls) = failing(Says::Answers(&probed), said);
+            let output = how.start(&tree);
+            let printed = format!("{line}{FAILED}");
+            let resumed = Resumed {
+                first: "++ [[ -z '' ]]",
+                later: "+ exit 127",
+                printed: &printed,
+            };
+            let mut faults = traced_otherwise(how, &tree.root, &output, &resumed);
+            let asked = match left(&tree, calls, &output) {
+                Ok(left) if left.asked => true,
+                Ok(_) => {
+                    faults.push("the call started no cargo metadata".to_owned());
+                    false
+                }
+                Err(other) => {
+                    faults.push(other);
+                    false
+                }
+            };
+            let records = [("cargo.env", true), ("metadata.env", asked)];
+            for (record, written) in records {
+                if how == Traced::Exported && written {
+                    let options = tree.environment(record).remove("SHELLOPTS");
+                    let named = |options: &String| options.split(':').any(|name| name == "xtrace");
+                    if options.as_ref().is_none_or(named) {
+                        faults.push(format!("{record} holds SHELLOPTS as {options:?}"));
+                    }
+                }
+            }
+            if !faults.is_empty() {
+                differing.push((how, row, faults));
+            }
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's trace stops at the build's capture and resumes after the comparison"
+    );
+}
+
+#[test]
+fn a_traced_call_that_builds_resumes_its_trace_and_starts_the_binary() {
+    let mut differing = Vec::new();
+    for how in Traced::ALL {
+        let tree = Tree::new(workflow_text("\n").as_bytes());
+        let output = how.start(&tree);
+        let resumed = Resumed {
+            first: "++ [[ -z yes ]]",
+            later: "+ exec ",
+            printed: "the binary on standard error\n",
+        };
+        let mut faults = traced_otherwise(how, &tree.root, &output, &resumed);
+        let started = tree.take_log();
+        if output.status.code() != Some(7)
+            || !text(&output.stdout).starts_with("marker 1\n")
+            || started != tree.resolved(PIN, ("unset", "unset"), 1)
+        {
+            faults.push(format!(
+                "the call ended as {:?} and started {started:?}",
+                output.status
+            ));
+        }
+        if !faults.is_empty() {
+            differing.push((how, faults));
+        }
+    }
+    assert_eq!(differing, [], "each call's trace resumes after the build");
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -3699,6 +3921,7 @@ fn private(directory: &Path) {
 /// home, so the configuration files of the user's own Cargo home stay out of the build, and
 /// `CLICOLOR_FORCE` holds `forced` or is unset.
 fn pinned(
+    traced: Option<Traced>,
     launcher: &Path,
     directory: &Path,
     home: &Path,
@@ -3707,6 +3930,9 @@ fn pinned(
 ) -> Output {
     let [(rustup_home, rustup_path), _] = crate::rust_lane::tool::homes();
     let mut command = Command::new(bash());
+    if let Some(how) = traced {
+        how.turn_on(&mut command, directory);
+    }
     command
         .arg(launcher)
         .arg("--fresh-build")
@@ -3748,7 +3974,7 @@ fn the_pinned_cargo_s_message_for_a_configuration_file_it_cannot_parse_is_withhe
         for file in files {
             fs::write(home.join(file), unterminated()).expect("the configuration file is written");
         }
-        let output = pinned(&launcher, &scratch.0, &home, &build, forced);
+        let output = pinned(None, &launcher, &scratch.0, &home, &build, forced);
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
         assert!(output.stdout.is_empty(), "{row}: {output:?}");
@@ -3825,7 +4051,12 @@ impl Package {
     }
 
     fn build(&self) -> Output {
+        self.build_under(None)
+    }
+
+    fn build_under(&self, traced: Option<Traced>) -> Output {
         pinned(
+            traced,
             &self.top().join("scripts/tool.sh"),
             &self.0.0,
             &self.0.0.join("home"),
@@ -3981,6 +4212,17 @@ fn opens_without_permission(directory: &Path) -> bool {
     File::open(&file).is_ok()
 }
 
+/// `leaves_configuration` generates statements for a build script's `main` that write `text` to
+/// `.cargo/config.toml` in the package's directory.
+fn leaves_configuration(text: &str) -> String {
+    format!(
+        "    let directory = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/.cargo\");\n    \
+         std::fs::create_dir_all(directory).expect(\"the directory is made\");\n    \
+         std::fs::write(format!(\"{{directory}}/config.toml\"), {text:?})\n        \
+         .expect(\"the configuration file is written\");"
+    )
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_build_script_s_lines_are_withheld_as_unconfirmed_when_the_pinned_cargo_s_metadata_fails() {
@@ -3993,13 +4235,7 @@ fn a_build_script_s_lines_are_withheld_as_unconfirmed_when_the_pinned_cargo_s_me
          <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o000),\n    )\n    \
          .expect(\"the mode is set\");"
     );
-    let configured = format!(
-        "    let directory = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/.cargo\");\n    \
-         std::fs::create_dir_all(directory).expect(\"the directory is made\");\n    \
-         std::fs::write(format!(\"{{directory}}/config.toml\"), {:?})\n        \
-         .expect(\"the configuration file is written\");",
-        unterminated()
-    );
+    let configured = leaves_configuration(&unterminated());
     let mut rows = vec![
         ("the script leaves a manifest that does not parse", broken),
         (
@@ -4027,4 +4263,60 @@ fn a_build_script_s_lines_are_withheld_as_unconfirmed_when_the_pinned_cargo_s_me
         }
     }
     assert_eq!(differing, [], "each row's standard error is the two lines");
+}
+
+#[test]
+fn a_traced_call_on_the_pinned_cargo_writes_no_token_of_a_configuration_file() {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let leaves = leaves_configuration(&unterminated().replace(QUOTED, PROBED));
+    let mut differing = Vec::new();
+    for how in Traced::ALL {
+        let scratch = scratch("launcher-traced-");
+        let home = scratch.0.join("home");
+        let build = scratch.0.join("build");
+        for directory in [&home, &build] {
+            private(directory);
+        }
+        fs::write(home.join("config.toml"), unterminated())
+            .expect("the configuration file is written");
+        let mut rows = vec![(
+            "a malformed configuration file in the Cargo home",
+            scratch.0.clone(),
+            pinned(Some(how), &launcher, &scratch.0, &home, &build, None),
+            WITHHELD,
+        )];
+        let package = Package::new(Some(&format!("{leaves}\n{AFTER}")));
+        if cfg!(target_os = "linux") {
+            rows.push((
+                "a build script's lines, and a malformed configuration file the script leaves",
+                package.0.0.clone(),
+                package.build_under(Some(how)),
+                UNCONFIRMED,
+            ));
+        }
+        for (row, directory, output, line) in rows {
+            let printed = format!("{line}{FAILED}");
+            let resumed = Resumed {
+                first: "++ [[ -z '' ]]",
+                later: "+ exit 127",
+                printed: &printed,
+            };
+            let mut faults = traced_otherwise(how, &directory, &output, &resumed);
+            if output.status.code() != Some(127) || !output.stdout.is_empty() {
+                faults.push(format!(
+                    "the call ended as {:?} with {} bytes of standard output",
+                    output.status,
+                    output.stdout.len()
+                ));
+            }
+            if !faults.is_empty() {
+                differing.push((how, row, faults));
+            }
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's trace stops at the build's capture and resumes after the comparison"
+    );
 }
