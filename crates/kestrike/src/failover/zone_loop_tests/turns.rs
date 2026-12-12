@@ -16,7 +16,7 @@ use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
-use super::actuate::{Cell, owner, plant_record, reconciler_client, relist, shard};
+use super::actuate::{Cell, owner, plant_record, plant_volume, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::{S, ZONE, error, in_use, volume};
@@ -1804,6 +1804,52 @@ fn spare_host(cell: &Cell) -> Host {
     };
     let mut hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
     hosts.find(|host| !used(host)).unwrap()
+}
+
+#[test]
+fn an_attach_step_that_alarms_on_an_unbound_entry_leaves_its_shard_s_repeat_detach_its_call() {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.tick_us;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(12, 1, true, bounds.with_calls(2));
+    cell.run_until(400, Cell::designated);
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 256]);
+    let first = cell.shard(1).standby.unwrap();
+    cell.lose(first.get());
+    cell.run_until(300, |cell| {
+        let named = cell.shard(1).standby;
+        let replaced = named.is_some_and(|named| named != first);
+        replaced && cell.volume(1).ended(first) && !cell.zone.detach_turns.is_empty()
+    });
+    let second = cell.shard(1).standby.unwrap();
+    cell.drops = false;
+    cell.lose(second.get());
+    let records = |step: &Step| matches!(step, Step::RecordAttach { .. });
+    let attaches = |step: &Step| matches!(step, Step::Attach { .. });
+    let mut recorded = false;
+    for _ in 0..60 {
+        let (_, outcomes) = cell.tick();
+        let record = outcomes.iter().find(|outcome| records(&outcome.step));
+        recorded = record.is_some_and(|record| record.verdict == Verdict::Advance);
+        if recorded {
+            break;
+        }
+    }
+    assert!(recorded, "the successor's attach entry is recorded");
+    plant_volume(&cell, 1, |held| {
+        let attached = (held.events.iter_mut()).filter(|event| event.kind == EventKind::Attach);
+        attached.max_by_key(|event| event.seq).unwrap().instance = None;
+    });
+    let mut turns = Vec::new();
+    for _ in 0..4 {
+        let from = cell.fixture.world.events().len();
+        let (_, outcomes) = cell.tick();
+        let attach = outcomes.iter().find(|outcome| attaches(&outcome.step));
+        let attach = attach.map(|outcome| (outcome.verdict, outcome.reply));
+        assert_eq!(attach, Some((Verdict::Alarm(Reason::Binding), None)));
+        turns.push(calls_since(&cell, from));
+    }
+    assert_eq!(turns, vec![(vec![1], 0); 4]);
 }
 
 /// Shard 2's `End` can return `Wait(Unknown)` on a tick when the same shard sends its retry. Shard 3's survey

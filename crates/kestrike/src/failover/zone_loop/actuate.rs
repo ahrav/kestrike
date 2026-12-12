@@ -1043,7 +1043,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// a detach with none runs in the second band. A fresh need's retry runs in the third band when its last
     /// request is later than that of a detach of the plan that is due again at `now_us`, which is where the
     /// detach's step sends its repeat request ([`ZoneLoop::detach_settling`]); every other retry of a fresh need
-    /// runs in the second band.
+    /// runs in the second band. An attach whose surveyed entry [`requestable`] refuses with an alarm runs in a
+    /// fourth band, behind every other `Attach` and `Detach` step.
     fn order(&self, survey: &Survey, view: &ZoneView, now_us: u64) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let fresh = |shard: Shard| fresh(survey, shard);
@@ -1067,12 +1068,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             _ => None,
         };
         let due = steps.iter().filter_map(due).min();
+        let alarms = |shard: Shard, host: Host| {
+            let read = records(view, shard).zip(view.directory.host(host));
+            let refused = read
+                .and_then(|(held, entry)| requestable(&held.active, host, entry.instance).err());
+            refused.is_some_and(|refused| matches!(refused.verdict(), Verdict::Alarm(_)))
+        };
         let mut calls: Vec<usize> = (0..steps.len())
             .filter(|&at| matches!(steps[at], Step::Attach { .. } | Step::Detach { .. }))
             .collect();
         let slots = calls.clone();
         calls.sort_by_key(|&at| {
             let (band, last) = match steps[at] {
+                Step::Attach { shard, host, .. } if alarms(shard, host) => (3, None),
                 Step::Attach { shard, host, .. } => {
                     let last = attached(shard, host);
                     let band = match (fresh(shard), last) {
