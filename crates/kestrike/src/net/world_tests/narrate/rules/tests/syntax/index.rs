@@ -103,19 +103,19 @@ enum Binding {
 }
 
 impl Binding {
-    fn rule(value: Value) -> Self {
-        Self::bound(value, false)
+    fn rule(value: Value, mutable: bool) -> Self {
+        Self::bound(value, mutable, false)
     }
 
     fn item(value: Value) -> Self {
-        Self::bound(value, true)
+        Self::bound(value, false, true)
     }
 
-    fn bound(value: Value, item: bool) -> Self {
+    fn bound(value: Value, mutable: bool, item: bool) -> Self {
         Self::Rule(
             Arc::new(Bound {
                 value,
-                changed: false.into(),
+                changed: mutable.into(),
             }),
             item,
         )
@@ -317,8 +317,8 @@ impl Index {
         self.visit_signature(sig);
         for (arg, input) in self.active_params(sig).into_iter().enumerate() {
             self.bind_pattern(input, |_, projection| match projection {
-                Some([]) => Binding::rule(Value::Parameter(id, arg)),
-                _ => Binding::rule(Value::Unknown("unsupported parameter pattern")),
+                Some([]) => Value::Parameter(id, arg),
+                _ => Value::Unknown("unsupported parameter pattern"),
             });
         }
         let inspect = super::super::FORWARDS.iter().any(|(path, _, _, how)| {
@@ -376,9 +376,9 @@ impl Index {
             .collect();
         for (index, pat) in inputs.into_iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
-                (Some(id), Some([])) => Binding::rule(Value::Parameter(id, index)),
-                (None, _) => Binding::rule(Value::Unbound(name(ident), previous)),
-                _ => Binding::rule(Value::Unknown("unsupported closure parameter")),
+                (Some(id), Some([])) => Value::Parameter(id, index),
+                (None, _) => Value::Unbound(name(ident), previous),
+                _ => Value::Unknown("unsupported closure parameter"),
             });
         }
         self.visit_expr(&closure.body);
@@ -829,7 +829,7 @@ impl<'ast> Visit<'ast> for Index {
         }
         if attrs.conditional {
             self.bind_pattern(&local.pat, |_, _| {
-                Binding::rule(Value::Unknown("conditional rule binding"))
+                Value::Unknown("conditional rule binding")
             });
         } else {
             self.mask(&local.pat);

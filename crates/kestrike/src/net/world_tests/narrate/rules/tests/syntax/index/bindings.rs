@@ -91,11 +91,12 @@ impl Index {
     pub(super) fn bind_pattern(
         &mut self,
         pat: &Pat,
-        mut binding: impl FnMut(&Ident, Option<&[Slot]>) -> Binding,
+        mut value: impl FnMut(&Ident, Option<&[Slot]>) -> Value,
     ) {
         Names {
             bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
-                self.bind(&pat.ident, binding(&pat.ident, projection))
+                let value = value(&pat.ident, projection);
+                self.bind(&pat.ident, Binding::rule(value, pat.mutability.is_some()))
             },
             projection: Some(Vec::new()),
         }
@@ -104,9 +105,7 @@ impl Index {
 
     pub(super) fn mask(&mut self, pat: &Pat) {
         let function = self.function;
-        self.bind_pattern(pat, |ident, _| {
-            Binding::rule(Value::Unbound(name(ident), function))
-        });
+        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
     }
 
     pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr) {
@@ -117,7 +116,7 @@ impl Index {
             let value = path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
                 self.value(expr, path)
             });
-            found.push((pat.ident.clone(), value));
+            found.push((pat.ident.clone(), pat.mutability.is_some(), value));
         };
         Names {
             bind: &mut collect,
@@ -127,8 +126,8 @@ impl Index {
         if borrowed {
             self.mark_written(expr);
         }
-        for (ident, value) in found {
-            self.bind(&ident, Binding::rule(value));
+        for (ident, mutable, value) in found {
+            self.bind(&ident, Binding::rule(value, mutable));
         }
     }
 
@@ -271,7 +270,7 @@ impl Index {
                 }
                 if attrs.conditional {
                     self.bind_pattern(&local.pat, |_, _| {
-                        Binding::rule(Value::Unknown("conditional rule binding"))
+                        Value::Unknown("conditional rule binding")
                     });
                 } else {
                     self.bind_expr(&local.pat, &init.expr);
