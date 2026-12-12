@@ -1347,7 +1347,10 @@ where
             gated.patience_us,
         );
         drop(submit);
-        let closed = crate::storage::contain(gated.clock_us).unwrap_or(None);
+        let read = serving.as_ref().is_ok_and(Serving::reads_the_close);
+        let closed = read
+            .then(|| crate::storage::contain(gated.clock_us).unwrap_or(None))
+            .flatten();
         let (exit, released) = match served {
             Served::Ended { exit, shutdown } => {
                 let crate::net::Shutdown { disk, .. } = *shutdown;
@@ -1499,6 +1502,10 @@ impl Serving<'_, '_> {
             gated.stop.store(true, Ordering::Release);
         }
         Ok(())
+    }
+
+    fn reads_the_close(&self) -> bool {
+        self.drained && self.cut.is_none()
     }
 
     fn closed(&self, now: Option<u64>) -> Option<String> {
