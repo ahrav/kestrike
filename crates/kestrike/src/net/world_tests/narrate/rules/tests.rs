@@ -812,7 +812,7 @@ fn fields_bindings_and_call_slots_follow_their_ast() {
         fn caller(rule: &str) {
             let mut inside = move |ref r#rule: &str| Violation { r#rule };
             inside("closure");
-            let (i, mut rule): (usize, &str) = match check() {
+            let (mut i, rule): (usize, &str) = match check() {
                 0 if pair::<A, B>() => (0, "guarded tuple }"),
                 _ => return,
             };
@@ -1166,6 +1166,18 @@ fn module_identity_refuses_cycles_conflicts_and_unknown_paths() {
         (
             r#"#[path = "absent.rs"] mod absent;"#,
             "has no scanned source",
+        ),
+        (
+            r#"#[path = "a.rs"suffix] mod a;"#,
+            "expected a module path literal",
+        ),
+        (
+            r#"#[path = concat!("a.rs")] mod a;"#,
+            "expected a module path literal",
+        ),
+        (
+            r#"#[path = b"a.rs"] mod a;"#,
+            "expected a module path literal",
         ),
     ] {
         let report = ast_fixture(&[("a.rs", first), ("b.rs", other)], false).scan();
@@ -2150,11 +2162,26 @@ fn methods_on_mutable_bindings_invalidate_rule_bindings() {
         r#"fn run() { let mut rule = "shadowed"; let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
         r#"fn run() { let rule = "kept"; { let mut rule = "inner"; rule.clone_from(&replace()); } Violation { rule }; }"#,
         r#"fn run(rule: &str) { consume(rule.len()); Violation { rule }; } fn dispatch() { run("kept"); }"#,
-        r#"fn run() { let mut rule = "kept"; if choose() { return; } Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; if choose() { return; } Violation { rule }; }"#,
         r#"fn run() { let rule = "kept"; wrap!(rule, consume(0)); Violation { rule }; }"#,
-        r#"fn run() { let mut rule = "kept"; let quoted = stringify!(rule); Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; let quoted = stringify!(rule); Violation { rule }; }"#,
     ] {
         assert_ast_rules(ast_scan(source), &["kept"]);
+    }
+    for (source, sink) in [
+        (
+            r#"fn run() { let mut rule = "kept"; if choose() { return; } Violation { rule }; }"#,
+            "1:71",
+        ),
+        (
+            r#"fn run() { let mut rule = "kept"; let quoted = stringify!(rule); Violation { rule }; }"#,
+            "1:78",
+        ),
+    ] {
+        assert_ast_refusals(
+            &ast_scan(source),
+            &[&format!("fixture.rs:{sink}: rule binding can be changed")],
+        );
     }
 }
 
@@ -2257,19 +2284,25 @@ fn configured_bindings_and_writes_refuse_uncertain_values() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert_eq!(report.failures.len(), 1);
     assert!(report.failures[0].ends_with("rule binding can be changed"));
-    assert_ast_rules(
-        ast_scan(
+    let shadowed = |outer: &str| {
+        ast_scan(&format!(
             r#"
-        fn run() {
+        fn run() {{
             #[cfg(option)] let rule = "conditional";
-            let mut rule = match selected() { _ => "never written" };
-            { let mut rule = "shadow"; rule = "other assignment"; }
-            Violation { rule };
-        }
-    "#,
-        ),
-        &["never written"],
+            let {outer} = match selected() {{ _ => "never written" }};
+            {{ let mut rule = "shadow"; rule = "other assignment"; }}
+            Violation {{ rule }};
+        }}
+    "#
+        ))
+    };
+    let report = shadowed("mut rule");
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["fixture.rs:6:25: rule binding can be changed"]
     );
+    assert_ast_rules(shadowed("rule"), &["never written"]);
 }
 
 #[test]
@@ -2401,6 +2434,47 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "rule binding can be changed",
         ),
         (
+            r#"fn run() { let mut rule = "old"; let ref mut alias = rule; *alias = "new"; Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let mut rule = "old"; rule.clone_from(&"new"); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"struct W(&'static str); fn run() { let mut rule = "old"; W(rule) = W("new"); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let mut rule = "old"; let slot = &raw mut rule; unsafe { *slot = "new" }; Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"macro_rules! set { ($place:ident) => { $place = "new" }; }
+               fn run() { let mut rule = "old"; set!(rule); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let mut rule = "old"; macro_rules! set { () => { rule = "new" }; } set!(); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let (i, mut rule): (usize, &str) = (0, "old"); Violation { rule }; }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run(mut rule: &str) { rule.clone_from(&"new"); Violation { rule }; } fn dispatch() { run("old"); }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { let send = |mut rule: &str| { rule.clone_from(&"new"); Violation { rule }; }; send("old"); }"#,
+            "rule binding can be changed",
+        ),
+        (
+            r#"fn run() { match pick() { Some(mut rule) => { Violation { rule }; } None => {} } }"#,
+            "rule binding can be changed",
+        ),
+        (
             r#"fn run() { let mut send = |rule| Violation { rule }; send = replace(); send("old"); }"#,
             "send can be reassigned",
         ),
@@ -2441,6 +2515,13 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         assert!(report.rules.is_empty(), "{report:?}");
         assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
         assert!(report.failures[0].ends_with(expected), "{report:?}");
+    }
+    for source in [
+        r#"fn run() { let rule = "kept"; consume(rule.len()); Violation { rule }; }"#,
+        r#"fn run() { let mut rule = "shadowed"; let rule = "kept"; Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; { let mut rule = "inner"; rule = "other"; } Violation { rule }; }"#,
+    ] {
+        assert_ast_rules(ast_scan(source), &["kept"]);
     }
     let report = ast_scan(
         "fn run() { let rule = match choice() { 1 => return_rule(), _ => \"real\" }; Failure::Violation(0, rule); }",

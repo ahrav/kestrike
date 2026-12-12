@@ -306,19 +306,19 @@ enum Binding {
 }
 
 impl Binding {
-    fn rule(value: Value) -> Self {
-        Self::bound(value, false, None)
+    fn rule(value: Value, mutable: bool) -> Self {
+        Self::bound(value, mutable, false, None)
     }
 
     fn item(value: Value, declaration: Option<ScopeId>) -> Self {
-        Self::bound(value, true, declaration)
+        Self::bound(value, false, true, declaration)
     }
 
-    fn bound(value: Value, item: bool, declaration: Option<ScopeId>) -> Self {
+    fn bound(value: Value, mutable: bool, item: bool, declaration: Option<ScopeId>) -> Self {
         Self::Rule(
             Arc::new(Bound {
                 value,
-                changed: false.into(),
+                changed: mutable.into(),
                 declaration,
             }),
             item,
@@ -625,13 +625,11 @@ impl Index {
         let inputs = self.active_params(sig);
         for (arg, input) in inputs.values.iter().enumerate() {
             self.bind_pattern(input, |_, projection| match projection {
-                Some([]) if quoted => Binding::rule(Value::Unknown("opaque block helper binding")),
-                Some([]) if local_impl => {
-                    Binding::rule(Value::Unknown("local impl helper calls are unresolved"))
-                }
-                Some([]) if inputs.stable(arg) => Binding::rule(Value::Parameter(id, arg)),
-                Some([]) => Binding::rule(Value::Unknown("conditional rule parameter slot")),
-                _ => Binding::rule(Value::Unknown("unsupported parameter pattern")),
+                Some([]) if quoted => Value::Unknown("opaque block helper binding"),
+                Some([]) if local_impl => Value::Unknown("local impl helper calls are unresolved"),
+                Some([]) if inputs.stable(arg) => Value::Parameter(id, arg),
+                Some([]) => Value::Unknown("conditional rule parameter slot"),
+                _ => Value::Unknown("unsupported parameter pattern"),
             });
         }
         let inspect = super::super::FORWARDS.iter().any(|(path, _, _, how)| {
@@ -694,17 +692,11 @@ impl Index {
         let inputs = self.slots(closure.inputs.iter().map(|pat| (pat, pat_attrs(pat))));
         for (index, pat) in inputs.values.iter().enumerate() {
             self.bind_pattern(pat, |ident, projection| match (id, projection) {
-                (Some(id), Some([])) if inputs.stable(index) => {
-                    Binding::rule(Value::Parameter(id, index))
-                }
-                (Some(_), Some([])) => {
-                    Binding::rule(Value::Unknown("conditional rule parameter slot"))
-                }
-                (None, _) if unsupported_aliases => {
-                    Binding::rule(Value::Unknown("unsupported closure aliases"))
-                }
-                (None, _) => Binding::rule(Value::Unbound(name(ident), previous)),
-                _ => Binding::rule(Value::Unknown("unsupported closure parameter")),
+                (Some(id), Some([])) if inputs.stable(index) => Value::Parameter(id, index),
+                (Some(_), Some([])) => Value::Unknown("conditional rule parameter slot"),
+                (None, _) if unsupported_aliases => Value::Unknown("unsupported closure aliases"),
+                (None, _) => Value::Unbound(name(ident), previous),
+                _ => Value::Unknown("unsupported closure parameter"),
             });
         }
         self.visit_expr(&closure.body);
@@ -1284,7 +1276,7 @@ impl<'ast> Visit<'ast> for Index {
         }
         if attrs.conditional {
             self.bind_pattern(&local.pat, |_, _| {
-                Binding::rule(Value::Unknown("conditional rule binding"))
+                Value::Unknown("conditional rule binding")
             });
         } else {
             self.mask(&local.pat);

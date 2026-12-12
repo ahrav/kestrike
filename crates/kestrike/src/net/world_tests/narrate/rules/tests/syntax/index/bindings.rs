@@ -152,11 +152,12 @@ impl Index {
     pub(super) fn bind_pattern(
         &mut self,
         pat: &Pat,
-        mut binding: impl FnMut(&Ident, Option<&[Slot]>) -> Binding,
+        mut value: impl FnMut(&Ident, Option<&[Slot]>) -> Value,
     ) {
         Names {
             bind: &mut |pat: &syn::PatIdent, projection: Option<&[Slot]>| {
-                let binding = binding(&pat.ident, projection);
+                let value = value(&pat.ident, projection);
+                let binding = Binding::rule(value, pat.mutability.is_some());
                 self.declare(&pat.ident, writable(pat), binding)
             },
             projection: Some(Vec::new()),
@@ -166,9 +167,7 @@ impl Index {
 
     pub(super) fn mask(&mut self, pat: &Pat) {
         let function = self.function;
-        self.bind_pattern(pat, |ident, _| {
-            Binding::rule(Value::Unbound(name(ident), function))
-        });
+        self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
     }
 
     pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
@@ -181,7 +180,12 @@ impl Index {
                     self.value(expr, path)
                 })
             };
-            found.push((pat.ident.clone(), writable(pat), value));
+            found.push((
+                pat.ident.clone(),
+                pat.mutability.is_some(),
+                writable(pat),
+                value,
+            ));
         };
         Names {
             bind: &mut collect,
@@ -189,8 +193,8 @@ impl Index {
         }
         .visit_pat(pat);
         self.borrow(pat, expr);
-        for (ident, mutable, value) in found {
-            self.declare(&ident, mutable, Binding::rule(value));
+        for (ident, mutable, writable, value) in found {
+            self.declare(&ident, writable, Binding::rule(value, mutable));
         }
     }
 
