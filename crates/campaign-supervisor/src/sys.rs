@@ -319,6 +319,12 @@ pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
 /// or above, with `file` closed. A child's setup of its standard streams
 /// writes descriptors 0 to 2 alone, so a descriptor this call returns
 /// keeps its file in a child that inherits it.
+///
+/// # Errors
+///
+/// `above_stdio` returns `InvalidData` for duplication results in
+/// `0..=libc::STDERR_FILENO` and leaves ownership of the reported
+/// descriptor unchanged.
 pub(crate) fn above_stdio(file: File) -> io::Result<File> {
     if file.as_raw_fd() > libc::STDERR_FILENO {
         return Ok(file);
@@ -328,6 +334,12 @@ pub(crate) fn above_stdio(file: File) -> io::Result<File> {
     let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
     if moved < 0 {
         return Err(io::Error::last_os_error());
+    }
+    if moved <= libc::STDERR_FILENO {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a duplication above standard error returned {moved}, which is refused"),
+        ));
     }
     // SAFETY: the call returned `moved`, a new open descriptor that
     // nothing else owns.
@@ -1893,6 +1905,27 @@ pub(crate) mod tests {
             let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
             assert_eq!(flags, libc::FD_CLOEXEC, "this process's flag");
         }
+    }
+
+    #[test]
+    fn a_duplication_answered_with_a_standard_stream_s_number_is_refused() {
+        use std::os::fd::AsRawFd;
+        const ID: &str =
+            "sys::tests::a_duplication_answered_with_a_standard_stream_s_number_is_refused";
+        let _processes = processes();
+        if !child::enters(ID, CHILD_DEADLINE) {
+            return;
+        }
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took the stream's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        answers(libc::SYS_fcntl, libc::SECCOMP_RET_ERRNO);
+        let refused = super::above_stdio(low).map(std::mem::forget);
+        let refused = refused.expect_err("a duplication that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     }
 
     /// An `exec` in place of the process that called `pass` fails with
