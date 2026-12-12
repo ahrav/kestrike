@@ -45,16 +45,16 @@ fn warmed(fixture: &mut Fixture) -> Survey {
         last = Some(surveyed(fixture, START + step * 10 * S));
     }
     let survey = last.unwrap();
-    assert!(!survey.plan.holds.warm_up);
+    assert!(!survey.plan().holds.warm_up);
     survey
 }
 
 fn state(survey: &Survey, number: u32) -> (ShardState, Option<Blocker>) {
-    state_of(&survey.plan, number)
+    state_of(survey.plan(), number)
 }
 
 fn judgement(survey: &Survey, number: u32) -> VolumeJudgement {
-    let shards = &survey.observation.zone.as_ref().unwrap().shards;
+    let shards = &survey.observation().zone.as_ref().unwrap().shards;
     let view = shards.iter().find(|view| view.shard == id(number)).unwrap();
     view.records.as_ref().unwrap().as_ref().unwrap().judgement
 }
@@ -125,8 +125,8 @@ fn provisions_beside_impairment(survey: &Survey, world: &World, store: &Shared) 
             impaired_cache_volumes.push(listed.volume);
         }
     }
-    let view = survey.observation.zone.as_ref().ok()?;
-    survey.plan.shards.iter().find_map(|plan| {
+    let view = survey.observation().zone.as_ref().ok()?;
+    survey.plan().shards.iter().find_map(|plan| {
         let provisions = plan.state == ShardState::Replacing { phase: Phase::Open };
         let active = view.shards.iter().find(|shard| shard.shard == plan.shard)?;
         let active = active.records.as_ref().ok()?.as_ref()?.record.active;
@@ -147,7 +147,7 @@ fn a_loss_beside_an_unread_shard_s_impaired_volume_holds() {
         fixture.store.schedule(Arm::Pass);
         fixture.store.schedule(Arm::Unavailable);
         let survey = surveyed(&mut fixture, START + 100 * S);
-        let shards = &survey.observation.zone.as_ref().unwrap().shards;
+        let shards = &survey.observation().zone.as_ref().unwrap().shards;
         assert!(shards[0].records.is_err(), "shard 1's records are unread");
         let unavailable = Source::Store(StoreError::Unavailable);
         let unobserved = (
@@ -155,7 +155,7 @@ fn a_loss_beside_an_unread_shard_s_impaired_volume_holds() {
             Some(Blocker::StoreUnavailable),
         );
         assert_eq!(state(&survey, 1), unobserved);
-        let status = &survey.status;
+        let status = survey.status();
         let row = status.shards[0];
         assert_eq!(
             (row.state, row.blocker, row.target),
@@ -171,6 +171,7 @@ fn a_loss_beside_an_unread_shard_s_impaired_volume_holds() {
             let mut planted = survey.clone();
             let shard = Shard::new(2).unwrap();
             let row = planted
+                .edit()
                 .plan
                 .shards
                 .iter_mut()
@@ -282,7 +283,7 @@ fn an_isolated_loss_provisions_after_a_run_of_complete_views() {
     assert_eq!(judgement(&survey, 2).streak, 2);
     assert_eq!(state(&survey, 2), replacing(), "two complete views");
     let refused = (fixture.zone).survey(Err(Unreachable), &mut fixture.world, START + 130 * S);
-    assert!(refused.observation.zone.is_err());
+    assert!(refused.observation().zone.is_err());
     let survey = surveyed(&mut fixture, START + 140 * S);
     assert_eq!(
         judgement(&survey, 2).streak,
@@ -303,7 +304,7 @@ fn a_retry_inside_a_tick_after_a_failed_read_of_the_shard_earns_no_credit() {
     }
     fixture.store.schedule(Arm::Unavailable);
     let survey = surveyed(&mut fixture, START + 100 * S);
-    let shards = &survey.observation.zone.as_ref().unwrap().shards;
+    let shards = &survey.observation().zone.as_ref().unwrap().shards;
     assert!(shards[1].records.is_err(), "shard 2's records are unread");
     let survey = surveyed(&mut fixture, START + 101 * S);
     assert_eq!(judgement(&survey, 2).streak, 0, "a retry inside the tick");
@@ -341,7 +342,7 @@ fn a_census_slot_without_its_shard_record_breaks_the_run() {
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
     assert!(matches!(
-        survey.observation.zone.as_ref().unwrap().shards[2].records,
+        survey.observation().zone.as_ref().unwrap().shards[2].records,
         Ok(None)
     ));
     assert_eq!(judgement(&survey, 2).streak, 0);
@@ -383,7 +384,7 @@ fn a_change_of_active_volume_restarts_the_run() {
         .flip(&gate, id(2), target)
         .unwrap();
     let survey = surveyed(&mut fixture, START + 100 * S);
-    let records = survey.observation.zone.as_ref().unwrap().shards[1]
+    let records = survey.observation().zone.as_ref().unwrap().shards[1]
         .records
         .as_ref();
     assert_eq!(records.unwrap().as_ref().unwrap().record.active, spare);
@@ -559,8 +560,8 @@ fn a_failed_lookup_of_an_unnamed_volume_breaks_the_run() {
     let read = reads(&fixture.world);
     assert_eq!(read.len(), 8);
     assert_eq!(read.last(), Some(&Key::Volume(orphan())));
-    assert!(!survey.observation.complete.store);
-    let shards = &survey.observation.zone.as_ref().unwrap().shards;
+    assert!(!survey.observation().complete.store);
+    let shards = &survey.observation().zone.as_ref().unwrap().shards;
     assert!(
         shards
             .iter()
@@ -589,12 +590,12 @@ fn warm_up_waits_for_a_tick_whose_lookups_read() {
     for step in 0..12 {
         fail_first_lookup(&fixture);
         let survey = surveyed(&mut fixture, START + step * 10 * S);
-        assert!(!survey.observation.complete.store);
-        assert!(survey.plan.holds.warm_up, "step {step}");
+        assert!(!survey.observation().complete.store);
+        assert!(survey.plan().holds.warm_up, "step {step}");
     }
     let survey = surveyed(&mut fixture, START + 120 * S);
-    assert!(survey.observation.complete.store);
-    assert!(!survey.plan.holds.warm_up);
+    assert!(survey.observation().complete.store);
+    assert!(!survey.plan().holds.warm_up);
 }
 
 /// Commits bytes under `key` that decode as no record, as the key's first version or its next.
@@ -631,28 +632,32 @@ fn warm_up_ends_beside_an_unnamed_volume_whose_record_never_reads() {
             }
             let survey = surveyed(&mut fixture, START + step * 10 * S);
             let case = format!("unanswered {unanswered}, step {step}");
-            let view = survey.observation.zone.as_ref().unwrap();
+            let view = survey.observation().zone.as_ref().unwrap();
             let expected = match unanswered {
                 true => (None, false),
                 false => (Some(0), true),
             };
             assert_eq!(
-                (view.unnamed, survey.status.complete.store),
+                (view.unnamed, survey.status().complete.store),
                 expected,
                 "{case}"
             );
             assert_eq!(
-                survey.observation.complete, survey.status.complete,
+                survey.observation().complete,
+                survey.status().complete,
                 "{case}"
             );
-            assert!(survey.observation.answered, "{case}");
+            assert!(survey.observation().answered, "{case}");
             if step == 0 {
-                assert!(survey.plan.holds.warm_up, "{case}: before the settle time");
+                assert!(
+                    survey.plan().holds.warm_up,
+                    "{case}: before the settle time"
+                );
             }
             last = Some(survey);
         }
         let last = last.unwrap();
-        let warming = (last.plan.holds.warm_up, last.status.holds.warm_up);
+        let warming = (last.plan().holds.warm_up, last.status().holds.warm_up);
         assert_eq!(warming, (false, false), "unanswered {unanswered}");
     }
 }
@@ -675,9 +680,9 @@ fn warm_up_ends_beside_a_loss_and_an_unnamed_volume_whose_record_does_not_decode
         let now_us = START + step * 10 * S;
         let survey = surveyed(&mut fixture, now_us);
         let expected = surveyed(&mut control, now_us);
-        assert!(survey.observation.complete.store, "step {step}");
-        let warming = survey.plan.holds.warm_up;
-        assert_eq!(warming, expected.plan.holds.warm_up, "step {step}");
+        assert!(survey.observation().complete.store, "step {step}");
+        let warming = survey.plan().holds.warm_up;
+        assert_eq!(warming, expected.plan().holds.warm_up, "step {step}");
         warm += u64::from(warming);
         let judged = judgement(&survey, 2);
         assert!(!judged.complete && !judged.confirmed, "step {step}");
@@ -710,7 +715,7 @@ fn a_confirmed_hold_stands_beside_an_unnamed_volume_whose_record_does_not_decode
     fixture.world.volume(orphan(), impaired());
     for step in 10..13 {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
-        assert!(survey.observation.complete.store, "step {step}");
+        assert!(survey.observation().complete.store, "step {step}");
         let judged = judgement(&survey, 2);
         assert_eq!((judged.others, judged.complete), (1, false), "step {step}");
         assert_eq!(state(&survey, 2), held(), "step {step}");
@@ -731,7 +736,7 @@ fn a_confirmed_hold_ends_when_its_only_counted_neighbor_s_record_stops_decoding(
     assert_eq!(state(&survey, 2), held());
     garble(&fixture.store, Key::Volume(orphan()));
     let survey = surveyed(&mut fixture, START + 100 * S);
-    assert!(survey.observation.complete.store);
+    assert!(survey.observation().complete.store);
     let judged = judgement(&survey, 2);
     assert_eq!((judged.others, judged.complete), (0, false));
     assert!(judged.confirmed);
@@ -763,7 +768,7 @@ fn an_omitted_issuer_s_receipt_that_does_not_decode_leaves_a_loss_unconfirmed() 
         fixture.world.log.borrow_mut().clear();
         let survey = surveyed(&mut fixture, START + step * 10 * S);
         assert_eq!(reads(&fixture.world).last(), Some(&receipt), "step {step}");
-        assert!(survey.observation.complete.store, "step {step}");
+        assert!(survey.observation().complete.store, "step {step}");
         assert!(!judgement(&survey, 2).complete, "step {step}");
         assert_eq!(state(&survey, 2), unconfirmed(), "step {step}");
     }
@@ -820,10 +825,10 @@ fn warm_up_ends_beside_a_shard_whose_record_does_not_decode() {
             let now_us = START + step * 10 * S;
             let survey = surveyed(&mut fixture, now_us);
             let expected = surveyed(&mut control, now_us);
-            let warming = survey.plan.holds.warm_up;
-            assert_eq!(warming, expected.plan.holds.warm_up, "{read} step {step}");
+            let warming = survey.plan().holds.warm_up;
+            assert_eq!(warming, expected.plan().holds.warm_up, "{read} step {step}");
             warm += u64::from(warming);
-            let observation = &survey.observation;
+            let observation = survey.observation();
             assert!(observation.answered, "{read} step {step}");
             assert!(!observation.complete.store, "{read} step {step}");
             let error = unobserved(&survey, 2);
@@ -855,14 +860,14 @@ fn warm_up_waits_while_a_read_of_a_shard_s_records_goes_unanswered() {
             }
             fixture.store.schedule(Arm::Unavailable);
             let survey = surveyed(&mut fixture, START + step * 10 * S);
-            assert!(!survey.observation.answered, "{read} step {step}");
-            assert!(survey.plan.holds.warm_up, "{read} step {step}");
+            assert!(!survey.observation().answered, "{read} step {step}");
+            assert!(survey.plan().holds.warm_up, "{read} step {step}");
             let error = unobserved(&survey, 2);
             assert_eq!(error, Some(StoreError::Unavailable), "{read} step {step}");
         }
         let survey = surveyed(&mut fixture, START + 300 * S);
-        assert!(survey.observation.answered, "{read}");
-        assert!(!survey.plan.holds.warm_up, "{read}");
+        assert!(survey.observation().answered, "{read}");
+        assert!(!survey.plan().holds.warm_up, "{read}");
     }
 }
 
@@ -873,11 +878,11 @@ fn warm_up_waits_beside_a_census_that_does_not_decode() {
     garble(&fixture.store, Key::Standbys(ZONE));
     for step in 0..30 {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
-        let source = survey.observation.unobserved();
+        let source = survey.observation().unobserved();
         let undecoded = matches!(source, Some(Source::Store(StoreError::Codec(_))));
         assert!(undecoded, "step {step}: {source:?}");
-        assert!(!survey.observation.answered, "step {step}");
-        assert!(survey.plan.holds.warm_up, "step {step}");
+        assert!(!survey.observation().answered, "step {step}");
+        assert!(survey.plan().holds.warm_up, "step {step}");
     }
 }
 
@@ -910,12 +915,12 @@ fn the_plan_beside_a_shard_whose_record_does_not_decode_decides_no_loss_and_char
     assert!(!judged.complete && judged.streak == 0);
     assert_eq!(state(&planned(false, true, 10), 2), replacing());
 
-    assert_eq!(reserves(&planned(true, false, 10).plan), [(2, 2)]);
+    assert_eq!(reserves(planned(true, false, 10).plan()), [(2, 2)]);
     let full = planned(true, false, 1);
-    assert!(reserves(&full.plan).is_empty());
+    assert!(reserves(full.plan()).is_empty());
     let capped = (ShardState::NoCandidate, Some(Blocker::PerHostCap));
     assert_eq!(state(&full, 2), capped);
-    assert_eq!(reserves(&planned(false, false, 1).plan), [(1, 1), (2, 4)]);
+    assert_eq!(reserves(planned(false, false, 1).plan()), [(1, 1), (2, 4)]);
 }
 
 #[test]
@@ -926,7 +931,7 @@ fn a_failed_census_reads_no_unnamed_volume() {
     fixture.store.schedule(Arm::Unavailable);
     fixture.world.log.borrow_mut().clear();
     let survey = surveyed(&mut fixture, START);
-    assert!(survey.observation.unobserved().is_some());
+    assert!(survey.observation().unobserved().is_some());
     assert_eq!(reads(&fixture.world), [Key::Standbys(ZONE)]);
 }
 
@@ -1016,7 +1021,7 @@ fn a_failed_lookup_keeps_the_later_lookups() {
     let survey = surveyed(&mut fixture, START + 100 * S);
     let read = reads(&fixture.world);
     assert_eq!(read[7..], [Key::Volume(first), Key::Volume(orphan())]);
-    assert!(!survey.observation.complete.store);
+    assert!(!survey.observation().complete.store);
     let judged = judgement(&survey, 2);
     assert_eq!((judged.others, judged.complete), (1, false));
     assert_eq!(
@@ -1035,7 +1040,7 @@ fn a_directory_shard_with_no_record_and_no_slot_keeps_the_run() {
     fixture.listing = Some(listing);
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
-    let shards = &survey.observation.zone.as_ref().unwrap().shards;
+    let shards = &survey.observation().zone.as_ref().unwrap().shards;
     assert!(matches!(shards[2].records, Ok(None)));
     assert!(judgement(&survey, 2).streak >= 2);
     assert_eq!(state(&survey, 2), replacing());
@@ -1049,7 +1054,7 @@ fn a_retry_inside_a_tick_after_a_failed_census_earns_no_credit() {
     warmed(&mut fixture);
     fixture.store.schedule(Arm::Unavailable);
     let survey = surveyed(&mut fixture, START + 100 * S);
-    assert!(survey.observation.unobserved().is_some());
+    assert!(survey.observation().unobserved().is_some());
     let survey = surveyed(&mut fixture, START + 101 * S);
     assert_eq!(judgement(&survey, 2).streak, 0, "a retry inside the tick");
     assert_eq!(state(&survey, 2), unconfirmed());
@@ -1071,7 +1076,7 @@ fn a_shard_relisted_inside_a_tick_earns_no_credit_for_it() {
     reduced.version = full.version + 1;
     fixture.listing = Some(reduced);
     let survey = surveyed(&mut fixture, START + 100 * S);
-    assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+    assert_eq!(survey.observation().zone.as_ref().unwrap().shards.len(), 1);
     let mut relisted = full;
     relisted.version += 2;
     fixture.listing = Some(relisted);
@@ -1246,7 +1251,7 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
                 fixture.world.volume(made, error());
             }
             let survey = surveyed(&mut fixture, START + step * 10 * S);
-            assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+            assert_eq!(survey.observation().zone.as_ref().unwrap().shards.len(), 1);
             omitted.push(state(&survey, 2));
         }
         (fixture, reconciler, provider, made, listed, omitted)
@@ -1281,7 +1286,7 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
             fixture.world.log.borrow_mut().clear();
             let survey = surveyed(&mut fixture, START + step * 10 * S);
             assert_eq!(reads(&fixture.world), expected, "one reread, {phase:?}");
-            assert_eq!(survey.observation.complete.store, answered, "{phase:?}");
+            assert_eq!(survey.observation().complete.store, answered, "{phase:?}");
             assert!(!judgement(&survey, 2).complete, "{phase:?}");
             assert_eq!(state(&survey, 2), unconfirmed(), "{phase:?}");
         }
@@ -1343,7 +1348,7 @@ fn an_issuer_whose_receipt_reads_created_while_listed_is_not_reread_once_omitted
     for step in 11..14 {
         fixture.world.log.borrow_mut().clear();
         let survey = surveyed(&mut fixture, START + step * 10 * S);
-        assert_eq!(survey.observation.zone.as_ref().unwrap().shards.len(), 1);
+        assert_eq!(survey.observation().zone.as_ref().unwrap().shards.len(), 1);
         let read = reads(&fixture.world);
         assert!(
             !read.contains(&Key::Replacement(id(1))),
@@ -1365,12 +1370,12 @@ fn an_issuer_whose_receipt_reads_created_while_listed_is_not_reread_once_omitted
 fn the_unnamed_count_reads_impaired_cache_volumes_no_shard_names() {
     let mut fixture = roomy_fixture(6, 2);
     let unnamed = |survey: &Survey| {
-        let (observed, reported) = (survey.observation.complete, survey.status.complete);
+        let (observed, reported) = (survey.observation().complete, survey.status().complete);
         assert_eq!(
             observed, reported,
             "the status carries the observation's flags"
         );
-        survey.observation.zone.as_ref().unwrap().unnamed
+        survey.observation().zone.as_ref().unwrap().unnamed
     };
     let lookups = |fixture: &Fixture, from: usize, volume: VolumeId| {
         let read = &reads(&fixture.world)[from..];
@@ -1416,21 +1421,21 @@ fn the_unnamed_count_reads_impaired_cache_volumes_no_shard_names() {
     fixture.store.schedule(Arm::Pass);
     fixture.store.schedule(Arm::Unavailable);
     let unread = next(&mut fixture, &mut at);
-    let shards = &unread.observation.zone.as_ref().unwrap().shards;
+    let shards = &unread.observation().zone.as_ref().unwrap().shards;
     assert!(shards.iter().any(|shard| shard.records.is_err()));
     assert_eq!(unnamed(&unread), None, "a failed shard read");
     fail_first_lookup(&fixture);
     let failed = next(&mut fixture, &mut at);
     assert_eq!(unnamed(&failed), None, "a failed count read");
     assert!(
-        !failed.observation.complete.store,
+        !failed.observation().complete.store,
         "the store flag is clear for the count that did not read"
     );
     assert!(
-        failed.observation.answered,
+        failed.observation().answered,
         "the reads the plan uses were answered"
     );
-    assert_eq!(failed.status.unnamed, None);
+    assert_eq!(failed.status().unnamed, None);
     at += 10 * S;
     fixture.store.schedule(Arm::Pass);
     fixture.store.schedule(Arm::Unavailable);
@@ -1486,7 +1491,7 @@ fn the_unnamed_count_reads_impaired_cache_volumes_no_shard_names() {
 #[test]
 fn a_failed_listing_keeps_the_count_s_retired_volumes() {
     let mut fixture = roomy_fixture(6, 2);
-    let unnamed = |survey: &Survey| survey.observation.zone.as_ref().unwrap().unnamed;
+    let unnamed = |survey: &Survey| survey.observation().zone.as_ref().unwrap().unnamed;
     let mut at = START + 90 * S;
     let next = |fixture: &mut Fixture, at: &mut u64| {
         *at += 10 * S;
@@ -1521,15 +1526,18 @@ fn an_empty_directory_with_a_failed_census_reads_no_volume_for_the_count() {
     fixture.world.volume(orphan(), impaired());
     at += 10 * S;
     let counted = surveyed(&mut fixture, at);
-    assert_eq!(counted.observation.zone.as_ref().unwrap().unnamed, Some(1));
+    assert_eq!(
+        counted.observation().zone.as_ref().unwrap().unnamed,
+        Some(1)
+    );
     fixture.store.schedule(Arm::Unavailable);
     let before = reads(&fixture.world).len();
     at += 10 * S;
     let failed = surveyed(&mut fixture, at);
-    let zone = failed.observation.zone.as_ref().unwrap();
+    let zone = failed.observation().zone.as_ref().unwrap();
     assert!(zone.census.is_err(), "the census read failed");
     assert_eq!(zone.unnamed, None);
-    assert!(!failed.observation.complete.store);
+    assert!(!failed.observation().complete.store);
     let read = &reads(&fixture.world)[before..];
     let lookups = read.iter().filter(|key| **key == Key::Volume(orphan()));
     assert_eq!(lookups.count(), 0, "no volume read beside a failed census");
@@ -1542,7 +1550,7 @@ fn an_empty_directory_with_a_failed_census_reads_no_volume_for_the_count() {
 fn a_recordless_volume_counts_once_its_record_is_written() {
     for loss_between in [false, true] {
         let mut fixture = roomy_fixture(6, 2);
-        let unnamed = |survey: &Survey| survey.observation.zone.as_ref().unwrap().unnamed;
+        let unnamed = |survey: &Survey| survey.observation().zone.as_ref().unwrap().unnamed;
         let mut at = START + 90 * S;
         let next = |fixture: &mut Fixture, at: &mut u64| {
             *at += 10 * S;
@@ -1660,13 +1668,13 @@ fn an_undecodable_shard_record_below_its_mark_is_a_regression_that_withdraws_the
     let regressed = StoreError::Regression(crate::storage::store::Regression::Value(key));
     assert_eq!(unobserved(&survey, 2), Some(regressed));
     assert!(
-        !survey.observation.answered,
+        !survey.observation().answered,
         "a regression leaves the store read unanswered"
     );
-    assert!(!survey.observation.complete.store);
+    assert!(!survey.observation().complete.store);
     for step in 2..5 {
         let survey = surveyed(&mut fixture, START + step * 10 * S);
-        assert!(!survey.observation.answered, "step {step}");
+        assert!(!survey.observation().answered, "step {step}");
         for number in 1..=2 {
             let error = unobserved(&survey, number);
             assert_eq!(error, Some(StoreError::Withdrawn), "step {step}");
@@ -1711,15 +1719,15 @@ fn warm_up_ends_beside_a_shard_whose_active_volume_has_no_record() {
         let now_us = START + step * 10 * S;
         let survey = surveyed(&mut fixture, now_us);
         let expected = surveyed(&mut control, now_us);
-        let warming = survey.plan.holds.warm_up;
-        assert_eq!(warming, expected.plan.holds.warm_up, "step {step}");
+        let warming = survey.plan().holds.warm_up;
+        assert_eq!(warming, expected.plan().holds.warm_up, "step {step}");
         warm += u64::from(warming);
-        let answered = survey.observation.answered;
+        let answered = survey.observation().answered;
         assert!(
             answered,
             "step {step}: the store answered the volume read with an absence"
         );
-        assert!(!survey.observation.complete.store, "step {step}");
+        assert!(!survey.observation().complete.store, "step {step}");
         let error = unobserved(&survey, 3);
         assert_eq!(error, Some(StoreError::Absent), "step {step}");
     }
@@ -1734,7 +1742,7 @@ fn a_retry_at_the_instant_of_a_failed_directory_read_earns_no_credit() {
     let mut fixture = roomy_fixture(6, 2);
     fixture.world.volume(volume(2), error());
     let refused = (fixture.zone).survey(Err(Unreachable), &mut fixture.world, START);
-    assert!(refused.observation.zone.is_err());
+    assert!(refused.observation().zone.is_err());
     let survey = surveyed(&mut fixture, START);
     assert_eq!(judgement(&survey, 2).streak, 0, "a retry at the first call");
     let survey = surveyed(&mut fixture, START + 10 * S);
@@ -1744,7 +1752,7 @@ fn a_retry_at_the_instant_of_a_failed_directory_read_earns_no_credit() {
     fixture.world.volume(volume(2), error());
     warmed(&mut fixture);
     let refused = (fixture.zone).survey(Err(Unreachable), &mut fixture.world, START + 100 * S);
-    assert!(refused.observation.zone.is_err());
+    assert!(refused.observation().zone.is_err());
     let survey = surveyed(&mut fixture, START + 100 * S);
     assert_eq!(
         judgement(&survey, 2).streak,
@@ -1782,7 +1790,7 @@ fn a_listed_issuer_whose_read_fails_keeps_its_membership_unread() {
         fixture.store.schedule(Arm::Unavailable);
         fixture.world.log.borrow_mut().clear();
         let survey = surveyed(&mut fixture, START + 100 * S);
-        let shards = &survey.observation.zone.as_ref().unwrap().shards;
+        let shards = &survey.observation().zone.as_ref().unwrap().shards;
         assert!(shards[0].records.is_err(), "shard 1 is unread");
         let read = reads(&fixture.world);
         let receipts = read.iter().filter(|key| **key == Key::Replacement(id(1)));
@@ -1813,7 +1821,7 @@ fn a_call_without_lookups_judges_no_view_complete_beside_an_unnamed_volume() {
         provision(&fixture.store, orphan());
         fixture.world.volume(orphan(), listed);
         let survey = warmed(&mut fixture);
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         assert_eq!(view.unnamed, counted, "{listed:?}");
         for number in [1, 2] {
             let judged = judgement(&survey, number);
