@@ -46,19 +46,21 @@ pub(crate) fn sized(
     pattern: Pattern,
     bounds: &SuffixBounds,
 ) -> Result<Sized, String> {
-    let slots = object_slots(shape)?;
-    if slots > CAPTURE_SLOTS as u64 {
-        return Err(format!(
-            "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
-        ));
-    }
     let largest = shape.largest()? as u64;
     if largest > EXTENT_PAYLOAD {
         return Err(format!(
             "classes: a class of {largest} bytes passes one extent's payload of {EXTENT_PAYLOAD}"
         ));
     }
-    let cap = (shape.keys.checked_mul(EXTENTS)).ok_or("keys: the entry cap")?;
+    let slots = object_slots(shape)?;
+    if slots > CAPTURE_SLOTS as u64 {
+        return Err(format!(
+            "keys: a pool of {slots} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+        ));
+    }
+    let cap = (shape.keys.checked_mul(EXTENTS))
+        .ok_or("keys: the entry cap")?
+        .max(slots);
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
@@ -135,7 +137,14 @@ pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
 /// size.
 pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlatform>, String> {
     let payload = shape.payload(layout)?;
-    let slots = usize::try_from(object_slots(shape)?).map_err(|_| "keys: past usize")?;
+    let needed = object_slots(shape)?;
+    if u64::from(layout.entries) < needed {
+        return Err(format!(
+            "keys: a pool of {needed} slots passes the layout's entry cap of {}",
+            layout.entries
+        ));
+    }
+    let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
     let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
     let record_units = record_units(shape)?;
     volume.alloc_search_words =
@@ -181,7 +190,7 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
         volume,
     };
     let validated = watermarked(&mut config, retired_units(shape)?)?;
-    resident(shape, &validated)?;
+    resident(shape, &validated, slots as u64)?;
     let limits = [slots; SHARDS];
     let fills = [shape.concurrency.max(1) as usize; SHARDS];
     let index = IndexConfig {
@@ -212,7 +221,7 @@ pub(crate) fn storage(shape: &Shape, layout: &Layout) -> Result<Storage<TestPlat
 
 /// `resident` requires the placeable ceiling to hold the watermark's `low_units`, one largest charge for every key
 /// and every PUT the endpoint admits, the retired allowance, and `Cmax - 1` units of fragmentation per object slot.
-fn resident(shape: &Shape, validated: &ValidatedConfig) -> Result<(), String> {
+fn resident(shape: &Shape, validated: &ValidatedConfig, slots: u64) -> Result<(), String> {
     let refused = |error| format!("storage config: {error:?}");
     let puts = crate::net::owner_tests::OWNER.put.puts;
     let low = validated.structural_floor(puts).map_err(refused)?;
@@ -222,7 +231,7 @@ fn resident(shape: &Shape, validated: &ValidatedConfig) -> Result<(), String> {
     let charged = (shape.keys.checked_add(u64::from(puts)))
         .and_then(|objects| objects.checked_mul(charge))
         .and_then(|units| units.checked_add(retired));
-    let lost = object_slots(shape)?.checked_mul(charge.saturating_sub(1));
+    let lost = slots.checked_mul(charge.saturating_sub(1));
     let needed = (charged.zip(lost))
         .and_then(|(charged, lost)| charged.checked_add(lost))
         .and_then(|units| units.checked_add(low))

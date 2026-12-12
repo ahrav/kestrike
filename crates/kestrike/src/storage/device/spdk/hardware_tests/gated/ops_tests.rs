@@ -411,6 +411,65 @@ fn a_get_naming_a_smaller_class_hits_with_the_whole_object_of_a_larger_class() {
 }
 
 #[test]
+fn a_fill_sent_as_a_warm_tenure_opens_is_acknowledged_and_hits() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        Plant::default(),
+        &[fill(28, 1, 0)],
+    );
+    assert_eq!(replied(&replies), [Replied::Acked]);
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &[fill(29, 1, 0), get(29, 0), get(28, 0)],
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(29, 1, 0)[..]), "{told:?}");
+    assert_eq!(hit(&told[2]), Some(&bytes(28, 1, 0)[..]), "{told:?}");
+}
+
+#[test]
+fn a_reopen_whose_classes_need_another_slot_pool_is_refused_ahead_of_the_driver() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        Plant::default(),
+        &[fill(30, 1, largest_class())],
+    );
+    assert_eq!(replied(&replies), [Replied::Acked]);
+    let small = Shape {
+        classes: vec![shape().classes[0]],
+        ..shape()
+    };
+    assert_ne!(
+        super::sizing::object_slots(&small),
+        super::sizing::object_slots(&shape())
+    );
+    let run = Run {
+        shape: small,
+        ..Run::of(2)
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "sizing-carried"),
+        "{tenured:?}"
+    );
+}
+
+#[test]
 fn a_shape_of_one_operation_with_no_record_acknowledges_a_fill_and_hits_it() {
     let single = Shape {
         concurrency: 1,
@@ -997,6 +1056,45 @@ fn a_failed_link_ends_the_tenure_through_the_operations() {
 }
 
 #[test]
+fn a_drain_cut_with_get_data_held_on_the_link_stops_the_driver_once() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = Arc::new(AtomicBool::new(false));
+    let asking = Arc::clone(&requested);
+    let mut flying = 0_u32;
+    let link: Link = Box::new(move |(request, ended), net| {
+        if ended.is_none() && request.is_some_and(|request| request.op == Op::Get) {
+            flying += 1;
+            let held = Faults {
+                delay: 1_000,
+                ..Faults::default()
+            };
+            net.set_faults(0, held);
+            asking.store(flying >= 3, Ordering::Release);
+        }
+    });
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let run = Run {
+        requested: Some(&requested),
+        limit_s: 0,
+        ..Run::of(1)
+    };
+    let class = largest_class();
+    let requests = [fill(27, 1, class), get(27, class)];
+    let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    let Stopped::Unfinished(cut) = &tenured.stopped else {
+        panic!("the drain's window cut the get: {tenured:?}");
+    };
+    assert!(cut.starts_with("an operation stayed in flight"), "{cut}");
+}
+
+#[test]
 fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
 {
     let setup = owner_setup();
@@ -1403,7 +1501,21 @@ fn an_upload_reads_acked_only_when_published_and_a_get_hits_only_when_complete_i
     assert_eq!(ops::fetched(timed_out, true), Outcome::Error);
     let short = Fetched::Incomplete(Status::TimedOut);
     assert_eq!(ops::fetched(short, true), Outcome::Error);
-    assert_eq!(ops::bounded(Outcome::Hit, false), Outcome::Hit);
-    assert_eq!(ops::bounded(Outcome::Hit, true), Outcome::Error);
-    assert_eq!(ops::bounded(Outcome::Miss, true), Outcome::Miss);
+    let judged = |outcome, over| {
+        let (outcome, verified) = ops::judged(outcome, over, vec![7]);
+        (
+            outcome,
+            verified.map(|verified| (verified.version, verified.bytes)),
+        )
+    };
+    assert_eq!(
+        judged(Outcome::Hit, false),
+        (Outcome::Hit, Some((0, vec![7])))
+    );
+    assert_eq!(
+        judged(Outcome::Hit, true),
+        (Outcome::Error, Some((0, vec![])))
+    );
+    assert_eq!(judged(Outcome::Miss, true), (Outcome::Miss, None));
+    assert_eq!(judged(Outcome::Error, false), (Outcome::Error, None));
 }

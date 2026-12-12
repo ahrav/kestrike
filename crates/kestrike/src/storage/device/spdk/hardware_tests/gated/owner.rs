@@ -1275,6 +1275,7 @@ where
                 .capturing(policy, EngineBudget::unlimited())
                 .map_err(|uncaptured| format!("capture {:?}", uncaptured.cause))
         });
+        let link = std::rc::Rc::clone(&net);
         let wire = Wire::new(
             (&memory, &pool),
             (near, net),
@@ -1290,12 +1291,19 @@ where
             cut: None,
         });
         let mut recovery = Vec::new();
+        let dutied = Cell::new(true);
         let served = crate::host::serve(
             &gate,
             owner,
             gated.stop,
-            || turns.now(),
+            || {
+                if !dutied.replace(false) {
+                    link.borrow_mut().kill(0);
+                }
+                turns.now()
+            },
             |owner, now| {
+                dutied.set(true);
                 let duties = match &mut duties {
                     Ok(duties) => duties,
                     Err(why) => return Some(Exit::Fault(why.clone())),
@@ -1461,11 +1469,12 @@ impl Serving<'_, '_> {
         storage: &Storage<TestPlatform>,
         now: u64,
     ) -> Result<(), String> {
-        if self.drain.is_none() && gated.requested.load(Ordering::Acquire) {
-            self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
-        }
+        let latching = self.drain.is_none() && gated.requested.load(Ordering::Acquire);
         self.wire.at(now);
         self.wire.poll();
+        if latching {
+            self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
+        }
         if let Some(failure) = self.wire.failed() {
             return Err(format!("operations {failure}"));
         }

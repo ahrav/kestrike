@@ -289,6 +289,7 @@ struct Getting {
     largest: usize,
     get: Option<RequestId>,
     bytes: Vec<u8>,
+    consumed: u64,
     ordered: bool,
     over: bool,
 }
@@ -318,12 +319,12 @@ impl Getting {
             }
             return Step::default();
         };
-        let outcome = bounded(fetched(fetched_as, self.ordered), self.over);
-        let seen = Seen::Fetched(fetched_as, self.bytes.len());
-        let verified = (outcome == Outcome::Hit).then(|| Verified {
-            version: 0,
-            bytes: std::mem::take(&mut self.bytes),
-        });
+        let outcome = fetched(fetched_as, self.ordered);
+        let seen = Seen::Fetched(
+            fetched_as,
+            usize::try_from(self.consumed).unwrap_or(usize::MAX),
+        );
+        let (outcome, verified) = judged(outcome, self.over, std::mem::take(&mut self.bytes));
         Step {
             verified,
             ..Step::ended(outcome, seen, retire)
@@ -332,12 +333,15 @@ impl Getting {
 
     fn taken(&mut self, client: &mut Wired<'_>, id: RequestId) {
         while let Some(fragment) = client.take(id) {
-            let fits = self.bytes.len().saturating_add(fragment.bytes().len()) <= self.largest;
-            self.over |= !fits;
-            match fragment.offset() == self.bytes.len() as u64 {
-                true if fits => self.bytes.extend_from_slice(fragment.bytes()),
-                true => {}
-                false => self.ordered = false,
+            let len = fragment.bytes().len();
+            if fragment.offset() != self.consumed {
+                self.ordered = false;
+                continue;
+            }
+            self.consumed = self.consumed.saturating_add(len as u64);
+            self.over |= self.bytes.len().saturating_add(len) > self.largest;
+            if !self.over {
+                self.bytes.extend_from_slice(fragment.bytes());
             }
         }
     }
@@ -366,10 +370,19 @@ pub(super) fn fetched(outcome: Fetched, ordered: bool) -> Outcome {
     }
 }
 
-pub(super) fn bounded(outcome: Outcome, over: bool) -> Outcome {
-    match outcome {
-        Outcome::Hit if over => Outcome::Error,
-        outcome => outcome,
+/// For a hit exceeding the largest class, `judged` returns `Outcome::Error` and supplies a version-0 `Verified`
+/// with empty bytes.
+pub(super) fn judged(outcome: Outcome, over: bool, bytes: Vec<u8>) -> (Outcome, Option<Verified>) {
+    match (outcome, over) {
+        (Outcome::Hit, false) => (Outcome::Hit, Some(Verified { version: 0, bytes })),
+        (Outcome::Hit, true) => {
+            let empty = Verified {
+                version: 0,
+                bytes: Vec::new(),
+            };
+            (Outcome::Error, Some(empty))
+        }
+        (outcome, _) => (outcome, None),
     }
 }
 
@@ -582,6 +595,7 @@ impl Ops for Wire<'_, '_> {
                 largest: self.largest,
                 get: None,
                 bytes: Vec::new(),
+                consumed: 0,
                 ordered: true,
                 over: false,
             }),
