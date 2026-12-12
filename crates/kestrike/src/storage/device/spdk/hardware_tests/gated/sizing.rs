@@ -116,35 +116,30 @@ fn record_units(shape: &Shape) -> Result<u64, String> {
     Ok((shape.largest()? / IO_UNIT) as u64 + 2)
 }
 
-/// `retired_units` is two of the largest class's charges; the slot pool keeps that many slots for retired objects.
-fn retired_units(shape: &Shape) -> Result<u64, String> {
+/// `retired_slots` is two of the largest class's charges; the slot pool keeps that many slots for retired objects.
+fn retired_slots(shape: &Shape) -> Result<u64, String> {
     Ok(record_units(shape)?.saturating_mul(2).max(1))
 }
 
-/// `backlog_units` is one largest charge for each fill and each invalidation of `pattern`, and at least
-/// [`retired_units`]. The volume's retired watermark and the resident payload check use the value returned by
-/// `backlog_units`, which refuses a pattern whose fills and invalidations outnumber the pool's slots for retired
-/// objects.
+/// `backlog_units` is one largest charge for each fill and each invalidation of `pattern`, and at least two largest
+/// charges. `backlog_units` refuses a pattern whose fills and invalidations outnumber [`retired_slots`].
 fn backlog_units(shape: &Shape, pattern: Pattern) -> Result<u64, String> {
     let retirements = (pattern.fills.checked_add(pattern.invalidations))
         .ok_or("pattern: the retirement backlog")?;
-    let retired = retired_units(shape)?;
-    if retirements > retired {
+    let (charge, slots) = (record_units(shape)?, retired_slots(shape)?);
+    if retirements > slots {
         return Err(format!(
-            "pattern: {retirements} fills and invalidations pass the slot pool's {retired} slots for retired objects"
+            "pattern: {retirements} fills and invalidations pass the slot pool's {slots} slots for retired objects"
         ));
     }
-    let backlog =
-        (retirements.checked_mul(record_units(shape)?)).ok_or("pattern: the retirement backlog")?;
-    Ok(backlog.max(retired))
+    let backlog = (retirements.checked_mul(charge)).ok_or("pattern: the retirement backlog")?;
+    Ok(backlog.max(charge.saturating_mul(2)))
 }
 
-/// The object slot pool holds one object of every key, one object of each PUT the endpoint admits at once, the
-/// retired objects the allowance admits at one unit each, and the one slot the watermarks keep free.
 pub(crate) fn object_slots(shape: &Shape) -> Result<u64, String> {
     let (puts, retired) = (
         u64::from(crate::net::owner_tests::OWNER.put.puts),
-        retired_units(shape)?,
+        retired_slots(shape)?,
     );
     (shape.keys.checked_add(puts))
         .and_then(|slots| slots.checked_add(retired))

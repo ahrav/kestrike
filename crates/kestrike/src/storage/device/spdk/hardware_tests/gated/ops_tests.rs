@@ -1212,9 +1212,9 @@ fn blocking(mut blocked: impl FnMut(Option<Request>, Option<Outcome>) -> bool + 
 
 const BACKSTOP_WAIT_US: u64 = 30_000;
 const PAST_THE_BACKSTOP_US: u64 = 2_000_000;
+const INSIDE_THE_BACKSTOP_US: u64 = ops::BACKSTOP_US / 2;
 
-#[test]
-fn a_fill_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
+fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -1224,7 +1224,7 @@ fn a_fill_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_erro
     };
     let (plant, log) = logged(Plant {
         wait_us: Some(BACKSTOP_WAIT_US),
-        deadline_past_us: PAST_THE_BACKSTOP_US,
+        deadline_past_us,
         link: Some(blocking(filling)),
         ..Plant::default()
     });
@@ -1234,19 +1234,31 @@ fn a_fill_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_erro
         plant,
         &[fill(24, 1, 0), get(24, 0)],
     );
-    let seen = seen(&log);
+    (tenured, replied(&replies), seen(&log))
+}
+
+#[test]
+fn a_fill_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
+    let (tenured, told, seen) = a_fill_behind_blocked_sends(PAST_THE_BACKSTOP_US);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-    assert_eq!(
-        replied(&replies),
-        [Replied::Error, Replied::Miss],
-        "{seen:?}"
-    );
+    assert_eq!(told, [Replied::Error, Replied::Miss], "{seen:?}");
     let missed = Seen::Fetched(Fetched::Missing, 0);
     assert_eq!(seen, [Seen::Late(Op::Fill), missed], "{tenured:?}");
 }
 
 #[test]
-fn a_get_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
+fn a_fill_the_client_decides_inside_the_backstop_reads_the_client_s_end() {
+    let (tenured, told, seen) = a_fill_behind_blocked_sends(INSIDE_THE_BACKSTOP_US);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(told, [Replied::Error, Replied::Miss], "{seen:?}");
+    let (unknown, missed) = (
+        Seen::Uploaded(UploadOutcome::Unknown),
+        Seen::Fetched(Fetched::Missing, 0),
+    );
+    assert_eq!(seen, [unknown, missed], "{tenured:?}");
+}
+
+fn a_get_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, Vec<Seen>) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
@@ -1260,7 +1272,7 @@ fn a_get_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error
     };
     let (plant, log) = logged(Plant {
         wait_us: Some(BACKSTOP_WAIT_US),
-        deadline_past_us: PAST_THE_BACKSTOP_US,
+        deadline_past_us,
         link: Some(blocking(first_get)),
         ..Plant::default()
     });
@@ -1270,15 +1282,33 @@ fn a_get_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error
         plant,
         &[fill(25, 1, 0), get(25, 0), get(25, 0)],
     );
-    let seen = seen(&log);
+    (tenured, replied(&replies), seen(&log))
+}
+
+#[test]
+fn a_get_the_client_still_holds_one_backstop_past_its_wait_ends_there_with_error() {
+    let (tenured, told, seen) = a_get_behind_blocked_sends(PAST_THE_BACKSTOP_US);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-    let told = replied(&replies);
     assert_eq!(told[..2], [Replied::Acked, Replied::Error], "{seen:?}");
     assert_eq!(hit(&told[2]), Some(&bytes(25, 1, 0)[..]), "{told:?}");
     let published = Seen::Uploaded(UploadOutcome::Published);
     assert_eq!(
         seen.get(..2),
         Some(&[published, Seen::Late(Op::Get)][..]),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_get_the_client_decides_inside_the_backstop_reads_the_client_s_end() {
+    let (tenured, told, seen) = a_get_behind_blocked_sends(INSIDE_THE_BACKSTOP_US);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert_eq!(told[..2], [Replied::Acked, Replied::Error], "{seen:?}");
+    assert_eq!(hit(&told[2]), Some(&bytes(25, 1, 0)[..]), "{told:?}");
+    let published = Seen::Uploaded(UploadOutcome::Published);
+    assert_eq!(seen.first(), Some(&published), "{seen:?}");
+    assert!(
+        matches!(seen.get(1), Some(Seen::Fetched(Fetched::Failed(_), 0))),
         "{seen:?}"
     );
 }
