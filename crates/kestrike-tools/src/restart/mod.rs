@@ -35,6 +35,13 @@ pub(crate) use traced::{trace_me, try_trace_me};
 #[cfg(all(target_os = "linux", not(miri)))]
 pub(crate) use watcher::exempt;
 
+/// Linux builds outside Miri use `watcher::exempt` to exempt the calling thread from the fork
+/// handler for the duration of `start`.
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
+    start()
+}
+
 use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
 use crate::red_green::expected::{QUOTE, QUOTED};
@@ -95,6 +102,15 @@ impl Start {
 
 fn claimed_line(variable: &str) -> String {
     format!("the child claimed the start that {variable} names")
+}
+
+/// `case_id` returns the ID the test executable lists for `module`'s test `name`. `module` is a
+/// value of `module_path!()`, and the ID starts with the module path following the crate name.
+pub(crate) fn case_id(module: &str, name: &str) -> String {
+    let (_, path) = module
+        .split_once("::")
+        .expect("a test module lies under the crate");
+    format!("{path}::{name}")
 }
 
 #[test]
@@ -227,7 +243,7 @@ fn reran(
     name: &str,
     start: &str,
 ) -> (String, std::process::Output, Start) {
-    let test = guard::case_id(module, name);
+    let test = case_id(module, name);
     launcher
         .args(["--exact", "--test-threads=1"])
         .arg(&test)
