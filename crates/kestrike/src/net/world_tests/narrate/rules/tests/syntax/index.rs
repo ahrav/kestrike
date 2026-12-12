@@ -95,7 +95,9 @@ struct Index {
     history_ending: bool,
     is_failure_impl: bool,
     is_trait_impl: bool,
-    macro_depth: usize,
+    /// The names of the macros whose parsed inputs enclose the visited
+    /// node, outermost first.
+    macro_names: Vec<String>,
 }
 
 pub(super) fn parse(path: &str, text: &str) -> File {
@@ -115,7 +117,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         history_ending: false,
         is_failure_impl: false,
         is_trait_impl: false,
-        macro_depth: 0,
+        macro_names: Vec::new(),
     };
     match syn::parse_file(text) {
         Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
@@ -337,6 +339,17 @@ impl Index {
     }
 
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
+        // The macro decides what its input expands to, so a header there
+        // counts as a possible declaration of the constant.
+        if let Some(origin) = self.macro_names.last() {
+            let event = Event::Opaque {
+                name: origin.clone(),
+                words: BTreeSet::new(),
+                constants: BTreeSet::from([name(ident)]),
+                sink: false,
+            };
+            return self.push(ident.span(), event);
+        }
         let value = literal(expr);
         let string_type = matches!(ty, syn::Type::Reference(ty) if matches!(&*ty.elem, syn::Type::Path(path) if path.path.is_ident("str")));
         self.push(
@@ -398,6 +411,18 @@ impl<'ast> Visit<'ast> for Index {
         };
         for attr in &item.attrs {
             self.visit_attribute(attr);
+        }
+        // The macro's expansion decides which modules its input declares.
+        if let Some(origin) = self.macro_names.last() {
+            if path.is_some() {
+                self.error(
+                    item.ident.span(),
+                    format!("opaque {origin} can hide a module declaration"),
+                );
+            }
+            if item.content.is_none() {
+                return;
+            }
         }
         let part = modules::Part {
             name: name(&item.ident),
@@ -629,10 +654,14 @@ impl<'ast> Visit<'ast> for Index {
             if let Stmt::Item(Item::Const(item)) = stmt
                 && self.active(&item.attrs)
             {
-                let value = literal(&item.expr).map_or(
-                    Value::Unknown("unsupported local constant initializer"),
-                    Value::Text,
-                );
+                let value = if self.macro_names.is_empty() {
+                    literal(&item.expr).map_or(
+                        Value::Unknown("unsupported local constant initializer"),
+                        Value::Text,
+                    )
+                } else {
+                    Value::Unknown("a macro's input declares the rule constant")
+                };
                 self.bind(&item.ident, Binding::item(value));
             } else if let Stmt::Item(Item::Static(item)) = stmt
                 && self.active(&item.attrs)
@@ -775,7 +804,7 @@ impl<'ast> Visit<'ast> for Index {
         if mac.tokens.is_empty() {
             return;
         }
-        if self.macro_depth < 32
+        if self.macro_names.len() < 32
             && !mac.path.is_ident("stringify")
             && let Ok(items) = (|input: syn::parse::ParseStream<'_>| {
                 let mut items = Vec::new();
@@ -790,11 +819,11 @@ impl<'ast> Visit<'ast> for Index {
             })
             .parse2(mac.tokens.clone())
         {
-            self.macro_depth += 1;
+            self.macro_names.push(path);
             for item in &items {
                 self.visit_item(item);
             }
-            self.macro_depth -= 1;
+            self.macro_names.pop();
         } else {
             self.opaque(mac.path.span(), &path, &mac.tokens);
         }

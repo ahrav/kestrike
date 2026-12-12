@@ -131,29 +131,14 @@ fn role_of_the_supervised_cases() {
 /// The C library's `syscall` takes each operand as a long word.
 type Word = libc::c_long;
 
+/// `pidfd_open` opens a pidfd for the process that holds `pid` through the test support's checked
+/// open, which owns the value the kernel's `pidfd_open` returns once `/proc` shows it as a pidfd of
+/// that process, a child of the caller or not.
 fn pidfd_open(pid: u32) -> OwnedFd {
-    let pid = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
-    // SAFETY: the number selects `pidfd_open(pid, flags)`, which takes two integers and reads no
-    // memory of the caller. The kernel's `pidfd_open` reads the first two of the six long words.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_open,
-            Word::from(pid),
-            0 as Word,
-            0 as Word,
-            0 as Word,
-            0 as Word,
-            0 as Word,
-        )
-    };
-    let fd = i32::try_from(fd).expect("a descriptor fits i32");
-    assert!(
-        fd >= 0,
-        "pidfd_open({pid}): {}",
-        std::io::Error::last_os_error()
-    );
-    // SAFETY: `fd` is the descriptor `pidfd_open` returned, owned by no other value.
-    unsafe { OwnedFd::from_raw_fd(fd) }
+    let id = libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    let opened = crate::process_support::opened(id);
+    assert!(opened.is_ok(), "pidfd_open({pid}): {opened:?}");
+    opened.expect("the open's descriptor")
 }
 
 /// `pidfd_send_signal` asks the kernel to send `signal` to the process that the pidfd `fd` names
@@ -227,7 +212,7 @@ fn fork_a_watched_member(directory: &Path, tester: u32, stay: Duration) -> ! {
             Ok(())
         });
     }
-    command.spawn().expect("the watch starts");
+    crate::restart::exempt(|| command.spawn()).expect("the watch starts");
     let begun = Instant::now();
     while !watched.join("ran").exists() && begun.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(5));
@@ -265,7 +250,9 @@ fn watch(directory: &Path) -> ! {
     let member = unsafe { BorrowedFd::borrow_raw(4) };
     let probed = pidfd_send_signal(member, 0);
     assert_eq!(probed, 0, "the watch may signal the member");
-    fs::write(directory.join("ran"), "").expect("the watch records its run");
+    let (naming, named) = (directory.join("ran.new"), directory.join("ran"));
+    fs::write(&naming, std::process::id().to_string()).expect("the watch records its run");
+    fs::rename(&naming, &named).expect("the watch publishes its run");
     let mut fds = [3, 4].map(|fd| libc::pollfd {
         fd,
         events: libc::POLLIN,
@@ -3581,13 +3568,17 @@ fn driver_of_an_abrupt_end() {
         System,
     );
     let mut entry = entry();
-    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let mut reaped = crate::restart::exempt(|| started(&mut lane, &place, &run, "60", &mut entry));
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step holds the group: {error}");
     }
     let [member] = members_of(reaped.0.pid())[..] else {
         panic!("one member stands beside the leader");
     };
+    fs::copy(run.directory.join("watch/ran"), directory.join("watch.new"))
+        .expect("the watch is named");
+    fs::rename(directory.join("watch.new"), directory.join("watch"))
+        .expect("the watch's name is published");
     let naming = directory.join("member.new");
     fs::write(&naming, member.to_string()).expect("the member is named");
     fs::rename(&naming, directory.join("member")).expect("the name is published");
@@ -3638,6 +3629,22 @@ fn a_held_member_ends_when_its_test_process_dies_abruptly() {
         state(member),
         "T",
         "the member stands stopped under the hold"
+    );
+    let watch: u32 = fs::read_to_string(token.place().join("watch"))
+        .expect("the driver names the watch")
+        .parse()
+        .expect("a pid");
+    let watching = pidfd_open(watch);
+    let role = fs::read(format!("/proc/{watch}/cmdline")).expect("the watch's command reads");
+    assert!(
+        role.windows(CASE.len()).any(|part| part == CASE.as_bytes()),
+        "the watch runs the role: {}",
+        String::from_utf8_lossy(&role)
+    );
+    assert_eq!(
+        ends_within(&watching, 0),
+        0,
+        "the watch runs on behind the exit of the role that started it"
     );
     fs::write(token.place().join("pinned"), "").expect("the driver is told");
     let begun = Instant::now();

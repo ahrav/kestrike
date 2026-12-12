@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::Path;
 
-use proc_macro2::Delimiter;
+use proc_macro2::{Delimiter, Ident, LineColumn, TokenStream, TokenTree};
 use scan::Start;
 use syn::visit::{self, Visit};
 
@@ -85,18 +85,24 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 16] = [
+const CREDITED: [&str; 22] = [
+    "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
+    "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
     "commands_tests.rs stalled_with .spawn() quiet",
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
+    "device_tests.rs a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child run crate::exact_child",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
+    "device_tests.rs a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory run crate::exact_child",
     "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
+    "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
     "measure_steps_tests.rs a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot .output() _quiet",
     "owner_tests.rs a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store unshare _quiet",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
     "tools.rs captured .spawn() quiet",
+    "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_stalled_marker spawn crate::exact_child",
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
@@ -112,8 +118,6 @@ fn every_process_start_in_the_cell_s_sources_has_the_spawn_guard_ahead_of_it_in_
     verdict(&found, &CREDITED).unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// `paths` lists each expression path that holds a `child` segment as `FUNCTION PATH`, followed
-/// by ` quiet` where the path is called with `quiet` as its first argument.
 #[derive(Default)]
 struct Through {
     function: String,
@@ -125,29 +129,49 @@ struct Through {
 }
 
 #[derive(Default)]
-struct Rebound(bool);
+struct Rebound {
+    named: Vec<LineColumn>,
+    forwarded: Vec<LineColumn>,
+    globbed: bool,
+}
+
+fn forwarded(call: &syn::ExprCall) -> Option<&Ident> {
+    let syn::Expr::Path(first) = call.args.first()? else {
+        return None;
+    };
+    let steps = first
+        .path
+        .segments
+        .iter()
+        .map(|step| step.ident.to_string());
+    let steps: Vec<String> = steps.collect();
+    let plain = first.qself.is_none() && first.path.leading_colon.is_none();
+    let named = matches!(steps.join("::").as_str(), "quiet" | "self::quiet");
+    let last = first.path.segments.last().map(|step| &step.ident);
+    last.filter(|_| plain && named)
+}
 
 impl<'ast> Visit<'ast> for Rebound {
-    fn visit_pat_ident(&mut self, bound: &'ast syn::PatIdent) {
-        self.0 |= bound.ident == "quiet";
-        visit::visit_pat_ident(self, bound);
+    fn visit_ident(&mut self, ident: &'ast Ident) {
+        if ident == "quiet" {
+            self.named.push(ident.span().start());
+        }
     }
 
-    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        self.0 |= item.sig.ident == "quiet";
-        visit::visit_item_fn(self, item);
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        let mut found = Vec::new();
+        scan::idents(tokens.clone(), &mut found);
+        found.iter().for_each(|ident| self.visit_ident(ident));
     }
 
-    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
-        self.0 |= leaf.ident == "quiet";
-    }
-
-    fn visit_use_rename(&mut self, leaf: &'ast syn::UseRename) {
-        self.0 |= leaf.rename == "quiet";
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        self.forwarded
+            .extend(forwarded(call).map(|first| first.span().start()));
+        visit::visit_expr_call(self, call);
     }
 
     fn visit_use_glob(&mut self, _: &'ast syn::UseGlob) {
-        self.0 = true;
+        self.globbed = true;
     }
 }
 
@@ -165,7 +189,7 @@ fn tree(used: &syn::UseTree) -> String {
 }
 
 fn through(word: &str) -> bool {
-    matches!(word, "child" | "kept_threads")
+    matches!(word, "child" | "kept_threads" | "spawn_quiet")
 }
 
 impl Through {
@@ -173,11 +197,21 @@ impl Through {
         let mut rebound = Rebound::default();
         rebound.visit_signature(sig);
         rebound.visit_block(block);
+        rebound.named.sort();
+        rebound.forwarded.sort();
         let function = std::mem::replace(&mut self.function, sig.ident.to_string());
         let outer = self.rebound;
-        self.rebound |= rebound.0;
+        self.rebound |= rebound.globbed || rebound.named != rebound.forwarded;
         visit(self);
         (self.function, self.rebound) = (function, outer);
+    }
+
+    fn place(&self) -> String {
+        if self.blocks > 0 {
+            format!("{} ", self.function)
+        } else {
+            String::new()
+        }
     }
 }
 
@@ -198,12 +232,22 @@ impl<'ast> Visit<'ast> for Through {
         self.blocks -= 1;
     }
 
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        let used = |tree: TokenTree| matches!(tree, TokenTree::Ident(word) if word == "use");
+        if let syn::Item::Verbatim(tokens) = item
+            && tokens.clone().into_iter().any(used)
+        {
+            let item: String = tokens.to_string().split_whitespace().collect();
+            self.paths.push(format!("{}unparsed {item}", self.place()));
+        }
+        visit::visit_item(self, item);
+    }
+
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         let used = tree(&item.tree);
         let word = |sign: char| !(sign.is_alphanumeric() || sign == '_');
         if used.split(word).any(through) {
-            let function = format!("{} ", self.function);
-            let place = if self.blocks > 0 { &function } else { "" };
+            let place = self.place();
             let public = matches!(item.vis, syn::Visibility::Inherited);
             let public = if public { "" } else { "pub " };
             let rooted = item.leading_colon.as_ref().map_or("", |_| "::");
@@ -224,33 +268,29 @@ impl<'ast> Visit<'ast> for Through {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        let quiet = |first: &syn::Expr| {
-            let syn::Expr::Path(first) = first else {
-                return false;
-            };
-            let steps = first
-                .path
-                .segments
-                .iter()
-                .map(|step| step.ident.to_string());
-            let steps: Vec<String> = steps.collect();
-            let plain = first.qself.is_none() && first.path.leading_colon.is_none();
-            plain && matches!(steps.join("::").as_str(), "quiet" | "self::quiet")
-        };
         let own = self.module && !self.rebound;
         let called = matches!(&*call.func, syn::Expr::Path(_));
-        self.quiet = called && own && call.args.first().is_some_and(quiet);
+        self.quiet = called && own && forwarded(call).is_some();
         visit::visit_expr_call(self, call);
+    }
+
+    fn visit_type_path(&mut self, path: &'ast syn::TypePath) {
+        let steps = path.path.segments.iter().map(|step| step.ident.to_string());
+        let steps: Vec<String> = steps.collect();
+        if steps.iter().any(|step| step == "child") {
+            let path = format!("{} type {}", self.function, steps.join("::"));
+            self.paths.push(path);
+        }
+        visit::visit_type_path(self, path);
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         let quiet = std::mem::take(&mut self.quiet);
         let steps = path.path.segments.iter().map(|step| step.ident.to_string());
         let steps: Vec<String> = steps.collect();
-        if steps
-            .split_last()
-            .is_some_and(|(_, module)| module.iter().any(|step| step == "child"))
-        {
+        if steps.split_last().is_some_and(|(last, module)| {
+            last == "spawn_quiet" || module.iter().any(|step| step == "child")
+        }) {
             let quiet = if quiet { " quiet" } else { "" };
             let path = format!("{} {}{quiet}", self.function, steps.join("::"));
             self.paths.push(path);
@@ -299,25 +339,37 @@ fn the_spawner_the_scan_credits_by_its_path_makes_its_one_start_under_its_own_gu
         "use kept_threads::child",
         "pub use kept_threads::child::{DRAINS, Outcome, credited, entered, is_child, report, signals_sent}",
         "use kept_threads::child::{Launch, Launched}",
+        "use crate::bind::fixture::spawn_quiet",
+        "quiet spawn_quiet",
         "run child::run_through quiet",
+        " type child::ExactChild",
         "spawn child::ExactChild::spawn_through quiet",
         "spawn_under child::ExactChild::spawn_under_through quiet",
     ];
     assert_eq!(read(&text), expected);
     assert_eq!(read(rows::SPAWNER), expected);
     let mut failed = Vec::new();
-    for (held, planted, gained) in rows::SPAWNER_PLANTS {
+    for (held, planted, gained, dropped) in rows::SPAWNER_PLANTS {
         let planted = rows::SPAWNER.replacen(held, planted, 1);
         let mut added = read(&planted);
-        added.retain(|line| !expected.contains(&line.as_str()));
-        if planted == rows::SPAWNER || added != [gained] {
-            failed.push(format!("the plant of {gained}: read {added:?}"));
+        let mut lost = Vec::new();
+        for line in expected {
+            match added.iter().position(|read| read == line) {
+                Some(at) => drop(added.remove(at)),
+                None => lost.push(line),
+            }
+        }
+        if planted == rows::SPAWNER || added != [gained] || lost != dropped {
+            failed.push(format!(
+                "the plant of {gained}: gained {added:?}, lost {lost:?}"
+            ));
         }
     }
     assert_eq!(failed, Vec::<String>::new());
 }
 
 type Plant = fn(&Path) -> std::io::Result<String>;
+type Probe = fn(&Path) -> std::io::Result<()>;
 
 fn bytes(case: &Path) -> std::io::Result<String> {
     fs::write(case.join("bytes.rs"), b"fn a() {}\xff\n")?;
@@ -392,31 +444,35 @@ fn nested(case: &Path) -> std::io::Result<String> {
 pub fn planted_trees() -> Vec<String> {
     let root = crate::scratch_support::scratch_root();
     let top = crate::pre_push_checks::push::fresh(root, "cell-start-scan-");
-    let plants: [(&str, Plant); 11] = [
-        ("bytes", bytes),
-        ("link", link),
-        ("pipe", pipe),
-        ("nested", nested),
-        ("deep", deep),
-        ("shut", shut),
-        ("sealed", sealed),
-        ("unnamed", unnamed),
-        ("unnamed_directory", unnamed_directory),
-        ("long", |case| long(case, 0)),
-        ("split", |case| long(case, 1)),
+    let plants: [(&str, Plant, Option<Probe>); 11] = [
+        ("bytes", bytes, None),
+        ("link", link, None),
+        ("pipe", pipe, None),
+        ("nested", nested, None),
+        ("deep", deep, None),
+        (
+            "shut",
+            shut,
+            Some(|case| fs::read_dir(case.join("shut")).map(drop)),
+        ),
+        (
+            "sealed",
+            sealed,
+            Some(|case| fs::File::open(case.join("sealed.rs")).map(drop)),
+        ),
+        ("unnamed", unnamed, None),
+        ("unnamed_directory", unnamed_directory, None),
+        ("long", |case| long(case, 0), None),
+        ("split", |case| long(case, 1), None),
     ];
     let mut failed = Vec::new();
-    for (named, plant) in plants {
+    for (named, plant, probe) in plants {
         let case = top.join(named);
         let made = DirBuilder::new().mode(0o700).create(&case);
         let written = made.and_then(|()| fs::write(case.join("a.rs"), "fn a() {}\n"));
         let expected = written.and_then(|()| plant(&case));
         // Each permission row runs where this process's own read of its fixture is denied.
-        let probe = match named {
-            "shut" => Some(fs::read_dir(case.join("shut")).map(drop)),
-            "sealed" => Some(fs::File::open(case.join("sealed.rs")).map(drop)),
-            _ => None,
-        };
+        let probe = probe.map(|probe| probe(&case));
         let read = scanned(&case).err();
         fs::set_permissions(case.join("shut"), fs::Permissions::from_mode(0o700)).ok();
         failed.extend(judged(named, &expected, probe, read.as_ref()));
