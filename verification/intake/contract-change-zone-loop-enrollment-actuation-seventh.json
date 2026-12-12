@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "zone-loop-enrollment-actuation",
-    "reason": "Its invariant states the added case: two loops of which one holds the named standby lost for good converge on the census entry's host after the designation commits while the standby's attach stays live, as they do before it commits. The pull request changed tests and this record, and no production code."
+    "reason": "Its invariant states the added case: two loops of which one holds the named standby lost for good converge on the census entry's host after the designation commits while the standby's attach stays live, as they do before it commits. The change changed tests and this record, and no production code."
   }
 }
