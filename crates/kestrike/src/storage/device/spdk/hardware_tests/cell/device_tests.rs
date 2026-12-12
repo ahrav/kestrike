@@ -20,8 +20,8 @@ use super::measure::{
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
     CellRig, Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Repeating, Shape, Storages,
-    admit_store, clean_stop, cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store,
-    remove_store, settle_store, store_absent, zero,
+    admit_store, clean_stop, condemned_at_draw, cpus_of, drawn_behind_zero, identity, keep_store,
+    open, recover_store, remove_store, settle_store, store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -1185,6 +1185,11 @@ fn numbers(drawn: &VecDeque<Result<ServingAuthority, Refused>>) -> Vec<u64> {
         .collect()
 }
 
+fn refusals(drawn: &VecDeque<Result<ServingAuthority, Refused>>) -> Vec<Option<Refused>> {
+    let refusal = |drawn: &Result<ServingAuthority, Refused>| drawn.as_ref().err().cloned();
+    drawn.iter().map(refusal).collect()
+}
+
 /// The clock advances `now` by `STEP_US` on each successful reading. `left == Some(0)` makes the clock return `None` before advancing `now`.
 fn ticking<'c>(
     now: &'c Cell<u64>,
@@ -2222,6 +2227,35 @@ fn a_draw_that_makes_a_store_leaves_a_marker_that_names_the_staged_or_the_kept_s
         assert_eq!(remove_store(dir), Ok(()), "{kept}");
         assert_eq!(leftovers(dir), Vec::<String>::new(), "{kept}");
     }
+}
+
+/// A draw with no live store reads the entries at the kept and the staging name before it reads the marker as naming either. Beside a kept store the marker names, an entry at the staging name that is no directory refuses the draw as `store`, and the marker, both entries and the absent live name stay.
+#[test]
+fn a_draw_beside_a_kept_store_the_marker_names_is_refused_where_the_staging_name_holds_no_directory()
+ {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, _) = stored(&scratch);
+    let marked = identity_of(&dir.join("soak-store"));
+    assert_eq!(keep_store(dir), Ok(()));
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (settled, _) = scripted(vec![sync], Box::new(|_| {}), || settle_store(dir, true));
+    assert_eq!(settled, Err(Cut::new("soak-store InputOutputError")));
+    assert_eq!(leftovers(dir), [KEEPING, KEPT, RETIRING]);
+    assert_eq!(
+        state::read(dir, RETIRING).unwrap(),
+        Some(marked),
+        "premise: the marker names the kept store"
+    );
+    put(&dir.join("soak-store.removed"), b"no directory\n").unwrap();
+    let stands = entries(dir);
+
+    let read = condemned_at_draw(dir);
+    assert_eq!(read, Err(Cut::new("soak-store is no directory")));
+    let refused = Some(Refused::new("store"));
+    let taken = taken_authorities(&mut lock, 2);
+    assert_eq!(refusals(&taken), [refused.clone(), refused]);
+    assert_eq!(entries(dir), stands, "a refused draw wrote the directory");
 }
 
 /// A draw that cannot remove a marker that names no directory is refused and makes no store: with the marker's removal unknown, a store made there could repeat the identity the marker holds. The next draw removes what stands of the marker and gives the sessions of a new store.

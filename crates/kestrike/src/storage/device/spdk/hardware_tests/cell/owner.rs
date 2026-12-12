@@ -2090,7 +2090,7 @@ pub(crate) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR)
 }
 
-/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first removes a retirement marker that names neither the directory at the kept name nor the one at the staging name. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: the new store stands beside that directory, so the two differ in their inode numbers.
+/// `condemned_at_draw` is [`condemned`] as a draw reads it. Where no entry stands at the live name, the draw makes the store there, and `condemned_at_draw` first reads the entries at the kept and the staging name, both of them whichever the marker names, and removes a retirement marker that names neither directory. A removal that ended between the staging directory's removal and the marker's unlink leaves such a marker, and the store the draw makes can repeat the removed store's [`identity`]; with the marker standing, it would name that store and every later draw would be refused. A marker that names a standing directory stays: the new store stands beside that directory, so the two differ in their inode numbers.
 ///
 /// # Errors
 ///
@@ -2104,7 +2104,8 @@ pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
         return Ok(identity(&root).map_err(failed)?.1 == marker);
     }
     let staged = format!("{}.removed", crate::soak::STORE_DIR);
-    if !names(dir, KEPT, &marker)? && !names(dir, &staged, &marker)? {
+    let (kept, staged) = (names(dir, KEPT, &marker)?, names(dir, &staged, &marker)?);
+    if !kept && !staged {
         state::remove(dir, RETIRING).map_err(failed)?;
     }
     Ok(false)
