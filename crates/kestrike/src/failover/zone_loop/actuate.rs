@@ -38,7 +38,10 @@
 //!   standby need's, and a detach that was never requested, or was requested earlier, runs ahead of a fresh need's
 //!   retry and of every standby need's attach. A detach goes out once per volume and instance per
 //!   `detach_settle_us`, so the detaches take a bounded share of the calls and a retrying attach cannot hold the
-//!   call budget against them. Outcomes keep plan order.
+//!   call budget against them. The loop reorders `Replace` steps for pending, unheld receipts within their
+//!   original slots by `replace_call` rank. A later shard's token or a created replacement's attach request
+//!   sorts first when its `replace_call` rank is lower. The plan lists the `Replace` steps together behind every other step of
+//!   the view's shards, so each shard's steps keep their order. Outcomes keep plan order.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
 //!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
@@ -94,7 +97,7 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
 use crate::failover::zone_loop::plan::{
-    Step, Survey, displaced, drained, hold_due, pending, unissuable,
+    Step, Survey, displaced, drained, hold_due, listed_layout, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -163,7 +166,8 @@ pub enum Reason {
     Unconfirmed,
     /// The shard's replacement receipt is held until the operator's release.
     Held,
-    /// The replacement volume reads other than available in the tick's volume listing.
+    /// The replacement volume reads other than available in the tick's volume listing, or the survey's listing
+    /// holds no row of it.
     Unhealthy,
     /// The plan found no host to attach the replacement volume.
     NoCandidate,
@@ -275,6 +279,27 @@ pub(super) fn verdict_of(error: ReconcileError) -> Verdict {
 pub(super) fn records(view: &ZoneView, shard: Shard) -> Option<&ShardRecords> {
     let found = view.shards.iter().find(|held| held.shard == shard)?;
     found.records.as_ref().ok()?.as_ref()
+}
+
+/// Whether `shard`'s pending, unheld receipt records a created volume whose row of `view`'s listing refuses the
+/// receipt's layout (LAYOUT-LISTED). Its replace step runs on a tick whose budgets are spent, so its alarm
+/// stands on every tick; each write of that step checks the write budget itself.
+fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
+    let receipt = records(view, shard).and_then(pending);
+    let receipt = receipt.filter(|receipt| !receipt.held);
+    receipt.is_some_and(|receipt| matches!(listed_layout(receipt, view), Some(Err(_))))
+}
+
+/// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
+fn tried_key(step: Step) -> Step {
+    match step {
+        Step::Replace { shard, target, .. } => Step::Replace {
+            shard,
+            target,
+            host: None,
+        },
+        step => step,
+    }
 }
 
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
@@ -466,6 +491,11 @@ impl Budget {
         self.calls -= u32::from(left);
         left
     }
+
+    /// Returns one spent call to the tick's budget.
+    pub(super) fn return_call(&mut self) {
+        self.calls = self.calls.saturating_add(1);
+    }
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
@@ -536,7 +566,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut stopped = BTreeSet::new();
         let steps = &survey.plan.steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-        self.tried.retain(|(tried, _)| steps.contains(tried));
+        self.tried
+            .retain(|(tried, _)| steps.iter().any(|held| tried_key(*held) == *tried));
         let order = self.order(survey, view);
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
             .into_iter()
@@ -556,8 +587,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             let spent = match step {
                 Step::Replace { .. } => {
                     let exhausted = budget.writes == 0 && budget.calls == 0;
-                    let free =
-                        records(view, shard).is_some_and(hold_due) || self.alarms(view, shard);
+                    let free = records(view, shard).is_some_and(hold_due)
+                        || self.alarms(view, shard)
+                        || refused_listing(view, shard);
                     exhausted && !free
                 }
                 _ if writes(&step) => budget.writes == 0,
@@ -590,9 +622,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             self.count(step, verdict, reply, reclaim);
             if ran && self.charged(view, &step) {
-                self.tried.retain(|(tried, _)| *tried != step);
+                let key = tried_key(step);
+                self.tried.retain(|(tried, _)| *tried != key);
                 if budget.writes < left && verdict != Verdict::Advance {
-                    self.tried.push((step, survey.status.tick));
+                    self.tried.push((key, survey.status.tick));
                 }
             }
             if matches!(
@@ -710,7 +743,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();
         for (step, tick) in &self.tried {
-            let Some(at) = steps.iter().position(|held| held == step) else {
+            let Some(at) = steps.iter().position(|held| tried_key(*held) == *step) else {
                 continue;
             };
             if fresh(survey, step.shard()) {
@@ -736,7 +769,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// The order in which `actuate` runs the plan's steps: plan order, with the `Attach` and `Detach` steps permuted
-    /// among their own positions by band, then last request time, then plan order (CALL-ROTATION). An attach's time
+    /// among their own positions by band, then last request time, then plan order. The loop orders
+    /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
+    /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
     /// `actuate` drops `detach_settle_us` after its return, so a detach that is due again reads as never requested.
     fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
@@ -776,7 +811,32 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         for (slot, at) in slots.into_iter().zip(calls) {
             order[slot] = at;
         }
+        let called = |at: usize| self.replace_call(view, &steps[at]);
+        let mut replaces: Vec<usize> = (0..steps.len())
+            .filter(|&at| called(at).is_some())
+            .collect();
+        let slots = replaces.clone();
+        replaces.sort_by_key(|&at| (called(at), at));
+        for (slot, at) in slots.into_iter().zip(replaces) {
+            order[slot] = at;
+        }
         order
+    }
+
+    /// `replace_call` ranks `Replace` steps for pending, unheld receipts. Rank 0 precedes the loop's first call
+    /// for the receipt; after a call at `at`, the rank is `at.saturating_add(1)`. An open or issued receipt's call
+    /// is the provider call for its request and attempt, and a created receipt's call is the attach request for
+    /// its volume. Every other step ranks `None`.
+    fn replace_call(&self, view: &ZoneView, step: &Step) -> Option<u64> {
+        let Step::Replace { shard, .. } = *step else {
+            return None;
+        };
+        let receipt = records(view, shard).and_then(pending)?;
+        let last = match receipt.phase.volume() {
+            Some(volume) => (self.requests.get(&(volume, 0))).map(|requested| requested.last_us),
+            None => (self.creates.get(&shard)).and_then(|last| last.made_for(receipt)),
+        };
+        (!receipt.held).then(|| last.map_or(0, |at| at.saturating_add(1)))
     }
 
     /// The live, unenrolled entries the plan treats as stuck at `now_us`. An entry with a request time is stuck once its
