@@ -828,7 +828,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 /// lists it active, or draining while it owns `record`'s shard. An unknown or conflicting verdict waits; a lost or
 /// retired host, or a draining host that does not own the shard, raises an alarm and leaves the replacement volume
 /// as it is.
-fn admits(view: &ZoneView, record: &ShardRecord, host: Host) -> Option<Verdict> {
+pub(super) fn admits(view: &ZoneView, record: &ShardRecord, host: Host) -> Option<Verdict> {
     let Some(found) = view.hosts.iter().find(|view| view.entry.host == host) else {
         return Some(Verdict::Wait(Reason::Unreported));
     };

@@ -2,18 +2,22 @@
 //! tick: the step that waits behind it takes its write or its call within a fixed number of ticks.
 
 use crate::failover::arbiter::Partition;
-use crate::failover::loss::{Phase, SettleError};
-use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId};
+use crate::failover::attachments::InstanceId;
+use crate::failover::loss::{Phase, Receipt, Request, SettleError};
+use crate::failover::reconcile::{ReconcileError, Reconciler};
+use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::retire::Target;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::replace::Replaced;
+use crate::net::ownership::ShardGeneration;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
-use super::actuate::{Cell, relist, shard};
+use super::actuate::{Cell, reconciler_client, relist, shard};
 use super::config::config_of;
 use super::directory::instance;
-use super::observe::{S, ZONE, error, volume};
+use super::observe::{S, ZONE, error, in_use, volume};
 use super::reclaim::{record_entry, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, receipt, record_of};
 use super::units::{empty_census, slot_host};
@@ -515,6 +519,116 @@ fn an_open_receipt_over_a_volume_that_reads_in_use_keeps_no_call_from_the_attach
         );
     }
     assert_eq!(cell.fixture.world.provider.calls, 0);
+}
+
+fn recorded_third(cell: &mut Cell) -> VolumeId {
+    for _ in 0..40 {
+        let (_, outcomes) = cell.tick();
+        let step = replace_of(&outcomes, 3);
+        if step.and_then(|step| step.replaced) == Some(Replaced::Recorded) {
+            return made(cell, 3).unwrap();
+        }
+    }
+    panic!("no attach record of shard 3's replacement within 40 ticks");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Short {
+    Spare,
+    Used,
+    Attacher,
+    Rejected,
+    Ahead,
+}
+
+/// CALL-ROTATION keeps a call only for a `Replace` step with a call to send. In each [`Short`] state, shard 3's
+/// step returns one verdict and sends zero calls on every tick, and both attach steps of the fixture send their
+/// requests on each of six ticks.
+#[test]
+fn a_replace_step_the_survey_reads_short_of_a_call_keeps_none_from_the_attach_steps() {
+    let conflict = Verdict::Alarm(Reason::Step(ReconcileError::Conflict));
+    let cases = [
+        (Short::Spare, Verdict::Alarm(Reason::Spare)),
+        (Short::Used, conflict),
+        (Short::Attacher, Verdict::Alarm(Reason::Attacher)),
+        (Short::Rejected, Verdict::Wait(Reason::Unknown)),
+        (Short::Ahead, conflict),
+    ];
+    for (short, wanted) in cases {
+        let (mut cell, before, _) = two_attaches_requesting();
+        cell.fixture.world.volume(before.active, error());
+        let layout = cell.bounds.config().replacement;
+        let mut client = reconciler_client(cell.store());
+        if short == Short::Ahead {
+            let generation = ShardGeneration::new(before.generation.get() + 2).unwrap();
+            let ahead = Receipt {
+                request: Request {
+                    namespace: before.namespace,
+                    shard: shard(3),
+                    generation,
+                },
+                layout,
+                attempt: 1,
+                phase: Phase::Issued,
+                held: false,
+                released: true,
+            };
+            client.create(Key::Replacement(shard(3)), ahead).unwrap();
+        } else {
+            open_with(&mut cell, &before, layout, true);
+            let replacement = recorded_third(&mut cell);
+            let read = client.read::<VolumeRecord>(Key::Volume(replacement));
+            let read = read.unwrap();
+            let event = read.value().events[0];
+            match short {
+                Short::Spare => {
+                    let spare = VolumeId::new("vol-0f").unwrap();
+                    let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
+                    reconciler.provision_for(shard(3), spare, layout).unwrap();
+                    let attached = reconciler.record_attach(spare, event.host, event.era);
+                    let target = Target::of(&cell.shard(3));
+                    let named = reconciler.add_spare(shard(3), target, &attached.unwrap());
+                    named.unwrap();
+                    cell.fixture.world.volume(spare, in_use());
+                }
+                Short::Used => {
+                    let mut used = read.value().clone();
+                    used.push(EventKind::Detach, event.host, event.era).unwrap();
+                    client.replace(&read, used).unwrap();
+                }
+                Short::Attacher => {
+                    cell.lose(event.host.get());
+                    let alarmed = |outcomes: &[Outcome]| {
+                        replace_of(outcomes, 3).map(|step| step.verdict) == Some(wanted)
+                    };
+                    let lost = (0..40).any(|_| alarmed(&cell.tick().1));
+                    assert!(lost, "the attaching host reads lost");
+                }
+                Short::Rejected => {
+                    let foreign = InstanceId::new("i-0000beef").unwrap();
+                    cell.fixture.world.attach(replacement, foreign);
+                    (cell.faults.borrow_mut().unwritten).push(Key::Volume(replacement));
+                    cell.tick();
+                    assert!(cell.zone.rejected.contains_key(&replacement));
+                }
+                Short::Ahead => {}
+            }
+        }
+        let calls = cell.fixture.world.provider.calls;
+        let requests = cell.attach_calls().len();
+        for tick in 1..=6 {
+            let (_, outcomes) = cell.tick();
+            let verdict = replace_of(&outcomes, 3).map(|step| step.verdict);
+            assert_eq!(verdict, Some(wanted), "{short:?}, tick {tick}");
+            assert_eq!(
+                [sent(&outcomes, 1), sent(&outcomes, 2)],
+                [1, 1],
+                "{short:?}, tick {tick}"
+            );
+        }
+        assert_eq!(cell.fixture.world.provider.calls, calls, "{short:?}");
+        assert_eq!(cell.attach_calls().len(), requests + 12, "{short:?}");
+    }
 }
 
 /// WRITE-YIELD's mark ends with the write it marked. Shard 1's attach record write returns unknown on each tick
