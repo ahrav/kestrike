@@ -252,8 +252,8 @@ shard and on the host that joins, with `GITHUB_RUN_ID` and
 modified tracked file, and with no untracked or ignored file under the sources
 the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
 `crates/spdk-sys`, `crates/kestrike-tools`, `crates/kept-threads`,
-`crates/unit-test-attribute`, `scripts/tool.sh`, `.cargo/config.toml` and
-`.github/workflows/agent-checks.yml`): the
+`crates/unit-test-attribute`, `scripts/tool.sh`, `.cargo/config.toml`,
+`.github/workflows/agent-checks.yml` and the models' directory `quint`): the
 lane ends at any such
 entry, ahead of its tools' build and again behind its runner, and it ends
 where the checkout's commit behind the runner is another than the one it read

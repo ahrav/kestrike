@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::sources::sources_within;
-use super::{BUILT, WRITER, sources};
+use super::{BUILT, MODELS, WRITER, sources};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error};
 use crate::git::{REPOSITORY_VARIABLES, git_spawned};
@@ -29,7 +29,7 @@ const COMMITTER: [&str; 8] = [
     "core.hooksPath=",
 ];
 
-const FILES: [&str; 9] = [
+const FILES: [&str; 10] = [
     "Cargo.toml",
     "crates/kestrike/src/lib.rs",
     "crates/spdk-sys/src/lib.rs",
@@ -39,6 +39,7 @@ const FILES: [&str; 9] = [
     "scripts/tool.sh",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
+    "quint/session.qnt",
 ];
 
 struct Checkout {
@@ -209,9 +210,11 @@ fn an_untracked_file_under_each_built_path_is_refused_by_its_status_entry() {
 
 #[test]
 fn an_ignored_file_under_each_built_directory_is_refused_by_its_status_entry() {
-    for file in &FILES[1..6] {
+    for file in FILES[1..6].iter().chain(&FILES[9..]) {
         let checkout = committed();
-        let extra = file.replace("lib.rs", "extra.rs");
+        let extra = file
+            .replace("lib.rs", "extra.rs")
+            .replace("session.qnt", "extra.rs");
         checkout.write(".gitignore", "extra.rs\n");
         checkout.write(&extra, "\n");
         assert_eq!(
@@ -466,7 +469,14 @@ fn a_git_that_does_not_start_or_runs_past_the_bound_is_a_refusal() {
 
 #[test]
 fn the_built_paths_are_the_workspace_manifest_the_compiled_packages_and_the_writer_s_sources() {
-    let listed: Vec<&str> = [&MANIFESTS[..1], &COMPILED[..], &WRITER[..4], &WRITER[5..]].concat();
+    let listed: Vec<&str> = [
+        &MANIFESTS[..1],
+        &COMPILED[..],
+        &WRITER[..4],
+        &WRITER[5..],
+        &[MODELS],
+    ]
+    .concat();
     assert_eq!(BUILT.to_vec(), listed);
     assert_eq!(WRITER[4], "Cargo.lock");
     for (built, file) in BUILT.iter().zip(FILES) {

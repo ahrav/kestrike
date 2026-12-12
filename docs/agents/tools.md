@@ -482,8 +482,8 @@ to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serv
 0, `shard --shard N` prints that shard's case names one a line, `artifact --shard N` the name of the directory a
 join reads the shard from, and `host-run` a host run's name. `sources --revision SHA` prints nothing at exit 0
 where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
-the root `.cargo/config`, and each file under the paths the lane's two builds read (`BUILT` of
-`crates/kestrike-tools/src/judge_quint/sources.rs`) is tracked, unchanged from the commit and held by an index
+the root `.cargo/config`, and each file under the paths the lane's two builds and the runner's cases read (`BUILT` of
+`crates/kestrike-tools/src/judge_quint/sources.rs`, the models' directory `quint` among them) is tracked, unchanged from the commit and held by an index
 entry Git compares; the lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes
 `report.json` and `receipt.json`, and for a join `quint-shards.json` and `pins.txt`, in the evidence directory,
 prints the report as one line and exits with the report's code, 0 to 3; `pins --evidence DIR [--revision SHA]`

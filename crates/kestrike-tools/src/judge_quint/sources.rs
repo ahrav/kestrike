@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
+use super::models::MODELS;
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::git::{REPOSITORY_VARIABLES, git_spawned, is_object_id};
@@ -14,9 +15,9 @@ use crate::process::{Interrupt, captured_within, refuse_ignored_sigchld};
 use crate::python::returncode;
 use crate::text::{Text, strip_str};
 
-/// [`sources`] uses these checkout-relative pathspecs to check the inputs to the tools' build and
-/// the replay's library tests.
-pub const BUILT: [&str; 9] = [
+/// [`sources`] uses these checkout-relative pathspecs to check the tools' build inputs, the replay's
+/// library-test inputs, and the models under [`MODELS`] against the expected commit.
+pub const BUILT: [&str; 10] = [
     "Cargo.toml",
     "crates/kestrike",
     "crates/spdk-sys",
@@ -26,6 +27,7 @@ pub const BUILT: [&str; 9] = [
     "scripts/tool.sh",
     ".cargo/config.toml",
     ".github/workflows/agent-checks.yml",
+    MODELS,
 ];
 
 /// The path below the checkout's top that Cargo reads in place of `.cargo/config.toml`.
