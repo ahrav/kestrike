@@ -1894,6 +1894,7 @@ fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unl
     let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
     let unlaid = tag("Name", "64/3/2/2");
     let short = tag(LAYOUT_TAG, "64/3/2");
+    let twice = format!("{second}{second}");
     let hidden = [
         "<item><key><k>Name</k></key><value>x</value></item>".to_owned(),
         "<item><key>Name</key><key>Name</key><value>x</value></item>".to_owned(),
@@ -1956,8 +1957,10 @@ fn a_copy_with_an_unreadable_item_that_states_another_layout_leaves_the_zone_unl
         ] {
             differs(&none, &first);
             agrees(&none, &unlaid);
+            agrees(&none, &twice);
         }
         agrees(item, &first);
+        agrees(item, &second);
     }
 }
 
