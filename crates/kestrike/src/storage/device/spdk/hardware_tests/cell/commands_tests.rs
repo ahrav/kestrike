@@ -5456,6 +5456,7 @@ fn stalled_by<L>(
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     command.env(name, root).stdin(marker).stderr(out);
+    command.env_remove(super::extend::NOTIFY_SOCKET);
     let quiet = super::binding::spawn_quiet();
     let spawned = command.stdout(printed).spawn();
     drop(quiet);
@@ -9055,7 +9056,10 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
             whole && line.starts_with('[') && line.ends_with(told)
         })
     };
-    let unproven = "cell: the row's stop is unproven\n";
+    let unproven = concat!(
+        "cell: the row's stop is unproven\n",
+        "cell: the asks to extend the unit's stop timeout did not start: NotFound\n",
+    );
     let unread = "cell: release: the block node's read answered Short 512\n";
     let rows = [
         ("spdk", ["true", "true true"], Ok(Some(0)), false, "", "0"),
@@ -13685,6 +13689,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
     const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_OWNER";
     const UNREADIED: &str = "the ready record: InputOutputError";
     const UNPROVEN: &str = "a driver's stop is unproven";
+    const UNASKED: &str = "the asks to extend the unit's stop timeout did not start: NotFound";
     const UNBOUND: &str = "the environment stayed up";
     const UNREAD_NODE: &str = "the volume's block node did not return inside the limit";
     const HELD: &str =
@@ -13849,12 +13854,14 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         (
             "unproven",
             (stopped, "false false true", Ended::Failed),
-            format!("cell: {UNPROVEN}\n{refused}"),
+            format!("cell: {UNPROVEN}\ncell: {UNASKED}\n{refused}"),
         ),
         (
             "unmarked",
             (stopped, "false false true", Ended::Failed),
-            format!("cell: {UNPROVEN}; {unwritten}\n{unwritten}: {HELD}\n{refused}"),
+            format!(
+                "cell: {UNPROVEN}; {unwritten}\ncell: {UNASKED}\n{unwritten}: {HELD}\n{refused}"
+            ),
         ),
         (
             "announced",
@@ -13864,7 +13871,7 @@ fn an_owner_reaches_its_hand_back_and_its_end_record_ahead_of_a_stalled_diagnost
         (
             "unopened",
             (unopened, "false false true", Ended::Failed),
-            format!("measure: unregister: \"retained\"\ncell: {UNPROVEN}\n"),
+            format!("measure: unregister: \"retained\"\ncell: {UNPROVEN}\ncell: {UNASKED}\n"),
         ),
         (
             "untaken",

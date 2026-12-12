@@ -214,7 +214,12 @@ while a custody mark of this boot stands, and while any mark stands where the bo
 owner writes it ahead of its attach on a host with no IOMMU and
 behind an unproven driver stop on every host, and a proven stop of the cycle's last start removes it. Where
 the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and
-writes the mark again each second, and ending it there is a killed owner. The owner's queue holds each Rust
+writes the mark again each second, and ending it there is a killed owner. From an unproven stop until its mark
+stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
+second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
+unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
+nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
+timeout, which is a killed owner. The owner's queue holds each Rust
 line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
 and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
 of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held

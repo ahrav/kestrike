@@ -15,6 +15,7 @@ use super::exercise::{
     in_host_time, last_start, last_start_of_all, open_record, opening, record_name, serial_held,
     serial_named, serve, start_reading, start_record, started, successor_pattern, tenure_record,
 };
+use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
 use super::ledger::{
     BOUNDS, Book, HEADER_BOUND, Header, LEDGER, Ledger, Link, MAX_LEDGER, Unread, streamed,
@@ -658,7 +659,7 @@ pub(crate) fn settled_by(
     }
 }
 
-fn released(
+pub(crate) fn released(
     binder: &dyn Owner,
     serial: &str,
     whole: Option<&Recorded>,
@@ -1030,13 +1031,43 @@ impl Hand<'_> {
         };
         let custody = (self.ordinal, Some(boot), self.early);
         let host = self.binder.host();
+        let unbegun = std::cell::Cell::new(None);
+        let extending = match stopped {
+            Stopped::Unproven(_) => extending(self.base.limit_s)
+                .map_err(|error| unbegun.set(Some(error.kind())))
+                .ok(),
+            Stopped::Clean | Stopped::Unfinished(_) => None,
+        };
+        let unbegun = || {
+            if let Some(kind) = unbegun.take() {
+                told(format_args!(
+                    "the asks to extend the unit's stop timeout did not start: {kind:?}"
+                ));
+            }
+        };
         let hold = |dir: &Path| {
+            unbegun();
             let boot = || host.instance_and_boot().map(|(_, boot)| boot);
             mark_written(dir, boot, || std::thread::sleep(MARK_PAUSE));
         };
         let held = super::binding::held_state(&lock);
-        yielded(&held, custody, stopped, lock, freed, hold)
+        let parted = yielded(&held, custody, stopped, lock, freed, hold);
+        unbegun();
+        if let Some((failed, kind)) = extending.and_then(Extending::ended) {
+            told(format_args!(
+                "{failed} asks to extend the unit's stop timeout failed, the last with {kind:?}"
+            ));
+        }
+        parted
     }
+}
+
+/// Behind an unproven driver stop, this process's owner lock holds custody of the device until the stop mark
+/// stands. `extending` requests more time for the process to write the stop mark before the unit sends SIGKILL.
+fn extending(limit_s: u64) -> std::io::Result<Extending> {
+    let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
+    let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);
+    Extending::begin(socket.as_deref(), timeout)
 }
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and

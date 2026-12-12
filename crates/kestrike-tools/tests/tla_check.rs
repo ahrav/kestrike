@@ -36,9 +36,15 @@ fn packet_stream(stdout: bool) {
     let pin = Pinned::child(&child);
     drop(binary);
     let end = Instant::now() + Duration::from_secs(10);
+    const USAGE: usize = 1 << 20;
     let mut bytes = Vec::new();
     let status = loop {
-        read_once(&mut read, &mut bytes).unwrap();
+        let fits = read_once(&mut read, &mut bytes, USAGE);
+        if !matches!(fits, Ok(true)) {
+            pin.signal(libc::SIGKILL).unwrap();
+            child.wait().unwrap();
+            panic!("the packet pipe reads within {USAGE} bytes: {fits:?}");
+        }
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
@@ -56,7 +62,7 @@ fn packet_stream(stdout: bool) {
     assert_eq!(flags & (libc::O_DIRECT | libc::O_NONBLOCK), libc::O_DIRECT);
     drop(write);
     while read.is_some() {
-        read_once(&mut read, &mut bytes).unwrap();
+        assert!(read_once(&mut read, &mut bytes, USAGE).unwrap());
         assert!(Instant::now() < end, "the packet pipe did not reach EOF");
     }
     assert_eq!(
