@@ -1089,8 +1089,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
     /// [`ZoneLoop::turns`] keeps while the plan holds the detach, the survey leaves it [`unread`], or the
-    /// directory omits its shard and the request is younger than the longer of `attach_stuck_us` and
-    /// `detach_settle_us`. A detach with such a
+    /// directory omits its shard and the request is younger than `detach_settle_us + attach_stuck_us`. A
+    /// detach with such a
     /// time runs in the third band, behind the attaches and detaches of that band that were requested before it;
     /// a detach with none runs in the second band. A fresh need's retry runs in the third band when its last
     /// request is later than that of a detach of the plan that is due again at `now_us`, which is where the
@@ -1370,8 +1370,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// `turns` retains a detach request time when `planned` contains its key, when [`unread`] returns true, or
-    /// when `view` omits its shard and the request is younger than the longer of `attach_stuck_us` and
-    /// `detach_settle_us` at `now_us`.
+    /// when `view` omits its shard and the request is younger than `detach_settle_us + attach_stuck_us` at
+    /// `now_us`: the detach is due again `detach_settle_us` after the request, and the time outlasts that by
+    /// `attach_stuck_us`.
     pub(super) fn turns(&mut self, view: &ZoneView, steps: &[Step], now_us: u64) {
         let planned = |step: &Step| match *step {
             Step::Detach { shard, host } => detaching(view, shard, host),
@@ -1379,7 +1380,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
         let config = self.bounds.config();
-        let delisted_us = config.attach_stuck_us.max(config.detach_settle_us);
+        let delisted_us = (config.detach_settle_us).saturating_add(config.attach_stuck_us);
         let omitted = |shard: Shard, at: u64| {
             let listed = view.shards.iter().any(|held| held.shard == shard);
             !listed && now_us.saturating_sub(at) < delisted_us

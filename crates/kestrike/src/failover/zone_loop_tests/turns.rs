@@ -1,6 +1,8 @@
 //! WRITE-YIELD and CALL-ROTATION (`zone_loop::actuate`) over schedules in which a step fails or retries on every
 //! tick: the step that waits behind it takes its write or its call within a fixed number of ticks.
 
+use std::collections::BTreeSet;
+
 use crate::failover::arbiter::Partition;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{Phase, Provider, Receipt, Request, SettleError};
@@ -9,7 +11,7 @@ use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId, V
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
-use crate::failover::zone_loop::config::ZoneConfig;
+use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::ShardState;
@@ -1028,7 +1030,12 @@ fn five_detaches_listed(calls: u32) -> Cell {
     config.enroll_inflight_max = 1;
     config.calls_per_tick = 2;
     let bounds = config.validate_under_settle_floor(0).unwrap();
-    let mut cell = Cell::with(28, 5, true, bounds.with_calls(calls));
+    five_detaches_listed_under(bounds.with_calls(calls))
+}
+
+/// The zone of [`five_detaches_listed`] under `bounds`: each of the five detaches was requested once.
+fn five_detaches_listed_under(bounds: ZoneBounds) -> Cell {
+    let mut cell = Cell::with(28, 5, true, bounds);
     let mut placed = cell.fixture.listing.clone().unwrap();
     for entry in &mut placed.hosts {
         let owner = (2..=6).contains(&entry.host.get());
@@ -1435,8 +1442,8 @@ fn a_fresh_need_s_retry_keeps_the_call_from_a_standby_need_until_a_listed_detach
 /// request, and the directory omits shards 2 and 3 on one tick and shards 4 and 5 on the next, in turn. Each
 /// detach keeps its place across the ticks that omit its shard, so the attach goes out again behind one call of
 /// each detach, on the seventh, the thirteenth and the nineteenth tick. A directory that then lists shard 1 alone
-/// for longer than `attach_stuck_us`, the longer of the two times here, ends the request time of every detach of
-/// the shards it omits.
+/// for longer than `detach_settle_us + attach_stuck_us` ends the request time of every detach of the shards it
+/// omits.
 #[test]
 fn a_directory_that_omits_two_shards_in_turn_leaves_each_listed_detach_its_place() {
     let mut cell = five_detaches_listed(1);
@@ -1479,7 +1486,7 @@ fn a_directory_that_omits_two_shards_in_turn_leaves_each_listed_detach_its_place
         shards.retain(|entry| entry.shard == shard(1));
     });
     let config = cell.bounds.config();
-    let delisted_us = config.attach_stuck_us.max(config.detach_settle_us);
+    let delisted_us = config.detach_settle_us + config.attach_stuck_us;
     for _ in 0..=delisted_us / config.tick_us {
         cell.tick();
     }
@@ -1487,6 +1494,53 @@ fn a_directory_that_omits_two_shards_in_turn_leaves_each_listed_detach_its_place
         .map(|(of, _)| *of)
         .collect();
     assert!(kept.iter().all(|of| *of == shard(1)), "{kept:?}");
+}
+
+/// CALL-ROTATION's request time of a due detach across one survey whose directory omits its shard, under a
+/// validated configuration whose `detach_settle_us` is one tick above `attach_stuck_us`. The fixture's five
+/// detaches go out on one tick at eight calls a tick and stay listed. At two calls a tick, the survey on which
+/// the five are due again omits shard 5, and the detaches of shards 1 and 2 send. Shard 5's detach keeps its
+/// request time across that survey: on the next tick it ranks behind the detaches of shards 3 and 4, which hold
+/// the same request time and precede it in plan order, and it sends on the tick after.
+#[test]
+fn a_due_detach_keeps_its_place_across_one_survey_that_omits_its_shard_at_a_settle_time_above_the_stuck_time()
+ {
+    let mut config = config_of(8);
+    config.detach_settle_us = config.attach_stuck_us + config.tick_us;
+    config.enroll_inflight_max = 1;
+    let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
+    let wide = config.clone().validate().unwrap();
+    config.calls_per_tick = 2;
+    let narrow = config.validate().unwrap();
+    let mut cell = five_detaches_listed_under(wide);
+    let requested: BTreeSet<u64> = (cell.zone.detach_turns.values())
+        .map(|&(_, at)| at)
+        .collect();
+    assert_eq!(cell.zone.detach_turns.len(), 5);
+    assert_eq!(requested.len(), 1, "one tick sent the five requests");
+    let due_us = requested.first().unwrap() + settle_us;
+    cell.zone.bounds = narrow.clone();
+    cell.bounds = narrow;
+    let from = cell.fixture.world.events().len();
+    while cell.now_us < due_us {
+        cell.tick();
+    }
+    assert_eq!(calls_since(&cell, from), (Vec::new(), 0));
+    assert_eq!(cell.now_us, due_us);
+    assert!(settle_us / tick_us > 12);
+    let listed = cell.fixture.listing.clone().unwrap().shards;
+    let turn = |cell: &mut Cell| {
+        let from = cell.fixture.world.events().len();
+        cell.tick();
+        calls_since(cell, from).0
+    };
+    relist(&mut cell, |shards| {
+        shards.retain(|entry| entry.shard != shard(5))
+    });
+    assert_eq!(turn(&mut cell), [1, 2]);
+    relist(&mut cell, |shards| *shards = listed);
+    assert_eq!(turn(&mut cell), [3, 4]);
+    assert_eq!(turn(&mut cell), [5]);
 }
 
 /// Drops the pairs of the ended entries of shard `number`'s active volume.
