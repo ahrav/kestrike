@@ -480,6 +480,8 @@ const SOURCE_MAX: u64 = 4 << 20;
 /// - If a directory or file under `dir` cannot be read.
 /// - If a file path lies outside `root`.
 /// - If a `.rs` file under `dir` is longer than `SOURCE_MAX` bytes.
+/// - If `sources` encounters a symbolic link under `dir` or a `.rs` entry there whose type is special (such as a
+///   FIFO, socket, or device).
 pub(crate) fn sources(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
     sources_within(root, dir, SOURCE_MAX, found);
 }
@@ -490,22 +492,66 @@ pub(crate) fn sources_within(
     limit: u64,
     found: &mut Vec<(String, String)>,
 ) {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let same = |seen: &fs::Metadata, entered: &fs::Metadata| {
+        (seen.dev(), seen.ino()) == (entered.dev(), entered.ino())
+    };
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.is_dir() {
-            sources_within(root, &path, limit, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            let name = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            let len = fs::metadata(&path).unwrap().len();
-            assert!(len <= limit, "{name}: {len} bytes, above {limit}");
-            found.push((name, fs::read_to_string(&path).unwrap()));
+        let name = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let seen = fs::symlink_metadata(&path).unwrap();
+        let kind = seen.file_type();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        let source = path.extension().is_some_and(|ext| ext == "rs");
+        if !kind.is_dir() && !source {
+            continue;
         }
+        if let Some(between) = TYPED.take() {
+            between(&path);
+        }
+        if kind.is_dir() {
+            let entered = fs::metadata(&path).unwrap();
+            assert!(same(&seen, &entered), "{name}: replaced behind its type");
+            sources_within(root, &path, limit, found);
+            continue;
+        }
+        assert!(kind.is_file(), "{name}: no regular file");
+        let mut opened = fs::OpenOptions::new();
+        let file = opened
+            .read(true)
+            .custom_flags(NONBLOCK)
+            .open(&path)
+            .unwrap();
+        let meta = file.metadata().unwrap();
+        assert!(meta.is_file(), "{name}: no regular file");
+        assert!(same(&seen, &meta), "{name}: replaced behind its type");
+        let len = meta.len();
+        assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+        let mut text = String::with_capacity(usize::try_from(len).unwrap());
+        let read = file.take(limit.saturating_add(1)).read_to_string(&mut text);
+        let len = read.unwrap() as u64;
+        assert!(len <= limit, "{name}: {len} bytes, above {limit}");
+        found.push((name, text));
     }
 }
+
+/// Linux's `O_NONBLOCK`, so an open of a FIFO that took a source's name returns at once. The oracle's import guard
+/// holds this file to the standard library, which names no open flag.
+const NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0 };
+
+thread_local! {
+    /// `sources_within` takes and runs this callback with an entry's path between its read of the entry's type
+    /// and its open of the entry.
+    pub(crate) static TYPED: std::cell::RefCell<Option<Between>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+type Between = Box<dyn FnOnce(&Path)>;
 
 /// Every `.rs` file under each `crates/*/src` directory as its path relative to the workspace root and its text, in
 /// path order. The first call of a test process reads the files, and every call returns that one read.
@@ -520,16 +566,41 @@ pub(crate) fn workspace() -> &'static [(String, String)] {
             .join("../..")
             .canonicalize()
             .unwrap();
-        let mut found = Vec::new();
-        for entry in fs::read_dir(root.join("crates")).unwrap() {
-            let src = entry.unwrap().path().join("src");
-            if src.is_dir() {
-                sources(&root, &src, &mut found);
+        workspace_within(&root)
+    })
+}
+
+/// Every `.rs` file under each `crates/*/src` directory of `root` as its path relative to `root` and its text, in
+/// path order.
+///
+/// # Panics
+///
+/// - If an entry of `crates`, or an entry named `src` in a directory of `crates`, is a symbolic link.
+/// - If a listing or the read of an entry's type fails.
+/// - If [`sources`] panics under a `src` directory.
+pub(crate) fn workspace_within(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let unlinked = |entry: &fs::DirEntry| {
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        let name = path.strip_prefix(root).unwrap().to_string_lossy();
+        assert!(!kind.is_symlink(), "{name}: a symbolic link");
+        kind.is_dir()
+    };
+    for member in fs::read_dir(root.join("crates")).unwrap() {
+        let member = member.unwrap();
+        if !unlinked(&member) {
+            continue;
+        }
+        for entry in fs::read_dir(member.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == "src" && unlinked(&entry) {
+                sources(root, &entry.path(), &mut found);
             }
         }
-        found.sort();
-        found
-    })
+    }
+    found.sort();
+    found
 }
 
 pub(crate) fn test_source(path: &str) -> bool {
@@ -606,11 +677,15 @@ fn oracle_sources_import_only_std_and_oracle_submodules() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// Each crate of the list stands in one dependency table of the manifest,
+/// but `kept_threads`, which stands in two: the library takes it with no
+/// feature, and the test targets add the feature `child`.
 #[test]
 fn external_crates_list_every_manifest_dependency() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = fs::read_to_string(path).unwrap();
     let mut expected = EXTERNAL_CRATES.map(str::to_string).to_vec();
+    expected.push("kept_threads".to_owned());
     expected.sort();
     assert_eq!(manifest_crates(&manifest), expected);
 }

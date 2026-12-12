@@ -11,6 +11,9 @@ publish = false
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)", "cfg(loom)", "cfg(protocol_contract)", "cfg(verus_keep_ghost)"] }
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
+# The binder's tool runner opens its tool's process descriptor through
+# `kept_threads::descriptor`.
+kept-threads = { path = "../kept-threads" }
 libc = "0.2.189"
 memchr = "2.8.3"
 polyval = "0.7.3"

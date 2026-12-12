@@ -1777,7 +1777,8 @@ fn syntax_scan_matches_the_catalog() {
     let corpus = corpus();
     let ast = corpus.scan();
     let legacy = scan(sources());
-    assert_eq!(ast.failures, legacy.failures);
+    assert!(ast.failures.is_empty(), "{:#?}", ast.failures);
+    assert!(legacy.failures.is_empty(), "{:#?}", legacy.failures);
     assert_eq!(ast.rules, legacy.rules);
     assert_eq!(ast.forwarded, legacy.forwarded);
     assert_eq!(ast.helpers, legacy.helpers);
@@ -1815,6 +1816,166 @@ fn opaque_constant_headers_block_remote_rule_credit() {
             report.failures,
             ["fixture.rs:1:1: opaque wrap can declare rule constant RULE_TEXT"]
         );
+    }
+}
+
+#[test]
+fn constant_headers_in_macro_input_block_remote_rule_credit() {
+    let sink = "fn caller() { Failure::Violation(0, RULE_TEXT); }";
+    let remote = "const RULE_TEXT: &str = \"remote\";";
+    let scan = |files: &[(&str, &str)], reversed: bool| {
+        let mut input: Vec<_> = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+            .collect();
+        if reversed {
+            input.reverse();
+        }
+        syntax::Corpus::new(&input, false).scan()
+    };
+    for (hidden, place, origin) in [
+        (
+            "wrap! { const RULE_TEXT: &str = \"hidden\"; }",
+            "1:15",
+            "wrap",
+        ),
+        (
+            "wrap! { impl Kind { const RULE_TEXT: &str = \"hidden\"; } }",
+            "1:27",
+            "wrap",
+        ),
+        (
+            "wrap! { fn inner() { const RULE_TEXT: &str = \"hidden\"; } }",
+            "1:28",
+            "wrap",
+        ),
+        (
+            "outer! { wrap! { const RULE_TEXT: &str = \"hidden\"; } }",
+            "1:24",
+            "wrap",
+        ),
+        (
+            "macro_rules! declare { () => { const RULE_TEXT: &str = \"hidden\"; }; }",
+            "1:1",
+            "macro_rules",
+        ),
+        (
+            "#[doc = stringify!(const RULE_TEXT: &str = \"hidden\";)] fn note() {}",
+            "1:9",
+            "stringify",
+        ),
+    ] {
+        let own = format!("{hidden}\n{sink}");
+        let bare = format!("\n{sink}");
+        for (files, at) in [
+            (
+                &[("fixture.rs", own.as_str()), ("remote.rs", remote)][..],
+                "fixture.rs",
+            ),
+            (
+                &[
+                    ("fixture.rs", bare.as_str()),
+                    ("remote.rs", remote),
+                    ("z.rs", hidden),
+                ][..],
+                "z.rs",
+            ),
+        ] {
+            for reversed in [false, true] {
+                let report = scan(files, reversed);
+                assert!(report.rules.is_empty(), "{hidden}: {report:?}");
+                assert_eq!(
+                    report.failures,
+                    [format!(
+                        "{at}:{place}: opaque {origin} can declare rule constant RULE_TEXT"
+                    )],
+                    "{hidden}"
+                );
+            }
+        }
+        let declared = format!("const RULE_TEXT: &str = \"own\";\n{sink}");
+        let report = scan(&[("z.rs", hidden), ("fixture.rs", &declared)], false);
+        assert_eq!(report.rules, [String::from("own")].into(), "{hidden}");
+        assert!(report.failures.is_empty(), "{hidden}: {report:?}");
+    }
+    let read = format!("const RULE_TEXT: &str = \"own\";\nwrap! {{ {sink} }}");
+    let report = scan(&[("fixture.rs", &read)], false);
+    assert_eq!(report.rules, [String::from("own")].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+    let shadowed = "const RULE_TEXT: &str = \"own\";\nwrap! { fn inner() { const RULE_TEXT: &str = \"hidden\"; Failure::Violation(0, RULE_TEXT); } }";
+    let report = scan(&[("fixture.rs", shadowed)], false);
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["fixture.rs:2:56: a macro's input declares the rule constant"]
+    );
+}
+
+#[test]
+fn path_attributes_in_macro_input_fail_the_scan() {
+    let child = "pub fn run() { super::send(\"child rule\"); }";
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); }";
+    let corpus = |files: &[(&str, String)]| {
+        let input: Vec<_> = files
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), text.clone()))
+            .collect();
+        syntax::Corpus::new(&input, false)
+    };
+    for (hidden, failure) in [
+        (
+            "wrap! { #[path = \"child.rs\"] mod real; }",
+            "1:34: opaque wrap can hide a module declaration",
+        ),
+        (
+            "wrap! { mod near { #[path = \"../child.rs\"] mod real; } }",
+            "1:48: opaque wrap can hide a module declaration",
+        ),
+        (
+            "wrap! { #[path = \"child.rs\"] mod real { fn inner() {} } }",
+            "1:34: opaque wrap can hide a module declaration",
+        ),
+        (
+            "macro_rules! declare { () => { #[path = \"child.rs\"] mod real; }; }",
+            "1:1: opaque macro_rules can hide a rule sink or module declaration",
+        ),
+        (
+            "const NOTE: &str = stringify!(#[path = r\"child.rs\"] mod real;);",
+            "1:20: opaque stringify can hide a rule sink or module declaration",
+        ),
+        (
+            "#[doc = stringify!(#[path = r\"child.rs\"] mod real;)] pub fn hold() {}",
+            "1:9: opaque stringify can hide a rule sink or module declaration",
+        ),
+    ] {
+        let own = corpus(&[
+            ("parent.rs", format!("{hidden}\n{send}")),
+            ("child.rs", child.into()),
+        ]);
+        assert_eq!(own.modules["child.rs"], "child/", "{hidden}");
+        let report = own.scan();
+        assert!(report.rules.is_empty(), "{hidden}: {report:?}");
+        assert_eq!(
+            report.failures,
+            [format!("parent.rs:{failure}")],
+            "{hidden}"
+        );
+        let third = corpus(&[
+            (
+                "parent.rs",
+                format!("#[path = \"child.rs\"] mod real;\n{send}"),
+            ),
+            ("child.rs", child.into()),
+            ("z.rs", hidden.into()),
+        ]);
+        assert_eq!(third.modules["child.rs"], "parent/real/", "{hidden}");
+        let report = third.scan();
+        assert_eq!(
+            report.rules,
+            [String::from("child rule")].into(),
+            "{hidden}"
+        );
+        assert_eq!(report.failures, [format!("z.rs:{failure}")], "{hidden}");
     }
 }
 
@@ -2099,8 +2260,7 @@ fn cfg_applies_to_test_functions_statements_arms_and_fields() {
 fn opaque_token_trees_cannot_credit_or_hide_marked_sinks() {
     let report = ast_scan(
         r#"
-        passthrough! { const RULE_TEXT: &str = "parsed item"; }
-        fn raise() { Failure::Violation(0, RULE_TEXT); }
+        passthrough! { fn raise() { Failure::Violation(0, "parsed item"); } }
     "#,
     );
     assert_ast_rules(report, &["parsed item"]);

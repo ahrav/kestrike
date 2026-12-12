@@ -42,6 +42,30 @@ fn a_control_child() {
         Ok("release") => released(None),
         Ok("chatter") => released(Some(Duration::from_millis(1))),
         Ok("prompted") => prompted(),
+        Ok("bears") => {
+            let mut borne = std::process::Command::new("cat")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("premise: `cat` starts");
+            report(&format!("bore {}", borne.id()));
+            let start = Instant::now();
+            let ended = loop {
+                let polled = borne
+                    .try_wait()
+                    .expect("premise: the child waits for `cat`");
+                if let Some(ended) = polled {
+                    break ended;
+                }
+                if start.elapsed() >= STRAY {
+                    let _ = borne.kill();
+                    let _ = borne.wait();
+                    std::process::exit(6);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert!(ended.success(), "premise: `cat` ends at its input's end");
+            report("passing");
+        }
         Ok("panic") => panic!("the control child's test fails"),
         Ok("stall") => {
             report("stalling");
@@ -477,7 +501,83 @@ fn a_muted_reader_reads_its_pipe_and_forwards_nothing_until_its_drop() {
             Some(io::ErrorKind::BrokenPipe),
             "the reader of a dropped pipe reads on"
         );
+
+        let chunk = [b'x'; 64];
+        for muted in [true, false] {
+            let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+            let mut pipe = super::Lines::of(Some(read));
+            if muted {
+                pipe.mute(KEPT_BYTES);
+            }
+            for _ in 0..4096 {
+                write
+                    .write_all(&chunk)
+                    .expect("a reader stops reading output that has no line feed");
+            }
+            assert_eq!(
+                pipe.lines.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Empty),
+                "a reader forwards output that has no line feed (muted: {muted})"
+            );
+            drop(pipe);
+            let closed = (0..16384).find_map(|_| write.write_all(&chunk).err());
+            assert_eq!(
+                closed.map(|error| error.kind()),
+                Some(io::ErrorKind::BrokenPipe),
+                "the reader of a dropped pipe reads on through output that has no line feed \
+                 (muted: {muted})"
+            );
+        }
     });
+}
+
+/// A reader that is not muted forwards each line whole, whatever pieces
+/// its reads return: a line longer than one read, an empty line, bytes
+/// that are no UTF-8, and a last line that ends at the pipe's close.
+#[test]
+fn a_reader_joins_the_pieces_of_each_line() {
+    let long = "y".repeat(3 * super::PIECE + 17);
+    let exact = "z".repeat(super::PIECE - 1);
+    let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+    let mut pipe = super::Lines::of(Some(read));
+    let written = std::thread::spawn(move || {
+        for part in [
+            b"one\n\ntwo\n".as_slice(),
+            long.as_bytes(),
+            b"\n",
+            exact.as_bytes(),
+            b"\n",
+            b"\xff\n",
+            b"last",
+        ] {
+            write.write_all(part).expect("the reader reads the pipe");
+        }
+        (long, exact)
+    });
+    let lines = pipe.drain();
+    let (long, exact) = written.join().expect("the writer ends");
+    assert_eq!(
+        lines,
+        ["one", "", "two", &long, &exact, "\u{fffd}", "last"],
+        "the reader's lines differ from the lines written"
+    );
+}
+
+/// A line that the mute finds partly read is discarded whole, with the
+/// lines behind it.
+#[test]
+fn a_mute_discards_the_line_it_cuts() {
+    let (read, mut write) = io::pipe().expect("premise: the case makes a pipe");
+    let mut pipe = super::Lines::of(Some(read));
+    write.write_all(b"par").unwrap();
+    pipe.mute(KEPT_BYTES);
+    write.write_all(b"tial\nnext\n").unwrap();
+    drop(write);
+    assert_eq!(
+        pipe.drain(),
+        [CUT],
+        "a muted reader forwards a line, or names no cut behind a discarded one"
+    );
 }
 
 /// A child that has ended with both its pipes closed leaves no reader
@@ -4828,3 +4928,6 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
         assert!(childless(), "a later sweep leaves child {pid} unreaped");
     });
 }
+
+#[path = "descriptor_tests.rs"]
+mod descriptor;

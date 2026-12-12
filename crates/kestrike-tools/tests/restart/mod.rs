@@ -10,7 +10,10 @@
 #[cfg(target_os = "linux")]
 mod bounded;
 #[cfg(target_os = "linux")]
+mod holder;
+#[cfg(target_os = "linux")]
 mod limits;
+mod operands;
 #[cfg(target_os = "linux")]
 #[path = "../../../kestrike/src/restart/own.rs"]
 mod own;
@@ -33,6 +36,8 @@ pub use crate::stand_in::executable;
 pub(crate) use crate::stand_in::waitable;
 #[cfg(target_os = "linux")]
 pub(crate) use bounded::{bounded, bounded_started, nonblocking, read_once};
+#[cfg(target_os = "linux")]
+pub(crate) use holder::Holder;
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,

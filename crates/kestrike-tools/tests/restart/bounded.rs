@@ -7,7 +7,7 @@
 
 use std::fmt;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -19,6 +19,16 @@ const PAUSE: Duration = Duration::from_millis(10);
 
 /// The longest wait for the end of a child whose group got `SIGKILL`.
 const REAP: Duration = Duration::from_secs(10);
+
+/// The most bytes of both streams together that one run keeps.
+pub(super) const KEPT: usize = 256 << 20;
+
+/// Each raw `syscall` call passes six `Word` operands after the syscall number.
+pub(super) type Word = libc::c_long;
+
+/// `ZERO` fills a flags word with no flag set, an absent `siginfo_t` pointer, and each operand
+/// that the kernel's call ignores.
+pub(super) const ZERO: Word = 0;
 
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
@@ -34,7 +44,8 @@ const REAP: Duration = Duration::from_secs(10);
 /// `bounded` panics before it starts the child where [`waitable`] fails: the kernel would reap the
 /// child, and the group's number could pass to other processes before the kill. It panics before
 /// the start where the clock cannot represent the deadline, and where the child cannot start. It
-/// panics where a stream cannot be read, where a wait for the child fails, and past the limit.
+/// panics when a stream read fails, waiting for the child fails, the run exceeds its time limit, or
+/// the bytes read from both streams exceed [`KEPT`].
 /// It panics where the child's process descriptor cannot be opened, a full descriptor table
 /// (`EMFILE`, `ENFILE`) included, and where a look through it fails with an error other than
 /// `ECHILD`: it then stops the child and its group by the child's id. Each of these panics says
@@ -107,6 +118,9 @@ fn finish(
         if let Some(error) = unread.take().or_else(|| streams.read(PAUSE).err()) {
             break format!("was not read to its end: {error}");
         }
+        if streams.stdout.len().saturating_add(streams.stderr.len()) > KEPT {
+            break format!("wrote more than {KEPT} bytes");
+        }
         let ended = streams.ended() && held.ended();
         if let Some(reason) = unwatched(&held) {
             break reason;
@@ -158,13 +172,7 @@ fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
 /// waiter on another thread that reaps the child between `spawn` and this open is not excluded:
 /// the id can then name another process.
 pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
-    // SAFETY: `pidfd_open` takes a process id and a flags word and touches no memory.
-    let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-    match i32::try_from(opened) {
-        // SAFETY: the call returned a descriptor that this value alone owns.
-        Ok(descriptor) if descriptor >= 0 => Ok(unsafe { OwnedFd::from_raw_fd(descriptor) }),
-        _ => Err(io::Error::last_os_error()),
-    }
+    crate::process_support::opened(id)
 }
 
 /// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
@@ -353,13 +361,21 @@ impl Held {
             }
         };
         let through = |watch: &OwnedFd| {
-            let (call, none) = (
-                libc::SYS_pidfd_send_signal,
-                std::ptr::null::<libc::siginfo_t>(),
-            );
-            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number, a null
-            // `siginfo_t` pointer and the flags word by value.
-            match unsafe { libc::syscall(call, watch.as_raw_fd(), libc::SIGKILL, none, 0) } {
+            // SAFETY: `pidfd_send_signal` receives the descriptor, the signal number and the
+            // flags word by value, and reads a zero `siginfo_t` pointer as absent. The kernel
+            // reads the first four of the six operands.
+            let sent = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    Word::from(watch.as_raw_fd()),
+                    Word::from(libc::SIGKILL),
+                    ZERO,
+                    ZERO,
+                    ZERO,
+                    ZERO,
+                )
+            };
+            match sent {
                 0 => Ok(()),
                 _ => Err(io::Error::last_os_error()),
             }
@@ -432,11 +448,17 @@ const ROUNDS: usize = 64;
 /// `nonblocking` adds `O_NONBLOCK` to the status flags of `stream`'s open file description.
 pub(crate) fn nonblocking(stream: &impl AsRawFd) -> io::Result<()> {
     let descriptor = stream.as_raw_fd();
-    // SAFETY: `F_GETFL` requires only the descriptor; `F_SETFL` also takes integer flags. Each
-    // call touches no memory of this process.
+    // SAFETY: Both `fcntl` calls pass their operands by value. `F_GETFL` ignores the third
+    // operand. When `F_GETFL` succeeds, `F_SETFL` receives the returned flags with `O_NONBLOCK`
+    // set.
     let set = unsafe {
-        let flags = libc::fcntl(descriptor, libc::F_GETFL);
-        flags != -1 && libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+        let flags = libc::fcntl(descriptor, libc::F_GETFL, 0 as libc::c_ulong);
+        flags != -1
+            && libc::fcntl(
+                descriptor,
+                libc::F_SETFL,
+                (flags | libc::O_NONBLOCK) as libc::c_ulong,
+            ) != -1
     };
     if set {
         Ok(())
@@ -564,4 +586,82 @@ impl fmt::Display for Cleanup {
             Err(error) => write!(f, ", and the wait for the child failed: {error}"),
         }
     }
+}
+
+/// The environment variable that marks the run of the case below in a process of its own.
+const FILTERED: &str = "KESTRIKE_RESTART_WATCH_FILTERED";
+
+/// A seccomp filter answers `pidfd_open` with 0 on the case's thread, so the case runs in a
+/// process of its own. [`watch`] returns an error there and preserves the file referenced by
+/// descriptor 0.
+#[test]
+fn a_watch_owns_no_descriptor_zero_from_pidfd_open() {
+    use std::os::unix::fs::MetadataExt;
+    let module = module_path!()
+        .split_once("::")
+        .map_or("", |(_, module)| module);
+    let id = format!("{module}::a_watch_owns_no_descriptor_zero_from_pidfd_open");
+    if std::env::var_os(FILTERED).is_none() {
+        let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", &id, "--nocapture", "--test-threads=1"])
+            .env(FILTERED, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: the test executable starts");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
+    }
+    let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+    let before = zero().expect("premise: descriptor 0 is open");
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("premise: `sleep` starts");
+    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
+        jt,
+        jf: 0,
+        k,
+    };
+    let call = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("the filter's length fits"),
+        filter: filter.as_mut_ptr(),
+    };
+    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
+    let unprivileged =
+        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
+    assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
+    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let (read, none) = ((&raw const program) as usize as libc::c_long, flags);
+    // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
+    // the call.
+    let installed = unsafe {
+        crate::process_support::raw(libc::SYS_seccomp, [mode, flags, read, none, none, none])
+    };
+    assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+    let watched = watch(id);
+    let after = zero().ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    let refused = watched.expect_err("a `pidfd_open` that returns 0 is owned");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(
+        after,
+        Some(before),
+        "the refused open closed or replaced descriptor 0"
+    );
 }
