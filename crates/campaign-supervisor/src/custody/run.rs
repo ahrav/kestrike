@@ -212,6 +212,7 @@ impl Custody {
             held: None,
             resource_faults: Default::default(),
             retained: Vec::new(),
+            unreaped_gates: Vec::new(),
         })
     }
 
@@ -224,6 +225,29 @@ impl Custody {
         directory: &Dir,
         launch: Launch,
     ) -> Result<Running, Error> {
+        let proc = self.check_proc()?;
+        self.launch_checked(&proc, store, directory, launch)
+    }
+
+    /// A caller runs `check_proc` ahead of an attempt's first effect and
+    /// passes the returned `/proc` root to [`Self::launch_checked`].
+    /// `check_proc` polls `unreaped_gates` without waiting for running
+    /// gates to exit.
+    pub(crate) fn check_proc(&mut self) -> Result<kept_threads::descriptor::Proc, Error> {
+        sys::reap_ended(&mut self.unreaped_gates);
+        Ok(kept_threads::descriptor::check_proc()?)
+    }
+
+    /// `proc` is the root that [`Self::check_proc`] returned, and the
+    /// gate's process descriptor opens beneath it.
+    pub(crate) fn launch_checked(
+        &mut self,
+        proc: &kept_threads::descriptor::Proc,
+        store: &Store,
+        directory: &Dir,
+        launch: Launch,
+    ) -> Result<Running, Error> {
+        sys::reap_ended(&mut self.unreaped_gates);
         self.check_release()?;
         launch.validate()?;
         let output = directory.duplicate()?;
@@ -293,7 +317,17 @@ impl Custody {
             launch.limits.file_bytes,
             launch.limits.cpu_seconds,
         )?;
-        let process = sys::Process::open(&child)?;
+        let opened =
+            sys::Process::open_or_reap(proc, &mut child, self.timing.kill_wait, self.timing.poll);
+        let process = match opened {
+            Ok(process) => process,
+            Err(refused) => {
+                if !refused.reaped {
+                    self.unreaped_gates.push(child);
+                }
+                return Err(refused.error.into());
+            }
+        };
         point(Step::Spawned)?;
         let mut go = child.stdin.take().expect("gate stdin was piped");
         group.move_gate(&child)?;
@@ -356,6 +390,7 @@ impl Custody {
     /// interruption and watchdog state it observed, for
     /// [`Custody::take_retained`].
     pub fn wait_any(&mut self, running: Vec<Running>) -> Result<Waited, Error> {
+        sys::reap_ended(&mut self.unreaped_gates);
         self.held = None;
         self.resource_faults.clear();
         self.retained.clear();

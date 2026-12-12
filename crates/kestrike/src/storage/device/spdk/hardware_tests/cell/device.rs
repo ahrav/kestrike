@@ -1,7 +1,6 @@
 //! The SPDK rig of the cell commands: each driver start and stop step returns its refusal as a value.
 
 use std::collections::VecDeque;
-use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -180,9 +179,8 @@ pub(crate) fn io_shape(
     })
 }
 
-fn noted(step: &str, detail: &dyn std::fmt::Debug) {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
+pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
+    super::said::said(format_args!("measure: {step}: {detail:?}"));
 }
 
 pub(crate) fn reported(started: &mut Vec<crate::native::DmaReport>) {
@@ -515,6 +513,15 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) started: Vec<crate::native::DmaReport>,
 }
 
+/// What admits a started driver's reads and writes. Under `Canary` the start reads the canary from the device.
+/// Under `Gate` the start sends no medium command, and the driver refuses each read and write until
+/// `Disk::admit_medium` receives a gate value for the driver's own pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Medium {
+    Canary,
+    Gate,
+}
+
 impl<'a, 'l> Spdk<'a, 'l> {
     fn halt(&mut self, disk: SpdkDisk<'l>) -> Result<(), Cut> {
         let halted = self.halted(disk);
@@ -556,7 +563,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
     }
 
     fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
-        self.start_by(pair, ArenaRegistration::register, attach)
+        self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)
     }
 
     pub(super) fn start_under(
@@ -577,12 +584,12 @@ impl<'a, 'l> Spdk<'a, 'l> {
         ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         let pair = self.admitted(authority)?;
-        self.start_by(pair, register, bind)
+        self.start_by((pair, Medium::Gate), register, bind)
     }
 
     pub(super) fn start_by(
         &mut self,
-        pair: Pair,
+        (pair, medium): (Pair, Medium),
         register: impl FnOnce(
             &'a Environment,
             &'a BufferArena<TestPlatform>,
@@ -639,6 +646,9 @@ impl<'a, 'l> Spdk<'a, 'l> {
                     .map_err(|_| "reservations")
             })
             .and_then(|()| {
+                if medium == Medium::Gate {
+                    return Ok(());
+                }
                 let canary = (self.arena.acquire(PoolKind::ReadResponse))
                     .inspect_err(|error| noted("canary", error))
                     .map_err(|_| "canary")?;

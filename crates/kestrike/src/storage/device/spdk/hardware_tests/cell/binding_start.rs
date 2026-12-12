@@ -502,6 +502,13 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
+pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
+    match Mappings::read_regular(&bind::mappings_path(state)) {
+        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
+        Err(_) => Ok(()),
+    }
+}
+
 pub(crate) fn read_bytes(
     path: &Path,
     bound: u64,
@@ -1165,3 +1172,15 @@ macro_rules! head_form {
     ($($tokens:tt)*) => {};
 }
 pub(crate) use head_form;
+
+pub(crate) enum HeldLog {}
+
+impl HeldLog {
+    pub(crate) unsafe fn begin() -> Option<Self> {
+        None
+    }
+
+    pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {
+        None
+    }
+}

@@ -3685,3 +3685,175 @@ fn a_kill_during_staged_marker_release_then_a_rerun_preserves_records() {
         assert!(!staged.exists());
     }
 }
+
+/// `hardware_history` creates a store at `hardware` whose run 0001 is a
+/// disposed gated run of `profile`.
+fn hardware_history(hardware: &Path, profile: &str) {
+    crate::store::create_dir(hardware).unwrap();
+    let store = Store::open(hardware).unwrap();
+    store.mkdir(store.root(), &name("runs")).unwrap();
+    let runs = store
+        .open_dir(store.root(), &name("runs"))
+        .unwrap()
+        .unwrap();
+    store.mkdir(&runs, &name("0001")).unwrap();
+    let directory = store.open_dir(&runs, &name("0001")).unwrap().unwrap();
+    let text = |value: &str| crate::record::Text::new(value).unwrap();
+    let run = crate::record::Hardware {
+        argv: vec![text("fake-controller")],
+        class: Some(crate::record::HardwareClass::Gated),
+        custody_directory: None,
+        directory: text(hardware.to_str().unwrap()),
+        exit: Some(0),
+        kind: crate::record::HardwareKind::Sweep,
+        number: 1,
+        phase: crate::record::HardwarePhase::Finished,
+        platform: text("x86_64-linux"),
+        profile: text(profile),
+        reason: text("gated"),
+        signal: None,
+        stopped: false,
+    };
+    store
+        .create_record(&directory, &name("finished"), &run)
+        .unwrap();
+    let disposition =
+        crate::record::HardwareDisposition::new(1, text("operator evidence")).unwrap();
+    store
+        .create_record(&directory, &name("disposition"), &disposition)
+        .unwrap();
+}
+
+/// `disturbed` calls `act` once, as `op` reaches the step at index `at`,
+/// and returns `op`'s result and trace.
+fn disturbed<T>(at: usize, act: impl FnOnce() + 'static, op: impl FnOnce() -> T) -> (T, Vec<Step>) {
+    let mut act = Some(act);
+    let mut reached = 0_usize;
+    let prior = step::install(Some(Script {
+        observe: Some(Box::new(move |_| {
+            if reached == at
+                && let Some(act) = act.take()
+            {
+                act();
+            }
+            reached += 1;
+        })),
+        ..Script::default()
+    }));
+    let result = op();
+    let script = step::install(prior).expect("the script stays installed");
+    (result, script.reached)
+}
+
+/// At each step between the confined open of `hardware` and the
+/// snapshot's open, the test substitutes a store containing profile
+/// `theirs`, once by symlink and once by rename. Each successful report
+/// returns an empty hardware list and a hold at `hardware`, and each
+/// collection leaves the tree as it was.
+#[test]
+fn a_hardware_store_replaced_behind_its_confined_open_reaches_no_report_or_collection() {
+    let (mine, _) = populated();
+    empty_probe(&mine);
+    let theirs = Case::new();
+    let hardware = mine.state.join("hardware");
+    let other = theirs.state.join("hardware");
+    let aside = mine.root.join("aside");
+    hardware_history(&hardware, "mine");
+    hardware_history(&other, "theirs");
+    let profiles = |report: &Value| -> Vec<String> {
+        let rows = report["hardware"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["profile"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let view = View::open(&mine.state).unwrap();
+    let (result, window) =
+        crate::store::fixture::scripted([], || crate::hardware::rows(&view, &mut Vec::new()));
+    let (locked, rows) = result.unwrap().unwrap();
+    assert!(locked.is_some());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["profile"], "mine");
+    drop((locked, view));
+    let opens: Vec<usize> = (0..window.len())
+        .filter(|index| window[*index] == Step::Open)
+        .collect();
+    assert_eq!(opens[0], 0, "premise: the confined open comes first");
+    let between = 1..=opens[2];
+    let base = |trace: &[Step]| {
+        trace
+            .windows(window.len())
+            .position(|steps| steps == window)
+            .unwrap()
+    };
+    let (result, trace) =
+        crate::store::fixture::scripted([], || crate::campaign::report(&mine.state));
+    let clean = result.unwrap().unwrap();
+    assert_eq!(profiles(&clean), ["mine"]);
+    let held = clean["held"].as_array().unwrap();
+    assert!(held.iter().all(|row| row["path"] != "hardware"));
+    let report_base = base(&trace);
+    let (result, trace) = crate::store::fixture::scripted([], || collect(&mine.state, true));
+    result.unwrap().unwrap();
+    let collect_base = base(&trace);
+    let before = snapshot(&mine.state);
+    let replaced = crate::store::Error::Replaced.to_string();
+    for (symlink, same) in [(true, false), (false, false), (true, true)] {
+        let replace = || {
+            let (hardware, other, aside) = (hardware.clone(), other.clone(), aside.clone());
+            move || {
+                fs::rename(&hardware, &aside).unwrap();
+                if symlink {
+                    let target = if same { &aside } else { &other };
+                    std::os::unix::fs::symlink(target, &hardware).unwrap();
+                } else {
+                    fs::rename(&other, &hardware).unwrap();
+                }
+            }
+        };
+        let restore = || {
+            if symlink {
+                fs::remove_file(&hardware).unwrap();
+            } else {
+                fs::rename(&hardware, &other).unwrap();
+            }
+            fs::rename(&aside, &hardware).unwrap();
+        };
+        let mut refused = 0;
+        for at in between.clone() {
+            let context = format!(
+                "symlink: {symlink}, same inode: {same}, step {at} ({:?})",
+                window[at]
+            );
+            let (result, _) = disturbed(report_base + at, replace(), || {
+                crate::campaign::report(&mine.state)
+            });
+            restore();
+            if let Ok(report) = result {
+                assert_eq!(report["hardware"], json!([]), "{context}");
+                let held = report["held"].as_array().unwrap();
+                let held = held.iter().find(|row| row["path"] == "hardware");
+                let held = held.unwrap_or_else(|| panic!("no hold at hardware: {context}"));
+                if held["reason"] == replaced.as_str() && held["held_code"] == "store" {
+                    refused += 1;
+                }
+            }
+            let (result, trace) =
+                disturbed(collect_base + at, replace(), || collect(&mine.state, false));
+            restore();
+            assert!(!trace.contains(&Step::Unlink), "{context}");
+            assert_eq!(snapshot(&mine.state), before, "{context}");
+            if let Ok(collected) = result {
+                assert_eq!(collected["freed_inodes"], 0, "{context}");
+                assert_ne!(collected["held"], json!([]), "{context}");
+            }
+        }
+        assert!(
+            refused > 0,
+            "no report holds a replacement (symlink: {symlink}, same inode: {same})"
+        );
+    }
+    let report = crate::campaign::report(&mine.state).unwrap();
+    assert_eq!(profiles(&report), ["mine"]);
+    let freed = collect(&mine.state, false).unwrap();
+    assert_eq!(freed["freed_inodes"], 2 + BULK);
+}

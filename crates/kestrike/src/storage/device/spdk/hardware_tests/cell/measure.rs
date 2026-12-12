@@ -5,6 +5,8 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -24,8 +26,8 @@ use super::shape::Record;
 use super::state;
 use super::tape::Tape;
 use super::tools::{
-    Clock, MEASURES, Pinned, TAPE, Tools, Unpinned, children_awaited, judged, limits_as_errors,
-    sha256_of, sha256_through, taped, threaded, until,
+    Clock, MEASURES, Pinned, Printed, Reading, TAPE, Tools, Unpinned, built, children_awaited,
+    judged, limits_as_errors, sha256_of, taped, threaded, until,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -151,12 +153,12 @@ fn load() -> Option<String> {
 }
 
 pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
-    write!(out, "\n{tag} {text}\n").and_then(|()| out.flush())
+    let line = format!("\n{tag} {text}\n");
+    out.write_all(line.as_bytes()).and_then(|()| out.flush())
 }
 
 fn usage(why: &str) -> i32 {
-    let mut err = std::io::stderr().lock();
-    let _ = writeln!(err, "measure: {why}\n{USAGE}").and_then(|()| err.flush());
+    super::said::said(format_args!("measure: {why}\n{USAGE}"));
     2
 }
 
@@ -329,8 +331,7 @@ const NODE_RESERVE: Duration = Duration::from_millis(100);
 
 /// `left_of` is what `reading` leaves of `limit_us`, less `NODE_RESERVE`. An unread clock leaves no time.
 pub(crate) fn left_of(reading: Option<u64>, limit_us: u64) -> Duration {
-    let left_us = reading.map_or(0, |now| limit_us.saturating_sub(now));
-    Duration::from_micros(left_us).saturating_sub(NODE_RESERVE)
+    until(reading, limit_us).saturating_sub(NODE_RESERVE)
 }
 
 pub(crate) type Kind<'k> = &'k dyn Fn(Binder) -> Result<Box<dyn Steps>, String>;
@@ -926,6 +927,7 @@ pub(crate) fn mark_written(
     mut boot: impl FnMut() -> Option<String>,
     mut pause: impl FnMut(),
 ) {
+    let _said = super::said::Deferred::begin();
     let mut printed = false;
     loop {
         let written = match boot() {
@@ -936,9 +938,8 @@ pub(crate) fn mark_written(
             return;
         };
         if !std::mem::replace(&mut printed, true) {
-            let mut err = std::io::stderr().lock();
             let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
-            let _ = writeln!(err, "{UNSTOPPED}: {failed}: {held}").and_then(|()| err.flush());
+            super::said::said(format_args!("{UNSTOPPED}: {failed}: {held}"));
         }
         pause();
     }
@@ -1234,9 +1235,12 @@ pub(crate) fn node_serial(sys: &Path, rdev: u64) -> PathBuf {
     node_entry(sys, rdev).join("device/serial")
 }
 
+/// The label `read_label` gives a read that returned the 4,096 bytes it asked for, whatever the device's logical block size.
+pub(crate) const WHOLE_READ: &str = "ok";
+
 pub(crate) fn read_label(read: io::Result<usize>) -> String {
     match read {
-        Ok(BLOCK) => "ok".to_owned(),
+        Ok(BLOCK) => WHOLE_READ.to_owned(),
         Ok(short) => format!("Short {short}"),
         Err(error) => match error.raw_os_error() {
             Some(code) => format!("{:?} errno {code}", error.kind()),
@@ -1292,24 +1296,45 @@ pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> O
     kernel_node(host, serial, whole)?()
 }
 
-/// `read_within` runs `read` on a thread of its own and waits `left` for its answer, so that a read the device holds leaves the caller's thread free at the end of `left`. With no time left it starts no read.
+/// `read_within` runs `read` on a thread of its own and waits for its answer what `left` gives, so that a read the device holds leaves the caller's thread free when that time has passed. It asks `left` twice: ahead of the thread's start, where no time left starts no read, and behind it, for the wait itself, so the start is counted against the caller's time.
 ///
 /// # Errors
 ///
-/// The words name a thread that did not start, a read that ended with no answer, and a read with no answer inside `left`. That last read stays on its thread, which nothing joins, until the kernel returns it.
-pub(crate) fn read_within(read: NodeRead, left: Duration) -> Result<Option<String>, String> {
-    if left.is_zero() {
+/// The words name each of four ends: no time left ahead of the start, with no thread started; a thread that did not start; a read that ended with no answer; and a read with no answer when the wait ended, with the time `left` gave ahead of the start. That last read stays on its thread, which nothing joins, until the kernel returns it; a thread that first runs behind the wait's end starts no read. A read that ran and found no node is no error: it answers `Ok(None)`.
+pub(crate) fn read_within(
+    read: NodeRead,
+    left: &dyn Fn() -> Duration,
+) -> Result<Option<String>, String> {
+    read_started(read, left, threaded)
+}
+
+/// `read_started` is `read_within` over the start of its thread: `threaded` there.
+pub(crate) fn read_started(
+    read: NodeRead,
+    left: &dyn Fn() -> Duration,
+    start: impl FnOnce(Reading) -> io::Result<()>,
+) -> Result<Option<String>, String> {
+    let offered = left();
+    if offered.is_zero() {
         return Err("the block node's read has no time left and is not started".to_owned());
     }
     let (answers, answer) = mpsc::sync_channel(1);
-    let reading = move || drop(answers.send(read()));
-    threaded(Box::new(reading))
+    let over = Arc::new(AtomicBool::new(false));
+    let passed = over.clone();
+    let reading = move || {
+        if !passed.load(Ordering::Acquire) {
+            drop(answers.send(read()));
+        }
+    };
+    start(Box::new(reading))
         .map_err(|error| format!("the block node's read: its thread: {:?}", error.kind()))?;
-    match answer.recv_timeout(left) {
+    let answered = answer.recv_timeout(left());
+    over.store(true, Ordering::Release);
+    match answered {
         Ok(read) => Ok(read),
         Err(RecvTimeoutError::Timeout) => Err(format!(
             "the block node's read gave no answer inside the {} ms its caller had left",
-            left.as_millis()
+            offered.as_millis()
         )),
         Err(RecvTimeoutError::Disconnected) => {
             Err("the block node's read ended with no answer".to_owned())
@@ -1434,11 +1459,24 @@ pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut im
     match printed {
         Ok(()) => ended.exit,
         Err(error) => {
-            let mut err = std::io::stderr().lock();
-            let _ = writeln!(err, "measure: standard output: {:?}", error.kind());
+            super::said::said(format_args!("measure: standard output: {:?}", error.kind()));
             1
         }
     }
+}
+
+/// `finished_held` prints the end through `finished` and then runs `hold`, under a `Deferred` scope: the line of a failed print waits in the queue while `hold` runs. Under a caller's scope the line stays in that scope's queue, and with no caller's scope it is written at the return.
+pub(crate) fn finished_held(
+    inputs: &Inputs,
+    ended: Ended,
+    locked: bool,
+    out: &mut impl Write,
+    hold: impl FnOnce(),
+) -> i32 {
+    let _said = super::said::Deferred::begin();
+    let exit = finished(inputs, ended, locked, out);
+    hold();
+    exit
 }
 
 pub(crate) fn published(
@@ -1682,9 +1720,8 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Resul
         targets: targets.as_ref().map(Pinned::path),
         ..inputs
     };
-    let executable_sha256 = File::open("/proc/self/exe")
-        .and_then(|file| sha256_through(&file))
-        .map_err(|error| format!("the test executable: {:?}", error.kind()))?;
+    let executable_sha256 =
+        built().map_err(|error| format!("the test executable: {:?}", error.kind()))?;
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let step = inputs.step.map(taken).transpose()?;
     let hugepages = hugepaged(inputs.hugepages, &plan.shape, free_pages)?;
@@ -1895,7 +1932,18 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+/// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
+pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
+    let _said = super::said::Deferred::begin();
+    run()
+}
+
+/// `queued` holds each Rust line sent through `said` until `command` returns, so the stop mark's writes precede those lines. A native library that writes to standard error itself during a tenure bypasses the queue; a stalled write there can hold the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
+    queued(|| measured(var, kind))
+}
+
+fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
     if let Err(reason) = limits_as_errors().and_then(|()| children_awaited()) {
         return usage(&reason);
     }
@@ -2061,11 +2109,13 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Ki
     );
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
-    let exit = finished(&sealed_in, ended, locked, &mut std::io::stdout().lock());
-    if unproven {
-        let boot = || Some(device.boot.clone());
-        mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
-    }
+    let hold = || {
+        if unproven {
+            let boot = || Some(device.boot.clone());
+            mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
+        }
+    };
+    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     drop(tools);
     exit

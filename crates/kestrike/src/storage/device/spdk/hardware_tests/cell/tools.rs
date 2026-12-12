@@ -67,6 +67,22 @@ pub(crate) fn children_awaited() -> Result<(), String> {
     }
 }
 
+/// `Printed` writes directly to descriptor 1, so `flush` returns `Ok(())`. `Printed::write` propagates kernel errors, including `EBADF` when descriptor 1 is open read-only.
+pub(crate) struct Printed;
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // SAFETY: `bytes` is readable for `bytes.len()` bytes through the call, and `write` reads that range alone.
+        let written =
+            unsafe { libc::write(libc::STDOUT_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+        usize::try_from(written).map_err(|_| io::Error::last_os_error())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `memory_file` asks `create` for a memory file that admits seals and carries the execute right. A kernel that does not know `MFD_EXEC` refuses the flag with `EINVAL` and gives every memory file that right, so `create` is called once more without the flag; any other refusal is returned as it is.
 pub(crate) fn memory_file(
     mut create: impl FnMut(libc::c_uint) -> io::Result<File>,
@@ -258,6 +274,10 @@ pub(crate) fn sha256_through(file: &File) -> io::Result<String> {
         Hashed::Whole(digest) => Ok(digest),
         Hashed::Longer | Hashed::Late => Err(io::ErrorKind::FileTooLarge.into()),
     }
+}
+
+pub(crate) fn built() -> io::Result<String> {
+    sha256_through(&File::open("/proc/self/exe")?)
 }
 
 pub(crate) fn sha256_of(bytes: &[u8]) -> String {

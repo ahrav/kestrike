@@ -3,7 +3,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
-use kestrike::failover::records::VolumeId;
+use kestrike::failover::records::{Layout, VolumeId};
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
 use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
@@ -11,6 +11,7 @@ use kestrike::failover::zone_loop::sources::{ListedVolume, VolumeSource};
 use super::{Volumes, ZONE_VOLUMES};
 use crate::client::Client;
 use crate::config::EC2;
+use crate::ec2::LAYOUT_TAG;
 use crate::ec2::error_code;
 use crate::ec2::pages::ZoneListing;
 use crate::ec2::replay::{
@@ -482,7 +483,7 @@ fn volume_row(id: &str, state: &str, instances: &[&str]) -> String {
         })
         .collect();
     format!(
-        "<item><volumeId>{id}</volumeId><availabilityZone>us-east-1a</availabilityZone><status>{state}</status><attachmentSet>{records}</attachmentSet></item>"
+        "<item><volumeId>{id}</volumeId><size>500</size><availabilityZone>us-east-1a</availabilityZone><status>{state}</status><attachmentSet>{records}</attachmentSet></item>"
     )
 }
 
@@ -519,8 +520,14 @@ fn listed(
         volume: VolumeId::new(volume).unwrap(),
         condition: VolumeCondition { state, status },
         attachments: attachments.iter().map(|id| (*id).to_owned()).collect(),
+        units: GIB_500,
+        layout: None,
     }
 }
+
+/// The units of the 500 GiB every authored volume row states: 500 GiB in
+/// 4 KiB units.
+const GIB_500: u64 = 500 << 18;
 
 fn zone(answers: Vec<Answer>, pages: u16) -> (Result<Vec<ListedVolume>, Unlisted>, Replay) {
     let replay = Replay::new(answers);
@@ -1588,4 +1595,310 @@ fn a_full_page_of_one_byte_tag_characters_fits_the_body_cap() {
         assert_eq!(view, Err(Unlisted), "{character}");
         assert_eq!(server.served.requests(), 1, "{character}");
     }
+}
+
+/// The view of one zone read whose volume page holds one row with the
+/// elements `size` and `tags` written into it, and whose status page is
+/// empty.
+fn shaped(size: &str, tags: &str) -> Result<Vec<ListedVolume>, Unlisted> {
+    let row = format!(
+        "<item><volumeId>vol-00000000000000c01</volumeId>{size}<status>in-use</status><attachmentSet/>{tags}</item>"
+    );
+    let volumes = ok(&format!(
+        "<DescribeVolumesResponse><volumeSet>{row}</volumeSet></DescribeVolumesResponse>"
+    ));
+    let statuses =
+        ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+    zone(vec![volumes, statuses], 1).0
+}
+
+fn tag(key: &str, value: &str) -> String {
+    format!("<item><key>{key}</key><value>{value}</value></item>")
+}
+
+/// `ListedVolume::units` counts 4 KiB units, 262,144 for each GiB of
+/// `size`, at 1 GiB, the least size the read takes, at the least and the
+/// greatest `io2` size and at the widest number the read takes. `ListedVolume::layout` is the layout the row's
+/// one `kestrike:layout` tag holds in the text a create writes, read
+/// beside the row's other tags.
+#[test]
+fn a_row_lists_its_capacity_in_units_and_the_layout_its_tag_states() {
+    let gib = 1_u64 << 18;
+    for (size, units) in [
+        ("1", gib),
+        ("4", 4 * gib),
+        ("500", 500 * gib),
+        ("65536", 65_536 * gib),
+        ("4294967295", 4_294_967_295 * gib),
+    ] {
+        let view = shaped(&format!("<size>{size}</size>"), "").unwrap();
+        assert_eq!((view[0].units, view[0].layout), (units, None), "{size}");
+    }
+    let layout = Layout {
+        units: 18_446_744_073_709_551_615,
+        slots: 4_294_967_295,
+        slot_units: 2,
+        entries: 0,
+    };
+    let stated = tag(LAYOUT_TAG, "18446744073709551615/4294967295/2/0");
+    let others = tag("kestrike:create-token", "t-1") + &tag("Name", "64/3/2/1");
+    for tags in [stated.clone(), format!("{others}{stated}")] {
+        let tags = format!("<tagSet>{tags}</tagSet>");
+        let view = shaped("<size>500</size>", &tags).unwrap();
+        assert_eq!((view[0].units, view[0].layout), (GIB_500, Some(layout)));
+    }
+}
+
+/// The zone is `Unlisted` for each `size` outside the plain decimal
+/// numbers 1 to 4,294,967,295: an absent, empty, repeated or nested
+/// element, zero, a sign, a leading zero, padding, another notation and
+/// 4,294,967,296. The control row with `500` lists.
+#[test]
+fn a_size_outside_the_plain_numbers_of_gibibytes_leaves_the_zone_unlisted() {
+    let sizes = [
+        "",
+        "<size/>",
+        "<size>500</size><size>500</size>",
+        "<size><gib>500</gib></size>",
+        "<size>0</size>",
+        "<size>+500</size>",
+        "<size>-500</size>",
+        "<size>0500</size>",
+        "<size> 500</size>",
+        "<size>500 </size>",
+        "<size>5e2</size>",
+        "<size>500.0</size>",
+        "<size>0x1f4</size>",
+        "<size>4294967296</size>",
+    ];
+    for size in sizes {
+        assert_eq!(shaped(size, ""), Err(Unlisted), "{size}");
+    }
+    assert!(shaped("<size>500</size>", "").is_ok(), "the control row");
+}
+
+/// A row lists with its capacity and the stated layout `None` in each of
+/// these forms: an absent `tagSet`, an empty one, items under other keys
+/// alone, two items under `kestrike:layout`, an item whose value is
+/// absent or nested, and a value other than the text a create writes for
+/// a layout (three or five fields, a sign, a leading zero, padding,
+/// letters, an empty field, a field one past its width, another
+/// separator). The control row with one item of that text states its
+/// layout.
+#[test]
+fn a_row_states_a_layout_only_through_one_tag_in_the_written_text() {
+    let key = LAYOUT_TAG;
+    let values = [
+        "",
+        "64/3/2",
+        "64/3/2/1/0",
+        "+64/3/2/1",
+        "064/3/2/1",
+        " 64/3/2/1",
+        "64/3/2/1 ",
+        "64/3/2/-1",
+        "64//2/1",
+        "a/b/c/d",
+        "18446744073709551616/3/2/1",
+        "64/4294967296/2/1",
+        "64-3-2-1",
+    ];
+    let other = tag("kestrike:create-token", "64/3/2/1");
+    let cased = tag("Kestrike:layout", "64/3/2/1");
+    let (first, second) = (tag(key, "64/3/2/1"), tag(key, "65/3/2/1"));
+    let mut sets = vec![
+        String::new(),
+        "<tagSet/>".to_owned(),
+        format!("<tagSet>{other}</tagSet>"),
+        format!("<tagSet>{cased}</tagSet>"),
+        format!("<tagSet>{first}{first}</tagSet>"),
+        format!("<tagSet>{first}{second}</tagSet>"),
+        format!("<tagSet><item><key>{key}</key></item></tagSet>"),
+        format!("<tagSet><item><key>{key}</key><value><v>64/3/2/1</v></value></item></tagSet>"),
+    ];
+    let valued = values.iter().map(|value| tag(key, value));
+    sets.extend(valued.map(|item| format!("<tagSet>{item}</tagSet>")));
+    for tags in &sets {
+        let view = shaped("<size>500</size>", tags).unwrap();
+        assert_eq!((view[0].units, view[0].layout), (GIB_500, None), "{tags}");
+    }
+    let view = shaped("<size>500</size>", &format!("<tagSet>{first}</tagSet>")).unwrap();
+    assert!(view[0].layout.is_some(), "the control row states a layout");
+}
+
+/// The zone is `Unlisted` for a `tagSet` that holds text, one that holds
+/// an element other than `item`, and a repeated one.
+#[test]
+fn a_tag_set_of_another_shape_leaves_the_zone_unlisted() {
+    let stated = tag(LAYOUT_TAG, "64/3/2/1");
+    for tags in [
+        format!("<tagSet>text{stated}</tagSet>"),
+        format!("<tagSet><tag>{stated}</tag></tagSet>"),
+        format!("<tagSet>{stated}</tagSet><tagSet>{stated}</tagSet>"),
+    ] {
+        assert_eq!(shaped("<size>500</size>", &tags), Err(Unlisted), "{tags}");
+    }
+}
+
+/// Rows of one volume ID on two pages agree on capacity and stated
+/// layout, or the zone is `Unlisted` after the page that holds the
+/// second row.
+#[test]
+fn a_repeated_row_with_another_capacity_or_stated_layout_is_unlisted() {
+    let id = "vol-00000000000000a01";
+    let row = volume_row(id, "in-use", &["i-0000000000000a001"]);
+    let resized = row.replacen("<size>500</size>", "<size>501</size>", 1);
+    let tags = format!("<tagSet>{}</tagSet>", tag(LAYOUT_TAG, "64/3/2/1"));
+    let retagged = row.replacen("<size>500</size>", &format!("<size>500</size>{tags}"), 1);
+    for repeat in [&resized, &retagged] {
+        assert_ne!(*repeat, row);
+        let (view, replay) = zone(with_third_page_row(repeat), 3);
+        assert_eq!(view, Err(Unlisted), "{repeat}");
+        assert_eq!(replay.sent().len(), 3);
+    }
+    assert_eq!(zone(with_third_page_row(&row), 3).0.unwrap().len(), 7);
+    let tagged = |layout: &str| {
+        let tags = format!("<tagSet>{}</tagSet>", tag(LAYOUT_TAG, layout));
+        let row = volume_row("vol-00000000000000d01", "in-use", &[]);
+        row.replacen("<size>500</size>", &format!("<size>500</size>{tags}"), 1)
+    };
+    let paged = |second: &str| {
+        let first = tagged("64/3/2/1");
+        let volumes = ok(&format!(
+            "<DescribeVolumesResponse><volumeSet>{first}{second}</volumeSet></DescribeVolumesResponse>"
+        ));
+        let statuses =
+            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+        zone(vec![volumes, statuses], 1).0
+    };
+    assert_eq!(paged(&tagged("64/3/2/2")), Err(Unlisted), "the entry cap");
+    let same = paged(&tagged("64/3/2/1")).unwrap();
+    assert_eq!((same.len(), same[0].layout), (2, same[1].layout));
+    assert!(same[0].layout.is_some());
+}
+
+#[test]
+fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_layout() {
+    let stated = tag(LAYOUT_TAG, "64/3/2/1");
+    let unread = "<item><key><k>Name</k></key><value>x</value></item>";
+    let row = |id: &str, tags: &str| {
+        let row = volume_row(id, "in-use", &[]);
+        let tags = format!("<size>500</size><tagSet>{tags}</tagSet>");
+        row.replacen("<size>500</size>", &tags, 1)
+    };
+    let (twice, other) = ("vol-00000000000000d01", "vol-00000000000000d02");
+    let paged = |second: &str| {
+        let rows = row(twice, &stated) + &row(other, &stated) + &row(twice, second);
+        let volumes = ok(&format!(
+            "<DescribeVolumesResponse><volumeSet>{rows}</volumeSet></DescribeVolumesResponse>"
+        ));
+        let statuses =
+            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+        zone(vec![volumes, statuses], 1).0
+    };
+    let layouts = |view: Vec<ListedVolume>| {
+        let layouts = view
+            .iter()
+            .map(|row| (row.volume.as_str().to_owned(), row.layout));
+        layouts.collect::<Vec<_>>()
+    };
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 2,
+        entries: 1,
+    };
+    let same = layouts(paged(&stated).unwrap());
+    let all = [twice, other, twice].map(|id| (id.to_owned(), Some(layout)));
+    assert_eq!(same, all, "the control rows");
+    let mixed = layouts(paged(&format!("{stated}{unread}")).unwrap());
+    let kept = [(twice, None), (other, Some(layout)), (twice, None)];
+    assert_eq!(mixed, kept.map(|(id, layout)| (id.to_owned(), layout)));
+    let retagged = paged(&tag(LAYOUT_TAG, "64/3/2/2"));
+    assert_eq!(retagged, Err(Unlisted), "two readable copies that differ");
+}
+
+#[test]
+fn an_unread_copy_among_two_readable_copies_of_another_layout_leaves_the_zone_unlisted() {
+    let (first, second) = (tag(LAYOUT_TAG, "64/3/2/1"), tag(LAYOUT_TAG, "64/3/2/2"));
+    let unread = format!("{first}<item><key><k>Name</k></key><value>x</value></item>");
+    let id = "vol-00000000000000d01";
+    let row = |tags: &str| {
+        let row = volume_row(id, "in-use", &[]);
+        let tags = format!("<size>500</size><tagSet>{tags}</tagSet>");
+        row.replacen("<size>500</size>", &tags, 1)
+    };
+    let one_page = |copies: [&str; 3]| {
+        let rows: String = copies.iter().map(|tags| row(tags)).collect();
+        let volumes = ok(&format!(
+            "<DescribeVolumesResponse><volumeSet>{rows}</volumeSet></DescribeVolumesResponse>"
+        ));
+        let statuses =
+            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+        zone(vec![volumes, statuses], 1).0
+    };
+    let three_pages = |copies: [&str; 3]| {
+        let mut bodies = zone_bodies();
+        for (page, tags) in copies.iter().enumerate() {
+            bodies[page] = prepended(&bodies[page], "volumeSet", &row(tags));
+        }
+        zone(answers(&bodies), 3).0
+    };
+    let differing = [
+        [&first, &unread, &second],
+        [&unread, &first, &second],
+        [&first, &second, &unread],
+        [&second, &unread, &first],
+    ];
+    for order in differing {
+        let copies = order.map(String::as_str);
+        assert_eq!(one_page(copies), Err(Unlisted), "{copies:?}");
+        assert_eq!(three_pages(copies), Err(Unlisted), "{copies:?}");
+    }
+    let agreeing = [
+        [&first, &unread, &first],
+        [&unread, &first, &first],
+        [&first, &first, &unread],
+    ];
+    for order in agreeing {
+        let copies = order.map(String::as_str);
+        for view in [one_page(copies), three_pages(copies)] {
+            let view = view.unwrap();
+            let own = view.iter().filter(|row| row.volume.as_str() == id);
+            let layouts: Vec<Option<Layout>> = own.map(|row| row.layout).collect();
+            assert_eq!(layouts, [None; 3], "{copies:?}");
+        }
+    }
+}
+
+/// An item whose key is repeated or nested can hide a second layout tag,
+/// so a row that holds one beside a well-formed `kestrike:layout` item
+/// lists with its capacity and the stated layout `None`. The same layout
+/// item beside items with one readable key each states its layout.
+#[test]
+fn an_item_with_an_unreadable_key_leaves_the_row_s_layout_unstated() {
+    let stated = tag(LAYOUT_TAG, "64/3/2/1");
+    let hidden = [
+        format!("<item><key>Name</key><key>{LAYOUT_TAG}</key><value>65/3/2/1</value></item>"),
+        format!("<item><key>{LAYOUT_TAG}</key><key>Name</key><value>65/3/2/1</value></item>"),
+        format!("<item><key><k>{LAYOUT_TAG}</k></key><value>65/3/2/1</value></item>"),
+        "<item><value>65/3/2/1</value></item>".to_owned(),
+        "<item><key/><value>65/3/2/1</value></item>".to_owned(),
+        format!("<item><key>Name</key><value><key>{LAYOUT_TAG}</key></value></item>"),
+        format!(
+            "<item><key>Name</key><tag><key>{LAYOUT_TAG}</key></tag><value>65/3/2/1</value></item>"
+        ),
+    ];
+    for item in &hidden {
+        for tags in [format!("{stated}{item}"), format!("{item}{stated}")] {
+            let view = shaped("<size>500</size>", &format!("<tagSet>{tags}</tagSet>")).unwrap();
+            assert_eq!((view[0].units, view[0].layout), (GIB_500, None), "{tags}");
+        }
+    }
+    let readable = tag("Name", "65/3/2/1") + &stated;
+    let view = shaped("<size>500</size>", &format!("<tagSet>{readable}</tagSet>")).unwrap();
+    assert!(
+        view[0].layout.is_some(),
+        "the control row states its layout"
+    );
 }

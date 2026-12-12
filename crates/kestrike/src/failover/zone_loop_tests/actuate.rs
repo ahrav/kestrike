@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::loss::{CreateError, Provider};
+use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
@@ -100,6 +100,7 @@ pub(super) struct Crash {
     pub(super) dead: bool,
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
+    pub(super) unread: Option<Key>,
 }
 
 impl Crash {
@@ -136,9 +137,11 @@ pub(super) struct Probe {
 
 impl Store for Probe {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        if self.faults.borrow().dead {
+        let faults = self.faults.borrow();
+        if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
         }
+        drop(faults);
         self.inner.read(key)
     }
 
@@ -262,6 +265,13 @@ impl Provider for Calls<'_> {
 
     fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
         Provider::admits(&*self.world, layout)
+    }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        if self.faults.borrow().dead {
+            return Err(SettleError::Unread);
+        }
+        Provider::settle(self.world, token, layout)
     }
 }
 
@@ -1619,6 +1629,14 @@ fn each_store_error_maps_to_its_verdict() {
         ),
         (ReconcileError::Held, Verdict::Wait(Reason::Held)),
         (
+            ReconcileError::Settle(SettleError::Unread),
+            Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Unread))),
+        ),
+        (
+            ReconcileError::Settle(SettleError::Ambiguous),
+            Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Ambiguous))),
+        ),
+        (
             ReconcileError::Store(StoreError::Unavailable),
             Verdict::Wait(Reason::Store),
         ),
@@ -1908,6 +1926,8 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
             instance_of(a).as_str().to_owned(),
             instance_of(c).as_str().to_owned(),
         ],
+        units: super::world::UNITS,
+        layout: None,
     });
     world.store = Some(store.clone());
     let recording = Recording {

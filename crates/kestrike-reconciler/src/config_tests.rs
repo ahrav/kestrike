@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::config::{ConfigRefusal, Field, TICK_US};
+use kestrike::failover::zone_loop::config::{ConfigRefusal, Controller, Field, TICK_US};
 use kestrike::failover::zone_loop::directory::{
     Color, DirectoryRefusal, DirectoryState, Placement,
 };
@@ -71,6 +71,22 @@ fn an_unknown_configuration_field_is_refused_by_name() {
         owner.to_string().contains("unknown field `slack`"),
         "{owner}"
     );
+}
+
+/// The file takes no field that names a deploy controller, and the loaded bounds read `Controller::Absent`: the
+/// service's loop refuses `ZoneLoop::open_deploy`.
+#[test]
+fn the_service_s_configuration_names_no_deploy_controller_and_refuses_a_field_for_one() {
+    let scratch = Scratch::new("controller");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    assert_eq!(service.bounds.config().controller, Controller::Absent);
+    for value in [json!("Serves"), json!(true)] {
+        let error = refusal(&scratch, |config| config["controller"] = value);
+        let ConfigError::Syntax(message) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(message.contains("unknown field `controller`"), "{message}");
+    }
 }
 
 #[test]

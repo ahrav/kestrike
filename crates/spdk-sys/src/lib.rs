@@ -3,7 +3,8 @@
 //! The crate declares the native calls and structures Kestrike's
 //! storage driver, memory registration and packet transport need, and C
 //! entry points (`spdk_sys_*`) for operations the native headers define as
-//! macros, static inline functions or bitfields, plus the registry query and
+//! macros, static inline functions or bitfields, plus the registry query,
+//! the held log and
 //! the layout table. It holds no safe wrappers: each image
 //! cache module that calls a function owns the wrapper and its invariants.
 //!
@@ -159,6 +160,9 @@ mod layout_generator;
 
 #[cfg(test)]
 mod layout_tests;
+
+#[cfg(test)]
+mod log_tests;
 
 #[cfg(test)]
 #[path = "../native/macro_closure.rs"]

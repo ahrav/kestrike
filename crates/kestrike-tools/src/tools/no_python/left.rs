@@ -21,22 +21,6 @@ pub const LEFT: &[(&str, &str)] = &[
     ),
     (
         "scripts/rust-lane.sh",
-        r#"  python3 - "$EVIDENCE/campaign-control.txt" "$code" <<'EOF' || fail "the wrong-byte control did not audit before it aborted nonzero""#,
-    ),
-    (
-        "scripts/rust-lane.sh",
-        r#"  reason=$(python3 - "$EVIDENCE/fuzz.json" "$EVIDENCE/$target.txt" "$target" "$seeds" "${runs:-0 0}" 2>&1 <<'EOF'"#,
-    ),
-    (
-        "scripts/rust-lane.sh",
-        r#"  python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'"#,
-    ),
-    (
-        "scripts/rust-lane.sh",
-        r#"  python3 - "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code" <<'PY'"#,
-    ),
-    (
-        "scripts/rust-lane.sh",
         r#"  python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'"#,
     ),
     (

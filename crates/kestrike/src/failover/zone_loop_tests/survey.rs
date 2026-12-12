@@ -5,8 +5,8 @@ use crate::failover::loss::Health;
 use crate::failover::loss::tests::receipt;
 use crate::failover::reconcile::{Reconciler, StandbyGate, end_ready};
 use crate::failover::records::{
-    ERA, EventKind, Host, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-    attachment_key,
+    ERA, EventKind, Host, Layout, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState, attachment_key,
 };
 use crate::failover::report::{
     Gauge, Hold, HostReport, Phase as OwnerPhase, RecoveryCheck, RecoveryKind, VolumeEntry,
@@ -181,6 +181,8 @@ fn listed(volume: VolumeId, instances: &[u64]) -> ListedVolume {
         attachments: (instances.iter())
             .map(|&n| instance(n).as_str().to_owned())
             .collect(),
+        units: super::world::UNITS,
+        layout: None,
     }
 }
 
@@ -379,8 +381,13 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
 
 /// The plan of `scene` at `START` with the hosts `moving` under a move outside the deploy gate.
 fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
-    let exposure = Exposure::default();
     let moving = Moves::Known(moving.iter().map(|&number| host(number)).collect());
+    plan_under_moves(scene, bounds, &moving)
+}
+
+/// The plan of `scene` at `START` under the loop's reading `moving` of the moves outside the deploy gate.
+fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan {
+    let exposure = Exposure::default();
     let context = Context {
         bounds,
         now_us: START,
@@ -393,7 +400,7 @@ fn plan_moving(scene: &Scene, bounds: &ZoneBounds, moving: &[u64]) -> Plan {
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
-        moving: &moving,
+        moving,
     };
     plan(&scene.observation(), &context)
 }
@@ -3839,6 +3846,87 @@ fn a_full_volume_ends_a_third_attach_only_when_its_end_admits_the_candidate() {
     assert!(slotted.plan().steps.is_empty());
 }
 
+/// MOVE-EXCLUDED, for the capacity end. Shard 1's volume is full and its current census entry names host 12, which
+/// holds no attach of it. With host 12 outside a move the plan ends the third host's attach for host 12's new
+/// attach, also while another host stands under a move. With host 12 under a known move, and with the moves
+/// unknown, the plan ends no attach and gives no other host the entry, and the shard reads `Closed` under
+/// `AttachClosed` as it does with the end planned.
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let bounds = bounds_with(|_| {});
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    for outside in [&[][..], &[13]] {
+        let open = plan_moving(&slotted, &bounds, outside);
+        assert_eq!(open.steps, [end], "{outside:?}");
+        assert_eq!(state_of(&open, 1), shut, "{outside:?}");
+    }
+    let known = Moves::Known([host(12)].into());
+    for moving in [known, Moves::Unknown] {
+        let held = plan_under_moves(&slotted, &bounds, &moving);
+        assert_eq!(held.steps, [], "{moving:?}");
+        assert_eq!(state_of(&held, 1), shut, "{moving:?}");
+    }
+}
+
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut slotted = Scene::new(vec![records(1, OWNER, None, volume)]);
+    slotted.census = census_of(&[(slotted.shards[0].record, 12)]);
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let shut = (ShardState::Closed, Some(Blocker::AttachClosed));
+    let open = slotted.plan();
+    assert_eq!(open.steps, [end]);
+    assert_eq!(state_of(&open, 1), shut);
+    let hold = owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held)).1;
+    slotted.reports.get_mut(&12).unwrap().entries.push(hold);
+    let held = slotted.plan();
+    assert_eq!(held.steps, []);
+    assert_eq!(state_of(&held, 1), shut);
+}
+
+#[test]
+fn a_full_volume_ends_no_attach_for_a_census_entry_that_waits_for_an_in_flight_unit() {
+    let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
+    bind(&mut volume, c_host().get());
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume),
+        records(2, OWNER, None, volume_record()),
+    ]);
+    scene.census = census_of(&[(scene.shards[0].record, 12), (scene.shards[1].record, 13)]);
+    let units = [(shard(2), host(13), Target::of(&scene.shards[1].record))];
+    let end = Step::End {
+        shard: shard(1),
+        host: c_host(),
+    };
+    let unit = |plan: &Plan| (plan.shards[0].unit, plan.shards[1].unit);
+    let two = bounds_with(|config| config.enroll_inflight_max = 2);
+    let roomy = scene.plan_holding(&two, &units);
+    assert_eq!(unit(&roomy), (Unit::Held, Unit::Held), "{:?}", roomy.shards);
+    assert!(roomy.steps.contains(&end), "{:?}", roomy.steps);
+    let one = bounds_with(|config| config.enroll_inflight_max = 1);
+    let waiting = scene.plan_holding(&one, &units);
+    assert_eq!(
+        unit(&waiting),
+        (Unit::Waiting, Unit::Held),
+        "{:?}",
+        waiting.shards
+    );
+    assert!(!waiting.steps.contains(&end), "{:?}", waiting.steps);
+}
+
 #[test]
 fn a_full_volume_ends_a_live_third_host_without_headroom_for_a_candidate_with_room() {
     let mut volume = lineage(&[(host(12), c_pair()), (host(222), c_pair())]);
@@ -6483,6 +6571,70 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
         replaced_shards(&refused.plan_under(&at(1))),
         [1, 2],
         "an open receipt of a layout the created rule refuses keeps its alarm step and leaves the unit to shard 2"
+    );
+}
+
+/// REPLACE and LAYOUT-LISTED in the plan, at `replacements_inflight_max = 1`: a created receipt whose volume's row
+/// of the listing refuses its layout, by a capacity that leaves the layout fewer than two payload units or by a
+/// layout tag that states another layout or none, keeps its step, holds no in-flight unit and gets no host, so
+/// the next shard's start takes the unit. The same receipt over a row that holds its layout, and over a listing
+/// with no row of the volume, holds the unit and gets its host.
+#[test]
+fn a_created_receipt_its_listing_refuses_takes_no_unit_and_no_host() {
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let scene_of = |row: Option<(u64, Option<Layout>)>| {
+        let mut scene = Scene::standby_needs(2);
+        for records in &mut scene.shards {
+            records.judgement.health = Some(Health::Lost);
+        }
+        created_receipt(&mut scene.shards[0]);
+        if let Some((units, layout)) = row {
+            let mut row = listed(made, &[]);
+            (row.units, row.layout) = (units, layout);
+            scene.volumes.push(row);
+        }
+        scene
+    };
+    let host_of = |plan: &Plan| {
+        plan.steps.iter().find_map(|step| match *step {
+            Step::Replace {
+                shard: at, host, ..
+            } if at == shard(1) => Some(host),
+            _ => None,
+        })
+    };
+    let at = bounds_with(|config| config.replacements_inflight_max = 1);
+    let stored = receipt().layout;
+    let other = Layout {
+        entries: stored.entries + 1,
+        ..stored
+    };
+    let floor = stored.units + crate::storage::PAYLOAD_UNIT_MIN;
+    for (units, tag) in [(floor, Some(stored)), (super::world::UNITS, Some(stored))] {
+        let plan = scene_of(Some((units, tag))).plan_under(&at);
+        assert_eq!(replaced_shards(&plan), [1], "{units} units");
+        assert_eq!(host_of(&plan), Some(Some(host(OWNER))), "{units} units");
+    }
+    let unlisted = scene_of(None).plan_under(&at);
+    assert_eq!(replaced_shards(&unlisted), [1]);
+    assert_eq!(host_of(&unlisted), Some(Some(host(OWNER))));
+    let refused = [
+        (floor - 1, Some(stored)),
+        (super::world::UNITS, None),
+        (super::world::UNITS, Some(other)),
+    ];
+    for (units, tag) in refused {
+        let plan = scene_of(Some((units, tag))).plan_under(&at);
+        assert_eq!(replaced_shards(&plan), [1, 2], "{units} units, tag {tag:?}");
+        assert_eq!(host_of(&plan), Some(None), "{units} units, tag {tag:?}");
+    }
+    let mut failed = scene_of(Some((floor - 1, Some(stored)))).observation();
+    failed.zone.as_mut().unwrap().volumes = Err(crate::failover::attachments::Unlisted);
+    let plan = plan_with(&failed, &at);
+    assert_eq!(
+        replaced_shards(&plan),
+        [1],
+        "a failed listing refuses no layout"
     );
 }
 

@@ -986,47 +986,6 @@ fn a_source_changed_during_its_copy_leaves_no_record() {
     }
 }
 
-/// A new output directory the store refuses, here for the mode a
-/// narrowing umask gives it, exits 2 and is removed; a removal that fails
-/// exits 4 and leaves the directory.
-#[test]
-fn a_refused_output_directory_is_removed() {
-    let _processes = processes();
-    let case = Case::new();
-    let output = case.root.join("archive");
-    let built = built();
-    let (refused, failed) = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::sys::private_fs(0o277).expect("the thread gets its own umask");
-                let (refused, reached) = scripted([], || publish(&output, &built).map(drop));
-                let removal = reached
-                    .iter()
-                    .rposition(|&step| step == Step::Unlink)
-                    .expect("the refused directory is removed");
-                let faulted = [(removal, Outcome::Errno(libc::EIO))];
-                let (failed, _) = scripted(faulted, || publish(&output, &built).map(drop));
-                (refused, failed)
-            })
-            .join()
-            .expect("the publication thread finishes")
-    });
-    let refused = refused
-        .expect("nothing is scripted")
-        .expect_err("the store refuses the directory");
-    assert!(
-        matches!(refused, Error::Invalid(Invalid::Refused(_))),
-        "{refused}"
-    );
-    assert_eq!(Exit::Sim(refused.exit()).code(), 2);
-    let failed = failed
-        .expect("an errno ends no thread")
-        .expect_err("the removal fails");
-    assert!(matches!(failed, Error::Incomplete(_)), "{failed}");
-    assert_eq!(Exit::Sim(failed.exit()).code(), 4);
-    assert!(output.exists(), "a failed removal leaves the directory");
-}
-
 /// An archive directory whose mode widens after its load fails the next
 /// verification, and a directory on another filesystem
 /// type than ext4 or xfs is refused at its load.
@@ -1116,8 +1075,15 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
     assert_eq!(
         trace,
         [
+            Step::Open,
             Step::Mkdir,
             Step::Open,
+            Step::Stat,
+            Step::Stat,
+            Step::Stat,
+            Step::Stat,
+            Step::List,
+            Step::List,
             Step::Stat,
             Step::Chmod,
             Step::Chmod
@@ -1127,8 +1093,8 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
         fs::metadata(&output).expect("mode reads").mode() & 0o7777,
         0o700
     );
-    crate::store::remove_dir(&output).expect("removed");
-    for index in 1..trace.len() {
+    fs::remove_dir(&output).expect("removed");
+    for index in (0..trace.len()).filter(|&index| trace[index] != Step::Mkdir) {
         let (created, trace) = scripted([(index, Outcome::Errno(libc::EINTR))], || {
             crate::store::create_dir(&output)
         });
@@ -1140,7 +1106,7 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
             fs::metadata(&output).expect("mode reads").mode() & 0o7777,
             0o700
         );
-        crate::store::remove_dir(&output).expect("removed");
+        fs::remove_dir(&output).expect("removed");
     }
     let victim = parent.join("victim");
     fs::write(&victim, "private").expect("victim created");
@@ -1149,9 +1115,11 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
     let swapped = output.clone();
     let moved = aside.clone();
     let target = victim.clone();
+    let mut substituted = false;
     let created = observed(
         move |step| {
-            if step == Step::Stat {
+            if step == Step::Stat && !substituted {
+                substituted = true;
                 fs::rename(&swapped, &moved).expect("new directory moves");
                 symlink(&target, &swapped).expect("entry substituted");
             }
@@ -1169,45 +1137,262 @@ fn output_creation_clears_setgid_and_retries_each_call_separately() {
     );
 }
 
+/// The mode of the entry at `path`, with its set-ID bits.
+fn mode(path: &Path) -> u32 {
+    let status = fs::symlink_metadata(path).expect("the entry's status reads");
+    status.mode() & 0o7777
+}
+
+/// `create_dir` makes and opens the last name of its path through one
+/// handle on the parent. The test moves the parent aside between the
+/// `mkdir` and the open, and a directory whose entry of the same name
+/// carries the set-group-ID bit takes the parent's path. The call opens
+/// the directory it made, and the entry the path then names keeps its
+/// mode.
 #[test]
-fn relative_directory_removal_syncs_its_pinned_parent() {
+fn output_creation_opens_the_directory_it_made_behind_a_replaced_parent() {
     let case = Case::new();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::sys::private_fs(0o022).expect("private working directory");
-                std::env::set_current_dir(&case.root).expect("working directory changes");
-                fs::create_dir("archive").expect("directory created");
-                let (removed, trace) =
-                    scripted([], || crate::store::remove_dir(Path::new("archive")));
-                removed.expect("script returns").expect("removed");
-                assert_eq!(trace, [Step::Open, Step::Unlink, Step::Sync]);
-                assert!(!Path::new("archive").exists());
-                for index in [0, 2] {
-                    fs::create_dir("archive").expect("directory created");
-                    let (removed, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {
-                        crate::store::remove_dir(Path::new("archive"))
-                    });
-                    assert_eq!(
-                        removed
-                            .expect("script returns")
-                            .expect_err("step fails")
-                            .raw_os_error(),
-                        Some(libc::EIO)
-                    );
-                    assert_eq!(Path::new("archive").exists(), index == 0);
-                    if index == 0 {
-                        fs::remove_dir("archive").expect("cleanup");
-                    }
-                }
-            })
-            .join()
-            .expect("thread completes")
-    });
+    let (parent, aside, other) = (
+        case.root.join("parent"),
+        case.root.join("aside"),
+        case.root.join("other"),
+    );
+    fs::create_dir(&parent).expect("the parent is made");
+    fs::create_dir(&other).expect("another parent is made");
+    fs::create_dir(other.join("archive")).expect("the other parent takes an entry");
+    fs::set_permissions(other.join("archive"), fs::Permissions::from_mode(0o2700))
+        .expect("the entry takes the set-group-ID bit");
+    let output = parent.join("archive");
+    let (from, away, onto) = (other, aside.clone(), parent);
+    let mut made = false;
+    let created = observed(
+        move |step| {
+            if made && step == Step::Open {
+                fs::rename(&onto, &away).expect("the parent moves aside");
+                fs::rename(&from, &onto).expect("another directory takes the parent's path");
+            }
+            made = step == Step::Mkdir;
+        },
+        || crate::store::create_dir(&output).map(drop),
+    );
+    created.expect("the directory made beneath the held parent opens");
+    assert_eq!(
+        mode(&output),
+        0o2700,
+        "the call changes the mode of a directory it did not make"
+    );
+    assert_eq!(mode(&aside.join("archive")), 0o700);
+}
+
+/// The parent of the path is opened with no symlink followed, so a path
+/// through a symlink makes no directory behind the link.
+#[test]
+fn output_creation_follows_no_symlink_in_the_parent_s_path() {
+    let case = Case::new();
+    let root = case.root.canonicalize().expect("the case root resolves");
+    let (real, link) = (root.join("real"), root.join("link"));
+    fs::create_dir(&real).expect("the target is made");
+    symlink(&real, &link).expect("the link is made");
+    let refused = crate::store::create_dir(&link.join("archive")).map(drop);
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ELOOP))
+    );
+    assert!(!real.join("archive").exists());
+}
+
+/// A path that ends in a slash, or whose last name is `.` or `..`, gives
+/// no one name to make in its parent: the call refuses it and makes
+/// nothing.
+#[test]
+fn output_creation_refuses_a_path_without_a_last_name() {
+    let case = Case::new();
+    let parent = case.root.join("parent");
+    fs::create_dir(&parent).expect("the parent is made");
+    let before = crate::store::fixture::snapshot(&case.root);
+    for tail in [
+        "archive/",
+        "archive//",
+        ".",
+        "..",
+        "archive/.",
+        "archive/..",
+    ] {
+        let path = PathBuf::from(format!("{}/{tail}", parent.display()));
+        let refused = crate::store::create_dir(&path).map(drop);
+        assert_eq!(
+            refused.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::InvalidInput),
+            "{tail}"
+        );
+        assert_eq!(
+            crate::store::fixture::snapshot(&case.root),
+            before,
+            "{tail}"
+        );
+    }
+}
+
+/// The index of the first step behind the creation of the first directory
+/// in `steps`: the creation ends with its two permission changes.
+fn behind_creation(steps: &[Step]) -> usize {
+    let made = steps.iter().position(|step| *step == Step::Mkdir);
+    let made = made.expect("premise: the run makes a directory");
+    let changes = steps[made..].iter().enumerate();
+    let mut changes = changes.filter(|(_, step)| **step == Step::Chmod);
+    let (last, _) = changes
+        .nth(1)
+        .expect("premise: the creation changes two permissions");
+    made + last + 1
+}
+
+/// The publication's store opens over the directory the publication made
+/// and holds. The test renames another empty directory onto the output's
+/// path once the creation's checks are done; the publication then refuses
+/// with [`crate::store::Error::Replaced`] and writes nothing into that
+/// directory.
+#[test]
+fn a_publication_writes_into_no_directory_that_takes_the_output_s_path_behind_its_creation() {
+    a_substitute_at_the_output_s_path_is_replaced(0o700, false);
 }
 
 #[test]
-fn cleanup_faults_keep_the_refusal_and_report_the_removed_state() {
+fn a_publication_leaves_a_substitute_of_another_mode_in_place() {
+    a_substitute_at_the_output_s_path_is_replaced(0o755, false);
+}
+
+#[test]
+fn a_publication_leaves_a_substitute_whose_lock_is_held_in_place() {
+    a_substitute_at_the_output_s_path_is_replaced(0o700, true);
+}
+
+fn a_substitute_at_the_output_s_path_is_replaced(mode: u32, locked: bool) {
+    let _processes = processes();
+    let leg = format!("a substitute of mode {mode:o}, lock held: {locked}");
+    let case = Case::new();
+    let output = case.root.join("archive");
+    let built = built();
+    let (clean, steps) = scripted([], || publish(&output, &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication succeeds"
+    );
+    fs::remove_dir_all(&output).expect("the probe's archive is removed");
+    let behind = behind_creation(&steps);
+    let substitute = case.root.join("substitute");
+    fs::create_dir(&substitute).expect("the substitute is made");
+    fs::set_permissions(&substitute, fs::Permissions::from_mode(mode))
+        .expect("the substitute takes its mode");
+    let held = locked.then(|| {
+        let held = File::open(&substitute).expect("the substitute opens");
+        held.try_lock()
+            .expect("premise: the test locks the substitute");
+        held
+    });
+    let mut reached = 0_usize;
+    let (from, onto) = (substitute, output.clone());
+    let result = observed(
+        move |_| {
+            if reached == behind {
+                fs::rename(&from, &onto).expect("the substitute takes the output's path");
+            }
+            reached += 1;
+        },
+        || publish(&output, &built).map(drop),
+    );
+    assert!(
+        matches!(&result, Err(Error::Store(crate::store::Error::Replaced))),
+        "{leg}: {result:?}"
+    );
+    assert!(
+        output.is_dir(),
+        "{leg}: the publication removed the substitute"
+    );
+    assert!(
+        crate::store::fixture::snapshot(&output).is_empty(),
+        "{leg}: the publication wrote into a directory it did not make"
+    );
+    drop(held);
+}
+
+#[test]
+fn a_publication_returns_no_archive_that_took_the_output_s_path_behind_its_record() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = case.root.join("archive");
+    let substitute = case.root.join("substitute");
+    let aside = case.root.join("aside");
+    let built = built();
+    let (clean, steps) = scripted([], || publish(&output, &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication succeeds"
+    );
+    let (closed, closing) = scripted([], || {
+        let mut archive = Archive::load(&output)?;
+        archive.verify().map(drop)
+    });
+    assert!(
+        closed.expect("the run returns").is_ok(),
+        "premise: the published archive loads and verifies"
+    );
+    fs::remove_dir_all(&output).expect("the probe's archive is removed");
+    let load = steps.len() - closing.len();
+    assert_eq!(
+        &steps[load..],
+        &closing[..],
+        "premise: the publication ends with its closing load and verification"
+    );
+    let recorded = steps[..load].iter().rposition(|step| *step == Step::Rename);
+    let recorded = recorded.expect("premise: a rename publishes the build record");
+    for behind in recorded + 1..=load {
+        publish(&substitute, &built)
+            .map(drop)
+            .expect("premise: the substitute is a valid archive");
+        let before = crate::store::fixture::snapshot(&substitute);
+        let mut reached = 0_usize;
+        let (from, onto, away) = (substitute.clone(), output.clone(), aside.clone());
+        let result = observed(
+            move |_| {
+                if reached == behind {
+                    fs::rename(&onto, &away).expect("the output moves aside");
+                    fs::rename(&from, &onto).expect("the substitute takes the output's path");
+                }
+                reached += 1;
+            },
+            || publish(&output, &built).map(drop),
+        );
+        assert!(
+            aside.is_dir(),
+            "premise: the swap at step {behind} ran inside the publication"
+        );
+        let failed = match result {
+            Err(failed) => failed,
+            Ok(()) => panic!("step {behind}: the publication returned the substitute archive"),
+        };
+        assert_eq!(
+            failed.exit(),
+            crate::exit::Sim::Incomplete,
+            "step {behind}: {failed}"
+        );
+        if behind == load {
+            assert!(
+                failed.to_string().contains(&Invalid::Changed.to_string()),
+                "the closing load names another reason: {failed}"
+            );
+        }
+        assert_eq!(
+            crate::store::fixture::snapshot(&output),
+            before,
+            "step {behind}: the publication changed the substitute"
+        );
+        fs::remove_dir_all(&output).expect("the substitute is removed");
+        fs::remove_dir_all(&aside).expect("the moved output is removed");
+    }
+}
+
+#[test]
+fn a_refused_output_stays_in_place_and_the_error_names_it() {
     let _processes = processes();
     let case = Case::new();
     let output = case.root.join("archive");
@@ -1216,28 +1401,24 @@ fn cleanup_faults_keep_the_refusal_and_report_the_removed_state() {
             .spawn(|| {
                 crate::sys::private_fs(0o277).expect("private umask");
                 let (result, trace) = scripted([], || publish(&output, &built()).map(drop));
-                assert_eq!(
-                    result.expect("script returns").expect_err("refused").exit(),
-                    crate::exit::Sim::Rejected
+                let refused = result.expect("script returns").expect_err("refused");
+                assert_eq!(refused.exit(), crate::exit::Sim::Rejected);
+                assert!(refused.to_string().contains("Mode(320)"), "{refused}");
+                assert!(
+                    output.is_dir(),
+                    "the publication removed the output the store refused"
                 );
-                let end = trace.len() - 3;
-                assert_eq!(&trace[end..], [Step::Open, Step::Unlink, Step::Sync]);
-                for index in end..trace.len() {
-                    let (failed, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {
-                        publish(&output, &built()).map(drop)
-                    });
-                    let failed = failed.expect("script returns").expect_err("cleanup fails");
-                    assert_eq!(failed.exit(), crate::exit::Sim::Incomplete);
-                    assert!(
-                        failed.to_string().contains("output was refused"),
-                        "{failed}"
-                    );
-                    assert!(failed.to_string().contains("Mode(320)"), "{failed}");
-                    assert_eq!(output.exists(), index != end + 2);
-                    if output.exists() {
-                        fs::remove_dir(&output).expect("cleanup");
-                    }
-                }
+                assert!(
+                    !trace.contains(&Step::Unlink),
+                    "the publication removed an entry: {trace:?}"
+                );
+                assert!(
+                    refused.to_string().contains(&output.display().to_string()),
+                    "the error names no directory: {refused}"
+                );
+                fs::set_permissions(&output, fs::Permissions::from_mode(0o700))
+                    .expect("the output takes a mode its entries list under");
+                assert!(crate::store::fixture::snapshot(&output).is_empty());
             })
             .join()
             .expect("thread finishes")
@@ -1272,9 +1453,15 @@ fn an_initial_elf_read_failure_is_incomplete() {
 fn post_creation_failures_name_the_completed_stage() {
     let case = Case::new();
     for (index, reason) in [
-        (1, "opening"),
-        (2, "reading its mode"),
-        (3, "setting its mode"),
+        (2, "opening"),
+        (3, "reading its status"),
+        (4, "reading its parent's status"),
+        (5, "reading its parent's default ACL"),
+        (6, "reading its default ACL"),
+        (7, "reading its entries"),
+        (9, "reading its mode"),
+        (10, "setting its mode"),
+        (11, "clearing its default ACL"),
     ] {
         let output = case.root.join(format!("creation-{index}"));
         let (result, _) = scripted([(index, Outcome::Errno(libc::EIO))], || {

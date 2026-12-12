@@ -1370,6 +1370,7 @@ other-4-1.service loaded active running other
             "--quiet",
             "--property=LimitMEMLOCK=infinity",
             "--property=TimeoutStopSec=30000ms",
+            "--property=NotifyAccess=main",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",
             "--exact",
