@@ -4677,6 +4677,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
+  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
+  on standard error, ahead of their cleanup and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds

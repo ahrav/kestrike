@@ -15,9 +15,9 @@ use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
 use super::{
-    PLANTED_RECORD, WORD, borrowed, checkout, cleared, commands, digest, env_dump, exists, holding,
-    lane_run, made, member, names, object, parsed, planted_config, planted_note, private_top,
-    read_file, run_file, string, text, token, written,
+    PLANTED_RECORD, WORD, archive_kept, borrowed, checkout, cleared, commands, digest, env_dump,
+    exists, holding, lane_run, made, member, names, object, parsed, planted_config, planted_note,
+    private_top, read_file, run_file, string, text, token, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
@@ -566,4 +566,12 @@ fn a_configuration_read_that_fails_leaves_no_record_of_an_earlier_run_in_the_evi
     assert_eq!(holding(&evidence, WORD), Vec::<PathBuf>::new());
     assert!(!ran.stdout.contains(WORD), "{}", ran.stdout);
     assert!(!ran.stderr.contains(WORD), "{}", ran.stderr);
+}
+
+#[test]
+fn the_genmc_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step() {
+    let chain = genmc_toolchain(&key());
+    archive_kept(&chain.lane, "genmc", |evidence| {
+        chain.run(&["genmc", "pr", "sb_sc"], &[("EVIDENCE", evidence)])
+    });
 }

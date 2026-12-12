@@ -225,6 +225,37 @@ fn cleared(path: &Path) {
     }
 }
 
+const ARCHIVED: &str = "{\"archived\":true}\n";
+
+fn archive_kept(lane: &Lane, lane_name: &str, run: impl Fn(&OsStr) -> Run) {
+    use std::os::unix::fs::symlink;
+
+    let archive = lane.path("archive");
+    made(&archive);
+    let record = archive.join("cargo-config.json");
+    written(&record, ARCHIVED);
+    let link = lane.path("linked");
+    symlink(&archive, &link).expect("the link is made");
+    for path in [link, lane.path("evidence/../archive")] {
+        let ran = run(path.as_os_str());
+        let shown = path.display();
+        assert_eq!(
+            fs::read(&record).ok().as_deref(),
+            Some(ARCHIVED.as_bytes()),
+            "{shown}: the archived record"
+        );
+        assert_eq!(names(&archive, "", ""), ["cargo-config.json"], "{shown}");
+        assert!(absent(&lane.path("evidence")), "{shown}");
+        assert_eq!((ran.code, ran.stdout.as_str()), (Some(2), ""), "{shown}");
+        assert_eq!(
+            ran.stderr,
+            format!(
+                "{lane_name}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+            )
+        );
+    }
+}
+
 /// `private_top` copies each file that Git tracks under [`COPIED`] from the checkout to the same
 /// relative path under `lane.path("top")` and returns that directory. A lane started there writes
 /// to the same relative paths as a lane started from the checkout's top.

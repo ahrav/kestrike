@@ -15,9 +15,9 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 
 use super::{
-    PLANTED_RECORD, SCRIPT, WORD, borrowed, checkout, cleared, commands, count, env_dump, exists,
-    holding, items, made, member, names, object, parsed, planted_config, planted_note, private_top,
-    quoted, read_file, run_file, string, text, written,
+    PLANTED_RECORD, SCRIPT, WORD, archive_kept, borrowed, checkout, cleared, commands, count,
+    env_dump, exists, holding, items, made, member, names, object, parsed, planted_config,
+    planted_note, private_top, quoted, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
@@ -646,4 +646,23 @@ fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_ev
     assert_eq!(holding(&lane.path("evidence"), WORD), Vec::<PathBuf>::new());
     assert!(!step.stdout.contains(WORD), "{}", step.stdout);
     assert!(!step.stderr.contains(WORD), "{}", step.stderr);
+}
+
+#[test]
+fn the_kani_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step() {
+    let lane = Lane::new();
+    let env = kani_toolchain(&lane);
+    let run = run_file(&lane, "listed\n");
+    let top = tools_in(private_top(&lane));
+    archive_kept(&lane, "kani", |evidence| {
+        let mut env = borrowed(&env);
+        env.extend([("STUB_RUN", run.as_os_str()), ("EVIDENCE", evidence)]);
+        kani_lane(
+            &lane,
+            &top,
+            &["kani", "pr"],
+            &env,
+            &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+        )
+    });
 }
