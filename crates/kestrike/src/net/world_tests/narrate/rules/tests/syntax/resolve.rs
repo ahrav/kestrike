@@ -1,3 +1,5 @@
+//! Rule attribution across the scanned files.
+//!
 //! Pruning a declaration can reduce another candidate's name count to one.
 
 use super::super::{FORWARDS, Forward};
@@ -6,7 +8,10 @@ use super::*;
 #[derive(Default, Debug)]
 pub(in super::super) struct Report {
     pub(in super::super) rules: BTreeSet<String>,
+    /// Each helper's module group, name, parameter index and whether it is
+    /// a method.
     pub(in super::super) helpers: BTreeSet<(String, String, usize, bool)>,
+    /// Each index identifies a [`FORWARDS`] entry used by a scanned site.
     pub(in super::super) forwarded: BTreeSet<usize>,
     pub(in super::super) failures: Vec<String>,
 }

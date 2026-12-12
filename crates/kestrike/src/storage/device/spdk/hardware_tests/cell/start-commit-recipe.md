@@ -812,6 +812,9 @@ env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt ch
 LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
   | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
   | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \
+  | LC_ALL=C command grep -v -x -F 'proc-macro2 v1.0.107 default,proc-macro,span-locations' \
+  | LC_ALL=C command grep -v -x -F 'quote v1.0.47 proc-macro' \
+  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \
   | cmp - "$kind/closure.txt"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
@@ -1189,7 +1192,8 @@ as no pair.
   the kind's directory stands and holds no `start-form.lock`, the block ends at `mkdir`, which refuses a
   directory that stands.
 - The repository tracks `Cargo.lock` at its root. A kind's measured runs are built from one resolved set of
-  the packages the executable links, but for the named lines: `kept-threads` and `litrs` are libraries that a
+  the packages the executable links, but for the named lines: `kept-threads`, `litrs`, `proc-macro2`, `quote`
+  and `syn` are libraries that a
   later tree's test executable links and the start form's does not. A later build runs every Cargo command with `--locked` under the file
   its commit tracks, and each read of its checkout ends the block where that file is modified. Beside each
   read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
@@ -1257,18 +1261,28 @@ as no pair.
   of the workspace reads alike in every tree, whatever characters the root's path holds. The `sed` cuts the
   mark `(*)` of a package printed before, with the spaces at a line's end. The listing is sorted and its
   repeated lines dropped by their bytes (`LC_ALL=C`), so it reads alike under every locale.
-- A later build prints the SHA-256 of its whole listing and then takes three lines out of it ahead of the
+- A later build prints the SHA-256 of its whole listing and then takes six lines out of it ahead of the
   `cmp`, each by a whole-line, fixed-text filter of its own, run under `LC_ALL=C`:
   `unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)`,
-  `kept-threads v0.1.0 (crates/kept-threads) child` and `litrs v1.1.0`. They are the three lines a later tree
+  `kept-threads v0.1.0 (crates/kept-threads) child`, `litrs v1.1.0`,
+  `proc-macro2 v1.0.107 default,proc-macro,span-locations`, `quote v1.0.47 proc-macro` and
+  `syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit`. They are the six lines a later tree
   may hold beyond the first build's listing. The first crate is the `#[test]` attribute of the library's
   unit-test targets. The second is the supervisor that runs one case alone in a child process, taken with the
   feature `child` alone. The third is a parser of Rust literals from crates.io, taken with no feature: the
   test module `net/world_tests/narrate/rules/tests.rs` decodes a string literal with it,
   `oracle/guard_tests.rs` names it among the crate roots the manifest's dependencies bind, and no file of the
-  cell's directory uses it. All three are dev-dependencies of the library's test targets, which the start
-  commit's manifest does not name.
-  The three lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
+  cell's directory uses it. The sixth is a parser of Rust syntax trees from crates.io, taken with the features
+  `full` and `visit` beside its defaults: the test modules under `net/world_tests/narrate/rules/tests/syntax/`
+  parse the cache crate's sources with it. The fourth gives those modules each token's line and column,
+  through its feature `span-locations`, and the fifth is the sixth's dependency, taken with the feature
+  `proc-macro` alone. `oracle/guard_tests.rs` names the fourth and the sixth among the crate roots the
+  manifest's dependencies bind, and no file of the cell's directory uses the three. A listing holds a package
+  once for each feature set it is built with, so the three lines stand beside the lines of the same packages
+  as the build's procedural macros take them, and each filter leaves those lines to the `cmp`. The first four
+  and the sixth are dev-dependencies of the library's test targets, which the start commit's manifest does
+  not name.
+  The six lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
   compares every other line of the listing. Under `LC_ALL=C` each filter compares a line by its bytes: under
   another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
   so such a line would leave the listing ahead of the `cmp`. Each filter starts `grep` through `command`: bash
@@ -1278,12 +1292,12 @@ as no pair.
   hash table of commands holds or else on the `PATH`. The block's opening `hash -r` emptied that table. Under
   the run form the table starts empty and the
   shell holds no alias and no function; an alias or a function named `command` stands outside the recipe.
-  Another version, path or feature of one of the three crates
-  leaves a line that no filter takes, and so does a fourth crate's line, so the `cmp` ends the build there. A
+  Another version, path or feature of one of the six crates
+  leaves a line that no filter takes, and so does a seventh crate's line, so the `cmp` ends the build there. A
   dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
   dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
   it stood. Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
-  crates among the three, `unit-test-attribute` and `kept-threads`, as Cargo resolves
+  crates among the six, `unit-test-attribute` and `kept-threads`, as Cargo resolves
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
   It drops the crate's own row and the mark of a repeated row and takes each remaining row once, whole. A row
@@ -1305,8 +1319,13 @@ as no pair.
   manifest asks for the version as `=1.1.0`, and every Cargo command of the block runs with `--locked` under
   that file, which `locked` holds to the commit's blob. At that version the crate takes a dependency through
   a feature alone, and a feature the crate is taken with stands in its line of the listing, so the filter
-  leaves such a line to the `cmp`. A change that ends the block here asks a ruling of its
-  own: another version, path or feature of one of the three crates, a fourth crate's line, or another
+  leaves such a line to the `cmp`. The block makes no call of `depends` for `proc-macro2`, `quote` and `syn`
+  either, since Cargo refuses the same read for each. The tracked `Cargo.lock` holds the three from crates.io,
+  each with a checksum: `syn` 2.0.119 with the dependencies `proc-macro2`, `quote` and `unicode-ident`,
+  `quote` 1.0.47 with `proc-macro2`, and `proc-macro2` 1.0.107 with `unicode-ident`. The manifest asks for
+  `syn` as `=2.0.119` and for `proc-macro2` as `=1.0.107`, and the `cmp` compares the line of `unicode-ident`.
+  A change that ends the block here asks a ruling of its
+  own: another version, path or feature of one of the six crates, a seventh crate's line, or another
   dependency of `unit-test-attribute` or `kept-threads`, by name, version or source.
   A kind's first build writes its whole listing as the kind's, and a further
   tree of the start form compares its whole listing with that file.
