@@ -431,7 +431,7 @@ enum Unmoved {
 impl std::fmt::Display for Unmoved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Range => f.write_str("the sum is below zero or its bytes leave u64"),
+            Self::Range => f.write_str("the result is below zero or its bytes leave u64"),
             Self::Surplus(surplus) => write!(
                 f,
                 "the image's span grew {surplus} KiB more than its kept pages, so a start under \
@@ -1278,6 +1278,8 @@ fn a_moved_limit_is_held_to_its_range_by_its_result() {
     ];
     let range = Err(Unmoved::Range);
     assert_eq!(limits, [Ok(1_028), Ok(4), Ok(4), Ok(0), range]);
+    let said = Unmoved::Range.to_string();
+    assert_eq!(said, "the result is below zero or its bytes leave u64");
 }
 
 #[test]
