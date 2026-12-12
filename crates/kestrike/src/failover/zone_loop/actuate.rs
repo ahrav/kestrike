@@ -49,6 +49,12 @@
 //!   their plan positions, ahead of the write steps the plan puts behind them, so its write that fails on every
 //!   tick takes a write on every tick. The release of a census entry outside the view is no step of this rule: it
 //!   is not counted among the plan's write steps, is never a tried step, and runs last in every call.
+//!   A mark outlasts each survey that lists its shard and holds no records of it or no volume listing: such a
+//!   survey plans no step of the shard, or fewer, and the bound counts the ticks of the other surveys. The
+//!   stage of a `Replace` step's mark holds the survey's reading of the created volume's attachment as well:
+//!   attached, missing or unread. A survey that reads the other of attached and missing ends the mark, so a
+//!   naming write that failed holds back no attach request once the attachment is gone. A survey that leaves
+//!   the reading unread keeps the mark.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
 //!   retry and every detach that was never requested; then every other attach, every detach the loop requested
@@ -390,6 +396,15 @@ fn unread(view: &ZoneView, shard: Shard, volume: VolumeId) -> bool {
     }
 }
 
+/// `unsurveyed` treats `Ok(None)` for a listed shard's records as an incomplete survey.
+fn unsurveyed(view: &ZoneView, shard: Shard) -> bool {
+    let Some(held) = view.shards.iter().find(|held| held.shard == shard) else {
+        return false;
+    };
+    let records = held.records.as_ref().ok().and_then(Option::as_ref);
+    records.is_none() || view.volumes.is_err()
+}
+
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
     let found = view.hosts.iter().find(|held| held.entry.host == host)?;
     found.report.as_deref()
@@ -527,11 +542,28 @@ impl Found {
 /// the tick number of the last such call and, for a `Replace` step, the [`Stage`] that call's survey read.
 pub(crate) type Tried = Vec<(Step, u64, Option<Stage>)>;
 
-/// What a survey read of the records a shard's `Replace` step writes: the pending receipt's request, attempt and
-/// phase; three flags, the receipt's `held`, its `released`, and whether the shard record names the receipt's
-/// created volume spare; and that volume's state and event count. `None` for a shard with no pending receipt. A
-/// write of the step that commits changes the value, and so does the operator's release of a hold.
-pub(crate) type Stage = Option<(Request, u32, Phase, [bool; 3], Option<(VolumeState, usize)>)>;
+/// What a survey read of a shard's `Replace` step: `None` for a shard with no pending receipt.
+pub(crate) type Stage = Option<Staged>;
+
+/// The readings of one survey that [`Staged::stands`] compares across surveys. `receipt` holds the pending
+/// receipt's request, attempt and phase and three flags: the receipt's `held`, its `released`, and whether the
+/// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
+/// `landed` holds the attachment reading for the created volume ([`landed`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Staged {
+    receipt: (Request, u32, Phase, [bool; 3]),
+    recorded: Option<(VolumeState, usize)>,
+    landed: Option<bool>,
+}
+
+impl Staged {
+    /// Whether `read`, a later survey's value, is this stage: `receipt` and `recorded` are equal, and the two
+    /// `landed` values are equal or one of them is `None`.
+    fn stands(&self, read: &Self) -> bool {
+        let records = (self.receipt, self.recorded) == (read.receipt, read.recorded);
+        records && (self.landed.is_none() || read.landed.is_none() || self.landed == read.landed)
+    }
+}
 
 /// The record the survey read of `made`, the volume a shard's pending receipt records as created.
 fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
@@ -540,21 +572,30 @@ fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
     read.find(|volume| volume.volume == made)
 }
 
+/// `landed` checks the first listing row matching `made` against the instance that `view.directory` names for
+/// the host of the volume's first event (`attachments::check`). `None` is unread: the listing failed or holds
+/// no row matching `made`, `created(held, made)` returns `None`, the matching record has no events, or
+/// `view.directory.host(host)` returns `None`.
+fn landed(view: &ZoneView, held: &ShardRecords, made: VolumeId) -> Option<bool> {
+    let host = created(held, made)?.events.first()?.host;
+    let entry = view.directory.host(host)?;
+    let rows = view.volumes.as_ref().ok()?;
+    let row = rows.iter().find(|row| row.volume == made)?;
+    Some(check(&row.attachments, &entry.instance, []).is_ok())
+}
+
 fn stage(view: &ZoneView, shard: Shard) -> Stage {
     let held = records(view, shard)?;
     let receipt = pending(held)?;
     let made = receipt.phase.volume();
     let volume = made.and_then(|made| created(held, made));
     let named = (held.record.spare).is_some_and(|(spare, _)| Some(spare) == made);
-    let recorded = volume.map(|volume| (volume.state, volume.events.len()));
     let flags = [receipt.held, receipt.released, named];
-    Some((
-        receipt.request,
-        receipt.attempt,
-        receipt.phase,
-        flags,
-        recorded,
-    ))
+    Some(Staged {
+        receipt: (receipt.request, receipt.attempt, receipt.phase, flags),
+        recorded: volume.map(|volume| (volume.state, volume.events.len())),
+        landed: made.and_then(|made| landed(view, held, made)),
+    })
 }
 
 /// Whether `survey`'s plan reads `shard` as enrolling for a fresh need.
@@ -695,10 +736,21 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut stopped = BTreeSet::new();
         let steps = &survey.plan.steps;
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-        // WRITE-YIELD: a `Replace` step's mark ends once the survey reads another stage than the mark's.
-        self.tried.retain(|(tried, _, staged)| {
-            let planned = steps.iter().any(|held| tried_key(*held) == *tried);
-            planned && staged.is_none_or(|staged| staged == stage(view, tried.shard()))
+        // An incomplete survey preserves every mark in `self.tried` for the affected shard.
+        self.tried.retain_mut(|(tried, _, staged)| {
+            let shard = tried.shard();
+            if unsurveyed(view, shard) {
+                return true;
+            }
+            let stands = match (staged.as_mut(), stage(view, shard)) {
+                (None, _) => true,
+                (Some(Some(marked)), Some(read)) if marked.stands(&read) => {
+                    marked.landed = marked.landed.or(read.landed);
+                    true
+                }
+                (Some(marked), read) => marked.is_none() && read.is_none(),
+            };
+            stands && steps.iter().any(|held| tried_key(*held) == *tried)
         });
         let planned = |step: &Step| match *step {
             Step::Detach { shard, host } => detaching(view, shard, host),
@@ -887,12 +939,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
                 let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
-                let rows = view.volumes.as_ref().ok();
-                let row = rows.and_then(|rows| rows.iter().find(|row| row.volume == made));
-                let listed = attacher.and_then(|host| view.directory.host(host));
-                let landed = row.zip(listed).is_some_and(|(row, entry)| {
-                    check(&row.attachments, &entry.instance, []).is_ok()
-                });
+                let landed = landed(view, held, made) == Some(true);
                 admitted && available && live && requests && !landed
             }
         }

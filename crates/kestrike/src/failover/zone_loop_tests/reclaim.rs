@@ -97,6 +97,12 @@ fn record_third(cell: &Cell) -> Host {
 
 /// Records an attach entry of `third` on shard 1's volume through another reconciler; no attachment follows.
 pub(super) fn record_entry(cell: &Cell, third: Host) -> Host {
+    record_on(cell, 1, third)
+}
+
+/// A separate `Reconciler` records an attach entry for `third` on shard `number`'s volume, leaving the
+/// attachment state unchanged.
+pub(super) fn record_on(cell: &Cell, number: u32, third: Host) -> Host {
     let gate = StandbyGate::qualified();
     let mut recorder = Reconciler::new(reconciler_client(cell.store()));
     let peers: Vec<crate::failover::attachments::Peer> = (1..=cell.fixture.hosts)
@@ -112,8 +118,9 @@ pub(super) fn record_entry(cell: &Cell, third: Host) -> Host {
     };
     let bounds = *cell.bounds.bounds();
     let era = crate::failover::records::ERA;
+    let (of, on) = (shard(number), volume(number));
     recorder
-        .record_standby(&gate, shard(1), volume(1), third, era, &bounds, &binding)
+        .record_standby(&gate, of, on, third, era, &bounds, &binding)
         .unwrap();
     third
 }

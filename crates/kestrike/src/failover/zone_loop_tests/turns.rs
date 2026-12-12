@@ -20,7 +20,7 @@ use super::actuate::{Cell, owner, plant_record, reconciler_client, relist, shard
 use super::config::config_of;
 use super::directory::instance;
 use super::observe::{S, ZONE, error, in_use, volume};
-use super::reclaim::{record_entry, release_named, spread_partitions};
+use super::reclaim::{record_entry, record_on, release_named, spread_partitions};
 use super::replace::{issued_at, open_at, open_with, peer, receipt, record_of};
 use super::units::{empty_census, slot_host};
 use super::world::{AttachFault, DetachFault, Event};
@@ -1602,4 +1602,144 @@ fn a_replacement_s_attachment_that_ends_behind_the_survey_takes_its_request_on_t
     );
     assert_eq!(requests(&cell), 1);
     assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1);
+}
+
+/// A `Replace` step's mark ends when a survey reads its replacement's attachment gone. Shard 1's `Replace` step
+/// retains its mark after the naming write returns `Wait(Reason::Unknown)` and through a survey whose listing
+/// omits the replacement row. The replacement detaches before the next survey. Shard 4's `Reserve` consumes the sole write, leaving shards 1 and 2 to compete for the sole
+/// attach call. Once the survey clears its mark, shard 1 can compete for that call again.
+#[test]
+fn a_replace_step_whose_attachment_ended_after_a_failed_naming_takes_its_call_in_the_rotation() {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.writes_per_tick = 2;
+    config.replacements_inflight_max = 2;
+    let bounds = config.clone().validate().unwrap().with_calls(2);
+    let mut cell = Cell::with(12, 4, true, bounds);
+    cell.run_until(400, Cell::designated);
+    let before = [cell.shard(1), cell.shard(2)];
+    let fresh = cell.shard(4);
+    let unknown = AttachFault::Unknown { attached: false };
+    cell.fixture.world.faults.attach.extend([unknown; 256]);
+    for record in &before {
+        lose_volume(&mut cell, record);
+    }
+    let requests = |cell: &Cell, number: u32| {
+        let made = made(cell, number);
+        let calls = cell.attach_calls();
+        let of = |(volume, _): &&(VolumeId, InstanceId)| Some(*volume) == made;
+        calls.iter().filter(of).count()
+    };
+    cell.run_until(60, |cell| requests(cell, 1) > 0 && requests(cell, 2) > 0);
+    let first = made(&cell, 1).unwrap();
+    let attacher = instance(record_of(&cell, first).events[0].host.get());
+    cell.lose(fresh.owner.get());
+    cell.lose(fresh.standby.unwrap().get());
+    (cell.faults.borrow_mut().unwritten).push(Key::Standbys(ZONE));
+    let reserve_fails = |outcomes: &[Outcome]| {
+        let reserve = |outcome: &&Outcome| {
+            outcome.step.shard() == shard(4) && matches!(outcome.step, Step::Reserve { .. })
+        };
+        let verdict = outcomes.iter().find(reserve).map(|step| step.verdict);
+        verdict == Some(Verdict::Wait(Reason::Unknown))
+    };
+    let contended = (0..60).any(|_| reserve_fails(&cell.tick().1));
+    assert!(contended, "the fresh need's census write fails");
+    let marked = |cell: &Cell| {
+        let mut tried = cell.zone.tried.iter();
+        tried.any(|(step, ..)| step.shard() == shard(1) && matches!(step, Step::Replace { .. }))
+    };
+    assert!(!marked(&cell));
+    cell.fixture.world.attach(first, attacher);
+    (cell.faults.borrow_mut().unwritten).push(Key::Shard(shard(1)));
+    let (_, outcomes) = cell.tick();
+    let step = replace_of(&outcomes, 1).unwrap();
+    assert_eq!(
+        (step.verdict, step.replaced),
+        (Verdict::Wait(Reason::Unknown), None)
+    );
+    assert!(marked(&cell) && reserve_fails(&outcomes));
+    assert_eq!(cell.shard(1).spare, None);
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap().with_calls(1);
+    cell.zone.bounds = bounds.clone();
+    cell.bounds = bounds;
+    let rows = &mut cell.fixture.world.volumes;
+    let at = rows.iter().position(|row| row.volume == first).unwrap();
+    let row = rows.remove(at);
+    let (_, outcomes) = cell.tick();
+    assert!(marked(&cell) && reserve_fails(&outcomes));
+    cell.fixture.world.volumes.insert(at, row);
+    cell.fixture.world.detach(first, attacher);
+    (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Shard(shard(1)));
+    let mut turns = Vec::new();
+    for tick in 1..=6 {
+        let earlier = [requests(&cell, 1), requests(&cell, 2)];
+        let (_, outcomes) = cell.tick();
+        assert!(reserve_fails(&outcomes), "tick {tick}: {outcomes:?}");
+        turns.push([1, 2].map(|number| requests(&cell, number) - earlier[number as usize - 1]));
+    }
+    assert_eq!(turns, [[1, 0], [0, 1]].repeat(3));
+    assert_eq!(cell.shard(1).spare, None);
+}
+
+/// WRITE-YIELD marks survive a survey whose census read fails. At `writes_per_tick = 1`, each of three shards
+/// has a planned end for a lost host's attach, and the end writes for shards 1 and 2 each return
+/// `Wait(Reason::Unknown)` when attempted. The census read fails every third tick. Shard 3's end takes the
+/// fourth tick's write.
+#[test]
+fn a_census_read_that_fails_on_every_third_tick_leaves_a_third_shard_s_end_its_write() {
+    let mut config = config_of(8);
+    let mut cell = Cell::with(12, 3, true, config.clone().validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let records = [cell.shard(1), cell.shard(2), cell.shard(3)];
+    let named = |host: &Host| {
+        let names = |record: &ShardRecord| record.owner == *host || record.standby == Some(*host);
+        records.iter().any(names)
+    };
+    let free: Vec<Host> = (1..=12)
+        .map(crate::failover::sim::host)
+        .filter(|host| !named(host))
+        .collect();
+    cell.ends = false;
+    for number in 1..=3 {
+        let third = record_on(&cell, number, free[number as usize - 1]);
+        cell.lose(third.get());
+    }
+    let ends = |survey: &Survey| survey.plan.steps.iter().filter(|step| ending(step)).count();
+    let planned = (0..60).any(|_| ends(&cell.tick().0) == 3);
+    assert!(planned, "each shard's plan ends its lost host's attach");
+    cell.ends = true;
+    let failing = [1, 2].map(|number| Key::Volume(volume(number)));
+    cell.faults.borrow_mut().unwritten.extend(failing);
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap();
+    cell.zone.bounds = bounds.clone();
+    cell.bounds = bounds;
+    let mut turns: Vec<Vec<u32>> = Vec::new();
+    let mut ended = None;
+    for tick in 1..=7 {
+        let unread = tick % 3 == 0;
+        cell.faults.borrow_mut().unread = unread.then_some(Key::Standbys(ZONE));
+        let survey = cell.survey();
+        cell.faults.borrow_mut().unread = None;
+        assert_eq!(survey.plan.steps.is_empty(), unread, "{turns:?}");
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let unknown = |number: &u32| {
+            let failed = |outcome: &Outcome| {
+                outcome.step.shard() == shard(*number)
+                    && ending(&outcome.step)
+                    && outcome.verdict == Verdict::Wait(Reason::Unknown)
+            };
+            outcomes.iter().any(failed)
+        };
+        turns.push((1..=3).filter(unknown).collect());
+        if ended.is_none() && cell.volume(3).ended(free[2]) {
+            ended = Some(tick);
+        }
+    }
+    assert_eq!(ended, Some(4), "{turns:?}");
+    assert_eq!(turns[..4], [vec![1], vec![2], vec![], vec![]], "{turns:?}");
+    assert!(turns[4..].iter().flatten().count() >= 2, "{turns:?}");
 }
