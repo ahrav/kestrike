@@ -2175,12 +2175,14 @@ fn type_syntax_and_const_parameters_do_not_displace_a_declaration() {
 
 #[test]
 fn nested_modules_use_their_path_directory_and_active_attributes() {
-    let parent = r##"
+    let parent = concat!(
+        r##"
         #![allow(dead_code)]
         const NOTE: &str = r#"#[path = "child.rs"] mod decoy;"#;
         #[path = "generated"]
         mod inline {
-            #[cfg_attr(all(not(any()), any(test, all())), path = r"child.rs")]
+            "##,
+        r##"#[cfg_attr(all(not(any()), any(test, all())), path = r"child.rs")]
             #[doc = stringify!(mod not_the_owner)]
             pub(crate) mod r#owner;
             #[cfg(not(all()))]
@@ -2188,7 +2190,8 @@ fn nested_modules_use_their_path_directory_and_active_attributes() {
             mod never;
             fn send(rule: &str) { Violation { rule }; }
         }
-    "##;
+    "##
+    );
     let child = "mod leaf;";
     let leaf = "pub fn run() { super::super::send(\"nested\"); }";
     let corpus = ast_fixture(
