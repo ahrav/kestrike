@@ -419,12 +419,36 @@ fn a_get_two_minutes_of_the_storage_clock_behind_its_fill_hits() {
         link: Some(link),
         ..Plant::default()
     };
-    let requests = [fill(12, 1, 0), get(12, 0)];
+    let requests = [
+        fill(12, 1, 0),
+        fill(20, 1, 0),
+        invalidate(20, 1),
+        get(12, 0),
+    ];
     let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
     assert_eq!(ahead_ns.load(Ordering::Acquire), STEP_NS, "{tenured:?}");
     let seen = replied(&replies);
-    assert_eq!(seen[0], Replied::Acked, "{tenured:?}");
-    assert_eq!(hit(&seen[1]), Some(&bytes(12, 1, 0)[..]), "{seen:?}");
+    assert!(
+        seen[..3].iter().all(|told| *told == Replied::Acked),
+        "{seen:?}"
+    );
+    assert_eq!(hit(&seen[3]), Some(&bytes(12, 1, 0)[..]), "{seen:?}");
+
+    let warm = Run {
+        ticks_ns: &ticks,
+        ..Run::of(2)
+    };
+    let gets = [get(12, 0), get(20, 0)];
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        warm,
+        Plant::default(),
+        &gets,
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    let seen = replied(&replies);
+    assert_eq!(hit(&seen[0]), Some(&bytes(12, 1, 0)[..]), "{seen:?}");
+    assert_eq!(seen[1], Replied::Miss, "{seen:?}");
 }
 
 #[test]
