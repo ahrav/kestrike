@@ -18,7 +18,9 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::{CoveragePage, Layout};
 use crate::net::link::{Faults, Net, TxRelease};
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
-use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
+use crate::net::{
+    Invalidated, KIND_AT, Kind, Outcome as Fetched, REQUEST_AT, Status, UploadOutcome,
+};
 use crate::storage::DomainReport;
 use crate::storage::device::disk::CommandToken;
 use crate::storage::device::sim::{SimControl, Stage};
@@ -1706,8 +1708,10 @@ fn a_clock_that_panics_at_the_stop_s_first_reading_with_get_data_held_stops_the_
         }
         boot_ticks()
     };
+    let panicked = AtomicBool::new(false);
     let clock = || {
         if requested.load(Ordering::Acquire) {
+            panicked.store(true, Ordering::Release);
             panic!("the cell clock fails at the stop's first reading");
         }
         clock_us()
@@ -1722,6 +1726,15 @@ fn a_clock_that_panics_at_the_stop_s_first_reading_with_get_data_held_stops_the_
     let requests = [fill(28, 1, class), get(28, class)];
     let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
     assert!(held_at_stop.get() > 0, "GET data held at the stop");
+    assert!(
+        panicked.load(Ordering::Acquire),
+        "the stop read the cell clock: {tenured:?}"
+    );
+    assert_eq!(
+        tenured.ended.as_deref(),
+        Some("Exit::Rerun(Unwound)"),
+        "{tenured:?}"
+    );
     assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
     assert!(
         matches!(tenured.stopped, Stopped::Unfinished(_)),
@@ -1944,18 +1957,40 @@ fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_end
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
+    let (jump, shown) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let ticks = jumping(jump, Rc::clone(&shown));
+    let sends = Rc::new(RefCell::new((None::<u64>, Vec::<(u64, u64)>::new())));
+    let (sent, mut before_us) = (Rc::clone(&sends), 0);
+    let link: Link = Box::new(move |(request, ended), net| {
+        if ended.is_none() && request.is_some_and(|request| request.op == Op::Invalidate) {
+            let (started_us, made) = &mut *sent.borrow_mut();
+            started_us.get_or_insert(before_us);
+            net.retain(1, |bytes| {
+                let number = (bytes.get(REQUEST_AT..REQUEST_AT + 8))
+                    .and_then(|number| number.try_into().ok())
+                    .map(u64::from_be_bytes);
+                if let Some(number) = number.filter(|_| invalidates(bytes))
+                    && made.iter().all(|(sent, _)| *sent != number)
+                {
+                    made.push((number, before_us));
+                }
+                true
+            });
+        }
+        before_us = shown.get() / 1_000;
+    });
     let (plant, log) = logged(Plant {
         wait_us: Some(WAIT_US),
         high_past: 1,
+        link: Some(link),
         ..Plant::default()
     });
     let requests = [fill(6, 1, 0), invalidate(6, 1), get(6, 0)];
-    let (tenured, replies) = served(
-        (&mut rig, &mut doubled, &setup),
-        Run::of(1),
-        plant,
-        &requests,
-    );
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     assert_eq!(
         replied(&replies),
@@ -1964,13 +1999,19 @@ fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_end
     let wider = |seen: &Seen| matches!(seen, Seen::Unmatched(Invalidated { key, low: 1, high: 2, .. }) if *key == key_bytes(6));
     let seen = seen(&log);
     assert!(seen.iter().any(wider), "{seen:?}");
-    let answered = seen.iter().filter(|seen| wider(seen)).count() as u64;
-    let most = WAIT_US / ops::RESEND_US + 1;
-    assert!(
-        (2..=most).contains(&answered),
-        "one send each resend interval of the wait: {answered} answered, {seen:?}"
-    );
     assert!(seen.contains(&Seen::Late(Op::Invalidate)), "{seen:?}");
+    let (started_us, made) = &*sends.borrow();
+    let (resend_us, end_us) = (20_000, started_us.unwrap() + WAIT_US);
+    let most = (WAIT_US / resend_us + 1) as usize;
+    assert!((2..=most).contains(&made.len()), "{made:?}");
+    let spaced = |pair: &[(u64, u64)]| pair[1].1 - pair[0].1 >= resend_us;
+    assert!(made.windows(2).all(spaced), "{made:?}");
+    assert!(made.iter().all(|&(_, at_us)| at_us < end_us), "{made:?}");
+    let answered = seen.iter().filter(|seen| wider(seen)).count();
+    assert!(
+        answered <= made.len(),
+        "one answer a send at most: {seen:?}"
+    );
 }
 
 /// The link holds the first INVALIDATE, passes each resend, and delivers the held frame while the next get is in

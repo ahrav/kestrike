@@ -778,6 +778,20 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         .err()
         .unwrap_or_default();
     assert!(refused.contains("the layout's entry cap"), "{refused}");
+    let wide = Shape {
+        bytes: 128 << 20,
+        keys: 128,
+        ..shape()
+    };
+    let layout = sizing::sized(&wide, PATTERN, &BOUNDS).unwrap().layout;
+    let recorded = u64::from(layout.entries);
+    assert!(
+        recorded > sizing::object_slots(&wide).unwrap(),
+        "{layout:?}"
+    );
+    let built = sizing::storage(&wide, PATTERN, &layout).unwrap();
+    let pool = built.pool_report().unwrap().descriptor.slot_count;
+    assert_eq!(pool as u64, recorded, "{layout:?}");
     let packed = Shape {
         keys: 300,
         ..shape()
