@@ -1777,6 +1777,47 @@ fn a_repeated_row_with_another_capacity_or_stated_layout_is_unlisted() {
     assert!(same[0].layout.is_some());
 }
 
+#[test]
+fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_layout() {
+    let stated = tag(LAYOUT_TAG, "64/3/2/1");
+    let unread = "<item><key><k>Name</k></key><value>x</value></item>";
+    let row = |id: &str, tags: &str| {
+        let row = volume_row(id, "in-use", &[]);
+        let tags = format!("<size>500</size><tagSet>{tags}</tagSet>");
+        row.replacen("<size>500</size>", &tags, 1)
+    };
+    let (twice, other) = ("vol-00000000000000d01", "vol-00000000000000d02");
+    let paged = |second: &str| {
+        let rows = row(twice, &stated) + &row(other, &stated) + &row(twice, second);
+        let volumes = ok(&format!(
+            "<DescribeVolumesResponse><volumeSet>{rows}</volumeSet></DescribeVolumesResponse>"
+        ));
+        let statuses =
+            ok("<DescribeVolumeStatusResponse><volumeStatusSet/></DescribeVolumeStatusResponse>");
+        zone(vec![volumes, statuses], 1).0
+    };
+    let layouts = |view: Vec<ListedVolume>| {
+        let layouts = view
+            .iter()
+            .map(|row| (row.volume.as_str().to_owned(), row.layout));
+        layouts.collect::<Vec<_>>()
+    };
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 2,
+        entries: 1,
+    };
+    let same = layouts(paged(&stated).unwrap());
+    let all = [twice, other, twice].map(|id| (id.to_owned(), Some(layout)));
+    assert_eq!(same, all, "the control rows");
+    let mixed = layouts(paged(&format!("{stated}{unread}")).unwrap());
+    let kept = [(twice, None), (other, Some(layout)), (twice, None)];
+    assert_eq!(mixed, kept.map(|(id, layout)| (id.to_owned(), layout)));
+    let retagged = paged(&tag(LAYOUT_TAG, "64/3/2/2"));
+    assert_eq!(retagged, Err(Unlisted), "two readable copies that differ");
+}
+
 /// An item whose key is repeated or nested can hide a second layout tag,
 /// so a row that holds one beside a well-formed `kestrike:layout` item
 /// lists with its capacity and the stated layout `None`. The same layout
@@ -1789,6 +1830,11 @@ fn an_item_with_an_unreadable_key_leaves_the_row_s_layout_unstated() {
         format!("<item><key>{LAYOUT_TAG}</key><key>Name</key><value>65/3/2/1</value></item>"),
         format!("<item><key><k>{LAYOUT_TAG}</k></key><value>65/3/2/1</value></item>"),
         "<item><value>65/3/2/1</value></item>".to_owned(),
+        "<item><key/><value>65/3/2/1</value></item>".to_owned(),
+        format!("<item><key>Name</key><value><key>{LAYOUT_TAG}</key></value></item>"),
+        format!(
+            "<item><key>Name</key><tag><key>{LAYOUT_TAG}</key></tag><value>65/3/2/1</value></item>"
+        ),
     ];
     for item in &hidden {
         for tags in [format!("{stated}{item}"), format!("{item}{stated}")] {

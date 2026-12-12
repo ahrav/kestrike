@@ -30,7 +30,9 @@
 //!   exactly one item under the key `LAYOUT_TAG` and that item's value is
 //!   the text `VolumeActions` writes for a layout; a row with no such
 //!   item, with several, with another value, or with an item whose key is
-//!   absent, repeated or nested states none. A volume the
+//!   absent, empty, repeated or nested, or whose key or value holds an
+//!   element, states none. Two rows of one volume that differ only in that
+//!   one holds such an item both list with no stated layout. A volume the
 //!   status listing leaves out reads `insufficient-data`, which the loop's
 //!   volume memory treats as no value, and the status of a volume the volume
 //!   listing leaves out is dropped. A volume row repeated with the same
@@ -44,7 +46,7 @@
 //!   for one volume make the view `Unlisted`, as does any page failure. A
 //!   zone other than the listing's is `Unlisted` before any request.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kestrike::failover::attachments::{ControlPlane, Unlisted};
 use kestrike::failover::records::{Layout, VolumeId};
@@ -155,7 +157,7 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     state: state.ok_or(Unlisted)?,
                     attachments: attachment_entries(item)?,
                     units: capacity(item)?,
-                    layout: stated_layout(item)?,
+                    tags: stated_layout(item)?,
                 };
                 match rows.insert(volume, listed.len()) {
                     Some(prior) if !same_row(&listed[prior].1, &row) => Err(Unlisted),
@@ -178,6 +180,10 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     _ => Ok(()),
                 }
             })?;
+        let unread = |row: &(VolumeId, Row)| row.1.tags == Tags::Unread;
+        let unread: BTreeSet<VolumeId> = (listed.iter().filter(|row| unread(row)))
+            .map(|(volume, _)| *volume)
+            .collect();
         Ok(listed
             .into_iter()
             .map(|(volume, row)| {
@@ -190,7 +196,10 @@ impl<W: Wire, C: Clock> VolumeSource for Volumes<W, C, ZoneListing> {
                     },
                     attachments: row.attachments,
                     units: row.units,
-                    layout: row.layout,
+                    layout: match row.tags {
+                        Tags::Read(layout) if !unread.contains(&volume) => layout,
+                        _ => None,
+                    },
                 }
             })
             .collect())
@@ -203,14 +212,19 @@ struct Row {
     state: ListedVolumeState,
     attachments: Vec<String>,
     units: u64,
-    layout: Option<Layout>,
+    tags: Tags,
 }
 
-/// Whether two rows of one volume agree: the same state, capacity and
-/// stated layout, and the same attachment entries counted with repeats, in
-/// any order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tags {
+    Read(Option<Layout>),
+    Unread,
+}
+
 fn same_row(first: &Row, second: &Row) -> bool {
-    (first.state, first.units, first.layout) == (second.state, second.units, second.layout)
+    let tags = [first.tags, second.tags];
+    (first.state, first.units) == (second.state, second.units)
+        && (tags[0] == tags[1] || tags.contains(&Tags::Unread))
         && sorted(&first.attachments) == sorted(&second.attachments)
 }
 
@@ -245,20 +259,23 @@ fn capacity(volume: &Element) -> Result<u64, Unlisted> {
 /// with an item whose key is absent, repeated or nested: such an item can
 /// hide a second layout tag. A `tagSet` that is no set of items is
 /// `Unlisted`.
-fn stated_layout(volume: &Element) -> Result<Option<Layout>, Unlisted> {
+fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
     if !volume.children.iter().any(|child| child.name == "tagSet") {
-        return Ok(None);
+        return Ok(Tags::Read(None));
     }
     let tags = volume.items("tagSet").ok_or(Unlisted)?;
-    if tags.iter().any(|tag| tag.text_of("key").is_none()) {
-        return Ok(None);
+    let keyed = |tag: &Element| tag.text_of("key").is_some_and(|key| !key.is_empty());
+    let flat = |tag: &Element| tag.children.iter().all(|field| field.children.is_empty());
+    if !tags.iter().all(|tag| keyed(tag) && flat(tag)) {
+        return Ok(Tags::Unread);
     }
     let mut stated = tags
         .iter()
         .filter(|tag| tag.text_of("key") == Some(LAYOUT_TAG));
     let (first, second) = (stated.next(), stated.next());
     let value = first.filter(|_| second.is_none());
-    Ok(value.and_then(|tag| tagged_layout(tag.text_of("value")?)))
+    let layout = value.and_then(|tag| tagged_layout(tag.text_of("value")?));
+    Ok(Tags::Read(layout))
 }
 
 fn volume_id(item: &Element) -> Result<VolumeId, Unlisted> {
