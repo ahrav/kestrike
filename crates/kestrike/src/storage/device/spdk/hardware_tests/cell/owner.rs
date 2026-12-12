@@ -2106,8 +2106,8 @@ pub(crate) fn redrawn<T>(
     }
 }
 
-/// `condemned` returns true when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state.
-pub(crate) fn condemned(dir: &Path) -> Result<bool, Cut> {
+/// `condemned` is a read-only check. It returns `Ok(true)` when the retirement marker in `dir` holds the identity of the directory at the live store's name: a removal that published its marker and ended ahead of the store's rename leaves that state. Before creating a store, admission calls [`condemned_at_draw`], which also removes a marker that names no directory.
+pub(super) fn condemned(dir: &Path) -> Result<bool, Cut> {
     retirement_names(dir, crate::soak::STORE_DIR, &mount_root)
 }
 
