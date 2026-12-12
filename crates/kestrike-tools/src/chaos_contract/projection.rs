@@ -61,7 +61,7 @@ const UNNAMED: &str = "a dependency string of the lock file names no entry";
 const AMBIGUOUS: &str = "a dependency string of the lock file is ambiguous: it names several \
                          entries, or is no name, name and version, or name, version and source";
 const UNCHECKED: &str = "a reached entry of the lock file has no checksum";
-const UNPINNED: &str = "the workflow pins no single STABLE toolchain free of white space";
+const UNPINNED: &str = "the workflow pins no single STABLE toolchain of ASCII graphic bytes";
 
 impl Input {
     /// `of` gives the projection of a hashed path relative to the package's directory. `None`
@@ -130,11 +130,10 @@ struct Entry<'a> {
 /// `closure` refuses a last line with no line feed, a missing, repeated or late `version` line,
 /// a version other than 3 and 4, a `[metadata]` table, any other table, any other line, an entry
 /// with no name or version, and two entries of one name, version and source. It refuses a lock
-/// file with no entry or several entries named `kestrike-tools`. Of a reached entry it refuses a
-/// dependency string that names no entry, one that names several, one of more than three words
-/// or with a third word outside parentheses, and a missing checksum, except at the start entry.
-/// `closure` requires every dependency string to name exactly one entry, regardless of
-/// reachability.
+/// file with no entry or several entries named `kestrike-tools`. Of every entry, reached or
+/// unreached, it refuses a dependency string that names no entry, one that names several, and one
+/// of more than three words or with a third word outside parentheses. Of a reached entry it
+/// refuses a missing checksum, except at the start entry.
 fn closure(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let (header, entries) = entries(bytes)?;
     let edges = edges(bytes, &entries)?;
@@ -393,8 +392,9 @@ fn named(line: &[u8], entries: &[Entry<'_>]) -> Result<usize, &'static str> {
 ///
 /// # Errors
 ///
-/// `pin` refuses a text with no pin or several, and a pin with a space, a tab, a vertical tab or
-/// a form feed.
+/// `pin` refuses a text with no pin or several, and a pin with a byte outside 0x21 to 0x7E, the
+/// ASCII graphic bytes. The launcher's `[[:space:]]` test passes a pin of those bytes under every
+/// locale, so the launcher builds with each pin whose line `pin` gives.
 fn pin(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let quote = |from: usize| Some(from + bytes[from..].iter().position(|byte| *byte == b'"')?);
     let ends = |byte: &u8| matches!(byte, b'\n' | b'\r');
@@ -423,8 +423,7 @@ fn pin(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let Some((start, pinned)) = found.filter(|_| pins == 1) else {
         return Err(refused(0, UNPINNED));
     };
-    let spaces = |byte: &u8| matches!(byte, b'\t'..=b'\r' | b' ');
-    if bytes[pinned.clone()].iter().any(spaces) {
+    if !bytes[pinned.clone()].iter().all(u8::is_ascii_graphic) {
         return Err(refused(0, UNPINNED));
     }
     let rest = &bytes[pinned.end..];

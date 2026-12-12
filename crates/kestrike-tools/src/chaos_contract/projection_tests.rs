@@ -517,19 +517,9 @@ fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
             "  STABLE: \"*\"\n",
         ),
         (
-            "NUL in the value",
-            lf.replace(quoted, "\"1.99\0.0\""),
-            "  STABLE: \"1.99\0.0\"\n",
-        ),
-        (
-            "a control byte in the value",
-            lf.replace(quoted, "\"1.99\u{2}.0\u{7f}\""),
-            "  STABLE: \"1.99\u{2}.0\u{7f}\"\n",
-        ),
-        (
-            "bytes above ASCII in the value",
-            lf.replace(quoted, "\"1.99\u{a0}.0\u{2003}\""),
-            "  STABLE: \"1.99\u{a0}.0\u{2003}\"\n",
+            "the first and the last ASCII graphic byte",
+            lf.replace(quoted, "\"!~\""),
+            "  STABLE: \"!~\"\n",
         ),
         (
             "the closing quote at the end",
@@ -541,11 +531,18 @@ fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
         assert_eq!(pin(&text).as_deref(), Some(expected), "{row}");
     }
     assert_eq!(pin(&lf), line);
-    let raw = b"env:\r\n  STABLE: \"1.99\xff.0\"\r\n";
-    let mut taken = Vec::new();
-    let read = Input::Pin.project(raw, &mut |part| taken.extend_from_slice(part));
-    assert_eq!(read, Ok(()), "a byte that is no UTF-8");
-    assert_eq!(taken, b"  STABLE: \"1.99\xff.0\"\n");
+    for raw in [
+        &b"env:\r\n  STABLE: \"1.99\xff.0\"\r\n"[..],
+        b"env:\n  STABLE: \"1.99.0\x80\"\n",
+        b"env:\n  STABLE: \"\xe2\x80\"\n",
+    ] {
+        let mut taken = Vec::new();
+        let read = Input::Pin.project(raw, &mut |part| taken.extend_from_slice(part));
+        let refusal = read.expect_err("a byte that is no UTF-8");
+        assert_eq!(refusal.line(), 0, "{raw:?}");
+        assert!(refusal.reason().contains("no single STABLE"), "{raw:?}");
+        assert_eq!(taken, b"", "a refused pin passes the sink no byte: {raw:?}");
+    }
     let refused: Vec<(&str, String)> = vec![
         ("text before the key", lf.replace("  STABLE", "  x STABLE")),
         (
@@ -573,6 +570,32 @@ fn the_pin_line_is_the_line_of_the_launcher_s_one_pin() {
         (
             "value with a form feed",
             lf.replace(quoted, "\"1.99\u{c}.0\""),
+        ),
+        ("NUL in the value", lf.replace(quoted, "\"1.99\0.0\"")),
+        (
+            "the byte 0x02 in the value",
+            lf.replace(quoted, "\"1.99\u{2}.0\""),
+        ),
+        (
+            "the byte 0x1f ahead of the value",
+            lf.replace(quoted, "\"\u{1f}1.99.0\""),
+        ),
+        (
+            "the byte 0x7f behind the value",
+            lf.replace(quoted, "\"1.99.0\u{7f}\""),
+        ),
+        (
+            "U+00A0 in the value",
+            lf.replace(quoted, "\"1.99\u{a0}.0\""),
+        ),
+        (
+            "U+2003 in the value",
+            lf.replace(quoted, "\"1.99\u{2003}.0\""),
+        ),
+        ("U+2003 alone", lf.replace(quoted, "\"\u{2003}\"")),
+        (
+            "a letter above ASCII in the value",
+            lf.replace(quoted, "\"1.99.0-\u{e9}\""),
         ),
         ("an empty file", String::new()),
     ];

@@ -1371,22 +1371,29 @@ fn each_fault_names_the_change_that_puts_it_right() {
 }
 
 /// `closure_of` derives the lock file's closure of the tools package by a reading of its own:
-/// the blocks between blank lines, the `version` line of the first, and each block the tools
-/// package's block reaches through its quoted dependency lines.
+/// each entry runs from a line `[[package]]` to the line ahead of the next blank line, the
+/// `version` line is the one ahead of the first entry, and the closure holds each entry the
+/// tools package's entry reaches through its quoted dependency lines.
 fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
-    let blocks: Vec<&str> = lock
-        .split("\n\n")
-        .map(|block| block.trim_matches('\n'))
-        .filter(|block| !block.is_empty())
+    let lines: Vec<&str> = lock.lines().collect();
+    let starts: Vec<usize> = (0..lines.len())
+        .filter(|at| lines[*at] == "[[package]]")
         .collect();
-    let field = |block: &str, key: &str| {
-        let line = block.lines().find_map(|line| line.strip_prefix(key));
+    let blocks: Vec<&[&str]> = starts
+        .iter()
+        .map(|start| {
+            let behind = &lines[*start..];
+            let length = behind.iter().position(|line| line.is_empty());
+            &behind[..length.unwrap_or(behind.len())]
+        })
+        .collect();
+    let field = |block: &[&str], key: &str| {
+        let line = block.iter().find_map(|line| line.strip_prefix(key));
         line.map(|rest| rest.trim_matches('"').to_owned())
     };
     let entries: Vec<(usize, String, String, Option<String>)> = blocks
         .iter()
         .enumerate()
-        .filter(|(_, block)| block.starts_with("[[package]]"))
         .map(|(at, block)| {
             let name = field(block, "name = ").expect("an entry has a name");
             let version = field(block, "version = ").expect("an entry has a version");
@@ -1413,7 +1420,7 @@ fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
     let mut pending: Vec<usize> = reached.iter().copied().collect();
     while let Some(at) = pending.pop() {
         let listed = blocks[at]
-            .lines()
+            .iter()
             .filter_map(|line| line.strip_prefix(" \""));
         for string in listed.map(|rest| rest.trim_end_matches("\",")) {
             let next = named(string);
@@ -1422,14 +1429,13 @@ fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
             }
         }
     }
-    let version = blocks[0]
-        .lines()
-        .find(|line| line.starts_with("version = "));
+    let ahead = &lines[..starts.first().copied().unwrap_or(lines.len())];
+    let version = ahead.iter().find(|line| line.starts_with("version = "));
     let mut text = format!("{}\n", version.expect("the lock file's version line"));
     let mut packages = Vec::new();
     for (at, name, version, _) in &entries {
         if reached.contains(at) {
-            text.push_str(&format!("\n{}\n", blocks[*at]));
+            text.push_str(&format!("\n{}\n", blocks[*at].join("\n")));
             packages.push((name.clone(), version.clone()));
         }
     }
@@ -1437,16 +1443,23 @@ fn closure_of(lock: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// `pin_line_of` gives the workflow's line that starts, behind spaces and tabs, with
-/// `STABLE: "`, and a line feed.
-fn pin_line_of(workflow: &str) -> String {
-    let pinned = |line: &&str| {
+/// `STABLE: "`, and a line feed. It gives `None` where the pin, the text up to the next `"`,
+/// holds a character outside `!` to `~`.
+fn pin_line_of(workflow: &str) -> Option<String> {
+    fn pin(line: &str) -> Option<&str> {
         let rest = line.trim_start_matches([' ', '\t']);
-        let value = rest.strip_prefix("STABLE: \"");
-        value.is_some_and(|value| value.find('"').is_some_and(|end| end > 0))
-    };
+        let value = rest.strip_prefix("STABLE: \"")?;
+        let end = value.find('"').filter(|end| *end > 0)?;
+        Some(&value[..end])
+    }
+    let pinned = |line: &&str| pin(line).is_some();
     let lines: Vec<&str> = workflow.split(['\n', '\r']).filter(pinned).collect();
     assert_eq!(lines.len(), 1, "one line with a pin: {lines:?}");
-    format!("{}\n", lines[0])
+    let graphic = |letter: char| ('!'..='~').contains(&letter);
+    pin(lines[0])?
+        .chars()
+        .all(graphic)
+        .then(|| format!("{}\n", lines[0]))
 }
 
 /// `projected` names the two build inputs a digest holds as a projection, by the case's own list.
@@ -1468,7 +1481,7 @@ fn hashed(path: &str, bytes: &[u8]) -> String {
     let text = std::str::from_utf8(bytes).unwrap_or_else(|_| panic!("{path}: UTF-8"));
     let derived = match input {
         Input::Lock => closure_of(text).0,
-        Input::Pin => pin_line_of(text),
+        Input::Pin => pin_line_of(text).unwrap_or_else(|| panic!("{path}: the pin's characters")),
     };
     let digest = input
         .sha256(bytes)
@@ -2808,7 +2821,7 @@ fn the_chaos_judges_hash_what_the_chaos_tools_reach() {
         }
     }
     let workflow = read("../../.github/workflows/agent-checks.yml");
-    let line = pin_line_of(&workflow);
+    let line = pin_line_of(&workflow).expect("the checkout's pin holds `!` to `~` alone");
     hashed(
         "../../.github/workflows/agent-checks.yml",
         workflow.as_bytes(),
@@ -3201,11 +3214,90 @@ fn the_case_s_readings_and_the_reader_agree_behind_blank_lines_and_beside_lines_
         assert_ne!(text, PLANTED_WORKFLOW, "{row}");
         assert_eq!(hashed(workflow, text.as_bytes()), pin, "{row}");
     }
-    let nul = with("1.99.0", "1.99\0.0");
+    let graphic = with("1.99.0", "!~");
     assert_eq!(
-        hashed(workflow, nul.as_bytes()),
-        hexdigest(b"  STABLE: \"1.99\0.0\"\n"),
-        "a NUL byte in the pin"
+        hashed(workflow, graphic.as_bytes()),
+        hexdigest(b"  STABLE: \"!~\"\n"),
+        "the first and the last ASCII graphic byte"
+    );
+    let outside: [(&str, &[u8]); 7] = [
+        ("a NUL byte", b"1.99\0.0"),
+        ("a tab", b"1.99\t.0"),
+        ("a space", b"1.99 .0"),
+        ("the byte 0x7f", b"1.99.0\x7f"),
+        ("U+00A0", "1.99\u{a0}.0".as_bytes()),
+        ("U+2003", "1.99\u{2003}.0".as_bytes()),
+        ("a byte that is no UTF-8", b"1.99\xff.0"),
+    ];
+    for (row, pin) in outside {
+        let bytes = [b"env:\n  STABLE: \"", pin, b"\"\njobs:\n"].concat();
+        assert_eq!(pin_line_of(&String::from_utf8_lossy(&bytes)), None, "{row}");
+        let refusal = Input::Pin.sha256(&bytes).expect_err(row);
+        assert!(refusal.reason().contains("no single STABLE"), "{row}");
+    }
+}
+
+/// The lock file of [`PLANTED_LOCK`] with `held`, which the tools package reaches, as the first
+/// entry on the line behind the `version` line.
+const HEADED_LOCK: &str = "\
+version = 4
+[[package]]
+name = \"held\"
+version = \"1.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+checksum = \"0000000000000000000000000000000000000000000000000000000000000000\"
+
+[[package]]
+name = \"beside\"
+version = \"0.1.0\"
+
+[[package]]
+name = \"kestrike-tools\"
+version = \"0.1.0\"
+dependencies = [
+ \"held\",
+]
+";
+
+#[test]
+fn the_case_s_reading_and_the_reader_take_a_reached_first_entry_on_the_line_behind_the_version() {
+    let lock = "../../Cargo.lock";
+    let beside = "[[package]]\nname = \"beside\"\nversion = \"0.1.0\"\n\n";
+    let held = HEADED_LOCK
+        .replacen(beside, "", 1)
+        .replacen("version = 4\n", "version = 4\n\n", 1);
+    assert_eq!(held.matches("[[package]]").count(), 2);
+    let rows = [
+        (
+            "the entry on the line behind the version",
+            HEADED_LOCK.to_owned(),
+        ),
+        (
+            "a blank line between the version and the entry",
+            HEADED_LOCK.replacen("version = 4\n", "version = 4\n\n", 1),
+        ),
+        (
+            "a comment ahead of the version",
+            format!("# This file is generated by Cargo.\n{HEADED_LOCK}"),
+        ),
+        ("blank lines at the end", format!("{HEADED_LOCK}\n\n")),
+    ];
+    for (row, text) in &rows {
+        let (closure, packages) = closure_of(text);
+        let names: Vec<&str> = packages.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["held", "kestrike-tools"], "{row}");
+        assert_eq!(closure, held, "{row}");
+        assert_eq!(
+            hashed(lock, text.as_bytes()),
+            hexdigest(held.as_bytes()),
+            "{row}"
+        );
+    }
+    let whole = HEADED_LOCK.replace("version = \"1.0.0\"", "version = \"1.0.1\"");
+    assert_ne!(
+        hashed(lock, whole.as_bytes()),
+        hexdigest(held.as_bytes()),
+        "the first entry's bytes stand in the closure"
     );
 }
 
@@ -3651,10 +3743,11 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
             println!("{digest}  {path}");
         }
     }
+    let line = pin_line_of(&text).expect("the checkout's pin holds `!` to `~` alone");
     println!(
         "projection {}  {workflow}: the line {:?}",
-        hexdigest(pin_line_of(&text).as_bytes()),
-        pin_line_of(&text).trim_end()
+        hexdigest(line.as_bytes()),
+        line.trim_end()
     );
     let lock = fs::read_to_string(top().join("Cargo.lock"))
         .unwrap_or_else(|error| panic!("Cargo.lock: {error}"));
