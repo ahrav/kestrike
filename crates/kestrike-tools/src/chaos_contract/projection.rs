@@ -136,8 +136,10 @@ struct Entry<'a> {
 /// refuses a missing checksum, except at the start entry.
 fn closure(bytes: &[u8], sink: &mut dyn FnMut(&[u8])) -> Result<(), Refused> {
     let (header, entries) = entries(bytes)?;
-    let edges = edges(bytes, &entries)?;
-    let reached = reached(&entries, &edges)?;
+    for entry in &entries {
+        listed(bytes, entry, &entries).try_for_each(|named| named.map(drop))?;
+    }
+    let reached = reached(bytes, &entries)?;
     sink(&bytes[header]);
     for (entry, _) in entries
         .iter()
@@ -312,21 +314,19 @@ fn close<'a>(open: Open<'a>, end: usize, before: &[Entry<'a>]) -> Result<Entry<'
     })
 }
 
-/// `edges` resolves every dependency string before `reached` determines reachability.
-fn edges(bytes: &[u8], entries: &[Entry<'_>]) -> Result<Vec<Vec<usize>>, Refused> {
-    let listed = |entry: &Entry<'_>| {
-        let lines = bytes[entry.dependencies.clone()].split_inclusive(|byte| *byte == b'\n');
-        let named = lines
-            .zip(entry.listed..)
-            .map(|(line, number)| named(line, entries).map_err(|reason| refused(number, reason)));
-        named.collect()
-    };
-    entries.iter().map(listed).collect()
+fn listed<'a>(
+    bytes: &'a [u8],
+    entry: &'a Entry<'_>,
+    entries: &'a [Entry<'_>],
+) -> impl Iterator<Item = Result<usize, Refused>> + 'a {
+    let lines = bytes[entry.dependencies.clone()].split_inclusive(|byte| *byte == b'\n');
+    let numbered = lines.zip(entry.listed..);
+    numbered.map(|(line, number)| named(line, entries).map_err(|reason| refused(number, reason)))
 }
 
-/// `reached` marks the entries reachable from the `kestrike-tools` entry along `edges`, that
-/// entry included.
-fn reached(entries: &[Entry<'_>], edges: &[Vec<usize>]) -> Result<Vec<bool>, Refused> {
+/// `reached` marks the entries reachable from the `kestrike-tools` entry through their
+/// dependency strings, that entry included.
+fn reached(bytes: &[u8], entries: &[Entry<'_>]) -> Result<Vec<bool>, Refused> {
     let mut starts = entries
         .iter()
         .enumerate()
@@ -342,10 +342,11 @@ fn reached(entries: &[Entry<'_>], edges: &[Vec<usize>]) -> Result<Vec<bool>, Ref
         if at != start && !entry.checksum {
             return Err(refused(entry.line, UNCHECKED));
         }
-        for named in &edges[at] {
-            if !reached[*named] {
-                reached[*named] = true;
-                pending.push(*named);
+        for named in listed(bytes, entry, entries) {
+            let named = named?;
+            if !reached[named] {
+                reached[named] = true;
+                pending.push(named);
             }
         }
     }
