@@ -12,8 +12,8 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned_at_draw, drawn_behind_zero,
-    state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned_at_draw, drawn_behind_held_zero,
+    drawn_behind_zero, state_admitted, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -388,14 +388,19 @@ impl<'b> Sessions<'b> {
 
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
     ///
-    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state): in the binding file's head form it resolves in the directory the lock holds, whatever the path names by then. The start form makes no such read and resolves the removal by the lock's state path.
+    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
         let lock = &mut *self.lock;
         super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
         let held = super::binding::held_state(lock);
-        self.drawn = drawn_behind_zero(&held, || authorities(lock, count))?;
+        let named = held == lock.0.state_dir();
+        let draw = || authorities(lock, count);
+        self.drawn = match named {
+            true => drawn_behind_zero(&held, draw)?,
+            false => drawn_behind_held_zero(&held, draw)?,
+        };
         Ok(())
     }
 

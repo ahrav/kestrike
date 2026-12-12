@@ -2571,6 +2571,27 @@ fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the
     state::aside(&moved, &root).unwrap();
 }
 
+/// `drawn_behind_zero` holds a named state directory to the owner's rule on the entry itself. A link at the path to a private directory of this user is refused behind the first refused draw, with no second draw, and the directory behind the link keeps its store and every byte.
+#[test]
+fn a_refused_draw_removes_no_store_through_a_link_at_the_state_directory_s_path() {
+    let (scratch, aside) = (BuildScratch::new(), BuildScratch::new());
+    let (_lock, _) = stored(&scratch);
+    let link = aside.path().join("linked");
+    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    let stands = standing(scratch.path());
+    let mut calls = 0;
+    let refused = || {
+        calls += 1;
+        VecDeque::from([Err::<(), _>(Refused::new("store"))])
+    };
+    let drawn = drawn_behind_zero(&link, refused);
+    std::fs::remove_file(&link).unwrap();
+    let no_directory = Cut::new("the state directory is no private directory");
+    assert_eq!(drawn, Err(no_directory));
+    assert_eq!(calls, 1, "a refused removal was followed by a draw");
+    assert_eq!(standing(scratch.path()), stands);
+}
+
 /// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.
 #[test]
 fn a_draw_of_no_session_leaves_a_marker_that_names_no_directory_and_reaches_no_record_step() {

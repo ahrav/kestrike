@@ -2195,13 +2195,29 @@ fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut
     emptied(dir, &root, names)
 }
 
-/// After zeroing, `drawn_behind_zero` returns the first draw if every session succeeds. `dir` resolves to the state directory whose store supplies the sessions of `draw`: the directory's own path, or the path of a descriptor its caller holds on it, under which the removal stays in that directory whatever its name holds by then. A `Refused` session triggers [`state_private`] on `dir`, then [`retire_marked`] followed by [`remove_store_owned`]. If all succeed, `drawn_behind_zero` retries `draw` once. A cleanup failure or a second refusal yields `Err(Cut)`.
+/// After zeroing, `drawn_behind_zero` returns the first draw if every session succeeds. `dir` is the state directory whose store supplies the sessions of `draw`. A `Refused` session triggers [`retire_marked`] followed by [`remove_store_owned`] on `dir`, behind [`state_owner`], which refuses a link at the last component of `dir`. If all succeed, `drawn_behind_zero` retries `draw` once. A cleanup failure or a second refusal yields `Err(Cut)`.
 pub(crate) fn drawn_behind_zero<T>(
     dir: &Path,
     draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
 ) -> Result<VecDeque<Result<T, Refused>>, Cut> {
+    redrawn_behind_removal(dir, state_owner, draw)
+}
+
+/// `drawn_behind_held_zero` is [`drawn_behind_zero`] for `held`, the path of a descriptor its caller holds on the state directory. That path is a link to the directory, so the removal reads the directory behind it through [`state_private`], and every name of the removal resolves in the held directory, whatever the directory's own name holds by then.
+pub(crate) fn drawn_behind_held_zero<T>(
+    held: &Path,
+    draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
+) -> Result<VecDeque<Result<T, Refused>>, Cut> {
+    redrawn_behind_removal(held, state_private, draw)
+}
+
+fn redrawn_behind_removal<T>(
+    dir: &Path,
+    owner: fn(&Path) -> Result<u32, Cut>,
+    draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
+) -> Result<VecDeque<Result<T, Refused>>, Cut> {
     let retire = || {
-        let retired = state_private(dir).and_then(|owner| {
+        let retired = owner(dir).and_then(|owner| {
             retire_marked(dir, &mount_root, owner)?;
             remove_store_owned(dir, &mount_root, owner)
         });
