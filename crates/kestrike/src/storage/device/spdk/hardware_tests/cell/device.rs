@@ -219,13 +219,19 @@ fn taken(
     lock: &OwnerLock,
     drawn: Result<super::binding::Draw, Refused>,
 ) -> Result<ServingAuthority, Refused> {
-    let drawn = drawn?;
+    Ok(tenancy(lock, drawn?)?.authority)
+}
+
+/// `tenancy` propagates refusals from [`drawable`] before a deferred draw can create or open the store. It maps `drawn.take` errors to `Refused::new("store")`. The caller invokes `tenancy` after [`drawn_behind_zero`] finishes retrying draws, so either refusal ends the open.
+fn tenancy(
+    lock: &OwnerLock,
+    drawn: super::binding::Draw,
+) -> Result<super::binding::Tenancy, Refused> {
     drawable(lock)?;
-    let drawn = drawn.take(&lock.0).map_err(|error| {
+    drawn.take(&lock.0).map_err(|error| {
         noted("store", &error);
         Refused::new("store")
-    })?;
-    Ok(drawn.authority)
+    })
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
@@ -741,12 +747,9 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
-        let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&self.lock.0)))
-            .map_err(|_| Refused::new("store"))?
-            .map_err(|error| {
-                noted("store", &error);
-                Refused::new("store")
-            })?;
+        let lock = self.lock;
+        let drawn = catch_unwind(AssertUnwindSafe(|| tenancy(lock, drawn)))
+            .map_err(|_| Refused::new("store"))??;
         self.records = drawn.records;
         self.closed = 0;
         Ok(drawn.authority)

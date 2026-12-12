@@ -3373,7 +3373,7 @@ fn registration_refused(retained: bool) -> crate::native::RegistrationError {
     }
 }
 
-fn rig_under<'a, 'l>(
+pub(crate) fn rig_under<'a, 'l>(
     lock: &'l OwnerLock,
     env: &'a crate::native::Environment,
     arena: &'a BufferArena<TestPlatform>,
@@ -3475,6 +3475,45 @@ fn a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_
             "a driver stands behind {expected}, the only place of a Register or an Acquire"
         );
     }
+}
+
+/// The device rig's `authority` passes the draw's marker check ahead of each take. Sessions queued ahead of a removal that ended behind its marker are refused as `store`, with the rig's records, its count of closed reads and every entry of the state directory as they stood. Behind the finished removal the rig takes the first session of a new store and resets the count.
+#[test]
+fn the_device_rig_takes_no_queued_session_of_a_store_whose_removal_ended_behind_its_marker() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let queued = authorities(&mut lock, 2);
+    assert!(
+        queued.iter().all(Result::is_ok),
+        "premise: the draw ahead of the removal gives its sessions"
+    );
+    let cut = Cut::new("soak-store InputOutputError");
+    assert_eq!(cut_removal(dir, SYNC_BEHIND_MARKER), Err(cut));
+    assert_eq!(leftovers(dir), ["soak-store", RETIRING]);
+    let stands = entries(dir);
+
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+    rig.closed = 3;
+    for _ in 0..2 {
+        assert_eq!(rig.authority().err(), Some(Refused::new("store")));
+        assert!(rig.records.is_none() && rig.closed == 3);
+    }
+    assert!(rig.authorities.is_empty());
+    drop(rig);
+    assert_eq!(entries(dir), stands, "a refused take wrote the directory");
+
+    assert_eq!(remove_store(dir), Ok(()));
+    let queued = authorities(&mut lock, 1);
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+    rig.closed = 3;
+    let taken = VecDeque::from([rig.authority()]);
+    assert_eq!(numbers(&taken), [earlier[0]]);
+    assert_eq!(rig.closed, 0);
+    assert_eq!(leftovers(dir), ["soak-store"]);
 }
 
 fn handoff<'a, 'l>(rig: &mut Spdk<'a, 'l>, accepted: Pair) -> (Option<Pair>, Option<String>) {
