@@ -1261,8 +1261,8 @@ While the remedy is open, the operator does not:
   withholds it; a later count that withholds it again starts no new wait.
 - **Deviation:** RB-retirement's step 6 deviations apply. The spare's owner refuses its own format in turn: the
   spare was formatted by another build; stop and escalate. A count withholds the flip: the other shards' units
-  stand at the bound, for a flip that waits for the free unit; the zone reads a correlated hold; or a receipt
-  or a record stands unread or unknown (step M2). Serve no flip, with the request standing and the volume
+  stand at or above the bound, for a flip that waits for the free unit; the zone reads a correlated hold; or a
+  receipt or a record stands unread or unknown (step M2). Serve no flip, with the request standing and the volume
   retained, and count again on later ticks. At the timeout escalate to `{escalation_owner}` with the shards,
   the rows and the receipts that hold the units or the hold, or with the reads that failed.
 - **Retry or reconcile:** as RB-retirement step 6 states.
