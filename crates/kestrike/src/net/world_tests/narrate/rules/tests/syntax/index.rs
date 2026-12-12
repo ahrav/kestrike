@@ -146,6 +146,8 @@ struct Index {
     history_ending: bool,
     is_failure_impl: bool,
     is_trait_impl: bool,
+    /// The names of the macros whose parsed inputs enclose the visited
+    /// node, outermost first.
     macro_names: Vec<String>,
 }
 
@@ -419,6 +421,8 @@ impl Index {
     }
 
     fn constant(&mut self, ident: &Ident, expr: &Expr, ty: &syn::Type, local: bool) {
+        // The macro decides what its input expands to, so a header there
+        // counts as a possible declaration of the constant.
         if let Some(origin) = self.macro_names.last() {
             self.push(
                 ident.span(),
@@ -500,6 +504,7 @@ impl<'ast> Visit<'ast> for Index {
         for attr in &item.attrs {
             self.visit_attribute(attr);
         }
+        // The macro's expansion decides which modules its input declares.
         if let Some(origin) = self.macro_names.last() {
             if path.is_some() {
                 self.error(
@@ -507,7 +512,9 @@ impl<'ast> Visit<'ast> for Index {
                     format!("opaque {origin} can hide a module declaration"),
                 );
             }
-            return;
+            if item.content.is_none() {
+                return;
+            }
         }
         let part = modules::Part {
             name: name(&item.ident),
@@ -1121,7 +1128,9 @@ impl Index {
             match stmt {
                 Stmt::Item(Item::Const(item)) => {
                     if let Some(attrs) = self.checked_attrs(&item.attrs) {
-                        let value = if attrs.conditional {
+                        let value = if !self.macro_names.is_empty() {
+                            Value::Unknown("a macro's input declares the rule constant")
+                        } else if attrs.conditional {
                             Value::Unknown("conditional rule binding")
                         } else {
                             literal(&item.expr).map_or(
