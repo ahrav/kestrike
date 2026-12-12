@@ -1360,9 +1360,14 @@ fn a_fill_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>,
         link: Some(link),
         ..Plant::default()
     });
+    let ticks = paced();
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(1),
+        run,
         plant,
         &[fill(24, 1, 0), get(24, 0)],
     );
@@ -1410,9 +1415,14 @@ fn a_get_behind_blocked_sends(deadline_past_us: u64) -> (Tenured, Vec<Replied>, 
         link: Some(blocking(first_get)),
         ..Plant::default()
     });
+    let ticks = paced();
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(1),
+        run,
         plant,
         &[fill(25, 1, 0), get(25, 0), get(25, 0)],
     );
@@ -1480,9 +1490,11 @@ fn a_fill_cancelled_at_its_backstop_stays_in_flight_until_the_client_decides_it(
         link: Some(link),
         ..Plant::default()
     });
+    let ticks = paced();
     let run = Run {
         requested: Some(&requested),
         limit_s: 1,
+        ticks_ns: &ticks,
         ..Run::of(1)
     };
     let (tenured, _) = served(
