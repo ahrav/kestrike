@@ -891,3 +891,47 @@ fn a_detach_never_requested_takes_the_tick_s_one_call_ahead_of_a_standby_need_s_
     cell.tick();
     assert_eq!(calls_since(&cell, from), (Vec::new(), 1));
 }
+
+/// CALL-ROTATION's request time of a detach across a survey that reads no volume listing and so plans no detach.
+/// The fixture's five detaches stay listed at one call a tick beside shard 1's attach, which is accepted without
+/// landing on every request, and the zone's volume listing fails on every fourth tick. Each detach keeps its
+/// place across the failed listing, so the attach goes out again behind one call of each detach, on the ninth and
+/// the seventeenth tick. Once the detach requests land and the listing reads, the loop holds no request time of
+/// them.
+#[test]
+fn a_volume_listing_that_fails_on_every_fourth_tick_leaves_each_listed_detach_its_place() {
+    let mut cell = five_detaches_listed(1);
+    let lost = cell.shard(1).standby.unwrap();
+    cell.drops = false;
+    cell.lose(lost.get());
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 256]);
+    let mut turns: Vec<(Vec<u32>, usize)> = Vec::new();
+    for _ in 0..80 {
+        let from = cell.fixture.world.events().len();
+        let unread = turns.len() % 4 == 3;
+        cell.fixture.world.faults.volumes = unread;
+        let (survey, _) = cell.tick();
+        let planned = survey.plan.steps.iter().filter(attaching).count();
+        if !turns.is_empty() || planned > 0 {
+            assert_eq!(planned, usize::from(!unread));
+            turns.push(calls_since(&cell, from));
+        }
+        if turns.len() == 17 {
+            break;
+        }
+    }
+    let sent = |(at, turn): (usize, &(Vec<u32>, usize))| (turn.1 > 0).then_some(at + 1);
+    let sends: Vec<usize> = turns.iter().enumerate().filter_map(sent).collect();
+    assert_eq!(sends, [1, 9, 17], "{turns:?}");
+    for retry in turns[1..].chunks(8) {
+        let mut detaches: Vec<u32> = (retry.iter())
+            .flat_map(|(detaches, _)| detaches.clone())
+            .collect();
+        detaches.sort_unstable();
+        assert_eq!(detaches, [1, 2, 3, 4, 5], "{turns:?}");
+    }
+    assert_eq!(cell.zone.detach_turns.len(), 5);
+    cell.fixture.world.faults.volumes = false;
+    cell.fixture.world.faults.detach.clear();
+    cell.run_until(40, |cell| cell.zone.detach_turns.is_empty());
+}

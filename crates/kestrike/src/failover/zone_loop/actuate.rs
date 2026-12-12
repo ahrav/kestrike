@@ -55,17 +55,18 @@
 //!   never requested runs ahead of a fresh need's retry and of every standby need's attach: an instance that
 //!   leaves the zone frees its volume first. A detach whose instance stays listed comes due again each
 //!   `detach_settle_us` and then takes its turn in the third band by its last request: it keeps its request
-//!   time while the plan holds it, through its settle time. The steps of the third band so take its calls in
-//!   turn, and neither a retrying attach nor the detaches that stay listed hold the call budget against the
-//!   other or against a later detach's first request. The bound: a step of the third band that is due its
-//!   request waits behind at most one call of each other step of that band, since a step that sends its
-//!   request ranks behind it, and behind the first request of each detach never requested. A standby need's
-//!   attach that waits is so sent behind at most `d + a` such calls, within `⌈(d + a + 1) / c⌉` ticks, whatever
-//!   number of the `d` detaches the plan holds in that span stay listed: `a` counts the other attaches of the
-//!   third band and `c` the calls a tick leaves the `Attach` and `Detach` steps, `calls_per_tick` less the call
-//!   kept below. Its first request waits behind no detach requested before. The bound counts the ticks on which
-//!   no fresh need's attach takes a call and no step of the attach's shard stops it (ACKNOWLEDGED-ONLY), and
-//!   counts a step once each time it enters the plan. The loop reorders `Replace` steps for pending, unheld
+//!   time through its settle time, while the plan holds it and across each survey that lists its shard and
+//!   reads no records of it or no whole listing of its volume, which plans no detach. The steps of the third
+//!   band so take its calls in turn, and neither a retrying attach nor the detaches that stay listed hold the call
+//!   budget against the other or against a later detach's first request. The bound: a step of the third band
+//!   that is due its request waits behind at most one call of each other step of that band, since a step that
+//!   sends its request ranks behind it, and behind the first request of each detach never requested. A standby
+//!   need's attach that waits is so sent behind at most `d + a` such calls, within `⌈(d + a + 1) / c⌉` ticks,
+//!   whatever number of the `d` detaches the plan holds in that span stay listed: `a` counts the other attaches
+//!   of the third band and `c` the calls a tick leaves the `Attach` and `Detach` steps, `calls_per_tick` less the
+//!   call kept below. Its first request waits behind no detach requested before. The bound counts the ticks on
+//!   which no fresh need's attach takes a call and no step of the attach's shard stops it (ACKNOWLEDGED-ONLY),
+//!   and counts a step once each time it enters the plan. The loop reorders `Replace` steps for pending, unheld
 //!   receipts within their
 //!   original slots by `replace_call` rank: the step of the shard whose `Replace` step least recently spent a
 //!   call runs first, one that spent none before any other. The call is a create, a settling read or the
@@ -352,6 +353,19 @@ fn tried_key(step: Step) -> Step {
 fn detaching(view: &ZoneView, shard: Shard, host: Host) -> Option<(VolumeId, InstanceId)> {
     let active = &records(view, shard)?.active;
     Some((active.volume, active.latest(host)?.1.instance?))
+}
+
+/// Whether `view` leaves open that a detach on `volume` of `shard` is due: it lists the shard and holds no records
+/// of it, or reads `volume` as the shard's active volume and holds no whole listing of it. The plan holds a
+/// `Detach` step only over both reads.
+fn unread(view: &ZoneView, shard: Shard, volume: VolumeId) -> bool {
+    let Some(held) = view.shards.iter().find(|held| held.shard == shard) else {
+        return false;
+    };
+    match held.records.as_ref().ok().and_then(Option::as_ref) {
+        Some(records) => records.record.active == volume && view.listing(volume).is_none(),
+        None => true,
+    }
 }
 
 fn report(view: &ZoneView, host: Host) -> Option<&HostReport> {
@@ -667,7 +681,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             _ => None,
         };
         let planned: BTreeSet<(VolumeId, InstanceId)> = steps.iter().filter_map(planned).collect();
-        (self.detach_turns).retain(|entry, _| planned.contains(entry));
+        (self.detach_turns)
+            .retain(|entry, (shard, _)| planned.contains(entry) || unread(view, *shard, entry.0));
         let order = self.order(survey, view);
         budget.kept = u32::from(steps.iter().any(|step| self.calls(view, step)));
         let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
@@ -933,9 +948,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Replace` steps for pending, unheld receipts within their original slots by `replace_call` rank, breaking
     /// ties by plan order. An attach's time
     /// is its entry's last request; a detach's is the last detach request for its volume and instance, which
-    /// `actuate` keeps while the plan holds the detach. A detach with such a time runs in the third band, behind
-    /// the attaches and detaches of that band that were requested before it; a detach with none runs in the
-    /// second band.
+    /// `actuate` keeps while the plan holds the detach or the survey leaves it [`unread`]. A detach with such a
+    /// time runs in the third band, behind the attaches and detaches of that band that were requested before it;
+    /// a detach with none runs in the second band.
     fn order(&self, survey: &Survey, view: &ZoneView) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let fresh = |shard: Shard| fresh(survey, shard);
@@ -946,7 +961,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let detached = |shard: Shard, host: Host| {
             let entry = detaching(view, shard, host)?;
-            self.detach_turns.get(&entry).copied()
+            self.detach_turns.get(&entry).map(|&(_, at)| at)
         };
         let mut calls: Vec<usize> = (0..steps.len())
             .filter(|&at| matches!(steps[at], Step::Attach { .. } | Step::Detach { .. }))
