@@ -192,6 +192,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// Whether the loop's last detach request for `entry` is younger than `detach_settle_us` at `now_us`, which
+    /// is where the `Detach` step waits `Settling` and sends no repeat request (DETACH-LISTED).
+    pub(super) fn detach_settling(&self, entry: &(VolumeId, InstanceId), now_us: u64) -> bool {
+        let settle_us = self.bounds.config().detach_settle_us;
+        let last = self.detached.get(entry);
+        last.is_some_and(|last| now_us.saturating_sub(last.at_us) < settle_us)
+    }
+
     pub(super) fn detach(
         &mut self,
         tick: &mut Tick<'_>,
@@ -209,9 +217,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Moved), None);
         };
         let gone = event.kind == EventKind::Gone;
-        let settle_us = self.bounds.config().detach_settle_us;
-        let last = (event.instance).and_then(|instance| self.detached.get(&(volume, instance)));
-        if last.is_some_and(|last| tick.now_us.saturating_sub(last.at_us) < settle_us) {
+        let now_us = tick.now_us;
+        let settling = |instance| self.detach_settling(&(volume, instance), now_us);
+        if event.instance.is_some_and(settling) {
             return (Verdict::Wait(Reason::Settling), None);
         }
         let (ended, relisted) = if gone {

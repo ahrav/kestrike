@@ -4,9 +4,11 @@
 use crate::failover::arbiter::Partition;
 use crate::failover::loss::{Phase, SettleError};
 use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId};
+use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
-use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::status::ShardState;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
 
@@ -934,4 +936,209 @@ fn a_volume_listing_that_fails_on_every_fourth_tick_leaves_each_listed_detach_it
     cell.fixture.world.faults.volumes = false;
     cell.fixture.world.faults.detach.clear();
     cell.run_until(40, |cell| cell.zone.detach_turns.is_empty());
+}
+
+/// A zone at one enrollment unit, with an attach wait of one tick and a detach settle time of `settle` ticks, in
+/// which two fresh needs retry on every tick with no unit. Shards 1 and 2 each name a standby whose new attach
+/// is accepted without landing on every request, so each standby's first request is `attach_stuck_us` old and
+/// its slot holds no unit, and each shard's owner is lost. Shard 3's first standby was lost and replaced, and
+/// its entry is ended with its pair recorded, so the plan holds no detach of it. The three owners, hosts 2 to
+/// 4, share a partition, so no shard's standby is another shard's owner. The fixture is built at two calls a
+/// tick, the lowest budget validation admits, and returned at `calls`.
+fn two_fresh_retries_with_no_unit(settle: u64, calls: u32) -> Cell {
+    let mut config = config_of(8);
+    config.attach_settle_us = config.tick_us;
+    config.detach_settle_us = settle * config.tick_us;
+    config.attach_stuck_us = 12 * config.tick_us;
+    config.enroll_inflight_max = 1;
+    config.calls_per_tick = 2;
+    let bounds = config.validate_under_settle_floor(0).unwrap();
+    let mut cell = Cell::with(20, 3, true, bounds.clone());
+    let mut placed = cell.fixture.listing.clone().unwrap();
+    for entry in &mut placed.hosts {
+        let owner = (2..=4).contains(&entry.host.get());
+        entry.placement.partition = Partition(if owner { 99 } else { entry.host.get() as u32 });
+    }
+    cell.fixture.listing = Some(placed);
+    cell.run_until(600, Cell::designated);
+    let left = cell.shard(3).standby.unwrap();
+    cell.drops = false;
+    cell.lose(left.get());
+    cell.run_until(300, |cell| {
+        let named = cell.shard(3).standby;
+        let replaced =
+            named.is_some_and(|named| named != left && cell.volume(3).enrolled(named).is_some());
+        replaced && cell.volume(3).ended(left)
+    });
+    for number in [1, 2] {
+        let standby = cell.shard(number).standby.unwrap();
+        release_named(&mut cell, number, standby);
+    }
+    empty_census(&cell);
+    (cell.fixture.world.faults.attach).extend([AttachFault::Unlanded; 512]);
+    let overdue = |cell: &mut Cell| {
+        let (survey, outcomes) = cell.tick();
+        let planned = survey.plan.steps.iter().filter(attaching).count();
+        let requests = sent(&outcomes, 1) + sent(&outcomes, 2);
+        (planned, survey.plan.inflight, requests) == (2, 0, 2)
+    };
+    assert!(
+        (0..80).any(|_| overdue(&mut cell)),
+        "both standbys request past their bound with no unit"
+    );
+    for number in [1, 2] {
+        cell.lose(cell.shard(number).owner.get());
+    }
+    let retrying = |cell: &mut Cell| {
+        let (survey, outcomes) = cell.tick();
+        let requests = sent(&outcomes, 1) + sent(&outcomes, 2);
+        (fresh_needs(&survey), survey.plan.inflight, requests) == (2, 0, 2)
+    };
+    assert!(
+        (0..40).any(|_| retrying(&mut cell)),
+        "both fresh needs request on one tick with no unit"
+    );
+    let bounds = bounds.with_calls(calls);
+    cell.zone.bounds = bounds.clone();
+    cell.bounds = bounds;
+    cell
+}
+
+/// The shards among 1 and 2 that `survey`'s plan reads as enrolling for a fresh need and gives an `Attach` step
+/// with no unit.
+fn fresh_needs(survey: &Survey) -> usize {
+    let retries = |number: &&u32| {
+        let plan = &survey.plan;
+        let enrolling = plan.shards.iter().any(|held| {
+            let fresh = matches!(
+                held.state,
+                ShardState::Enrolling {
+                    need: Need::Fresh,
+                    ..
+                }
+            );
+            held.shard == shard(**number) && fresh && held.unit == Unit::Absent
+        });
+        let attaches = |step: &Step| step.shard() == shard(**number) && attaching(&step);
+        enrolling && plan.steps.iter().any(attaches)
+    };
+    [1, 2].iter().filter(retries).count()
+}
+
+/// One tick of the fixture's two fresh needs, which holds them to their retries with no unit: the detach
+/// requests by shard, and the attach requests for the active volumes of shards 1, 2 and 3.
+fn retried_tick(cell: &mut Cell) -> (Vec<u32>, [usize; 3]) {
+    let from = cell.fixture.world.events().len();
+    let (survey, _) = cell.tick();
+    assert_eq!(fresh_needs(&survey), 2);
+    let (detaches, _) = calls_since(cell, from);
+    let events = cell.fixture.world.events();
+    let attaches = [1, 2, 3].map(|number| {
+        let attach =
+            |event: &&Event| matches!(event, Event::Attach(of, _) if *of == volume(number));
+        events[from..].iter().filter(attach).count()
+    });
+    (detaches, attaches)
+}
+
+/// CALL-ROTATION's bound for a detach that stays listed beside the fixture's two fresh needs, at a detach
+/// settle time of one tick. Shard 3's ended entry loses its pair, and every detach request is accepted while the
+/// listing keeps the instance, so the detach is due again on every tick, as each fresh need's retry is. The
+/// detach's first request takes its place ahead of the retries. Each repeat goes out `⌈(2 + 1) / calls⌉` ticks
+/// after the request before it, behind one call of each fresh need's retry, every tick spends each of its
+/// calls, and each fresh need's attach goes out between two detach requests.
+fn detach_beside_two_fresh_retries(calls: u32) {
+    let mut cell = two_fresh_retries_with_no_unit(1, calls);
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
+    cell.drops = true;
+    let bound = 3usize.div_ceil(calls as usize);
+    let mut turns: Vec<(Vec<u32>, [usize; 3])> = Vec::new();
+    for _ in 0..40 {
+        let turn = retried_tick(&mut cell);
+        if !turns.is_empty() || !turn.0.is_empty() {
+            turns.push(turn);
+        }
+        if turns.len() == 3 * bound + 1 {
+            break;
+        }
+    }
+    let spent: Vec<usize> = (turns.iter())
+        .map(|(detaches, attaches)| detaches.len() + attaches.iter().sum::<usize>())
+        .collect();
+    assert_eq!(spent, vec![calls as usize; 3 * bound + 1], "{turns:?}");
+    let sent = |(at, turn): (usize, &(Vec<u32>, [usize; 3]))| (turn.0 == [3]).then_some(at + 1);
+    let sends: Vec<usize> = turns.iter().enumerate().filter_map(sent).collect();
+    let expected = [1, 1 + bound, 1 + 2 * bound, 1 + 3 * bound];
+    assert_eq!(sends, expected, "{turns:?}");
+    for retry in turns[1..].chunks(bound) {
+        for number in [0, 1] {
+            let requests: usize = retry.iter().map(|(_, attaches)| attaches[number]).sum();
+            assert!(requests >= 1, "{turns:?}");
+        }
+    }
+}
+
+#[test]
+fn two_fresh_needs_that_retry_with_no_unit_leave_a_listed_detach_its_turn_at_two_calls_a_tick() {
+    detach_beside_two_fresh_retries(2);
+}
+
+#[test]
+fn two_fresh_needs_that_retry_with_no_unit_leave_a_listed_detach_its_turn_at_one_call_a_tick() {
+    detach_beside_two_fresh_retries(1);
+}
+
+/// CALL-ROTATION's place for a fresh need's retry while a detach settles, at one call a tick and a detach settle
+/// time of 13 ticks. Shard 3's second standby is lost beside the fixture's two fresh needs, so the plan holds the
+/// attach of its successor, a standby need's that was never requested, which waits `Budget` behind the retries.
+/// Then the ended entry of shard 3's first standby loses its pair, and its detach takes one tick's call with its
+/// first request while the listing keeps the instance. For the twelve ticks the detach settles, the fresh needs'
+/// retries take every call in turn and the standby need's attach waits. On the tick the detach is due again the
+/// retries run in the third band, behind the standby need's first request and the detach, which take that
+/// tick's call and the next in that order, and the retries take the calls after them.
+#[test]
+fn a_fresh_need_s_retry_keeps_the_call_from_a_standby_need_until_a_listed_detach_is_due_again() {
+    let mut cell = two_fresh_retries_with_no_unit(13, 1);
+    let second = cell.shard(3).standby.unwrap();
+    cell.lose(second.get());
+    let attaches = |step: &Step| matches!(step, Step::Attach { shard: of, .. } if *of == shard(3));
+    let mut planned = false;
+    for _ in 0..80 {
+        let survey = cell.survey();
+        planned = survey.plan.steps.iter().any(attaches);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        if planned {
+            let waited = outcomes.iter().find(|outcome| attaches(&outcome.step));
+            let waited = waited.map(|outcome| outcome.verdict);
+            assert_eq!(waited, Some(Verdict::Wait(Reason::Budget)));
+            break;
+        }
+    }
+    assert!(planned, "a survey plans the attach of shard 3's successor");
+    (cell.fixture.world.faults.detach).extend([DetachFault::Lingers; 64]);
+    cell.drops = true;
+    let mut turns: Vec<(Vec<u32>, [usize; 3])> = Vec::new();
+    for _ in 0..40 {
+        let turn = retried_tick(&mut cell);
+        if !turns.is_empty() || !turn.0.is_empty() {
+            turns.push(turn);
+        }
+        if turns.len() == 20 {
+            break;
+        }
+    }
+    let detach = (vec![3], [0, 0, 0]);
+    let retry = |turn: &(Vec<u32>, [usize; 3])| {
+        turn.0.is_empty() && turn.1[2] == 0 && turn.1[0] + turn.1[1] == 1
+    };
+    assert_eq!(turns[0], detach, "{turns:?}");
+    assert!(turns[1..13].iter().all(retry), "{turns:?}");
+    let first = (Vec::new(), [0, 0, 1]);
+    assert_eq!(turns[13..15], [first, detach], "{turns:?}");
+    assert!(turns[15..].iter().all(retry), "{turns:?}");
+    for span in [&turns[1..13], &turns[15..]] {
+        let each = |number: usize| span.iter().map(|turn| turn.1[number]).sum::<usize>();
+        assert!(each(0).abs_diff(each(1)) <= 1, "{turns:?}");
+    }
 }
