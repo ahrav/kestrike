@@ -230,17 +230,19 @@ pub(super) struct Sizes {
     pub(super) span_kib: u64,
 }
 
-/// The `LOAD` segments of the built tool image, as `readelf -lW` lists them.
+/// `Image` measures the initial `execve` mapping span and the pages retained by `LOAD` segments
+/// at the host's page size.
 pub(super) struct Image {
     /// The image's two extents at the host's page size.
     pub(super) sizes: Sizes,
+    /// `page_kib` must be at least 1.
     pub(super) page_kib: u64,
 }
 
 impl Image {
     /// `execve` maps the whole span with the image's first segment.
-    pub(super) fn outsized(&self, limit_bytes: u64) -> bool {
-        self.sizes.span_kib.saturating_mul(1024) > limit_bytes
+    pub(super) fn outsized(&self, limit_kib: u64) -> bool {
+        self.sizes.span_kib > limit_kib
     }
 
     fn read(listing: &str, page: u64, release: &str) -> Result<Self, String> {
@@ -290,7 +292,8 @@ impl Image {
                 "a page of {page} bytes is no whole number of kibibytes above zero"
             ));
         }
-        if empty_page(release).is_none() {
+        let controls = release.chars().any(char::is_control);
+        if controls || empty_page(release).is_none() {
             return Err(format!("{release:?} names no kernel release"));
         }
         let sized = |bytes: Option<u64>, what: &str| {
@@ -347,14 +350,16 @@ fn kept(loads: &[(u64, u64)], page: u64, release: &str) -> Option<u64> {
     }
     let (mut covered, mut bytes) = (0u64, 0u64);
     for &(start, length) in loads {
+        if length == 0 && !empty_page {
+            continue;
+        }
         let first = start.checked_div(page)?.checked_mul(page)?;
         let end = start
             .checked_add(length)?
             .div_ceil(page)
             .checked_mul(page)?;
         let first = first.max(covered);
-        let unaligned = !start.is_multiple_of(page);
-        if (length > 0 || (empty_page && unaligned)) && end > first {
+        if end > first {
             bytes = bytes.checked_add(end - first)?;
             covered = end;
         }
@@ -427,7 +432,8 @@ impl std::fmt::Display for Unmoved {
                 f,
                 "the image's span grew {surplus} KiB more than its kept pages, so a start under \
                  the moved limit would have that much more room above its kept pages than its \
-                 row had, and the rows are read with at most {SURPLUS_KIB} KiB more"
+                 row had. The bound on that room is {SURPLUS_KIB} KiB, before the limit is \
+                 rounded up to the host's page"
             ),
         }
     }
@@ -437,16 +443,18 @@ fn moved(recorded: u64, image: &Image, base: Sizes, less: u64) -> Result<u64, Un
     let grown = |now: u64, then: u64| i128::from(now) - i128::from(then);
     let kept = grown(image.sizes.kept_kib, base.kept_kib);
     let span = grown(image.sizes.span_kib, base.span_kib);
-    if span - kept > i128::from(SURPLUS_KIB) {
-        return Err(Unmoved::Surplus((span - kept).unsigned_abs()));
+    let surplus = span - kept;
+    if surplus > i128::from(SURPLUS_KIB) {
+        return Err(Unmoved::Surplus(surplus.unsigned_abs()));
     }
-    let limit = i128::from(recorded) + kept.max(span) - i128::from(less);
-    let limit = u64::try_from(limit).map_err(|_| Unmoved::Range)?;
-    let limit = limit.checked_next_multiple_of(image.page_kib);
-    let limit = limit.ok_or(Unmoved::Range)?;
+    let paged = |kib: u64| kib.checked_next_multiple_of(image.page_kib);
+    let full = u64::try_from(i128::from(recorded) + kept.max(span));
+    let full = full.ok().and_then(paged);
+    let limit = full.zip(paged(less));
+    let limit = limit.and_then(|(full, less)| full.checked_sub(less));
     limit
-        .checked_mul(1024)
-        .map_or(Err(Unmoved::Range), |_| Ok(limit))
+        .filter(|limit| limit.checked_mul(1024).is_some())
+        .ok_or(Unmoved::Range)
 }
 
 /// The sizes of the file's `tool_room`, in kibibytes.
@@ -458,21 +466,44 @@ pub(super) struct Room {
     pub(super) headroom: u64,
 }
 
+const ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
+
 impl Room {
-    /// `read` reads the file's `tool_room`.
+    /// `read` validates every entry in `tool_room` before returning the sizes for `architecture`.
     ///
     /// # Errors
     ///
-    /// `read` requires an object with exactly these members in order: `base_kept_kib`,
+    /// `read` requires `tool_room` to be an object with exactly the members of
+    /// [`ARCHITECTURES`] in order, and each of them to be
+    /// an object with exactly these members in order: `base_kept_kib`,
     /// `base_span_kib`, `headroom_kib`. Each is a whole number above zero, and `base_span_kib` is
     /// at least `base_kept_kib`. `read` names the first requirement the file fails.
-    fn read(document: &Document) -> Result<Self, String> {
+    fn read(document: &Document, architecture: &str) -> Result<Self, String> {
         let held = document.member("tool_room").and_then(object);
         let held = held.ok_or("the file holds its tool_room as an object")?;
         let keys: Vec<&str> = held.iter().filter_map(|(key, _)| key.to_str()).collect();
+        if held.iter().count() != ARCHITECTURES.len() || keys != ARCHITECTURES {
+            return Err(format!("the members of tool_room are {keys:?} and others"));
+        }
+        let mut found = None;
+        for name in ARCHITECTURES {
+            let sizes = held.get(name).and_then(object);
+            let sizes = sizes.ok_or_else(|| format!("tool_room holds {name} as no object"))?;
+            let room = Self::sized(name, sizes)?;
+            if name == architecture {
+                found = Some(room);
+            }
+        }
+        found.ok_or_else(|| format!("tool_room holds no sizes for {architecture}"))
+    }
+
+    fn sized(name: &str, held: &Object) -> Result<Self, String> {
+        let keys: Vec<&str> = held.iter().filter_map(|(key, _)| key.to_str()).collect();
         const MEMBERS: [&str; 3] = ["base_kept_kib", "base_span_kib", "headroom_kib"];
         if held.iter().count() != MEMBERS.len() || keys != MEMBERS {
-            return Err(format!("the members of tool_room are {keys:?} and others"));
+            return Err(format!(
+                "the members of tool_room's {name} are {keys:?} and others"
+            ));
         }
         let size = |key: &str| {
             let read = match held.get(key) {
@@ -480,7 +511,9 @@ impl Room {
                 _ => None,
             };
             let read = read.filter(|size| *size > 0);
-            read.ok_or_else(|| format!("tool_room holds {key} as no whole number above zero"))
+            read.ok_or_else(|| {
+                format!("tool_room holds {name}'s {key} as no whole number above zero")
+            })
         };
         let base = Sizes {
             kept_kib: size("base_kept_kib")?,
@@ -488,14 +521,16 @@ impl Room {
         };
         let headroom = size("headroom_kib")?;
         if base.span_kib < base.kept_kib {
-            return Err("tool_room holds a base_span_kib below its base_kept_kib".to_owned());
+            return Err(format!(
+                "tool_room holds {name}'s base_span_kib below its base_kept_kib"
+            ));
         }
         Ok(Self { base, headroom })
     }
 
     /// `of` reads the file's `tool_room` and panics with the fault [`Room::read`] names.
     pub(super) fn of(document: &Document) -> Self {
-        Self::read(document).unwrap_or_else(|fault| panic!("{fault}"))
+        Self::read(document, std::env::consts::ARCH).unwrap_or_else(|fault| panic!("{fault}"))
     }
 
     /// `limit` gives the kibibytes a start of `row` runs under: the row's limit as [`moved`]
@@ -511,33 +546,31 @@ impl Room {
             AddressSpace::Less(less) => less,
             AddressSpace::Unlimited => return None,
         };
+        let limit = self.limited(row, less, image());
+        Some(limit.unwrap_or_else(|fault| panic!("{fault}")))
+    }
+
+    fn limited(self, row: &Object, less: u64, image: &Image) -> Result<u64, String> {
         let recorded = whole(row, "address_space").expect("a row names its address space limit");
-        let image = image();
-        let limit = moved(recorded, image, self.base, less);
-        Some(limit.unwrap_or_else(|fault| {
-            let id = text_of(row, "id");
-            panic!(
-                "{id}: {recorded} KiB moved from the base {:?} to the image {:?} at pages of {} \
+        moved(recorded, image, self.base, less).map_err(|fault| {
+            format!(
+                "{}: {recorded} KiB moved from the base {:?} to the image {:?} at pages of {} \
                  KiB, less {less} KiB, is no limit: {fault}",
-                self.base, image.sizes, image.page_kib
+                text_of(row, "id"),
+                self.base,
+                image.sizes,
+                image.page_kib
             )
-        }))
+        })
     }
 }
 
-/// `started` runs the built binary for `row` from the tree's top under the limit `room` gives
-/// for `address_space`, which a shell sets ahead of the binary, with the null device as standard
-/// input and each output stream as the row's `start` names it: a file beside the tree, a
-/// `broken` or a
-/// `full` stream, or a `closed` one, which the shell closes ahead of the binary. `started`
-/// kills a tool that runs past [`LIMIT`], waits for it and panics. `started` records signal
-/// termination as 128 plus the signal number.
-fn started(tree: &Tree, row: &Object, room: Room, address_space: AddressSpace) -> Outcome {
+/// `limit` uses kibibytes; `None` selects `unlimited`.
+fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
     assert_eq!(row.get("cwd").and_then(string), Some("<scratch>"));
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
-    let limit = room.limit(row, address_space);
     let limit = limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
     let mut script = format!("ulimit -v {limit} && exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
@@ -578,11 +611,12 @@ fn started(tree: &Tree, row: &Object, room: Room, address_space: AddressSpace) -
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
         .and_then(|code| u8::try_from(code).ok());
-    Outcome {
+    let outcome = Outcome {
         stdout: read(out.as_deref()),
         stderr: read(err.as_deref()),
         exit: code.unwrap_or_else(|| panic!("{}: the tool ended by {status}", text_of(row, "id"))),
-    }
+    };
+    (outcome, out.is_some() && err.is_some())
 }
 
 /// `listed_locales` gives the names `locale -a` prints, and none where the program does not
@@ -653,20 +687,29 @@ pub(super) struct Observation {
     before: Snapshot,
     result: Outcome,
     space: AddressSpace,
+    limit: Option<u64>,
+    captured: bool,
+}
+
+fn stopped(result: &Outcome, exit: u8, stderr: &[u8], before: &Snapshot, after: &Snapshot) -> bool {
+    result.exit == exit && result.stdout.is_empty() && result.stderr == stderr && before == after
 }
 
 impl Observation {
     pub(super) fn run(document: &Document, row: &Object, space: AddressSpace) -> Self {
+        let limit = Room::of(document).limit(row, space);
         let tree = Tree::build(document, row);
         tree.sources("chaos_judges");
         planted(&tree, row);
         let before = snapshot(&tree.root);
-        let result = started(&tree, row, Room::of(document), space);
+        let (result, captured) = started(&tree, row, limit);
         Self {
             tree,
             before,
             result,
             space,
+            limit,
+            captured,
         }
     }
 
@@ -674,21 +717,21 @@ impl Observation {
         self.space
     }
 
+    pub(super) fn limit(&self) -> Option<u64> {
+        self.limit
+    }
+
     pub(super) fn exit(&self) -> u8 {
         self.result.exit
     }
 
     pub(super) fn silent(&self) -> bool {
-        self.result.stdout.is_empty()
-            && self.result.stderr.is_empty()
-            && snapshot(&self.tree.root) == self.before
+        self.captured && self.stopped_before_judging(self.result.exit, b"")
     }
 
     pub(super) fn stopped_before_judging(&self, exit: u8, stderr: &[u8]) -> bool {
-        self.result.exit == exit
-            && self.result.stdout.is_empty()
-            && self.result.stderr == stderr
-            && snapshot(&self.tree.root) == self.before
+        let after = snapshot(&self.tree.root);
+        stopped(&self.result, exit, stderr, &self.before, &after)
     }
 
     pub(super) fn against(&self, recording: &Object, since: &str) -> Vec<String> {
@@ -988,13 +1031,13 @@ fn an_image_is_outsized_where_its_span_exceeds_the_limit() {
         },
         page_kib: 4,
     };
-    let limit = 25_000 * 1024;
+    let limit = 25_000;
     assert!(image(30_720).outsized(limit));
     assert!(image(25_001).outsized(limit));
     assert!(!image(25_000).outsized(limit));
     assert!(image(u64::MAX).outsized(limit));
-    assert!(!image(20_480).outsized(20_480 * 1024));
-    assert!(image(20_480).outsized(20_480 * 1024 - 1));
+    assert!(!image(20_480).outsized(20_480));
+    assert!(image(20_480).outsized(20_479));
 }
 
 #[test]
@@ -1048,7 +1091,6 @@ fn the_span_runs_from_the_lowest_segment_s_page_to_the_furthest_segment_s_page_e
         Some(0x10000)
     );
     assert_eq!(span(&[(0x1538, 0x0ac8)], 0x1000), Some(0x1000));
-    assert_eq!(kept(&[(0x1538, 0x0ac8)], 0x1000, "6.12.0"), Some(0x1000));
     assert_eq!(
         span(&[(0x1538, 0x100), (0x1000_0000, 4)], 0x1000),
         Some(0x1000_0000)
@@ -1070,16 +1112,20 @@ fn the_span_runs_from_the_lowest_segment_s_page_to_the_furthest_segment_s_page_e
     assert_eq!(span(&[(0, u64::MAX)], 0x1000), None);
 }
 
-#[test]
-fn a_limit_moves_by_the_larger_difference_of_the_image_s_two_extents() {
-    const BASE: Sizes = Sizes {
-        kept_kib: 24_156,
-        span_kib: 24_296,
-    };
-    let paged = |kept_kib, span_kib, page_kib| Image {
+const BASE: Sizes = Sizes {
+    kept_kib: 24_156,
+    span_kib: 24_296,
+};
+
+fn paged(kept_kib: u64, span_kib: u64, page_kib: u64) -> Image {
+    Image {
         sizes: Sizes { kept_kib, span_kib },
         page_kib,
-    };
+    }
+}
+
+#[test]
+fn a_limit_moves_by_the_larger_difference_of_the_image_s_two_extents() {
     let sizes = |kept_kib, span_kib| paged(kept_kib, span_kib, 4);
     let base = sizes(BASE.kept_kib, BASE.span_kib);
     assert_eq!(moved(25_000, &base, BASE, 0), Ok(25_000));
@@ -1093,6 +1139,7 @@ fn a_limit_moves_by_the_larger_difference_of_the_image_s_two_extents() {
         moved(24_000, &sizes(100, 200), BASE, 0),
         Err(Unmoved::Range)
     );
+    assert_eq!(moved(25_000, &base, BASE, 25_000), Ok(0));
     assert_eq!(moved(25_000, &base, BASE, 25_001), Err(Unmoved::Range));
     let same = Sizes {
         kept_kib: 8,
@@ -1101,24 +1148,23 @@ fn a_limit_moves_by_the_larger_difference_of_the_image_s_two_extents() {
     let top = (1 << 54) - 4;
     assert_eq!(moved(top, &sizes(8, 8), same, 0), Ok(top));
     assert_eq!(moved(top + 1, &sizes(8, 8), same, 0), Err(Unmoved::Range));
+    assert_eq!(moved(top + 1, &sizes(8, 8), same, 4), Ok(top));
     assert_eq!(moved(1 << 54, &sizes(8, 8), same, 0), Err(Unmoved::Range));
     assert_eq!(moved(u64::MAX, &sizes(8, 8), same, 0), Err(Unmoved::Range));
     assert_eq!(
         moved(u64::MAX, &sizes(12, 12), same, 0),
         Err(Unmoved::Range)
     );
+    assert_eq!(
+        moved(top, &sizes(8, 8), same, u64::MAX),
+        Err(Unmoved::Range)
+    );
+    assert_eq!(moved(top, &paged(8, 8, 0), same, 0), Err(Unmoved::Range));
 }
 
 #[test]
 fn a_span_that_grew_past_the_surplus_above_the_kept_pages_moves_no_limit() {
-    const BASE: Sizes = Sizes {
-        kept_kib: 24_156,
-        span_kib: 24_296,
-    };
-    let sizes = |kept_kib, span_kib| Image {
-        sizes: Sizes { kept_kib, span_kib },
-        page_kib: 4,
-    };
+    let sizes = |kept_kib, span_kib| paged(kept_kib, span_kib, 4);
     assert_eq!(moved(25_000, &sizes(24_156, 25_320), BASE, 0), Ok(26_024));
     assert_eq!(
         moved(25_000, &sizes(24_156, 25_321), BASE, 0),
@@ -1141,27 +1187,54 @@ fn a_span_that_grew_past_the_surplus_above_the_kept_pages_moves_no_limit() {
         moved(25_000, &sizes(0, u64::MAX), apart, 0),
         Err(Unmoved::Surplus((1 << 65) - 2))
     );
+    assert_eq!(
+        moved(32_000, &paged(24_192, 25_344, 64), BASE, 0),
+        Ok(33_088)
+    );
+    assert_eq!(
+        moved(32_000, &paged(24_192, 25_408, 64), BASE, 0),
+        Err(Unmoved::Surplus(1_076))
+    );
     let said = Unmoved::Surplus(1_025).to_string();
     assert!(
         said.starts_with("the image's span grew 1025 KiB more"),
         "{said}"
     );
-    assert!(said.ends_with("at most 1024 KiB more"), "{said}");
+    let bound = "The bound on that room is 1024 KiB, before the limit is rounded up to the host's \
+                 page";
+    assert!(said.ends_with(bound), "{said}");
+}
+
+#[test]
+fn a_start_of_an_image_past_the_surplus_is_refused_with_both_bases_and_both_extents() {
+    let (document, _) = document(NAME);
+    let row = document.rows().next().expect("the file holds a row");
+    let recorded = whole(row, "address_space").expect("a limited row");
+    let room = Room {
+        base: BASE,
+        headroom: 256,
+    };
+    assert_eq!(
+        room.limited(row, 0, &paged(24_160, 25_324, 4)),
+        Ok(recorded + 1_028)
+    );
+    let refused = room.limited(row, 256, &paged(24_160, 25_328, 4));
+    let said = refused.expect_err("a span 1,028 KiB past the kept pages' growth");
+    for part in [
+        text_of(row, "id"),
+        "Sizes { kept_kib: 24156, span_kib: 24296 }",
+        "Sizes { kept_kib: 24160, span_kib: 25328 }",
+        "at pages of 4 KiB, less 256 KiB",
+        "grew 1028 KiB more",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(room.limit(row, AddressSpace::Unlimited), None);
 }
 
 #[test]
 fn a_moved_limit_is_a_whole_number_of_the_host_s_pages() {
-    const BASE: Sizes = Sizes {
-        kept_kib: 24_156,
-        span_kib: 24_296,
-    };
-    let paged = |page_kib| Image {
-        sizes: Sizes {
-            kept_kib: 24_192,
-            span_kib: 24_320,
-        },
-        page_kib,
-    };
+    let paged = |page_kib| paged(24_192, 24_320, page_kib);
     assert_eq!(moved(25_000, &paged(4), BASE, 0), Ok(25_036));
     assert_eq!(moved(25_000, &paged(16), BASE, 0), Ok(25_040));
     assert_eq!(moved(25_000, &paged(64), BASE, 0), Ok(25_088));
@@ -1172,62 +1245,172 @@ fn a_moved_limit_is_a_whole_number_of_the_host_s_pages() {
 }
 
 #[test]
+fn a_reduced_limit_is_below_the_full_limit_by_the_reduction_in_whole_pages() {
+    let paged = |page_kib| paged(24_192, 24_320, page_kib);
+    assert_eq!(moved(25_000, &paged(4), BASE, 1), Ok(25_032));
+    assert_eq!(moved(25_000, &paged(4), BASE, 4), Ok(25_032));
+    assert_eq!(moved(25_000, &paged(4), BASE, 5), Ok(25_028));
+    assert_eq!(moved(25_052, &paged(64), BASE, 1), Ok(25_024));
+    assert_eq!(moved(25_052, &paged(64), BASE, 64), Ok(25_024));
+    assert_eq!(moved(25_052, &paged(64), BASE, 65), Ok(24_960));
+    assert_eq!(moved(25_053, &paged(64), BASE, 32), Ok(25_088));
+}
+
+#[test]
+fn a_start_stopped_where_its_exit_its_streams_and_its_tree_all_match() {
+    use super::support::Entry;
+    let outcome = |stdout: &[u8], stderr: &[u8], exit| Outcome {
+        stdout: stdout.to_vec(),
+        stderr: stderr.to_vec(),
+        exit,
+    };
+    let tree = |digest: &str| {
+        let file = Entry::File(digest.to_owned());
+        Snapshot::from([("chaos/ledger.json".to_owned(), file)])
+    };
+    let (before, same, changed) = (tree("a"), tree("a"), tree("b"));
+    assert!(stopped(&outcome(b"", b"", 139), 139, b"", &before, &same));
+    assert!(!stopped(&outcome(b"x", b"", 139), 139, b"", &before, &same));
+    assert!(!stopped(&outcome(b"", b"x", 139), 139, b"", &before, &same));
+    assert!(!stopped(
+        &outcome(b"", b"", 139),
+        139,
+        b"",
+        &before,
+        &changed
+    ));
+    let emptied = Snapshot::new();
+    assert!(!stopped(
+        &outcome(b"", b"", 139),
+        139,
+        b"",
+        &before,
+        &emptied
+    ));
+    assert!(!stopped(&outcome(b"", b"", 1), 139, b"", &before, &same));
+    let lost = outcome(b"", b"lost\n", 127);
+    assert!(stopped(&lost, 127, b"lost\n", &before, &same));
+    assert!(!stopped(&lost, 127, b"", &before, &same));
+}
+
+fn room_span(text: &str) -> std::ops::Range<usize> {
+    let at = text.len() - text.trim_start_matches([' ', '\t', '\n', '\r']).len();
+    let spans = json::member_spans(text, at).expect("the file is a JSON object");
+    let mut found = spans
+        .into_iter()
+        .filter(|(key, _)| key.to_str() == Some("tool_room"));
+    match (found.next(), found.next()) {
+        (Some((_, value)), None) => value,
+        _ => panic!("the file holds tool_room once"),
+    }
+}
+
+#[test]
 fn a_tool_room_of_other_members_or_sizes_is_refused() {
     let (held, rows) = document(NAME);
-    let room = Room::read(&held).expect("the committed tool_room reads");
-    let base = Sizes {
-        kept_kib: 24_156,
-        span_kib: 24_296,
-    };
-    assert_eq!((room.base, room.headroom), (base, 256));
-    let spans = json::member_spans(TEXT, 0).expect("the file is a JSON object");
-    let found: Vec<_> = spans
-        .iter()
-        .filter(|(key, _)| key.to_str() == Some("tool_room"))
-        .collect();
-    let [(_, value)] = found.as_slice() else {
-        panic!("the file holds tool_room once: {}", found.len());
-    };
-    let altered = |room: &str| format!("{}{room}{}", &TEXT[..value.start], &TEXT[value.end..]);
-    let read = |room: &str| {
-        let read = Document::read(NAME, &altered(room), rows).expect("the altered file reads");
-        Room::read(&read)
+    for (architecture, kept_kib, span_kib) in
+        [("aarch64", 24_156, 24_296), ("x86_64", 23_828, 23_828)]
+    {
+        let room = Room::read(&held, architecture).expect("the committed tool_room reads");
+        let base = Sizes { kept_kib, span_kib };
+        assert_eq!((room.base, room.headroom), (base, 256), "{architecture}");
+    }
+    let absent = Room::read(&held, "riscv64");
+    assert_eq!(
+        absent.map(|room| room.base),
+        Err("tool_room holds no sizes for riscv64".to_owned())
+    );
+    let read = |text: &str, room: &str, architecture: &str| {
+        let value = room_span(text);
+        let altered = format!("{}{room}{}", &text[..value.start], &text[value.end..]);
+        let read = Document::read(NAME, &altered, rows).expect("the altered file reads");
+        Room::read(&read, architecture)
     };
     let members = "\"base_kept_kib\": 24156, \"base_span_kib\": 24296, \"headroom_kib\": 256";
-    let with = |old: &str, new: &str| format!("{{{}}}", members.replace(old, new));
-    let same = read(&with("256", "256")).expect("the committed sizes read");
-    assert_eq!((same.base, same.headroom), (base, 256));
-    let level = read(&with("24296", "24156")).expect("a span of the kept pages reads");
+    let other = "\"x86_64\": {\"base_kept_kib\": 20000, \"base_span_kib\": 20004, \
+                 \"headroom_kib\": 128}";
+    let first = |sizes: &str| format!("{{\"aarch64\": {sizes}, {other}}}");
+    let with = |old: &str, new: &str| first(&format!("{{{}}}", members.replace(old, new)));
+    let shifted = format!("\n \t\r\n{TEXT}");
+    for text in [TEXT, shifted.as_str()] {
+        let same = read(text, &with("256", "256"), "aarch64").expect("the first sizes read");
+        assert_eq!((same.base, same.headroom), (BASE, 256));
+        let second = read(text, &with("256", "256"), "x86_64").expect("the second sizes read");
+        let sizes = Sizes {
+            kept_kib: 20_000,
+            span_kib: 20_004,
+        };
+        assert_eq!((second.base, second.headroom), (sizes, 128));
+    }
+    let level = read(TEXT, &with("24296", "24156"), "aarch64");
+    let level = level.expect("a span of the kept pages reads");
     assert_eq!(level.base.span_kib, level.base.kept_kib);
     for (room, fault) in [
         (
             with("256", "256, \"\\ud800\": 1"),
-            "the members of tool_room",
+            "the members of tool_room's aarch64 are",
         ),
-        (with("256", "256, \"spare\": 1"), "the members of tool_room"),
         (
-            "{\"base_span_kib\": 24296, \"base_kept_kib\": 24156, \"headroom_kib\": 256}"
-                .to_owned(),
-            "the members of tool_room",
+            with("256", "256, \"spare\": 1"),
+            "the members of tool_room's aarch64 are",
+        ),
+        (
+            first("{\"base_span_kib\": 24296, \"base_kept_kib\": 24156, \"headroom_kib\": 256}"),
+            "the members of tool_room's aarch64 are",
         ),
         (
             with("\"base_span_kib\": 24296, ", ""),
-            "the members of tool_room",
+            "the members of tool_room's aarch64 are",
         ),
-        (with("24156", "0"), "base_kept_kib as no whole number"),
-        (with("24296", "0"), "base_span_kib as no whole number"),
-        (with("256", "-1"), "headroom_kib as no whole number"),
+        (
+            with("24156", "0"),
+            "aarch64's base_kept_kib as no whole number",
+        ),
+        (
+            with("24296", "0"),
+            "aarch64's base_span_kib as no whole number",
+        ),
+        (
+            with("256", "-1"),
+            "aarch64's headroom_kib as no whole number",
+        ),
         (
             with("24296", "24155"),
-            "a base_span_kib below its base_kept_kib",
+            "aarch64's base_span_kib below its base_kept_kib",
+        ),
+        (
+            first("[24156, 24296, 256]"),
+            "tool_room holds aarch64 as no object",
+        ),
+        (
+            format!(
+                "{{\"aarch64\": {{{members}}}, \"x86_64\": {{{}}}}}",
+                members.replace("24156", "0")
+            ),
+            "x86_64's base_kept_kib as no whole number",
         ),
         ("[24156, 24296, 256]".to_owned(), "as an object"),
+        (format!("{{{members}}}"), "the members of tool_room are"),
+        (
+            format!("{{\"aarch64\": {{{members}}}}}"),
+            "the members of tool_room are",
+        ),
+        (
+            format!("{{{other}, \"aarch64\": {{{members}}}}}"),
+            "the members of tool_room are",
+        ),
+        (
+            format!("{{\"aarch64\": {{{members}}}, {other}, \"riscv64\": {{{members}}}}}"),
+            "the members of tool_room are",
+        ),
     ] {
-        let refused = read(&room);
-        assert!(
-            refused.as_ref().is_err_and(|said| said.contains(fault)),
-            "{room}: {refused:?}"
-        );
+        for architecture in ARCHITECTURES {
+            let refused = read(TEXT, &room, architecture);
+            assert!(
+                refused.as_ref().is_err_and(|said| said.contains(fault)),
+                "{architecture}, {room}: {refused:?}"
+            );
+        }
     }
 }
 
@@ -1240,35 +1423,42 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
             "  PHDR  0x000040 0x0000000000000040 0x0000000000000040 0x000230 0x000230 R  0x8\n",
         );
         for (start, file, length) in loads {
+            let physical = start + 0x20_0000;
             text.push_str(&format!(
-                "  LOAD  0x000000 {start:#018x} {start:#018x} {file:#08x} {length:#08x} R E 0x10000\n"
+                "  LOAD  {start:#08x} {start:#018x} {physical:#018x} {file:#08x} {length:#08x} R E \
+                 0x10000\n"
             ));
         }
         text
     };
     const PIE: &str = "DYN (Position-Independent Executable file)";
-    let loads = [(0, 0x1800, 0x1800), (0x2538, 0, 0), (0x10000, 0x400, 0x800)];
+    let loads = [
+        (0, 0x1800, 0x1800),
+        (0x2538, 0, 0),
+        (0x10000, 0x400, 0x1800),
+    ];
     let sizes = |page, release| {
         let read = Image::read(&listing(PIE, &loads), page, release).expect("the listing reads");
         (read.sizes.kept_kib, read.sizes.span_kib, read.page_kib)
     };
-    assert_eq!(sizes(0x1000, "6.6.92"), (12, 68, 4));
-    assert_eq!(sizes(0x1000, "6.6.91"), (16, 68, 4));
+    assert_eq!(sizes(0x1000, "6.6.92"), (16, 72, 4));
+    assert_eq!(sizes(0x1000, "6.6.91"), (20, 72, 4));
     assert_eq!(sizes(0x4000, "6.6.92"), (32, 80, 16));
     assert_eq!(sizes(0x10000, "6.6.92"), (128, 128, 64));
     let level = Image::read(&listing(PIE, &[(0x1538, 0xac8, 0xac8)]), 0x1000, "6.12.0");
     let level = level.expect("one segment reads");
     assert_eq!((level.sizes.kept_kib, level.sizes.span_kib), (4, 4));
-    assert!(!level.outsized(4096));
-    assert!(level.outsized(4095));
+    assert!(!level.outsized(4));
+    assert!(level.outsized(3));
 
-    let good = listing(PIE, &[(0, 0x1800, 0x1800), (0x10000, 0x400, 0x800)]);
-    let second = "0x0000000000010000 0x0000000000010000 0x000400 0x000800";
+    let good = listing(PIE, &[(0, 0x1800, 0x1800), (0x10000, 0x400, 0x1800)]);
+    let second = "0x0000000000010000 0x0000000000210000 0x000400 0x001800";
     assert_eq!(good.matches(second).count(), 1);
     let line = |start: &str, file: &str, length: &str| {
         good.replace(second, &format!("{start} {start} {file} {length}"))
     };
-    let top = "0xfffffffffffff000";
+    let (top, high) = ("0xfffffffffffff000", "0xfffffffffffff538");
+    let below = "starts below the end of the segment before it";
     for (text, page, release, fault) in [
         (
             listing("EXEC (Executable file)", &loads),
@@ -1292,13 +1482,19 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
             line("0x0000000000001000", "0x000400", "0x000800"),
             0x1000,
             "6.12.0",
-            "starts below the end of the segment before it",
+            below,
         ),
         (
             line("0x00000000000017ff", "0x000000", "0x000000"),
             0x1000,
             "6.12.0",
-            "starts below the end of the segment before it",
+            below,
+        ),
+        (
+            listing(PIE, &[(0x10000, 0x400, 0x800), (0, 0x1800, 0x1800)]),
+            0x1000,
+            "6.12.0",
+            below,
         ),
         (
             line("0x0000000000010000", "0x000801", "0x000800"),
@@ -1354,6 +1550,18 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
             "6.12.0",
             "the image's kept pages at pages of 4096 bytes",
         ),
+        (
+            line(high, "0x000000", "0x000000"),
+            0x1000,
+            "6.12.0",
+            "the image's span at pages of 4096 bytes",
+        ),
+        (
+            line(high, "0x000000", "0x000000"),
+            0x1000,
+            "6.6.91",
+            "the image's kept pages at pages of 4096 bytes",
+        ),
         (good.clone(), 0, "6.12.0", "a page of 0 bytes"),
         (good.clone(), 1000, "6.12.0", "a page of 1000 bytes"),
         (
@@ -1361,6 +1569,12 @@ fn an_image_s_listing_gives_its_two_extents_at_the_host_s_page_under_the_kernel_
             0x1000,
             "6.x",
             "\"6.x\" names no kernel release",
+        ),
+        (
+            good.clone(),
+            0x1000,
+            "6.7\n6.6.91",
+            "\"6.7\\n6.6.91\" names no kernel release",
         ),
     ] {
         let refused = Image::read(&text, page, release).map(|read| read.sizes);

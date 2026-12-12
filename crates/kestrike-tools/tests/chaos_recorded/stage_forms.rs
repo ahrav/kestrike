@@ -70,13 +70,13 @@ fn same_evidence(input: &Object, witness: &Object) {
 }
 
 fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start: &str) -> bool {
-    let space = observed.space();
+    let Some(limit) = observed.limit() else {
+        return false;
+    };
     let Some(row) = start.strip_prefix("lc_all-c.address-space-") else {
         return false;
     };
     if row == "21500" {
-        let limit = Room::of(doc).limit(input, space).expect("a limited start");
-        let limit = limit.checked_mul(1024).expect("a limit in bytes");
         return image().outsized(limit) && observed.stopped_before_judging(139, b"");
     }
     let binary = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -112,7 +112,9 @@ fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start:
         whole(input, "address_space"),
         whole(&plain, "address_space")
     );
-    failed_mapping(&Observation::run(doc, &plain, space))
+    let rerun = Observation::run(doc, &plain, observed.space());
+    assert_eq!(rerun.limit(), Some(limit));
+    failed_mapping(&rerun)
 }
 
 /// `classify` starts `input` under `space`. A completion that differs from its own recording
@@ -422,6 +424,23 @@ fn a_lost_start_ended_at_execve_by_its_own_exit_and_no_text_of_its_differences()
         "lc_all-c.address-space-32000: under 24320 KiB, 0 KiB above the image's kept pages, less \
          7844 KiB: exit: owed 2, gave 139"
     );
+}
+
+#[test]
+fn a_start_with_an_uncaptured_stream_is_not_silent_and_an_unlimited_one_has_no_loader_witness() {
+    let (doc, _) = document(NAME);
+    let outsized = named(&doc, "lc_all-c.address-space-21500");
+    let seen = Observation::run(&doc, &outsized, AddressSpace::Recorded);
+    assert!(seen.limit().is_some_and(|limit| image().outsized(limit)));
+    assert_eq!((seen.exit(), seen.silent()), (139, true));
+    let broken = named(&doc, "lc_all-c.address-space-25000.stderr-broken");
+    let seen = Observation::run(&doc, &broken, AddressSpace::Recorded);
+    assert!(seen.stopped_before_judging(141, b""));
+    assert!(!seen.silent());
+    let unlimited = Observation::run(&doc, &outsized, AddressSpace::Unlimited);
+    assert_eq!(unlimited.limit(), None);
+    let class = judged(&doc, &unlimited, &outsized, &now());
+    assert!(class.is_err(), "{class:?}");
 }
 
 #[test]
