@@ -253,7 +253,9 @@ fn private_top(lane: &Lane) -> PathBuf {
     root
 }
 
-const SECRET_CONFIG: &str = r#"{"registry":{"token":"s3cr3t-registry"},"registries":{"internal":{"token":"s3cr3t-internal"}},"http":{"proxy":"http://alice:s3cr3t@proxy.example:3128"}}"#;
+const SECRET_CONFIG: &str = r#"{"registry":{"token":"s3cr3t-registry"},"registries":{"internal":{"token":"s3cr3t-internal"}},"http":{"proxy":"http://alice:s3cr3t@proxy.example:3128"},"target":{"cfg(target_arch = \"aarch64\")":{"rustflags":["-C","target-feature=+lse"],"rustdocflags":["-C","target-feature=+lse"]}}}"#;
+
+const SECRET_RECORD: &str = "{\"target\":{\"cfg(target_arch = \\\"aarch64\\\")\":{\"rustdocflags\":[\"-C\",\"target-feature=+lse\"],\"rustflags\":[\"-C\",\"target-feature=+lse\"]}}}\n";
 
 const SECRET_NOTE: &str = "note: The following environment variables may affect the loaded \
                            values.\nCARGO_REGISTRY_TOKEN=s3cr3t-note";

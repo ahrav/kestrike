@@ -73,6 +73,8 @@ case "$1 $2" in
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
     [ -z "${STUB_SOURCE:-}" ] || { mkdir -p "${STUB_SOURCE%/*}" && : > "$STUB_SOURCE"; }
+    [ -z "${STUB_RECEIVED:-}" ] || printf '%s\n' "${CARGO_PROFILE_DEV_OPT_LEVEL-}" "${CARGO_PROFILE_DEV_DEBUG-}" \
+      "${CARGO_TARGET_DIR-}" > "$STUB_RECEIVED"
     [ -z "${STUB_CONFIGURED:-}" ] || printf '{"paths":["/override"]}\n' > "$STUB_CONFIGURED"
     [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
       -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
@@ -1433,10 +1435,12 @@ fn the_lane_ends_at_each_variable_that_shapes_a_build_and_names_it_ahead_of_the_
         ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "0"),
         ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER", "s3cr3t"),
         ("CARGO_UNSTABLE_BUILD_STD", "s3cr3t"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", "/s3cr3t/Cargo.lock"),
+        ("RUSTDOCFLAGS", "--cfg s3cr3t"),
     ];
     for (name, value) in rows {
         let lane = Lane::new();
-        let root = rooted(&lane, true);
+        let root = rooted(&lane, false);
         let mut command = quint(&lane, &root, &["quint", "1"]);
         command.env(name, value);
         let step = lane.run(command);
@@ -1465,11 +1469,20 @@ fn the_lane_assigns_its_own_profile_and_target_directory_over_the_environment_s(
         .env("CARGO_TARGET_DIR", lane.path("elsewhere"))
         .env("CARGO_BUILD_JOBS", "4")
         .env("CARGO_TERM_COLOR", "never")
-        .env("RUST_TEST_THREADS", "4");
+        .env("RUST_TEST_THREADS", "4")
+        .env("STUB_RECEIVED", lane.path("received"));
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     assert_eq!(calls(&lane), REACHED);
     assert!(absent(&lane.path("elsewhere")));
+    let received = lane.read("received");
+    let received: Vec<&str> = received.lines().collect();
+    assert_eq!(received[..2], ["1", "line-tables-only"]);
+    let cache = lane.path("home/.cache/kestrike-target");
+    assert!(
+        received.len() == 3 && Path::new(received[2]).starts_with(&cache),
+        "{received:?}"
+    );
 }
 
 #[test]
@@ -1482,6 +1495,10 @@ fn the_lane_ends_at_an_entry_of_cargo_s_merged_configuration_that_shapes_a_build
         (r#"{"env":{"OTHER":"s3cr3t"}}"#, "env.OTHER"),
         (r#"{"paths":["/s3cr3t"]}"#, "paths"),
         (
+            r#"{"resolver":{"lockfile-path":"/s3cr3t/Cargo.lock"}}"#,
+            "resolver",
+        ),
+        (
             r#"{"profile":{"dev":{"opt-level":3}},"source":{"crates-io":{"replace-with":"s3cr3t"}}}"#,
             "profile, source",
         ),
@@ -1492,7 +1509,7 @@ fn the_lane_ends_at_an_entry_of_cargo_s_merged_configuration_that_shapes_a_build
     ];
     for (config, entries) in rows {
         let lane = Lane::new();
-        let root = rooted(&lane, true);
+        let root = rooted(&lane, entries.is_empty());
         let mut command = quint(&lane, &root, &["quint", "1"]);
         command
             .env("STUB_CARGO_CONFIG", config)

@@ -403,6 +403,7 @@ pub(crate) fn run_words(
 }
 
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
+/// `NotifyAccess=main` makes systemd accept the owner's requests to extend that wait.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
@@ -416,6 +417,7 @@ pub(crate) fn cased_words(
         "--quiet".to_owned(),
         "--property=LimitMEMLOCK=infinity".to_owned(),
         format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
+        "--property=NotifyAccess=main".to_owned(),
     ];
     words.extend(
         env.iter()

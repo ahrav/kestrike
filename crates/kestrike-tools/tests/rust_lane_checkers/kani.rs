@@ -15,9 +15,9 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 
 use super::{
-    SCRIPT, SECRET_CONFIG, SECRET_NOTE, borrowed, checkout, cleared, commands, count, env_dump,
-    exists, holding, items, made, member, names, object, parsed, private_top, quoted, read_file,
-    run_file, string, text, written,
+    SCRIPT, SECRET_CONFIG, SECRET_NOTE, SECRET_RECORD, borrowed, checkout, cleared, commands,
+    count, env_dump, exists, holding, items, made, member, names, object, parsed, private_top,
+    quoted, read_file, run_file, string, text, written,
 };
 use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
@@ -641,7 +641,7 @@ fn a_token_and_a_credentialed_proxy_of_the_merged_configuration_reach_no_kani_ev
         lane.read("evidence/failure.txt"),
         "cargo kani list wrote no kani-list.json\n"
     );
-    assert_eq!(lane.read("evidence/cargo-config.json"), "{}\n");
+    assert_eq!(lane.read("evidence/cargo-config.json"), SECRET_RECORD);
     assert_eq!(
         holding(&lane.path("evidence"), "s3cr3t"),
         Vec::<PathBuf>::new()

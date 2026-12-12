@@ -589,3 +589,32 @@ fn an_unreadable_configuration_refuses() {
         )
     );
 }
+
+#[test]
+fn the_projection_of_a_configuration_refuses_as_the_configuration_does_with_null_for_each_value() {
+    let projected = |text: &str| {
+        let crate::json::Value::Object(raw) = crate::json::parse(text).expect("the case is JSON")
+        else {
+            panic!("{text} is a table");
+        };
+        let kept = crate::genmc::configuration::projected(&raw).expect("the case projects");
+        crate::json::text_sorted(&crate::json::Value::Object(kept))
+    };
+    let alias = projected(r#"{"alias": {"kani": ["run", "x"], "b": "build"}}"#);
+    assert_eq!(alias, r#"{"alias":{"kani":null}}"#);
+    assert_eq!(
+        refused(config(&alias)),
+        "the cargo configuration sets alias.kani = None, which runs in place of cargo-kani"
+    );
+    let env = projected(r#"{"env": {"KANI_Z": "1", "A": "1", "KANI_HOME": "x"}}"#);
+    assert_eq!(env, r#"{"env":{"A":null,"KANI_HOME":null,"KANI_Z":null}}"#);
+    assert_eq!(
+        refused(config(&env)),
+        "the cargo configuration sets env.KANI_HOME, which redirects the Cargo-launched Kani \
+         processes"
+    );
+    let passing =
+        projected(r#"{"alias": {"b": "build"}, "env": {"A": "1"}, "build": {"jobs": 2}}"#);
+    assert_eq!(passing, r#"{"env":{"A":null}}"#);
+    assert!(config(&passing).is_ok());
+}

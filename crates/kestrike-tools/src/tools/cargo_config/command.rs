@@ -12,11 +12,12 @@ use crate::environ::Environ;
 use crate::genmc::configuration::{NotTable, projected, shapes_as_variable, shaping};
 use crate::hit_gate::write_receipt;
 use crate::json::{self, Object, Value};
+use crate::text::Text;
 use crate::tools::json_field::document::{Stop, finish};
 
 pub const USAGE: &str = "\
 usage: cargo-config record --directory DIR --output FILE [--toolchain NAME]
-       cargo-config check --directory DIR [--toolchain NAME] [--assigned NAME ...]";
+       cargo-config check --directory DIR [--toolchain NAME] [--assigned NAME]...";
 
 #[derive(Default)]
 struct Operands<'a> {
@@ -81,13 +82,31 @@ fn variables(environ: &Environ, assigned: &[&str]) -> Vec<String> {
     names
 }
 
+/// `listed` formats names for a one-line refusal. It uses [`Text::repr`] for names containing a
+/// single quote, a backslash, or a nonprintable code point.
+fn listed(names: &[String]) -> String {
+    let shown: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let repr = Text::from(name.as_str()).repr();
+            if repr == format!("'{name}'") {
+                name.clone()
+            } else {
+                repr
+            }
+        })
+        .collect();
+    shown.join(", ")
+}
+
 /// `entries` includes every `[env]` key because Cargo passes those settings to the compilers,
 /// build scripts, and tests it starts.
 fn entries(projection: &Object) -> Vec<String> {
     let mut entries = shaping(projection).expect("a projection holds tables for build and env");
     if let Some(Value::Object(env)) = projection.get("env") {
-        let mut names: Vec<String> = env.iter().map(|(name, _)| format!("env.{name}")).collect();
+        let mut names: Vec<&Text> = env.iter().map(|(name, _)| name).collect();
         names.sort();
+        let mut names: Vec<String> = names.iter().map(|name| format!("env.{name}")).collect();
         names.retain(|name| !entries.contains(name));
         entries.extend(names);
     }
@@ -120,7 +139,7 @@ pub fn answer(args: &[OsString], environ: &Environ, limit: Duration) -> Result<S
                 return Err(Stop::refused(format!(
                     "the environment sets {}, which Cargo or rustc reads as a compiler, flag, \
                      target, profile or source override",
-                    set.join(", ")
+                    listed(&set)
                 )));
             }
             let set = entries(&projection(environ, directory, read.toolchain, limit)?);
@@ -129,7 +148,7 @@ pub fn answer(args: &[OsString], environ: &Environ, limit: Duration) -> Result<S
             } else {
                 Err(Stop::refused(format!(
                     "the cargo configuration sets {}",
-                    set.join(", ")
+                    listed(&set)
                 )))
             }
         }
