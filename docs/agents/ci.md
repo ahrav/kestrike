@@ -4102,22 +4102,34 @@ so each read, removal and write stays inside its worktree.
 Each arm of the row replays only a checkout that holds the replay's inputs
 as its commit does. Before the replay starts at the tip, and before it
 starts at a base, the hook checks the worktree in this order. The receipt
-directory `chaos/receipts` stands in the worktree as a directory. `chaos/`
-holds no symbolic link and no entry other than directories and regular
-files, and the walk follows no link. The regular files below `chaos/` are
-the blobs that `git ls-tree -r -z --full-tree` lists for the arm's own
-commit at `chaos`, path for path, `chaos/project.yaml` among them, and each
-file's raw bytes hash to its blob. Each path the judges' digest covers holds
-the blob of the tip's commit, below directories that are no links, and
-holds no entry where the tip's commit holds none; the base's checkout holds
-the tip's entries at those paths by then, so this compares the base's
-overlay with the tip's inputs. A worktree without the receipt directory, a
-link, a file the worktree lacks, a file whose bytes hash to another blob, a
-file the commit lacks, and a commit entry that is a link or a submodule
-each refuse the row as `the checkout differs from its commit: `, and the
-row compares nothing. The hook's worktrees take the clone's sparse patterns
-and checkout filters, which leave such files out or rewrite them with no
-read error, so a missing receipt directory never replays as an empty one.
+directory `chaos/receipts` stands in the worktree as a directory, and the
+arm's own commit holds a tree at that path. `chaos/` holds no symbolic link
+and no entry other than directories and regular files, and the walk follows
+no link. The inventory of `chaos/` is the one that
+`git ls-tree -r -t -z --full-tree` lists for the arm's own commit at
+`chaos`: a regular file at each blob's path, `chaos/project.yaml` among
+them, whose raw bytes hash to the blob; a directory at each tree's path;
+and no further file and no further directory, an empty one included. Each
+receipt the replay judges, a `.json` file of a directory of
+`chaos/receipts` other than `fences`, names its run's evidence below
+`chaos/`: the replay hands the judge `chaos/runs/<run id>`, or the run id
+itself where it starts with a slash, so a run id that starts with a slash
+or holds a part `..` refuses the row. Each path the judges' digest covers
+holds the blob of the tip's commit, below directories that are no links,
+and holds no entry where the tip's commit holds none; the base's checkout
+holds the tip's entries at those paths by then, so this compares the base's
+overlay with the tip's inputs. That overlay is the one place where an arm's
+worktree holds other entries than the arm's own commit. A worktree without
+the receipt directory, a receipt directory the commit lacks, a link, a file
+or a directory the worktree lacks, a file whose bytes hash to another blob,
+a file or a directory the commit lacks, an entry of another type than the
+commit's, a commit entry that is a link or a submodule, and a receipt whose
+evidence lies outside `chaos/` each refuse the row as
+`the checkout differs from its commit: `, and the row compares nothing. The
+hook's worktrees take the clone's sparse patterns and checkout filters,
+which leave files out, rewrite them or make entries with no read error, so
+a missing receipt directory never replays as an empty one and a made one
+never replays as a commit's.
 A tip or a base whose commit holds no receipt, or holds a link below
 `chaos/`, refuses the row for the same reasons.
 One limit stands. A receipt the tip changes passes where its diagnostic stays equal

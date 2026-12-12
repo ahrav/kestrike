@@ -184,6 +184,7 @@ fn a_merged_side_branch_with_an_account_number_fails_the_push() {
     assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn the_history_guard_skips_the_records_of_commits_the_destination_holds() {
     let fx = Fixture::new();

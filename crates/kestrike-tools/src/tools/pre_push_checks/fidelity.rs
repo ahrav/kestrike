@@ -1,10 +1,11 @@
 //! [`faithful`] compares the receipt replay's inputs in a worktree with commit trees: the whole
-//! of `chaos/` with the tree of the commit the worktree was made at, and the paths of the
-//! judges' digest with the tree of the pushed tip. Sparse patterns and a checkout filter of the
-//! clone give a worktree other bytes than its commit holds, so each arm of the replay's row
-//! starts only behind this comparison.
+//! inventory of `chaos/`, each directory and each file, with the tree of the commit the
+//! worktree was made at, and the paths of the judges' digest with the tree of the pushed tip.
+//! Sparse patterns, a checkout filter and a checkout hook of the clone give a worktree other
+//! entries than its commit holds, so each arm of the replay's row starts only behind this
+//! comparison.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -16,6 +17,7 @@ use sha2::Sha256;
 
 use crate::environ::Environ;
 use crate::hook::{argument, short};
+use crate::json::{self, Value};
 use crate::ownership::ignored;
 use crate::text::Text;
 
@@ -25,21 +27,29 @@ use super::worktree::{Ended, git_read, unlinked};
 const CHAOS: &str = "chaos";
 const RECEIPTS: &str = "chaos/receipts";
 
-/// Each blob of a commit's tree by its path: its mode as Git writes it, and its object id.
-type Blobs = BTreeMap<String, (String, String)>;
+/// The mode Git writes for a tree, a directory of a commit.
+const TREE: &str = "040000";
+
+/// Each listed entry of a commit's tree by its path: its mode as Git writes it, and its object
+/// id. A listing with trees holds each directory at mode [`TREE`] beside the blobs.
+type Held = BTreeMap<String, (String, String)>;
 
 /// `faithful` returns `Ok(Ok(()))` when the replay's inputs in the worktree `tree` are those of
-/// their commits. `chaos/receipts` is a directory of `tree`. The regular files of `tree` below
-/// `chaos/` are the blobs of `records` there, path for path and byte for byte, and `chaos/`
-/// holds no symbolic link and no entry of a further kind. Each path of the judges' digest holds
-/// the blob of `judged` in `tree`, and no entry where `judged` holds none. At the tip both
-/// commits are the tip. At a base `records` is the base and `judged` the tip, whose digest
-/// entries the hook has given the base's worktree. `faithful` opens each file once with symlink
-/// following disabled and hashes its raw bytes, the bytes the replay reads, as a Git blob.
+/// their commits. `chaos/receipts` is a directory of `records` and of `tree`. The inventory of
+/// `tree` at and below `chaos/` is that of `records`: a directory at each tree's path and
+/// nowhere else, an empty one included, and a regular file at each blob's path and nowhere
+/// else, byte for byte. `chaos/` holds no symbolic link and no entry of a further kind, in
+/// `records` and in `tree`, and the walk follows none. Each receipt the replay judges names its
+/// run's evidence below `chaos/`. Each path of the judges' digest holds the blob of `judged` in
+/// `tree`, and no entry where `judged` holds none. At the tip both commits are the tip. At a
+/// base `records` is the base and `judged` the tip, whose digest entries the hook has given the
+/// base's worktree: that overlay is the one place where an arm's worktree holds other entries
+/// than the arm's own commit. `faithful` opens each file once with symlink following disabled
+/// and hashes its raw bytes, the bytes the replay reads, as a Git blob.
 ///
 /// # Errors
 ///
-/// The inner error is a reason that refuses the row: a listing Git refuses or that [`blobs`]
+/// The inner error is a reason that refuses the row: a listing Git refuses or that [`entries`]
 /// refuses, and each refusal of [`whole`] and of [`sourced`]. The outer errors are those of
 /// [`git_read`].
 pub(super) fn faithful(
@@ -48,7 +58,7 @@ pub(super) fn faithful(
     records: &Text,
     judged: &Text,
 ) -> Result<Result<(), String>, Ended> {
-    let held = match listed(environ, tree, records, &[CHAOS.to_owned()])? {
+    let held = match listed(environ, tree, records, &[CHAOS.to_owned()], true)? {
         Ok(held) => held,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -58,7 +68,7 @@ pub(super) fn faithful(
         .iter()
         .map(|file| crate::judges::below_top(file))
         .collect();
-    let digest = match listed(environ, tree, judged, &sources)? {
+    let digest = match listed(environ, tree, judged, &sources, false)? {
         Ok(digest) => digest,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -73,44 +83,51 @@ pub(super) fn faithful(
         }))
 }
 
-/// `listed` reads the blobs of `commit` at and below `paths` with `git ls-tree -r -z --full-tree`.
+/// `listed` reads the blobs of `commit` at and below `paths` with `git ls-tree -r -z --full-tree`,
+/// and with `-t`, where `trees` is set, each tree at and below them as well.
 fn listed(
     environ: &Environ,
     tree: &Path,
     commit: &Text,
     paths: &[String],
-) -> Result<Result<Blobs, String>, Ended> {
+    trees: bool,
+) -> Result<Result<Held, String>, Ended> {
     let commit = argument(commit);
     let mut args: Vec<&OsStr> = ["ls-tree", "-r", "-z", "--full-tree"]
         .iter()
         .map(OsStr::new)
         .collect();
+    if trees {
+        args.push(OsStr::new("-t"));
+    }
     args.push(&commit);
     args.push(OsStr::new("--"));
     args.extend(paths.iter().map(OsStr::new));
-    Ok(git_read(environ, tree, &args)?.and_then(|listing| blobs(&listing)))
+    Ok(git_read(environ, tree, &args)?.and_then(|listing| entries(&listing)))
 }
 
-/// `blobs` reads `listing`, the whole standard output of `git ls-tree -r -z`, into each path's
+/// `entries` reads `listing`, the whole standard output of `git ls-tree -r -z`, into each path's
 /// mode and object id.
 ///
 /// # Errors
 ///
-/// `blobs` refuses a record that does not end in a NUL, a record of another form than a mode, a
-/// space, a type, a space, a full object id, a tab and a path, and a second record of one path.
-pub(super) fn blobs(listing: &str) -> Result<Blobs, String> {
+/// `entries` refuses a record that does not end in a NUL, a record of another form than a mode,
+/// a space, a type, a space, a full object id, a tab and a path, a record whose type is `tree`
+/// at another mode than [`TREE`] or whose mode is [`TREE`] at another type, and a second record
+/// of one path.
+pub(super) fn entries(listing: &str) -> Result<Held, String> {
     let other = || format!("unexpected git ls-tree listing {listing:?}");
-    let mut found = Blobs::new();
+    let mut found = Held::new();
     let mut rest = listing;
     while !rest.is_empty() {
         let (record, behind) = rest.split_once('\0').ok_or_else(other)?;
         rest = behind;
         let (entry, path) = record.split_once('\t').ok_or_else(other)?;
         let fields: Vec<&str> = entry.split(' ').collect();
-        let [mode, _, id] = fields[..] else {
+        let [mode, kind, id] = fields[..] else {
             return Err(other());
         };
-        if path.is_empty() || !crate::git::is_object_id(id) {
+        if path.is_empty() || !crate::git::is_object_id(id) || (mode == TREE) != (kind == "tree") {
             return Err(other());
         }
         let entry = (mode.to_owned(), id.to_owned());
@@ -139,14 +156,17 @@ fn blob_id(bytes: &[u8], like: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `whole` compares `chaos/` of `tree` with `held`, every blob of `commit` at and below `chaos`.
+/// `whole` compares the inventory of `tree` at and below `chaos` with `held`, every tree and
+/// every blob of `commit` there.
 ///
 /// # Errors
 ///
-/// A `chaos/receipts` that `tree` lacks or holds as another entry than a directory, each refusal
-/// of [`walked`], the first blob of `held` that [`same`] refuses, and the first regular file
-/// below `chaos/` that `held` lacks.
-pub(super) fn whole(tree: &Path, commit: &Text, held: &Blobs) -> Result<(), String> {
+/// In this order: a `chaos/receipts` that `tree` lacks or holds as another entry than a
+/// directory; a `chaos/receipts` that `held` lacks or holds as another entry than a tree; each
+/// refusal of [`walked`]; the first blob of `held` that [`same`] refuses or whose receipt
+/// [`evidenced`] refuses; the first tree of `held` where `tree` holds no directory; and the
+/// first entry of `tree` that `held` lacks, a directory with no entry below it included.
+pub(super) fn whole(tree: &Path, commit: &Text, held: &Held) -> Result<(), String> {
     unlinked(tree, RECEIPTS)?;
     match fs::symlink_metadata(tree.join(RECEIPTS)) {
         Ok(status) if status.is_dir() => (),
@@ -155,15 +175,100 @@ pub(super) fn whole(tree: &Path, commit: &Text, held: &Blobs) -> Result<(), Stri
         Err(error) if ignored(&error) => return Err(unlisted("no entry")),
         Err(error) => return Err(format!("{RECEIPTS}: {error}")),
     }
-    let mut found = BTreeSet::new();
+    match held.get(RECEIPTS) {
+        Some((mode, _)) if mode == TREE => (),
+        Some((mode, _)) if mode == "120000" => return Err(linked(RECEIPTS)),
+        found => {
+            return Err(format!(
+                "the commit {} holds {} at {RECEIPTS}, and the checkout a directory; the replay \
+                 reads receipts only from a directory its commit holds",
+                short(commit),
+                found.map_or("no entry", |_| "another entry than a directory"),
+            ));
+        }
+    }
+    let mut found = BTreeMap::from([(CHAOS.to_owned(), Kind::Directory)]);
     walked(tree, CHAOS, &mut found)?;
     for (path, (mode, id)) in held {
-        same(tree, commit, path, mode, id)?;
-        found.remove(path);
+        if mode != TREE {
+            let bytes = same(tree, commit, path, mode, id)?;
+            evidenced(path, &bytes)?;
+            found.remove(path);
+        }
     }
-    found
-        .first()
-        .map_or(Ok(()), |path| Err(extra(commit, path)))
+    for (path, (mode, _)) in held {
+        if mode == TREE && found.remove(path) != Some(Kind::Directory) {
+            return Err(format!(
+                "the checkout holds no directory at {path}, and the commit {} holds one there",
+                short(commit)
+            ));
+        }
+    }
+    match found.first_key_value() {
+        None => Ok(()),
+        Some((path, Kind::File)) => Err(extra(commit, path)),
+        Some((path, Kind::Directory)) => Err(format!(
+            "the checkout holds the directory {path}, and the commit {} holds none there",
+            short(commit)
+        )),
+    }
+}
+
+/// The kind of an entry [`walked`] accepts below `chaos/`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    File,
+}
+
+/// `evidenced` reads `bytes`, the bytes of the worktree's file at `path`, where `path` is a
+/// receipt the replay judges: `chaos/receipts/<run>/<name>.json` with another `<run>` than
+/// `fences`. The replay hands the receipt's judge the evidence path `chaos/runs/<run id>` in a
+/// copy of `chaos/`, or the run id itself where it starts with a slash, and resolves no `..`.
+/// `evidenced` accepts a run id that names a path below `chaos/runs`: one that starts with no
+/// slash and holds no part `..`. It reads the bytes as the replay does, as UTF-8 and with
+/// [`json::parse`], and accepts a receipt the replay starts no judge for: bytes of no JSON, and
+/// a document whose member `run` holds no string `run_id`.
+///
+/// # Errors
+///
+/// The receipt's path and its run id, where the run id names evidence outside `chaos/`.
+fn evidenced(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let judged = matches!(
+        parts[..],
+        [CHAOS, "receipts", run, name] if run != "fences" && name.ends_with(".json")
+    );
+    if !judged {
+        return Ok(());
+    }
+    let Some(Value::Object(receipt)) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| json::parse(text).ok())
+    else {
+        return Ok(());
+    };
+    let Some(Value::Object(run)) = receipt.get("run") else {
+        return Ok(());
+    };
+    let Some(Value::String(run_id)) = run.get("run_id") else {
+        return Ok(());
+    };
+    let (slash, dot) = (u32::from('/'), u32::from('.'));
+    let codes: Vec<u32> = run_id.code_points().collect();
+    let outside = codes.first() == Some(&slash)
+        || codes
+            .split(|&code| code == slash)
+            .any(|part| part == [dot, dot]);
+    if outside {
+        Err(format!(
+            "{path} names the run {}, whose evidence lies outside {CHAOS}/, and the replay \
+             judges evidence only of the tree it compares",
+            run_id.repr()
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// `sourced` compares `tree` at `names`, the paths of the judges' digest, with `held`, the blobs
@@ -176,7 +281,7 @@ pub(super) fn whole(tree: &Path, commit: &Text, held: &Blobs) -> Result<(), Stri
 pub(super) fn sourced(
     tree: &Path,
     commit: &Text,
-    held: &Blobs,
+    held: &Held,
     names: &[String],
 ) -> Result<(), String> {
     if let Some(path) = held.keys().find(|path| !names.contains(path)) {
@@ -188,7 +293,7 @@ pub(super) fn sourced(
     for name in names {
         unlinked(tree, name)?;
         match held.get(name) {
-            Some((mode, id)) => same(tree, commit, name, mode, id)?,
+            Some((mode, id)) => drop(same(tree, commit, name, mode, id)?),
             None => match fs::symlink_metadata(tree.join(name)) {
                 Err(error) if ignored(&error) => (),
                 Err(error) => return Err(format!("{name}: {error}")),
@@ -218,14 +323,14 @@ fn unlisted(found: &str) -> String {
     )
 }
 
-/// `walked` adds each regular file at and below `directory` of `tree` to `found`, by its path
-/// from `tree`, and follows no link.
+/// `walked` adds each directory and each regular file below `directory` of `tree` to `found`,
+/// by its path from `tree`, and follows no link.
 ///
 /// # Errors
 ///
 /// The first entry that is a symbolic link, the first that is no regular file and no directory,
 /// a name that is not UTF-8, and the directory and the error of a listing that fails.
-fn walked(tree: &Path, directory: &str, found: &mut BTreeSet<String>) -> Result<(), String> {
+fn walked(tree: &Path, directory: &str, found: &mut BTreeMap<String, Kind>) -> Result<(), String> {
     let named = |error: io::Error| format!("{directory}: {error}");
     for entry in fs::read_dir(tree.join(directory)).map_err(named)? {
         let entry = entry.map_err(named)?;
@@ -237,10 +342,11 @@ fn walked(tree: &Path, directory: &str, found: &mut BTreeSet<String>) -> Result<
         let kind = entry.file_type().map_err(named)?;
         if kind.is_dir() {
             walked(tree, &path, found)?;
+            found.insert(path, Kind::Directory);
         } else if kind.is_symlink() {
             return Err(linked(&path));
         } else if kind.is_file() {
-            found.insert(path);
+            found.insert(path, Kind::File);
         } else {
             return Err(format!(
                 "{path}: the checkout's entry is no regular file and no directory"
@@ -251,14 +357,15 @@ fn walked(tree: &Path, directory: &str, found: &mut BTreeSet<String>) -> Result<
 }
 
 /// `same` compares the entry of `tree` at `path` with the blob `id` of `commit`, whose mode there
-/// is `mode`: the bytes of a regular file, opened once without following a link.
+/// is `mode`: the bytes of a regular file, opened once without following a link. It returns the
+/// bytes it hashed.
 ///
 /// # Errors
 ///
 /// A `mode` of a symbolic link or of another entry than a file, a `path` that `tree` lacks, holds
 /// as a symbolic link or as another entry than a regular file, bytes that hash to another blob,
 /// and the path and the error of a read that fails.
-fn same(tree: &Path, commit: &Text, path: &str, mode: &str, id: &str) -> Result<(), String> {
+fn same(tree: &Path, commit: &Text, path: &str, mode: &str, id: &str) -> Result<Vec<u8>, String> {
     match mode {
         "100644" | "100755" => (),
         "120000" => return Err(linked(path)),
@@ -292,7 +399,7 @@ fn same(tree: &Path, commit: &Text, path: &str, mode: &str, id: &str) -> Result<
     file.read_to_end(&mut bytes).map_err(named)?;
     let found = blob_id(&bytes, id);
     if found == id {
-        Ok(())
+        Ok(bytes)
     } else {
         Err(format!(
             "the checkout's {path} hashes to blob {found}, and the commit {} holds blob {id} there",

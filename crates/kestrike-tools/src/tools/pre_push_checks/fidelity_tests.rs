@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Blobs, blob_id, blobs, sourced, whole};
+use super::{Held, TREE, blob_id, entries, sourced, whole};
 use crate::text::Text;
 
 const COMMIT: &str = "1111111111111111111111111111111111111111";
@@ -16,11 +16,26 @@ fn id(bytes: &[u8]) -> String {
     blob_id(bytes, COMMIT)
 }
 
-fn held(entries: &[(&str, &str, &[u8])]) -> Blobs {
+/// `flat` is a listing without trees: each entry of `entries` at its mode, with its bytes' id.
+fn flat(entries: &[(&str, &str, &[u8])]) -> Held {
     entries
         .iter()
         .map(|(path, mode, bytes)| ((*path).to_owned(), ((*mode).to_owned(), id(bytes))))
         .collect()
+}
+
+/// `held` is a listing with trees, as `git ls-tree -r -t` gives one: each entry of `entries`,
+/// and a tree at each directory above one.
+fn held(entries: &[(&str, &str, &[u8])]) -> Held {
+    let mut held = flat(entries);
+    for (path, _, _) in entries {
+        let mut above = *path;
+        while let Some((directory, _)) = above.rsplit_once('/') {
+            held.insert(directory.to_owned(), (TREE.to_owned(), id(b"tree")));
+            above = directory;
+        }
+    }
+    held
 }
 
 fn write(tree: &Path, path: &str, bytes: &[u8]) {
@@ -29,7 +44,7 @@ fn write(tree: &Path, path: &str, bytes: &[u8]) {
     fs::write(at, bytes).expect("written");
 }
 
-fn compared(tree: &Path, held: &Blobs) -> Result<(), String> {
+fn compared(tree: &Path, held: &Held) -> Result<(), String> {
     whole(tree, &Text::from(COMMIT), held)
 }
 
@@ -75,16 +90,25 @@ fn a_blob_s_id_is_the_id_git_gives_its_bytes() {
     );
 }
 
-/// The listing is read whole and strictly: a cut record, a record of another form, a short id
-/// and a second record of one path each refuse it.
+/// The listing is read whole and strictly: a tree at a blob's mode, a blob at a tree's mode, a
+/// cut record, a record of another form, a short id and a second record of one path each refuse
+/// it.
 #[test]
 fn a_tree_listing_is_read_strictly() {
     let one = id(b"x");
     let record = format!("100644 blob {one}\t{RUN}\0");
-    let read = blobs(&record).expect("one record is read");
+    let read = entries(&record).expect("one record is read");
     assert_eq!(read.get(RUN), Some(&("100644".to_owned(), one.clone())));
-    assert_eq!(blobs(""), Ok(Blobs::new()));
+    assert_eq!(entries(""), Ok(Held::new()));
+    let directory = format!("040000 tree {one}\tchaos/runs\0");
+    let read = entries(&directory).expect("a tree's record is read");
+    assert_eq!(
+        read.get("chaos/runs"),
+        Some(&(TREE.to_owned(), one.clone()))
+    );
     for listing in [
+        format!("040000 blob {one}\t{RUN}\0"),
+        format!("100644 tree {one}\t{RUN}\0"),
         format!("100644 blob {one}\t{RUN}"),
         format!("100644 blob {one} {RUN}\0"),
         format!("100644 {one}\t{RUN}\0"),
@@ -93,7 +117,7 @@ fn a_tree_listing_is_read_strictly() {
         format!("{record}{record}"),
     ] {
         assert_eq!(
-            blobs(&listing),
+            entries(&listing),
             Err(format!("unexpected git ls-tree listing {listing:?}")),
         );
     }
@@ -128,7 +152,6 @@ fn the_whole_of_chaos_matches_its_commit_blob_for_blob() {
     let tree = scratch.join("tree");
     let commit = held(&COMMITTED);
     filled(&tree);
-    fs::create_dir(tree.join("chaos/receipts/empty")).expect("made");
     assert_eq!(compared(&tree, &commit), Ok(()));
 
     for (path, _, bytes) in [COMMITTED[1], COMMITTED[3]] {
@@ -153,7 +176,12 @@ fn the_whole_of_chaos_matches_its_commit_blob_for_blob() {
     }
     assert_eq!(compared(&tree, &commit), Ok(()));
 
-    let module = held(&[(LEDGER, "160000", b"")]);
+    let module = held(&[
+        (LEDGER, "160000", b""),
+        COMMITTED[1],
+        COMMITTED[2],
+        COMMITTED[3],
+    ]);
     assert_eq!(
         compared(&tree, &module),
         Err(format!(
@@ -163,9 +191,11 @@ fn the_whole_of_chaos_matches_its_commit_blob_for_blob() {
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
 
-/// The receipt directory stands in the worktree as a directory, or the comparison refuses ahead
-/// of every blob: where the worktree lacks it, where `chaos/` is absent, where a file stands in
-/// its place, and where the commit holds no receipt and the worktree no directory.
+/// The receipt directory stands in the worktree and in the commit as a directory, or the
+/// comparison refuses ahead of every blob: where the worktree lacks it, where `chaos/` is
+/// absent, where a file stands in its place, where the commit holds no receipt and the worktree
+/// no directory, where the worktree alone holds the directory, empty or with a receipt, and
+/// where the commit holds a file at its path.
 #[test]
 fn an_absent_receipt_directory_refuses() {
     let scratch = scratch();
@@ -185,6 +215,135 @@ fn an_absent_receipt_directory_refuses() {
     assert_eq!(compared(&tree, &commit), unlisted("no entry"));
     fs::create_dir_all(tree.join("chaos/receipts")).expect("made");
     assert_eq!(compared(&tree, &commit), lacks(LEDGER, b"{}\n"));
+
+    let alone = |found: &str| {
+        Err(format!(
+            "the commit 111111111111 holds {found} at chaos/receipts, and the checkout a \
+             directory; the replay reads receipts only from a directory its commit holds"
+        ))
+    };
+    filled(&tree);
+    fs::remove_dir_all(tree.join("chaos/receipts")).expect("removed");
+    fs::create_dir(tree.join("chaos/receipts")).expect("made");
+    assert_eq!(compared(&tree, &bare), alone("no entry"));
+    write(&tree, ROW, b"row\n");
+    assert_eq!(compared(&tree, &bare), alone("no entry"));
+    let mut as_file = COMMITTED.to_vec();
+    as_file[2] = ("chaos/receipts", "100644", b"row\n");
+    assert_eq!(
+        compared(&tree, &held(&as_file)),
+        alone("another entry than a directory")
+    );
+    assert_eq!(compared(&tree, &commit), Ok(()));
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// The directories of `chaos/` are those of the commit's tree. A directory the commit lacks
+/// refuses with no entry below it, wherever it stands, and with a further empty directory below
+/// it; a tree of the commit refuses where the worktree holds no entry or a file at its path;
+/// and a blob of the commit refuses where the worktree holds a directory at its path.
+#[test]
+fn the_directories_of_chaos_are_those_of_the_commit() {
+    let scratch = scratch();
+    let tree = scratch.join("tree");
+    let commit = held(&COMMITTED);
+    filled(&tree);
+    let more = |path: &str| {
+        Err(format!(
+            "the checkout holds the directory {path}, and the commit 111111111111 holds none \
+             there"
+        ))
+    };
+    for empty in [
+        "chaos/empty",
+        "chaos/receipts/empty",
+        "chaos/runs/run/empty",
+    ] {
+        fs::create_dir(tree.join(empty)).expect("made");
+        assert_eq!(compared(&tree, &commit), more(empty));
+        fs::create_dir(tree.join(empty).join("below")).expect("made");
+        assert_eq!(compared(&tree, &commit), more(empty));
+        fs::remove_dir_all(tree.join(empty)).expect("removed");
+    }
+    assert_eq!(compared(&tree, &commit), Ok(()));
+
+    let mut with_tree = commit.clone();
+    with_tree.insert("chaos/loop".to_owned(), (TREE.to_owned(), id(b"tree")));
+    let fewer = Err(
+        "the checkout holds no directory at chaos/loop, and the commit 111111111111 holds one \
+         there"
+            .to_owned(),
+    );
+    assert_eq!(compared(&tree, &with_tree), fewer);
+    write(&tree, "chaos/loop", b"");
+    assert_eq!(compared(&tree, &with_tree), fewer);
+    fs::remove_file(tree.join("chaos/loop")).expect("removed");
+    fs::create_dir(tree.join("chaos/loop")).expect("made");
+    assert_eq!(compared(&tree, &with_tree), Ok(()));
+    fs::remove_dir(tree.join("chaos/loop")).expect("removed");
+
+    fs::remove_file(tree.join(LEDGER)).expect("removed");
+    fs::create_dir(tree.join(LEDGER)).expect("made");
+    assert_eq!(
+        compared(&tree, &commit),
+        Err(format!("{LEDGER}: the checkout's entry is no regular file"))
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// A receipt the replay judges names its run's evidence below `chaos/`. A run id that starts
+/// with a slash or holds a part `..` refuses the comparison, in a receipt the commit holds byte
+/// for byte. A run id of plain parts passes, and so do a receipt of `fences`, a file of another
+/// name than `.json`, a receipt of no JSON and a receipt without a run id, for which the replay
+/// starts no judge.
+#[test]
+fn a_receipt_whose_evidence_lies_outside_chaos_refuses() {
+    let scratch = scratch();
+    let tree = scratch.join("tree");
+    let judged = "chaos/receipts/run/row.json";
+    let receipt =
+        |run_id: &str| format!("{{\"key\": {{}}, \"run\": {{\"run_id\": \"{run_id}\"}}}}\n");
+    let over = |path: &str, text: &str| {
+        let mut committed = COMMITTED.to_vec();
+        committed.push((path, "100644", text.as_bytes()));
+        filled(&tree);
+        write(&tree, path, text.as_bytes());
+        let result = compared(&tree, &held(&committed));
+        fs::remove_dir_all(&tree).expect("removed");
+        result
+    };
+    for run_id in [
+        "/etc",
+        "//etc",
+        "..",
+        "../../docs",
+        "run/../../../x",
+        "a//../b",
+    ] {
+        assert_eq!(
+            over(judged, &receipt(run_id)),
+            Err(format!(
+                "{judged} names the run '{run_id}', whose evidence lies outside chaos/, and \
+                 the replay judges evidence only of the tree it compares"
+            )),
+        );
+    }
+    for run_id in ["run", "", "a/b", "..a/b..", "./run", "a/.../b"] {
+        assert_eq!(over(judged, &receipt(run_id)), Ok(()), "{run_id}");
+    }
+    let outside = receipt("/etc");
+    for (path, text) in [
+        ("chaos/receipts/fences/more.json", outside.as_str()),
+        ("chaos/receipts/run/row.txt", outside.as_str()),
+        ("chaos/receipts/run/below/row.json", outside.as_str()),
+        ("chaos/runs/run/row.json", outside.as_str()),
+        (judged, "{\"run\": {\"run_id\": \"/etc\""),
+        (judged, "{\"run\": {\"run_id\": 7}}"),
+        (judged, "{\"run\": \"/etc\"}"),
+        (judged, "[\"/etc\"]"),
+    ] {
+        assert_eq!(over(path, text), Ok(()), "{path} {text}");
+    }
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
 
@@ -252,8 +411,8 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
     let scratch = scratch();
     let tree = scratch.join("tree");
     let names = [SOURCE.to_owned(), LOCK.to_owned()];
-    let commit = held(&[(SOURCE, "100644", b"j\n")]);
-    let judged = |held: &Blobs| sourced(&tree, &Text::from(COMMIT), held, &names);
+    let commit = flat(&[(SOURCE, "100644", b"j\n")]);
+    let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names);
     write(&tree, SOURCE, b"j\n");
     assert_eq!(judged(&commit), Ok(()));
 
@@ -262,11 +421,11 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
     fs::remove_file(tree.join(LOCK)).expect("removed");
     link(&tree, SOURCE, LOCK);
     assert_eq!(judged(&commit), linked(LOCK));
-    let locked = held(&[(SOURCE, "100644", b"j\n"), (LOCK, "100644", b"j\n")]);
+    let locked = flat(&[(SOURCE, "100644", b"j\n"), (LOCK, "100644", b"j\n")]);
     assert_eq!(judged(&locked), linked(LOCK));
     fs::remove_file(tree.join(LOCK)).expect("removed");
     assert_eq!(judged(&locked), lacks(LOCK, b"j\n"));
-    let as_link = held(&[(SOURCE, "100644", b"j\n"), (LOCK, "120000", b"x")]);
+    let as_link = flat(&[(SOURCE, "100644", b"j\n"), (LOCK, "120000", b"x")]);
     assert_eq!(judged(&as_link), linked(LOCK));
 
     write(&tree, SOURCE, b"other\n");
@@ -279,7 +438,7 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
             id(b"j\n")
         ))
     );
-    let below = held(&[("Cargo.lock/x", "100644", b"x")]);
+    let below = flat(&[("Cargo.lock/x", "100644", b"x")]);
     assert_eq!(
         judged(&below),
         Err(

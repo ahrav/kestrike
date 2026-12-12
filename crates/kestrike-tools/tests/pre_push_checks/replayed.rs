@@ -886,3 +886,87 @@ fn a_stale_record_of_main_cannot_drop_the_replay_from_a_new_ref() {
     assert!(run.stderr.contains(&counts), "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
 }
+
+/// The inventory of `chaos/` in each arm's worktree is that of its commit, directories included,
+/// and a judged receipt names its run's evidence below `chaos/`. A checkout filter of the clone
+/// makes a directory as the hook's worktrees are made: an empty directory below
+/// `chaos/receipts`, and the receipt directory itself at a tip whose commit holds none, which the
+/// replay would list as a tree with no receipt to judge. A receipt whose run id is an absolute
+/// path would hand its judge evidence that no commit holds. The row refuses each at the tip
+/// before the replay starts, and refuses the comparison with a base that holds such a receipt.
+#[test]
+fn a_directory_or_evidence_outside_the_commit_s_chaos_refuses_the_replay() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let clean = fx.commit(&[(".gitattributes", "chaos/survey.md filter=made\n")]);
+    let tip = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let run = fx.push(&[(&tip, &clean)]);
+    assert!(run.stderr.contains("diagnostics: tip "), "{}", run.stderr);
+    fx.git(&["rm", "-rq", "--", "chaos/receipts"]);
+    let bare = fx.commit(&[("chaos/survey.md", "s\n\n\n")]);
+    let outside = fx.commit(&[(
+        "chaos/receipts/run/row.json",
+        "{\"run\": {\"run_id\": \"/etc\"}}\n",
+    )]);
+    let inside = fx.commit(&[(
+        "chaos/receipts/run/row.json",
+        "{\"run\": {\"run_id\": \"run\"}}\n",
+    )]);
+    let smudge = fx.temp.join("smudge");
+    let path = smudge.to_str().expect("the fixture's path is UTF-8");
+    fx.git(&["config", "filter.made.smudge", path]);
+    let named = "chaos/receipts/run/row.json names the run '/etc', whose evidence lies outside \
+                 chaos/, and the replay judges evidence only of the tree it compares; ";
+    let arms = [
+        (
+            Some("chaos/receipts/empty"),
+            &tip,
+            &clean,
+            format!(
+                "tip {}: {DIFFERS}the checkout holds the directory chaos/receipts/empty, and \
+                 the commit {} holds none there; ",
+                &tip[..12],
+                &tip[..12]
+            ),
+        ),
+        (
+            Some("chaos/receipts"),
+            &bare,
+            &clean,
+            format!(
+                "tip {}: {DIFFERS}the commit {} holds no entry at chaos/receipts, and the \
+                 checkout a directory; the replay reads receipts only from a directory its \
+                 commit holds; ",
+                &bare[..12],
+                &bare[..12]
+            ),
+        ),
+        (
+            None,
+            &outside,
+            &clean,
+            format!("tip {}: {DIFFERS}{named}", &outside[..12]),
+        ),
+        (
+            None,
+            &inside,
+            &outside,
+            format!(
+                "refs/heads/x: remote base {}: {DIFFERS}{named}",
+                &outside[..12]
+            ),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (made, tip, base, start) in arms {
+        let made = made.map_or(String::new(), |made| format!("mkdir -p {made}\n"));
+        executable(&smudge, &format!("#!/bin/sh\n{made}exec cat\n"));
+        let run = fx.push(&[(tip, base)]);
+        let failures = refused(&run);
+        if run.code != Some(1) || failures.len() != 1 || !failures[0].starts_with(&start) {
+            wrong.push(format!("no refusal as {start}\n{}", run.stderr));
+        }
+        assert_eq!(fx.worktrees(), 1);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
