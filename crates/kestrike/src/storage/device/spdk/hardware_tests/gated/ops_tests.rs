@@ -560,6 +560,41 @@ fn a_stop_request_with_a_fill_in_flight_ends_the_fill_ahead_of_a_clean_stop() {
 }
 
 #[test]
+fn a_stop_requested_ahead_of_the_first_listening_turn_takes_no_request() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let requested = AtomicBool::new(false);
+    let opened = |_: &Setup| {
+        std::thread::sleep(Duration::from_millis(300));
+        requested.store(true, Ordering::Release);
+    };
+    let first = Run {
+        requested: Some(&requested),
+        opened: &opened,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        first,
+        Plant::default(),
+        &[fill(17, 1, 0)],
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    assert!(replies[0].is_err(), "the owner took the fill: {replies:?}");
+
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(2),
+        Plant::default(),
+        &[get(17, 0)],
+    );
+    assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
+    assert_eq!(replied(&replies), [Replied::Miss], "the fill started");
+}
+
+#[test]
 fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure_misses_that_fill()
 {
     let setup = owner_setup();

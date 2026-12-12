@@ -1441,6 +1441,9 @@ struct Serving<'m, 'c> {
 
 impl Serving<'_, '_> {
     fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<(), String> {
+        if self.drain.is_some() {
+            return Ok(());
+        }
         let desk = Desk::new(&scope.run, scope.cycle, session);
         let bound = Server::bind(scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
@@ -1453,6 +1456,9 @@ impl Serving<'_, '_> {
         storage: &Storage<TestPlatform>,
         now: u64,
     ) -> Result<(), String> {
+        if self.drain.is_none() && gated.requested.load(Ordering::Acquire) {
+            self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
+        }
         self.wire.at(now);
         self.wire.poll();
         if let Some(failure) = self.wire.failed() {
