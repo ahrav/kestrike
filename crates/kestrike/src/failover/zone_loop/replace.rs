@@ -418,6 +418,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
         }
         if !named {
+            tick.named.insert(shard);
             return self.name((shard, target), (volume, attacher, era), budget);
         }
         self.promote(

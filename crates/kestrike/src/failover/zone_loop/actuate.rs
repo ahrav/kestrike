@@ -577,7 +577,9 @@ pub(crate) type Stage = Option<Staged>;
 /// The readings of one survey that [`Staged::stands`] compares across surveys. `receipt` holds the pending
 /// receipt's request, attempt and phase and three flags: the receipt's `held`, its `released`, and whether the
 /// shard record names the receipt's created volume spare. `recorded` holds that volume's state and event count.
-/// `landed` holds the attachment reading for the created volume ([`landed`]).
+/// `landed` holds the attachment reading for the created volume
+/// ([`landed`]); the mark of a call whose step ran the spare naming holds `Some(true)`, the reading of the
+/// listing that step read.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Staged {
     receipt: (Request, u32, Phase, [bool; 3]),
@@ -697,8 +699,9 @@ impl Budget {
 }
 
 /// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
-/// call's time, the loop's first survey time, the attaches this call ended, and, per volume, the instance
-/// identifiers the listings read by this call's attach and detach steps returned.
+/// call's time, the loop's first survey time, the attaches this call ended, per volume, the instance
+/// identifiers the listings read by this call's attach and detach steps returned, and the shards whose `Replace`
+/// step reached the spare naming in this call, each over a listing it read that shows the replacement attached.
 pub(super) struct Tick<'a> {
     pub(super) view: &'a ZoneView,
     /// The view's shards, ascending by shard, which the Reserve step's standby credit looks a shard's record up in,
@@ -709,6 +712,7 @@ pub(super) struct Tick<'a> {
     pub(super) started_us: u64,
     pub(super) ended: BTreeSet<(Shard, Host)>,
     pub(super) fresh: BTreeMap<VolumeId, Vec<String>>,
+    pub(super) named: BTreeSet<Shard>,
 }
 
 impl Tick<'_> {
@@ -755,6 +759,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             started_us,
             ended: BTreeSet::new(),
             fresh: BTreeMap::new(),
+            named: BTreeSet::new(),
         };
         let config = self.bounds.config();
         let mut budget = Budget {
@@ -844,7 +849,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     self.tried.retain(|(tried, ..)| *tried != key);
                 }
                 if budget.writes < left && verdict != Verdict::Advance {
-                    let staged = matches!(step, Step::Replace { .. }).then(|| stage(view, shard));
+                    let staged = matches!(step, Step::Replace { .. }).then(|| {
+                        let mut read = stage(view, shard);
+                        if let Some(read) = read.as_mut().filter(|_| tick.named.contains(&shard)) {
+                            read.landed = Some(true);
+                        }
+                        read
+                    });
                     self.tried.push((key, survey.status().tick, staged));
                 }
             }

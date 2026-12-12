@@ -9,6 +9,7 @@ use crate::failover::records::{EventKind, Host, Layout, ShardRecord, VolumeId, V
 use crate::failover::retire::Target;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
+use crate::failover::zone_loop::config::ZoneConfig;
 use crate::failover::zone_loop::plan::{Step, Survey, Unit};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::ShardState;
@@ -1618,12 +1619,59 @@ fn a_replacement_s_attachment_that_ends_behind_the_survey_takes_its_request_on_t
     assert_eq!(sent(&outcomes, 1) + sent(&outcomes, 2), 1);
 }
 
-/// A `Replace` step's mark ends when a survey reads its replacement's attachment gone. Shard 1's `Replace` step
-/// retains its mark after the naming write returns `Wait(Reason::Unknown)` and through a survey whose listing
-/// omits the replacement row. The replacement detaches before the next survey. Shard 4's `Reserve` consumes the sole write, leaving shards 1 and 2 to compete for the sole
-/// attach call. Once the survey clears its mark, shard 1 can compete for that call again.
-#[test]
-fn a_replace_step_whose_attachment_ended_after_a_failed_naming_takes_its_call_in_the_rotation() {
+/// The attach requests the loop sent for the volume that shard `number`'s receipt records as created.
+fn replacement_requests(cell: &Cell, number: u32) -> usize {
+    let made = made(cell, number);
+    let calls = cell.attach_calls();
+    let of = |(volume, _): &&(VolumeId, InstanceId)| Some(*volume) == made;
+    calls.iter().filter(of).count()
+}
+
+/// Whether shard 4's `Reserve` step read `Wait(Unknown)` among `outcomes`.
+fn reserve_fails(outcomes: &[Outcome]) -> bool {
+    let reserve = |outcome: &&Outcome| {
+        outcome.step.shard() == shard(4) && matches!(outcome.step, Step::Reserve { .. })
+    };
+    let verdict = outcomes.iter().find(reserve).map(|step| step.verdict);
+    verdict == Some(Verdict::Wait(Reason::Unknown))
+}
+
+/// Whether the loop holds a write-yield mark of shard `number`'s `Replace` step.
+fn replace_marked(cell: &Cell, number: u32) -> bool {
+    let mut tried = cell.zone.tried.iter();
+    tried.any(|(step, ..)| step.shard() == shard(number) && matches!(step, Step::Replace { .. }))
+}
+
+/// Gives the loop and the cell `config` at one write and one call a tick.
+fn one_write_one_call(cell: &mut Cell, mut config: ZoneConfig) {
+    config.writes_per_tick = 1;
+    let bounds = config.validate().unwrap().with_calls(1);
+    cell.zone.bounds = bounds.clone();
+    cell.bounds = bounds;
+}
+
+/// The attach requests each of `ticks` ticks sent for the replacements of shards 1 and 2. Shard 4's `Reserve`
+/// reads `Wait(Unknown)` on every one of them.
+fn request_turns(cell: &mut Cell, ticks: usize) -> Vec<[usize; 2]> {
+    let mut turns = Vec::new();
+    for tick in 1..=ticks {
+        let earlier = [1, 2].map(|number| replacement_requests(cell, number));
+        let (_, outcomes) = cell.tick();
+        assert!(reserve_fails(&outcomes), "tick {tick}: {outcomes:?}");
+        turns.push(
+            [1, 2].map(|number| replacement_requests(cell, number) - earlier[number as usize - 1]),
+        );
+    }
+    turns
+}
+
+/// A zone of four shards at two writes and two calls a tick. The replacements of shards 1 and 2 each hold an
+/// attach record under a released receipt, and every attach request returns unknown and attaches nothing, so
+/// each `Replace` step sends its request again one tick later. Shard 4 enrolls for a fresh need, and its
+/// `Reserve` returns unknown on every tick, so it takes one write of each tick and yields none. Returns the cell
+/// after a tick on which that `Reserve` failed, with no mark of shard 1's `Replace` step, and the cell's
+/// configuration.
+fn two_replacements_beside_a_failing_reserve() -> (Cell, ZoneConfig) {
     let mut config = config_of(8);
     config.attach_settle_us = config.tick_us;
     config.writes_per_tick = 2;
@@ -1638,32 +1686,31 @@ fn a_replace_step_whose_attachment_ended_after_a_failed_naming_takes_its_call_in
     for record in &before {
         lose_volume(&mut cell, record);
     }
-    let requests = |cell: &Cell, number: u32| {
-        let made = made(cell, number);
-        let calls = cell.attach_calls();
-        let of = |(volume, _): &&(VolumeId, InstanceId)| Some(*volume) == made;
-        calls.iter().filter(of).count()
+    let both = |cell: &Cell| {
+        [1, 2]
+            .iter()
+            .all(|&number| replacement_requests(cell, number) > 0)
     };
-    cell.run_until(60, |cell| requests(cell, 1) > 0 && requests(cell, 2) > 0);
-    let first = made(&cell, 1).unwrap();
-    let attacher = instance(record_of(&cell, first).events[0].host.get());
+    cell.run_until(60, both);
     cell.lose(fresh.owner.get());
     cell.lose(fresh.standby.unwrap().get());
     (cell.faults.borrow_mut().unwritten).push(Key::Standbys(ZONE));
-    let reserve_fails = |outcomes: &[Outcome]| {
-        let reserve = |outcome: &&Outcome| {
-            outcome.step.shard() == shard(4) && matches!(outcome.step, Step::Reserve { .. })
-        };
-        let verdict = outcomes.iter().find(reserve).map(|step| step.verdict);
-        verdict == Some(Verdict::Wait(Reason::Unknown))
-    };
     let contended = (0..60).any(|_| reserve_fails(&cell.tick().1));
     assert!(contended, "the fresh need's census write fails");
-    let marked = |cell: &Cell| {
-        let mut tried = cell.zone.tried.iter();
-        tried.any(|(step, ..)| step.shard() == shard(1) && matches!(step, Step::Replace { .. }))
-    };
-    assert!(!marked(&cell));
+    assert!(!replace_marked(&cell, 1));
+    (cell, config)
+}
+
+/// A `Replace` step's mark ends when a survey reads its replacement's attachment gone. Shard 1's `Replace` step
+/// retains its mark after the naming write returns `Wait(Reason::Unknown)` and through a survey whose listing
+/// omits the replacement row. The replacement detaches before the next survey. Shard 4's `Reserve` consumes the
+/// sole write, leaving shards 1 and 2 to compete for the sole attach call. Once the survey clears its mark,
+/// shard 1 can compete for that call again.
+#[test]
+fn a_replace_step_whose_attachment_ended_after_a_failed_naming_takes_its_call_in_the_rotation() {
+    let (mut cell, config) = two_replacements_beside_a_failing_reserve();
+    let first = made(&cell, 1).unwrap();
+    let attacher = instance(record_of(&cell, first).events[0].host.get());
     cell.fixture.world.attach(first, attacher);
     (cell.faults.borrow_mut().unwritten).push(Key::Shard(shard(1)));
     let (_, outcomes) = cell.tick();
@@ -1672,28 +1719,49 @@ fn a_replace_step_whose_attachment_ended_after_a_failed_naming_takes_its_call_in
         (step.verdict, step.replaced),
         (Verdict::Wait(Reason::Unknown), None)
     );
-    assert!(marked(&cell) && reserve_fails(&outcomes));
+    assert!(replace_marked(&cell, 1) && reserve_fails(&outcomes));
     assert_eq!(cell.shard(1).spare, None);
-    config.writes_per_tick = 1;
-    let bounds = config.validate().unwrap().with_calls(1);
-    cell.zone.bounds = bounds.clone();
-    cell.bounds = bounds;
+    one_write_one_call(&mut cell, config);
     let rows = &mut cell.fixture.world.volumes;
     let at = rows.iter().position(|row| row.volume == first).unwrap();
     let row = rows.remove(at);
     let (_, outcomes) = cell.tick();
-    assert!(marked(&cell) && reserve_fails(&outcomes));
+    assert!(replace_marked(&cell, 1) && reserve_fails(&outcomes));
     cell.fixture.world.volumes.insert(at, row);
     cell.fixture.world.detach(first, attacher);
     (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Shard(shard(1)));
-    let mut turns = Vec::new();
-    for tick in 1..=6 {
-        let earlier = [requests(&cell, 1), requests(&cell, 2)];
-        let (_, outcomes) = cell.tick();
-        assert!(reserve_fails(&outcomes), "tick {tick}: {outcomes:?}");
-        turns.push([1, 2].map(|number| requests(&cell, number) - earlier[number as usize - 1]));
-    }
-    assert_eq!(turns, [[1, 0], [0, 1]].repeat(3));
+    assert_eq!(request_turns(&mut cell, 6), [[1, 0], [0, 1]].repeat(3));
+    assert_eq!(cell.shard(1).spare, None);
+}
+
+/// Shard 1's naming mark records the attachment that its `Replace` step observes in the volume listing. The
+/// instance attaches after the survey reads shard 1's replacement row. Shard 1's `Replace` step sees the
+/// attachment in the volume listing and attempts to name the spare. The write returns unknown, and the shard
+/// record names no spare. The instance detaches before the next survey. With one write and one call per tick,
+/// shard 4's `Reserve` takes the write on every tick. The first later survey reads the instance missing and
+/// clears the mark. Shards 1 and 2 then send their attach requests on alternate ticks, shard 1 first.
+#[test]
+fn a_naming_that_failed_over_an_attachment_the_survey_s_row_omitted_leaves_the_attach_request_its_turn()
+ {
+    let (mut cell, config) = two_replacements_beside_a_failing_reserve();
+    let first = made(&cell, 1).unwrap();
+    let attacher = instance(record_of(&cell, first).events[0].host.get());
+    let survey = cell.survey();
+    cell.fixture.world.attach(first, attacher);
+    (cell.faults.borrow_mut().unwritten).push(Key::Shard(shard(1)));
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let step = replace_of(&outcomes, 1).unwrap();
+    assert_eq!(
+        (step.verdict, step.replaced),
+        (Verdict::Wait(Reason::Unknown), None)
+    );
+    assert!(replace_marked(&cell, 1) && reserve_fails(&outcomes));
+    assert_eq!(cell.shard(1).spare, None);
+    one_write_one_call(&mut cell, config);
+    cell.fixture.world.detach(first, attacher);
+    (cell.faults.borrow_mut().unwritten).retain(|key| *key != Key::Shard(shard(1)));
+    assert_eq!(request_turns(&mut cell, 6), [[1, 0], [0, 1]].repeat(3));
     assert_eq!(cell.shard(1).spare, None);
 }
 
