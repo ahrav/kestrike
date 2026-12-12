@@ -121,6 +121,26 @@ pub(crate) fn token_pair(authority: &super::ServingAuthority) -> Option<Pair> {
     })
 }
 
+/// `fenced_pair` returns `None` when `pending_fence` and the held token name different pairs, because the attach gate
+/// rejects that mismatch as `Unfenced(NotHolder)`.
+pub(crate) fn fenced_pair(authority: &super::ServingAuthority) -> Option<Pair> {
+    let pending = (authority.pending_fence.as_ref()).map(super::fence::Fenced::own);
+    match (pending, token_pair(authority)) {
+        (Some(pending), Some(token)) => (pending == token).then_some(pending),
+        (pending, token) => pending.or(token),
+    }
+}
+
+pub(crate) fn pending_for(own: Pair) -> super::ServingAuthority {
+    let mut authority = super::ServingAuthority::fixture_standby();
+    pend(&mut authority, own);
+    authority
+}
+
+pub(crate) fn pend(authority: &mut super::ServingAuthority, own: Pair) {
+    authority.pending_fence = Some(super::fence::Fenced::assumed_for(own));
+}
+
 pub(crate) struct ZeroClock;
 
 impl super::super::ServingClock for ZeroClock {
@@ -403,6 +423,10 @@ impl Reserving {
     /// The double checks Reports against the same `limits` it advertises.
     pub(crate) fn with_limits(self, limits: ReservationLimits) -> Self {
         Self { limits, ..self }
+    }
+
+    pub(crate) fn into_disk(self) -> SimDisk {
+        self.inner
     }
 }
 
