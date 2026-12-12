@@ -5515,7 +5515,12 @@ Abstractions:
   `retire_spare` and a second `add_spare`, both outside the model, replace a
   named spare.
 - The layout and its floor, a layout conflict and the `Exhausted` refusal at
-  the last generation are outside the model.
+  the last generation are outside the model. So is the create step's
+  settling read of an issued receipt whose layout the provider refuses
+  (SETTLE-AFTER-REFUSAL in `failover/loss.rs`), with the volume it records
+  and the attempt raise its empty listing makes: the model's provider
+  refuses no layout, so `advanceIsTerminal` and `madeIsRecorded` are stated
+  for receipts of admitted layouts alone.
 - Some refusals the steps restate never decide in this instance, since a
   shard has one replacement volume at a time and the flip is its only
   generation change: the generation check before the create step's issue

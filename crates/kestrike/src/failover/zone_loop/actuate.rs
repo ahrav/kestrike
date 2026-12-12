@@ -2,7 +2,7 @@
 //!
 //! - TICK-ORDER: `actuate` acts only on the survey whose tick number is the loop's latest, once, at an elapsed time
 //!   no earlier than that survey's and less than `tick_us` after it. Any other call returns a [`Discard`] before its
-//!   first effect. `actuate` identifies the survey by its tick number alone and reads `now_us` once, at entry; the
+//!   first effect. `actuate` reads `now_us` once, at entry; the
 //!   caller passes the survey this loop returned and keeps the call's steps within the tick.
 //! - ONE-ATTEMPT: each planned step runs at most once per tick. A tick makes at most `writes_per_tick`
 //!   store-writing steps and at most `calls_per_tick` attach requests, detach requests and replacement creates
@@ -105,7 +105,6 @@ use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
 /// The TICK-ORDER refusal [`ZoneLoop::actuate`] returns before any effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discard {
-    /// The loop holds no survey, or the survey's tick number differs from the loop's latest.
     Superseded,
     /// The loop already actuated this survey.
     Repeated,
@@ -972,8 +971,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
         };
-        let moves = super::deploy::moving(self.deploy.as_ref());
-        if survey.status.tick != tick || self.survey.moves.as_ref() != Some(&moves) {
+        let issued = (self.survey.issued.as_ref())
+            .is_some_and(|issued| std::sync::Arc::ptr_eq(issued, &survey.issued));
+        if !issued || survey.status.tick != tick || survey.moves != self.moving() {
             return Err(Discard::Superseded);
         }
         if self.actuated >= tick {
@@ -1176,6 +1176,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         for sent in self.detached.values_mut() {
             sent.returned_us.get_or_insert(now_us.max(sent.at_us));
+        }
+        for create in self.creates.values_mut() {
+            create.stamp(now_us);
         }
     }
 

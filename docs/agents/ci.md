@@ -141,6 +141,11 @@ Pull requests and pushes to `main` run, in dependency order:
    delegated scope opens. A real launcher build needs `rustup` and the workflow's
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
+   A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
+   library test executable's close-on-exec marking and Linux 6.9 for its
+   watcher's group signal: on an older kernel the cases of
+   `restart::watcher::tests` that end a role and require its stand-ins' end
+   fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
@@ -213,14 +218,26 @@ Pull requests and pushes to `main` run, in dependency order:
    test compiler beside the tools library's is more than a runner's
    memory. So the lane lists, ahead of the build steps, the packages and
    features of `test --workspace` and of each of the two selections with
-   `cargo tree` (`same_features`, into `workspace-features.txt`,
-   `build-library-features.txt` and `build-tools-library-features.txt`
-   in the evidence) and fails where a package of a selection has other
-   features there than in the whole, with the package and its features.
+   `cargo tree`, each selection twice: over every edge into
+   `<name>-features.txt` in the evidence, and over the normal and dev
+   edges alone (`-e no-build,no-proc-macro`) into
+   `<name>-target-features.txt`, under the names `workspace`,
+   `build-library` and `build-tools-library` (`same_features`). The tool
+   `lane-read other-features` compares each listing of a step with the
+   whole selection's listing of the same edges, and the lane fails where
+   a package line of the step's listing is absent from the whole
+   selection's, with the package and its features.
    The fix names the feature in the dev-dependencies of a member the
    step keeps, as `crates/campaign-monitor/Cargo.toml` does, or changes
    the members the step excludes. The comparison reads what `cargo tree`
-   resolves for the host's target, and no check compares the hashes
+   resolves for the host's target, line by line: a line names a package,
+   its version and its features and carries no mark of the copy it
+   lists, so a step's line passes where any copy of that package in the
+   whole selection's listing of the same edges has those features. The
+   listing over every edge holds the copies that build scripts and
+   procedural macros use beside the target's, and the listing over normal
+   and dev edges holds the tree of a member that is a procedural macro.
+   No check compares the hashes
    themselves: on a runner with an empty target directory `build.txt`
    shows a unit a step built under another hash, since the artifact
    message of the kernel library's or the tools library's test target
@@ -265,8 +282,11 @@ Pull requests and pushes to `main` run, in dependency order:
    lane, with no lint ahead of the steps.
    Each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. Each of the three listings
-   of `same_features` took under a second and has 10 seconds. The step `tool`, between
+   and clippy hold above four times theirs. Each of the six listings
+   of `same_features` has 5 seconds: in the lane's frame the three over
+   every edge took at most one second each, and on an aarch64 host of 32
+   CPUs outside that frame each of the six took under 0.1 second in three
+   runs with the registry read. The step `tool`, between
    clippy and the build steps, runs
    `bash scripts/tool.sh peak-rss run true` with its record at the null
    device, so the launcher's build of the tools fails in a step of its
@@ -294,7 +314,7 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The lane's
    deadlines, the
    60 seconds of the unheld case's step, the 30 seconds of the probe
-   of the suite's hold and the 30 seconds of the three listings of
+   of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 298 minutes, and the
    workflow's step for the lane, 303 minutes, holds them with the five
    minutes of margin the lane's self-test asks and no more, so a step
@@ -2711,9 +2731,21 @@ process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
 its whole path. The credit is a read of syntax. The spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
-holds none: the scan credits a call of the spawner where no spawn guard is
-live in the calling function or in a body around it, and fails on a call of
-the spawner's type under a live guard. The cases read
+holds none: the scan credits a call expression written
+`crate::exact_child::ExactChild::spawn`,
+`crate::exact_child::ExactChild::spawn_under` or `crate::exact_child::run`,
+with no outer attribute on an argument, where it reads no spawn guard as held
+in the calling function or in a body around it. It fails under a held guard on
+a call that names the spawner's type with either method or whose path ends in
+`exact_child::run`, on such a call among a macro's tokens, and on a `use` item
+that imports `run` from `exact_child`, renames that module or imports its
+every name. A pass is no proof that a caller holds no guard. The scan reads a
+guard where a path that ends in `spawn_quiet` is called, so a guard taken
+through a function of another name is unread; it reads a closure where the
+closure is defined, whatever is held where it is called; it reads a direct alias of
+the spawner's type in the file that declares it alone; and it leaves unread an
+import of `run` in a `use` item the parser keeps unparsed or among a macro's
+tokens. The cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
 beside the cell's sources. They are cases of the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
@@ -3493,6 +3525,20 @@ require:
   open file description. An explicit unlock through any copy releases it for
   all holders; otherwise it lasts until the last copy closes. The cleanup below determines which
   release applies.
+  Before `main`, each process of the package's library test executable asks
+  the kernel to close on `exec` the descriptors above 2 it was started with
+  (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
+  process holds the lock's descriptor itself and a program its cases start
+  holds no copy of it. When the kernel or a policy refuses the call, such a
+  program inherits the descriptor and holds a copy of the lock while it runs. After
+  the abrupt end of a test process, a watcher ends the stand-ins that the
+  process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
+  process groups they lead; on an older kernel it ends each stand-in alone.
+  The row's filter `chaos_` selects the case
+  `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
+  which fails the row when the marking, the fork handlers or the watcher's
+  start failed in the process that runs the row's cases; it does not read
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with

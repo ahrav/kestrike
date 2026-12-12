@@ -540,6 +540,7 @@ fn every_stored_checkpoint_generation_loads_its_entries_or_refuses_at_its_versio
                 first: UnitDamage::Chunk { unit: 1 },
                 failed: vec![1],
                 unread: vec![],
+                other: false,
             },
             GuardedLoad::Warm(short)
         )
@@ -559,6 +560,7 @@ fn every_stored_checkpoint_generation_loads_its_entries_or_refuses_at_its_versio
                 first: version(0),
                 failed: vec![0],
                 unread: vec![],
+                other: false,
             },
             GuardedLoad::Warm(canonical(newest.entries.clone()))
         )
@@ -570,6 +572,7 @@ fn every_stored_checkpoint_generation_loads_its_entries_or_refuses_at_its_versio
                 first: version(1),
                 failed: vec![1, 2],
                 unread: vec![],
+                other: false,
             },
             GuardedLoad::Warm(Vec::new())
         )
@@ -585,6 +588,7 @@ fn every_stored_checkpoint_generation_loads_its_entries_or_refuses_at_its_versio
                 first: UnitDamage::Chunk { unit: 0 },
                 failed: vec![0, 1, 2],
                 unread: vec![],
+                other: false,
             },
             GuardedLoad::Warm(Vec::new())
         )
@@ -600,6 +604,7 @@ fn every_stored_checkpoint_generation_loads_its_entries_or_refuses_at_its_versio
                 first: version(0),
                 failed: vec![0, 1, 2],
                 unread: vec![],
+                other: false,
             },
             GuardedLoad::Warm(Vec::new())
         )

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::Pair;
-use crate::failover::loss::{CreateError, Provider};
+use crate::failover::loss::{CreateError, Provider, SettleError};
 use crate::failover::planned::REQUEST_LEN;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, enroll_standby};
@@ -262,6 +262,13 @@ impl Provider for Calls<'_> {
 
     fn admits(&self, layout: &Layout) -> Result<(), crate::failover::records::LayoutRefusal> {
         Provider::admits(&*self.world, layout)
+    }
+
+    fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        if self.faults.borrow().dead {
+            return Err(SettleError::Unread);
+        }
+        Provider::settle(self.world, token, layout)
     }
 }
 
@@ -1618,6 +1625,14 @@ fn each_store_error_maps_to_its_verdict() {
             ))),
         ),
         (ReconcileError::Held, Verdict::Wait(Reason::Held)),
+        (
+            ReconcileError::Settle(SettleError::Unread),
+            Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Unread))),
+        ),
+        (
+            ReconcileError::Settle(SettleError::Ambiguous),
+            Verdict::Alarm(Reason::Step(ReconcileError::Settle(SettleError::Ambiguous))),
+        ),
         (
             ReconcileError::Store(StoreError::Unavailable),
             Verdict::Wait(Reason::Store),

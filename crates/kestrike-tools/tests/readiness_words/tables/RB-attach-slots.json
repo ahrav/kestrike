@@ -610,5 +610,19 @@
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "K1"}, {"after": "**Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
    "out": ["or the tenure",
-           "Go on to step K2"]}
+           "Go on to step K2"]},
+  {"case": "a_committed_capacity_end_waits_for_an_entry_host_under_a_device_failure_hold",
+   "document": "docs/runbooks/failover/RB-attach-slots.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["The plan withholds that end as well where that entry host's last report holds the device-failure hold on the shard's active volume, since the enrollment gives a host under that hold no step."],
+   "order": ["Where the shard's current census entry names a host under a move",
+             "The plan withholds that end as well where that entry host's last report",
+             "The plan also withholds that end while"]},
+  {"case": "a_committed_capacity_end_waits_for_an_entry_s_in_flight_unit",
+   "document": "docs/runbooks/failover/RB-attach-slots.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["It withholds that end too while the entry's slot waits for an in-flight unit under `enroll_inflight_max`, since a waiting slot takes no attach record."],
+   "order": ["The plan withholds that end as well where that entry host's last report",
+             "It withholds that end too while the entry's slot waits",
+             "The plan also withholds that end while"]}
 ]}
