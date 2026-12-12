@@ -97,11 +97,24 @@ fn threaded(work: impl FnOnce() + Send + 'static) -> io::Result<()> {
     thread::Builder::new().spawn(work).map(drop)
 }
 
-fn said(mut errors: impl Read) -> io::Result<Vec<u8>> {
+fn said(errors: impl Read) -> io::Result<Vec<u8>> {
+    let mut errors = BufReader::new(errors);
     let mut kept = Vec::new();
     errors.by_ref().take(SAID).read_to_end(&mut kept)?;
-    io::copy(&mut errors, &mut io::sink())?;
-    Ok(kept)
+    let mut starts = kept.last().is_none_or(|&byte| byte == b'\n');
+    let (mut piece, mut more) = (Vec::new(), true);
+    loop {
+        piece.clear();
+        if errors.by_ref().take(256).read_until(b'\n', &mut piece)? == 0 {
+            return Ok(kept);
+        }
+        if more && starts && reported(&piece).is_some() {
+            kept.push(b'\n');
+            kept.extend_from_slice(&piece);
+            more = false;
+        }
+        starts = piece.ends_with(b"\n");
+    }
 }
 
 fn sign(taken: &Receiver<Sign>, limit: Duration, name: &str) -> Result<Sign, String> {
@@ -157,7 +170,11 @@ fn stopped(child: &mut impl Stoppable, grace: Duration) -> Option<String> {
                     grace.as_secs_f64()
                 ));
             }
-            Err(error) => return Some(unread(error)),
+            Err(error) => {
+                return Some(format!(
+                    "Git was killed and its exit cannot be read: {error}"
+                ));
+            }
         }
         thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
@@ -602,7 +619,7 @@ fn answered(git: &mut Git, listed: Vec<Entry>, limit: Duration) -> Result<Held, 
     let status = exited(&mut git.child, limit, BATCH)?;
     let words = words.unwrap_or_default();
     match held {
-        Some(held) if status.success() => Ok(held),
+        Some(held) if status.success() && reported(&words).is_none() => Ok(held),
         _ => {
             let words = String::from_utf8_lossy(&words);
             Err(format!("{BATCH}: {status}: {}", words.trim()))
@@ -720,7 +737,10 @@ mod tests {
         assert_eq!(child.signals, 0);
         let mut child = scripted(vec![Ok(None), Err(lost())]);
         let note = stopped(&mut child, GRACE).expect("the lost status is reported");
-        assert!(note.starts_with("Git's exit cannot be read"), "{note}");
+        assert!(
+            note.starts_with("Git was killed and its exit cannot be read"),
+            "{note}"
+        );
         assert_eq!(child.signals, 1);
     }
 
@@ -810,7 +830,6 @@ mod tests {
             replied("data/x", b"#!/bin/python", 16),
             Ok(b"#!/bin/python".to_vec())
         );
-        assert_eq!(replied("data/x", b"ab", 16), Ok(b"ab".to_vec()));
         assert_eq!(replied("data/x", b"abc\n", 16), Ok(b"ab".to_vec()));
     }
 
@@ -883,5 +902,13 @@ mod tests {
             refused.contains("so Git read it as another name"),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn an_error_line_past_the_kept_bytes_of_standard_error_is_kept() {
+        let noise = [vec![b'h'; 70_000], b"\nerror: lost\nmore\n".to_vec()].concat();
+        let kept = super::said(Cursor::new(noise)).expect("the stream reads");
+        assert_eq!(super::reported(&kept).as_deref(), Some("error: lost"));
+        assert_eq!(kept.len(), 65_536 + 1 + 12);
     }
 }

@@ -59,35 +59,6 @@ fn an_index_older_than_the_last_passing_build_fails_the_next_build() {
     assert_eq!(built(&repo), (Some(0), String::new()));
 }
 
-#[test]
-fn a_checkout_below_a_directory_named_with_a_line_feed_and_a_last_space_gets_its_verdict() {
-    let repo = passing("no-python-spaced");
-    workspaced(&repo);
-    let spaced = repo.temp.join("two\nlines ");
-    fs::create_dir(&spaced).expect("the directory is made");
-    let clone = spaced.join("clone");
-    let cloned = repo
-        .command("git")
-        .args(["clone", "-q", "--no-hardlinks"])
-        .arg(&repo.repo)
-        .arg(&clone)
-        .output()
-        .expect("git starts");
-    assert!(cloned.status.success(), "{cloned:?}");
-    let target = repo.temp.join("spaced-target");
-    assert_eq!(built_into(&repo, &clone, &target), (Some(0), String::new()));
-    fs::create_dir(clone.join("tools")).expect("the directory is made");
-    fs::write(clone.join("tools/new.py"), "x = 1\n").expect("the file is written");
-    let staged = repo
-        .command("git")
-        .current_dir(&clone)
-        .args(["add", "--", "tools/new.py"])
-        .output()
-        .expect("git starts");
-    assert!(staged.status.success(), "{staged:?}");
-    refused_build(&built_into(&repo, &clone, &target));
-}
-
 fn index_listing(repo: &Repo) -> Vec<u8> {
     let listed = repo
         .command("git")
@@ -212,7 +183,6 @@ fn a_sparse_index_is_read_with_the_files_outside_its_cone() {
 /// first-line bound.
 const FILL: usize = 192 << 20;
 
-/// A soft address-space limit, in kilobytes, below [`FILL`] bytes.
 const SPACE: &str = "184320";
 
 fn filled_to(repo: &Repo, opens: &[u8], more: usize) -> String {
@@ -243,7 +213,6 @@ fn limited(repo: &Repo, kilobytes: &str) -> Command {
     command
 }
 
-/// The stand-in `script` finds the caller's search path in `STAND_PATH`.
 fn stood(command: &mut Command, repo: &Repo, script: &str) {
     let stand = fresh(&repo.temp, "stand-in-");
     executable(&stand.join("git"), script);
@@ -417,7 +386,6 @@ fn a_git_that_ignores_the_lazy_fetch_variable_fetches_no_object_of_a_partial_clo
 
 const QUICK: Duration = Duration::from_millis(300);
 
-/// [`STEADY`] leaves a healthy listing its time on a loaded host.
 const STEADY: Duration = Duration::from_secs(2);
 
 /// The 10-second deadline makes each test fail if cleanup waits for the scripted 30-second
@@ -573,43 +541,35 @@ fn a_start_with_sigchld_ignored_is_refused_in_one_line() {
 #[test]
 fn a_listed_path_with_a_dot_component_has_no_verdict() {
     let repo = passing("no-python-dotted");
-    let head = repo.git(&["rev-parse", "HEAD"]);
-    let script = repo.blob(b"python3 -c 1\n");
-    let mut staged = format!("100644 {script} 0\t./scripts/x\0").into_bytes();
-    staged.extend_from_slice(&index_listing(&repo));
-    let run = answered(&repo, &["--staged"], "ls-files", &staged, 0);
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (Some(2), ""),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stderr.ends_with(": a record has another form\n"),
-        "{}",
-        run.stderr
-    );
+    added(&repo, "scripts/x", "python3 -c 1\n");
+    let head = repo.commit(&[] as &[(&str, &str)]);
+    let fault = ["scripts/x: the line starts a Python interpreter: python3 -c 1"];
+    let caught = |words: &str| (Some(1), String::new(), lines(words, &fault));
+    assert_eq!(read(tool(&repo, &["--staged"], "")), caught("the index"));
+    assert_eq!(read(tool(&repo, &["--commit", &head], "")), caught(&head));
+    let dotted = |listing: &[u8]| {
+        let (found, others): (Vec<&[u8]>, Vec<&[u8]>) = listing
+            .split_inclusive(|&byte| byte == 0)
+            .partition(|record| record.ends_with(b"\tscripts/x\0"));
+        let record = found.first().expect("the listing holds the file");
+        let mut moved = record[..record.len() - 10].to_vec();
+        moved.extend_from_slice(b"./scripts/x\0");
+        [moved, others.concat()].concat()
+    };
     let listed = repo
         .command("git")
         .args(["ls-tree", "-r", "-z", "--full-tree", "HEAD"])
         .output()
         .expect("git starts");
-    let mut tree = format!("100644 blob {script}\t./scripts/x\0").into_bytes();
-    tree.extend_from_slice(&listed.stdout);
-    let run = answered(&repo, &["--commit", &head], "ls-tree", &tree, 0);
-    assert_eq!(
-        (run.code, run.stdout.as_str()),
-        (Some(2), ""),
-        "{}",
-        run.stderr
-    );
-    assert!(
-        run.stderr.ends_with(": a record has another form\n"),
-        "{}",
-        run.stderr
-    );
-    let run = answered(&repo, &["--commit", &head], "ls-tree", &listed.stdout, 0);
-    assert_eq!(read(run), passed(&head));
+    for (args, word, listing) in [
+        (vec!["--staged"], "ls-files", dotted(&index_listing(&repo))),
+        (vec!["--commit", &head], "ls-tree", dotted(&listed.stdout)),
+    ] {
+        let run = answered(&repo, &args, word, &listing, 0);
+        assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""), "{args:?}");
+        let form = ": a record has another form\n";
+        assert!(run.stderr.ends_with(form), "{args:?}: {}", run.stderr);
+    }
 }
 
 const TIGHT: usize = 120 << 20;
@@ -691,12 +651,12 @@ fn built_at_home(repo: &Repo, directory: &Path, home: &Path) -> (Option<i32>, St
 }
 
 #[test]
-fn a_checkout_below_cargo_s_home_is_judged_in_every_build() {
+fn a_checkout_below_cargo_s_home_and_a_directory_named_with_white_space_is_judged_in_every_build() {
     let repo = passing("no-python-cargo-home");
     workspaced(&repo);
     let home = repo.temp.join("cargo-home");
-    let clone = home.join("git/checkouts/clone");
-    fs::create_dir_all(home.join("git/checkouts")).expect("the directories are made");
+    let clone = home.join("git/checkouts/two\nlines /clone");
+    fs::create_dir_all(home.join("git/checkouts/two\nlines ")).expect("the directories are made");
     let cloned = repo
         .command("git")
         .args(["clone", "-q", "--no-hardlinks"])
@@ -764,4 +724,20 @@ fn a_push_source_may_hold_spaces_and_a_remote_ref_name_holds_no_control_byte() {
         );
         no_verdict(&repo, &["--pushed"], &line, "malformed ref line: ");
     }
+}
+
+#[test]
+fn each_reply_of_a_batch_restarts_the_limit() {
+    let repo = passing("no-python-paced");
+    let started = Cell::new(0);
+    let paced = r#"case "$1" in
+        cat-file) while read -r id; do printf '%s\n' "$id" | git cat-file --batch; sleep 0.3; done;;
+        *) exec git "$@";;
+    esac"#;
+    let (limit, began) = (Duration::from_millis(1500), Instant::now());
+    let start = scripted(&repo, paced, &started);
+    let held = read_within(&start, Tree::Staged, limit).expect("the paced batch is read");
+    assert!(began.elapsed() > limit, "{:?}", began.elapsed());
+    let start = scripted(&repo, r#"exec git "$@""#, &started);
+    assert_eq!(read_within(&start, Tree::Staged, limit), Ok(held));
 }

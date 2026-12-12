@@ -75,7 +75,7 @@ pub(super) fn added(repo: &Repo, path: &str, text: &str) {
 }
 
 /// The lane script's path. The scratch tree holds a file there whatever rows the port list has.
-pub(super) const LANE: &str = "scripts/rust-lane.sh";
+const LANE: &str = "scripts/rust-lane.sh";
 
 /// `passing` makes a repository whose head holds the checkout's port list at its path, for each
 /// path of the list a file of that path's rows in the list's order, the lane script, and the file
@@ -456,6 +456,7 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
         format!("refs/heads/x {a}  {ZERO}\n"),
         format!("refs/heads/x\t{a} refs/heads/y {ZERO}\n"),
         line(&a) + " \n",
+        line(&"a".repeat(1 << 20)),
     ] {
         let refused = tips(input.as_bytes());
         assert!(
