@@ -10,8 +10,8 @@ use crate::pre_push_checks::push::top;
 use crate::rust_lane::suite::{
     Act, Arranged, EARLIER, LISTINGS, PLANTED_ROW, Suite,
     assert_the_case_that_mounts_ran_ahead_of_the_suite, assert_the_lane_judged_the_runner_s_rows,
-    behind_the_unheld_step, body, ends, first, held_domain, held_line, landlock_refusal,
-    mount_case, rows, text_of,
+    behind_the_suite, behind_the_unheld_step, body, ends, first, held_domain, held_line,
+    landlock_refusal, mount_case, rows, text_of,
 };
 use crate::rust_lane_deadline::lane_script;
 
@@ -46,7 +46,7 @@ fn the_workspace_suite_runs_unheld_where_the_kernel_refuses_a_landlock_domain() 
     let arranged = Arranged::new(&attempts);
     let ended = suite.run(&if offered { arranged.filled() } else { arranged });
     assert_eq!(
-        (ended.code, behind_the_unheld_step(&ended)),
+        (ended.code, behind_the_suite(&ended).2),
         (Some(0), ""),
         "{}",
         ended.stderr
@@ -104,7 +104,7 @@ fn a_held_lane_whose_library_stays_inside_its_bound_ends_green_on_the_runner_s_f
     assert_eq!(
         (
             ended.code,
-            behind_the_unheld_step(&ended),
+            behind_the_suite(&ended).2,
             ended.stderr.as_str()
         ),
         (Some(0), "", "")
@@ -259,7 +259,7 @@ fn the_lane_takes_no_digest_of_the_unheld_run_s_own_output() {
             .stale("an earlier run's output\n"),
     );
     assert_eq!(
-        (ended.code, behind_the_unheld_step(&ended)),
+        (ended.code, behind_the_suite(&ended).2),
         (Some(0), ""),
         "{}",
         ended.stderr
