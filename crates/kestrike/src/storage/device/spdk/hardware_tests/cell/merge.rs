@@ -27,7 +27,7 @@ use super::samples::{FILE_LIMIT, LINE_LIMIT, header_line};
 use super::shape::{DRY_BACKING, Values, budgeted, granted};
 use super::state;
 use super::tape::Header;
-use super::tools::{sha256_of, sha256_through};
+use super::tools::{Printed, built, sha256_of};
 use crate::storage::geometry::OBJECT_LIMIT;
 use crate::storage::os::HugepageSize;
 use crate::storage::warm_cycle::read_arrays;
@@ -158,7 +158,7 @@ its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
 stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
 samples file's removal as well. Exit 2: this text, for a
-standard output that is not open for writing, which the merge checks ahead of every other step, a
+standard output that is not open for writing, which the merge checks ahead of its variables and every directory, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
 standard output that is closed when the merge starts reaches the merge as /dev/null, which the Rust runtime
@@ -513,7 +513,7 @@ struct Drained {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Shaped {
+pub(crate) struct Shaped {
     read_ops: u32,
     read_commands: u32,
     read_ahead: u8,
@@ -680,10 +680,13 @@ impl Shaped {
             && self.read_ahead <= MAX_READ_AHEAD
     }
 
-    fn charged(&self) -> Result<(), String> {
-        if let Some(Ok(pools)) = self.values().pools() {
-            budgeted(&pools)?;
-        }
+    pub(crate) fn charged(&self) -> Result<(), String> {
+        let pools = match self.values().pools() {
+            Some(Ok(pools)) => pools,
+            Some(Err(why)) => return Err(format!("the buffer pools: {why}")),
+            None => return Err("the buffer pools: counts above 32 bits".to_owned()),
+        };
+        budgeted(&pools)?;
         let arrays = read_arrays(self.read_ops);
         let held = EngineBudget::new(ENGINE_BUDGET).charge(arrays);
         held.map(drop).map_err(|_| {
@@ -745,18 +748,17 @@ impl Record {
     }
 }
 
-/// `built` returns the running executable's SHA-256, the digest a measure command writes as `executable_sha256`.
-pub(crate) fn built() -> io::Result<String> {
-    sha256_through(&File::open("/proc/self/exe")?)
-}
-
 fn head(dir: &Path, bound_ppm: u64, built: &str) -> Result<Head, String> {
     let other = |name: &str| format!("{name} is not of the form the measure command writes");
     let record = written(read_text(dir, RECORD)?, RECORD)?;
     // `head` requires a matching `executable_sha256` before interpreting the record under the merging build's rules.
-    if record["executable_sha256"].as_str() != Some(built) {
+    let stated = record["executable_sha256"].as_str();
+    let Some(stated) = stated.filter(|text| hex(text, 64)) else {
+        return Err(other(RECORD));
+    };
+    if stated != built {
         return Err(format!(
-            "{RECORD} is of another executable than the one that runs the merge"
+            "{RECORD} is of another executable ({stated}) than the one that runs the merge ({built})"
         ));
     }
     let record = of_form(record, RECORD)?;
@@ -1503,7 +1505,7 @@ pub(crate) fn command(
     i32::from(closing.written["exit"] != 0)
 }
 
-/// The merge checks descriptor 1 first because Rust's standard output reports writes rejected with `EBADF` as successful.
+/// `writable` returns `Ok` for a descriptor open for writing. The merge checks standard output before reading its variables or touching the run directory. If printing `RECORD` would fail with `EBADF`, the merge leaves the directory unchanged.
 pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
     // SAFETY: `F_GETFL` reads the status flags of `descriptor` and takes no memory.
     let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
@@ -1521,13 +1523,13 @@ pub(crate) fn writable(descriptor: libc::c_int) -> Result<(), String> {
 #[test]
 #[ignore = "needs a cell's run: the state directories of its measure units and the KESTRIKE_CELL_* variables of the merge's usage text"]
 fn merge() {
-    let ready = writable(libc::STDOUT_FILENO).and_then(|()| super::tools::limits_as_errors());
+    let ready = super::tools::limits_as_errors().and_then(|()| writable(libc::STDOUT_FILENO));
     if let Err(why) = ready {
         std::process::exit(usage(&why));
     }
     std::process::exit(command(
         &|name| std::env::var_os(name),
-        &mut io::stdout().lock(),
+        &mut Printed,
         Effects {
             built: &built,
             placed: &identity,

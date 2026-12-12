@@ -5,8 +5,8 @@ use crate::failover::loss::Health;
 use crate::failover::loss::tests::receipt;
 use crate::failover::reconcile::{Reconciler, StandbyGate, end_ready};
 use crate::failover::records::{
-    ERA, EventKind, Host, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-    attachment_key,
+    ERA, EventKind, Host, Layout, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState, attachment_key,
 };
 use crate::failover::report::{
     Gauge, Hold, HostReport, Phase as OwnerPhase, RecoveryCheck, RecoveryKind, VolumeEntry,
@@ -181,6 +181,8 @@ fn listed(volume: VolumeId, instances: &[u64]) -> ListedVolume {
         attachments: (instances.iter())
             .map(|&n| instance(n).as_str().to_owned())
             .collect(),
+        units: super::world::UNITS,
+        layout: None,
     }
 }
 
@@ -6580,6 +6582,70 @@ fn replacements_take_inflight_units_for_provider_work_alone() {
         replaced_shards(&refused.plan_under(&at(1))),
         [1, 2],
         "an open receipt of a layout the created rule refuses keeps its alarm step and leaves the unit to shard 2"
+    );
+}
+
+/// REPLACE and LAYOUT-LISTED in the plan, at `replacements_inflight_max = 1`: a created receipt whose volume's row
+/// of the listing refuses its layout, by a capacity that leaves the layout fewer than two payload units or by a
+/// layout tag that states another layout or none, keeps its step, holds no in-flight unit and gets no host, so
+/// the next shard's start takes the unit. The same receipt over a row that holds its layout, and over a listing
+/// with no row of the volume, holds the unit and gets its host.
+#[test]
+fn a_created_receipt_its_listing_refuses_takes_no_unit_and_no_host() {
+    let made = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let scene_of = |row: Option<(u64, Option<Layout>)>| {
+        let mut scene = Scene::standby_needs(2);
+        for records in &mut scene.shards {
+            records.judgement.health = Some(Health::Lost);
+        }
+        created_receipt(&mut scene.shards[0]);
+        if let Some((units, layout)) = row {
+            let mut row = listed(made, &[]);
+            (row.units, row.layout) = (units, layout);
+            scene.volumes.push(row);
+        }
+        scene
+    };
+    let host_of = |plan: &Plan| {
+        plan.steps.iter().find_map(|step| match *step {
+            Step::Replace {
+                shard: at, host, ..
+            } if at == shard(1) => Some(host),
+            _ => None,
+        })
+    };
+    let at = bounds_with(|config| config.replacements_inflight_max = 1);
+    let stored = receipt().layout;
+    let other = Layout {
+        entries: stored.entries + 1,
+        ..stored
+    };
+    let floor = stored.units + crate::storage::PAYLOAD_UNIT_MIN;
+    for (units, tag) in [(floor, Some(stored)), (super::world::UNITS, Some(stored))] {
+        let plan = scene_of(Some((units, tag))).plan_under(&at);
+        assert_eq!(replaced_shards(&plan), [1], "{units} units");
+        assert_eq!(host_of(&plan), Some(Some(host(OWNER))), "{units} units");
+    }
+    let unlisted = scene_of(None).plan_under(&at);
+    assert_eq!(replaced_shards(&unlisted), [1]);
+    assert_eq!(host_of(&unlisted), Some(Some(host(OWNER))));
+    let refused = [
+        (floor - 1, Some(stored)),
+        (super::world::UNITS, None),
+        (super::world::UNITS, Some(other)),
+    ];
+    for (units, tag) in refused {
+        let plan = scene_of(Some((units, tag))).plan_under(&at);
+        assert_eq!(replaced_shards(&plan), [1, 2], "{units} units, tag {tag:?}");
+        assert_eq!(host_of(&plan), Some(None), "{units} units, tag {tag:?}");
+    }
+    let mut failed = scene_of(Some((floor - 1, Some(stored)))).observation();
+    failed.zone.as_mut().unwrap().volumes = Err(crate::failover::attachments::Unlisted);
+    let plan = plan_with(&failed, &at);
+    assert_eq!(
+        replaced_shards(&plan),
+        [1],
+        "a failed listing refuses no layout"
     );
 }
 

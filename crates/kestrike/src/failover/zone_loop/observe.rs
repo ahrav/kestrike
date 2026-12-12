@@ -401,11 +401,11 @@ pub(crate) fn held_entry<'e>(
 }
 
 fn one_form(listed: &[ListedVolume]) -> bool {
-    let mut forms: BTreeMap<VolumeId, (VolumeCondition, Vec<&str>)> = BTreeMap::new();
+    let mut forms = BTreeMap::new();
     listed.iter().all(|row| {
         let mut attachments: Vec<&str> = row.attachments.iter().map(String::as_str).collect();
         attachments.sort_unstable();
-        let form = (row.condition, attachments);
+        let form = (row.condition, attachments, row.units, row.layout);
         match forms.get(&row.volume) {
             Some(seen) => *seen == form,
             None => forms.insert(row.volume, form).is_none(),

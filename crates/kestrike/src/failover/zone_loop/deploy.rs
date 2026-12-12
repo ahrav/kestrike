@@ -605,7 +605,7 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
-fn designating(survey: &Survey) -> bool {
+pub(super) fn designating(survey: &Survey) -> bool {
     (survey.plan().steps.iter()).any(|step| {
         matches!(
             step,
