@@ -579,10 +579,18 @@ fn mappings_serial(
     admit: impl FnOnce(&Mappings) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
     let path = bind::mappings_path(state);
-    match Mappings::read_regular(&path) {
+    serial_read(&path, Mappings::read_regular(&path), admit)
+}
+
+fn serial_read(
+    path: &Path,
+    read: Result<Mappings, MappingsError>,
+    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    match read {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(MappingsError::Version) => {
-            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+            let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true)
                 .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
             let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
             format_3_serial(&text).map(Some)
@@ -592,18 +600,20 @@ fn mappings_serial(
     }
 }
 
+fn formed_standing(mappings: &Mappings) -> Result<String, String> {
+    if !boot_id(&mappings.boot) {
+        return Err(format!("the mappings record: {UNFORMED_BOOT}"));
+    }
+    if !instance_id(&mappings.instance) {
+        return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
+    }
+    standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
+}
+
 /// `recorded_serial` returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a
 /// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
-    mappings_serial(state, |mappings| {
-        if !boot_id(&mappings.boot) {
-            return Err(format!("the mappings record: {UNFORMED_BOOT}"));
-        }
-        if !instance_id(&mappings.instance) {
-            return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
-        }
-        standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
-    })
+    mappings_serial(state, formed_standing)
 }
 
 /// `exercised` returns the serial of a format 4 record that `volume_alone` admits under a stored boot ID `boot_id` accepts. A record of kind `ebs` or `hdd` holds the serial of its volume ID. A record of kind `nvme` holds a serial of the form `bind::is_serial` accepts, the one an entry of that kind takes its stated serial in, under any cache name.
@@ -636,11 +646,53 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
-    match Mappings::read_regular(&bind::mappings_path(state)) {
-        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
-        Err(_) => Ok(()),
+fn parsed(text: &str) -> Result<Mappings, MappingsError> {
+    Mappings::parsed(text)
+}
+
+const EBS_PCI: &str = "1d0f:8061";
+const NO_VOLUME_ID: &str = "no-volume-id";
+
+fn format_4_of(text: &str) -> Option<String> {
+    let format = text.lines().find(|line| *line == "format=3")?;
+    let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
+    let mut restated = String::new();
+    if text.lines().any(|line| line.starts_with("nvme.")) {
+        let volume = (text.lines()).find_map(|line| line.strip_prefix("nvme.volume="));
+        let serial = volume.and_then(serial_of);
+        let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);
+        restated = format!("nvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}\n");
     }
+    // The conversion preserves the original line endings, including a bare final CR and trailing blank lines.
+    restated.push_str(&text[..version]);
+    restated.push('4');
+    restated.push_str(&text[version + 1..]);
+    Some(restated)
+}
+
+fn restated(text: &str) -> Result<Option<Mappings>, String> {
+    Ok(format_4_of(text).and_then(|text| parsed(&text).ok()))
+}
+
+fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
+    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    match parsed(&text) {
+        Err(MappingsError::Version) => restated(&text),
+        read => Ok(read.ok()),
+    }
+}
+
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+        return Ok(None);
+    };
+    let (recorded, _) = standing(&mappings, Ok(()))?;
+    Ok(Some(recorded.serial().to_owned()))
 }
 
 pub(crate) fn read_bytes(

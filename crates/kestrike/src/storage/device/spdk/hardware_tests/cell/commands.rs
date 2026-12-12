@@ -113,13 +113,8 @@ fn state_path_ruled(base: &Base, owner: u32, form: StatePath) -> Result<(), Stri
     let text = (base.state.to_str())
         .filter(|text| !text.chars().any(char::is_whitespace))
         .ok_or_else(|| stated("a path of UTF-8 text with no white space".to_owned()))?;
-    if matches!(form, StatePath::UnitEnvironment) {
-        if text.chars().any(char::is_control) {
-            return Err(stated("a path with no control character".to_owned()));
-        }
-        if text.chars().any(noncharacter) {
-            return Err(stated("a path with no Unicode noncharacter".to_owned()));
-        }
+    if let (StatePath::UnitEnvironment, Some(class)) = (&form, unpassable(text)) {
+        return Err(stated(format!("a path with no {class}")));
     }
     state_rule(&base.state, owner).map_err(stated)?;
     if !placed(&base.state) {
@@ -134,9 +129,17 @@ fn noncharacter(ch: char) -> bool {
     matches!(point, 0xfdd0..=0xfdef) || matches!(point & 0xffff, 0xfffe | 0xffff)
 }
 
+fn unpassable(text: &str) -> Option<&'static str> {
+    if text.chars().any(char::is_control) {
+        return Some("control character");
+    }
+    (text.chars().any(noncharacter)).then_some("Unicode noncharacter")
+}
+
 pub(crate) fn passable(env: &[(String, String)]) -> Result<(), String> {
-    match (env.iter()).find(|(_, value)| value.chars().any(noncharacter)) {
-        Some((name, _)) => Err(format!("{name}: a value with no Unicode noncharacter")),
+    let refused = (env.iter()).find_map(|(name, value)| Some((name, unpassable(value)?)));
+    match refused {
+        Some((name, class)) => Err(format!("{name}: a value with no {class}")),
         None => Ok(()),
     }
 }
@@ -1406,6 +1409,7 @@ fn tenure(
         }
     };
     let guard = AbortOnUnwind;
+    let unwound = super::said::Deferred::begin();
     let mut rig = Spdk {
         lock: &lock,
         host: Host::system(),
@@ -1450,6 +1454,7 @@ fn tenure(
     });
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
+    drop(unwound);
     drop(guard);
     let stopped = match idle {
         false => {
@@ -2182,12 +2187,11 @@ fn stop_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
-    super::binding::standing_whole(binder.state_dir())?;
+    let recorded = super::binding::stop_serial(binder.state_dir())?;
     let base = Reader(var).stop_base()?;
-    let recorded = super::binding::recorded_serial(binder.state_dir());
     let held = identity_serial(&base.state, &base);
     match (recorded, held) {
-        (Ok(Some(recorded)), Ok(held)) if recorded != held => {
+        (Some(recorded), Ok(held)) if recorded != held => {
             Err("the mappings file records another device than the state directory's".to_owned())
         }
         _ => Ok(Box::new(binder)),

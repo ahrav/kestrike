@@ -68,7 +68,8 @@ Required variables:
                              stop accepts control characters that are not white space in the state path
                              for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path, and
-                             start refuses one in any value that it passes to its unit.
+                             start refuses one, and a control character, in any value that it passes to
+                             its unit.
                              start opens the state directory once and, from its lifecycle lock on, reads
                              and writes its records in that directory, whatever the path names later.
                              It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
@@ -182,6 +183,7 @@ lock. Each exits 2, with no ledger and no pattern record added, while a start, a
 the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
 opened or locked for another reason, an open that would block included. check reads the ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.

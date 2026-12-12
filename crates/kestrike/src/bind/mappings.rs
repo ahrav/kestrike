@@ -627,6 +627,13 @@ impl Mappings {
         Self::decoded(bytes)
     }
 
+    /// `parsed` applies the same parsing rules as [`read`](Self::read), including the conditions for `Version`
+    /// and `Format` errors.
+    #[cfg(test)]
+    pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
+        Self::parse(text)
+    }
+
     /// `read_in` resolves `name` relative to the held directory even if its path now names a different
     /// directory.
     pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Self, MappingsError> {

@@ -1290,7 +1290,10 @@ fn the_usage_text_says_which_commands_refuse_noncharacters_in_state_paths() {
             "Commands other than stop refuse Unicode noncharacters in the state path, and"
         )
     );
-    assert!(USAGE.contains("start refuses one in any value that it passes to its unit."));
+    let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
+    let passed =
+        "start refuses one, and a control character, in any value that it passes to its unit.";
+    assert_eq!(words.matches(passed).count(), 1, "{passed}");
 }
 
 #[test]
