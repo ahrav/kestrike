@@ -334,6 +334,26 @@ ks-run-keeps-earlier-runs: refused as 'unix user tsw; aws role <the worker's rol
 The lines are the probe script's, with the role's name replaced by the words in angle
 brackets, since a public tree names no role.
 
+**The evidence of the mint.** `chaos/loop/stops/scenario-rows-1210-reduced-token.jsonl`,
+beside this note, holds it. Each line but the last is one mint, as the campaign's driver
+recorded it, byte for byte: `minted_at` and `expires_at`, the permission names with
+their levels under `permissions`, the repository list under `repositories` with
+`repository_selection`, and under `gh_active_credential` the word "equal", the result
+of a comparison inside one process of the active credential of `gh` with the minted
+token, made at `compared_at`. `parameter_version` and `gh_version` count the driver's
+mints. The file holds no value of a token and no name of the place that keeps one. The
+last line is this session's copy of the identity line that the four refusals print,
+with the role's name replaced. The file holds two mints, of 2026-12-12T22:34:19Z and
+2026-12-12T23:05:42Z, each lasting one hour, with the comparisons of 22:34:22Z and
+23:07:44Z. The twelve runs started and ended between 2026-12-12T22:46:26Z and
+2026-12-12T23:27:34Z, inside the first mint's hour. The second mint fell inside the
+run `reach-control-1212b`, and its comparison was made 21 seconds after the launch of
+`ordering-live-1212b`. Which of the two tokens `gh` held between that mint and its
+comparison is not recorded. Both have the same permissions: `actions` write, `checks`
+read, `contents` write, `issues` write, `metadata` read, `pull_requests` write and
+`statuses` write, for `ahrav/kestrike` alone, with no `workflows` and no
+`administration`.
+
 **What the tree carries for the fences.** Nothing under `chaos/receipts/fences/` changes
 in the remake. The five fence receipts stay the ones `main` has, and the contract check
 keeps printing `stale-probe` for each of the five as it does at `main`. No receipt
@@ -349,6 +369,198 @@ that runs the harness, and `enforced_by` of `ks-no-workflow-file-push` describes
 OAuth scopes of the owner's token. Both texts are stale for runs made under the App on
 this worker. Both are frozen, so they change by the route of an edit under
 `frozen_paths`, with an amendment of the probe, under a stop of their own.
+
+## Answer on the tests that read the retired runs
+
+**The finding.** The first make of 11 and 12 December removed the twelve retired run
+directories, and 33 cases of the tools crate that pass at `main` then failed: three
+cases of `crates/kestrike-tools/src/chaos_judges/core/retry_tests.rs`, which read five
+evidence files of the run `cluster-stale-read` from `chaos/runs/` in the working tree,
+and 30 cases of the `tools` test target, whose recorded corpora under
+`crates/kestrike-tools/tests/chaos_recorded/` name the five evidence files of each of
+the fifteen runs of record by path and blob id. `retry_tests.rs` is a path under
+`frozen_paths`, so condition 5 of the first answer kept the remake from changing it.
+
+**The answer.** The answer of the owner's delegate of 12 December 2026 at 02:03 UTC,
+recorded outside the repository. The maintainers relayed its text to the session that
+wrote this section, and the owner did not write it. Its points:
+
+1. The five files `retry_tests.rs` reads have the same blobs at
+   `7592e8ab22ec6810fe3fce64e2ad1d23224842c1`, an ancestor of `main` and the commit at
+   which the corpora were recorded. The test, and the corpora's base files through
+   their support code, read each file from that commit with the blob check, in place of
+   the working tree. The corpora stay byte for byte as they are, and the old evidence
+   gets no closed record of its own.
+2. Condition 5 is amended for one file. `retry_tests.rs` may change by the route of an
+   edit under `frozen_paths`, and only to read those five files from that commit, with
+   no assertion, offset or patch value changed.
+3. The edit passes before and after the remake. It lands first, as a freeze of its
+   own, and the remake's one push then changes no frozen path.
+4. Every reader of `chaos/runs/` in the tools crate is listed first, and each is moved
+   to the history read or named with the reason it stays.
+5. The build script of the tools crate leaves `*_tests.rs` out of the judges' digest
+   set, so the edit leaves every receipt current.
+6. Moving the old evidence to a closed record, with the corpora and the test pointed
+   at it, is the fallback if the history read cannot pass at that commit.
+
+**What stands.** The edit is on `main` since the merge of #2538 on 12 December 2026,
+`4ff792028a0687beeafcc5ad3c843eadc82d903b`, and the branch that holds this note has it
+through its merge of `main`. `retry_tests.rs` and
+`crates/kestrike-tools/tests/chaos_recorded/support.rs` read each path below
+`chaos/runs/` with `git show` from `7592e8ab22ec6810fe3fce64e2ad1d23224842c1` and hold
+it to the blob its corpus names. The diff of `retry_tests.rs` in that edit has the
+SHA-256 `c7c41ab7375fc518890e416223d13d348d2d99560121e2e7ce43eeb5a1462389`, read with
+`git diff b4ad70ceea42^ b4ad70ceea42` on that path. The commit that holds this section
+changes no file of the tools crate. "The remake of 12 December 2026" below gives the
+counts of the judges' cases and of the `tools` target's chaos cases on its tree.
+
+## Answer on the replay row and the judges' digest
+
+**The finding.** The receipts of the first make went stale within two hours of their
+runs. A judge's build digest covered the whole of `Cargo.lock`, and `bcda94ecc` added
+one line to the dependency list of `campaign-monitor` on `main`. At the first make's
+commit merged with that `main`, the receipt replay printed 34 lines: the six of the
+held pairs and all 28 new receipts, each differing in `key.judge` alone. The replay
+row of the pre-push checks compares with no base, so it refused every push whose range
+changed a path under `chaos/`, the remake's own among them.
+
+**The answer.** The answer of the owner's delegate of 12 December 2026 at 05:20 UTC,
+recorded outside the repository. The maintainers relayed its text, and the owner did
+not write it. `docs/DECISIONS.md` quotes its words in full under "Guidance", in the
+entry of 2026-12-12 on the build digest's two projections. Its points:
+
+1. The hook's replay row compares its lines with the base's. That ends the standing
+   refusal of pushes. It leaves `main`'s receipts stale, the findings in place and the
+   claim unrendered, so a second frozen change is owed for the receipts of record.
+2. That second change narrows the judges' digest to what the chaos tools build from.
+   Its `Cargo.lock` part hashes the lock file's `version` header and the entries
+   reached from the `kestrike-tools` entry through every `dependencies` list, the
+   root's dev-dependencies kept, read from the lock file itself. It fails closed on a
+   reached entry with no `checksum`, on an ambiguous dependency string and on a
+   `[metadata]` table. Its workflow part hashes the one `STABLE` line that
+   `scripts/tool.sh` reads.
+3. The second option put to the delegate is refused: a replay runs the tip's build, so
+   it vouches for itself.
+4. The order: both changes land by the route of an edit under `frozen_paths`, the runs
+   are made again once after both, and the retirement of the stale pairs then
+   proceeds.
+5. `frozen_paths` compares the whole `Cargo.lock`, so each change of the lock file
+   reads `frozen-path-changed` under `--freeze-commit`, and the digest change states
+   how the claim of record treats that.
+
+**What stands.** The digest change is on `main` since the merge of #2546 on
+12 December 2026 at 22:25 UTC, `c9a158b2f71091e40afc90c3c6bff23ff7b2cdc7`. The hook's
+comparison is #2542, a draft that `main` does not hold. The maintainers ruled on
+12 December 2026, relayed to the session that wrote this section, that the runs are
+made again once behind the digest change and that #2542 goes on as a change of its own.
+So point 4 holds for one of its two changes. #2542 changes
+`crates/kestrike-tools/src/hook/plan.rs`, a file the judges' digest hashes whole
+(`CHAOS_FILES` of `crates/kestrike-tools/build.rs`), so its merge changes the digest of
+every receipt this remake adds; its description says the same of `main`'s receipts.
+
+## The remake of 12 December 2026
+
+Twelve runs were made again, once each, between 2026-12-12T22:46:26Z and
+2026-12-12T23:27:34Z, on the worker and under the reduced token that "Answer on the
+fence `ks-no-workflow-file-push`" describes. Each first attempt was valid and is the run
+kept. The commit that holds this section adds the twelve runs with their 28 receipts and
+removes the twelve retired pairs. `chaos/loop/log.md` lists every attempt.
+
+**The first make, which the tree does not hold.** A helper session of #1613 made the
+twelve runs a first time between 2026-12-11T23:56Z and 2026-12-12T00:38Z, under run ids
+that end in `-1211` and `-1212`. Its commit reached no branch of the repository. It
+removed evidence that 33 cases of the tools crate read, and a line that `main` took in
+`Cargo.lock` two hours later made its 28 receipts stale. The two answers of 12 December
+above treat both causes. No run, receipt or build of the first make is used here.
+
+**The builds.** All from commit `db35d6a6c5bef762b2fcadd1f2dee871aea3845c`, the branch's
+head after its merge of `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, which holds
+both changes the answers of 12 December name as landed:
+
+| Build | Digest | Used by |
+| --- | --- | --- |
+| the archive, `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive` on the clean tree | build `728a4d44021e4eae8e2407d69e87b7526251fffb51a8394a7e78ed3d0edd90a5` | eleven runs |
+| the `campaign` binary, `cargo build --release --locked -p campaign-supervisor` | SHA-256 `c4640c166a98a337f0fc1e76ecde685d6d57e6c4d243c7b2e967539acf96e57b` | eleven runs |
+| the reach control's `campaign` binary, the same command in a scratch copy with the one change `control.how` of `ks-required-events-reached` states | SHA-256 `d8c9851e6aec281e977914cd9942dd847660850b461e25312ad851d97c3e9969` | `reach-control-1212b` |
+| the ordering control's archive, in a scratch copy with the one line `control.how` of `ks-ordering-controls-caught` states | build `b89df0d622f86f382e0581a146027b31f9c1182440132b5142b58a182f347d11` | `ordering-premise-unmet-1212b` |
+
+Both scratch copies held the `Cargo.lock` of the live build, byte for byte. The live
+archive's build record reads `dirty` false; the ordering control's reads `dirty` true,
+for its one changed line.
+
+**The verdicts.** Each retired verdict stands beside the verdict of its replacement, one
+row a receipt, each read from the field `key.outcome` of the receipt. All 28 are equal:
+
+| Retired run | Replacement | Mode, defect | Row | Retired verdict | Replacement's verdict |
+| --- | --- | --- | --- | --- | --- |
+| `upload-live` | `upload-live-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `upload-live` | `upload-live-1212b` | live | `ks-upload-no-fault` | held | held |
+| `upload-corrupted` | `upload-corrupted-1212b` | control, `corrupted` | `ks-bound-record-passes-its-checks` | broken | broken |
+| `upload-corrupted` | `upload-corrupted-1212b` | control, `corrupted` | `ks-upload-no-fault` | held | held |
+| `cluster-live` | `cluster-live-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `cluster-live` | `cluster-live-1212b` | live | `ks-cluster-link-faults` | held | held |
+| `cluster-live` | `cluster-live-1212b` | live | `ks-get-not-older-than-collected` | held | held |
+| `cluster-stale-read` | `cluster-stale-read-1212b` | control, `cluster-stale-read` | `ks-bound-record-passes-its-checks` | invalid | invalid |
+| `cluster-stale-read` | `cluster-stale-read-1212b` | control, `cluster-stale-read` | `ks-cluster-link-faults` | held | held |
+| `cluster-stale-read` | `cluster-stale-read-1212b` | control, `cluster-stale-read` | `ks-get-not-older-than-collected` | broken | broken |
+| `record-upload-1-1125b` | `record-upload-1-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-upload-1-1125b` | `record-upload-1-1212b` | live | `ks-upload-no-fault` | held | held |
+| `record-upload-2-1125b` | `record-upload-2-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-upload-2-1125b` | `record-upload-2-1212b` | live | `ks-upload-no-fault` | held | held |
+| `record-cluster-1-1125b` | `record-cluster-1-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-cluster-1-1125b` | `record-cluster-1-1212b` | live | `ks-cluster-link-faults` | held | held |
+| `record-cluster-1-1125b` | `record-cluster-1-1212b` | live | `ks-get-not-older-than-collected` | held | held |
+| `record-cluster-2-1125b` | `record-cluster-2-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-cluster-2-1125b` | `record-cluster-2-1212b` | live | `ks-cluster-link-faults` | held | held |
+| `record-cluster-2-1125b` | `record-cluster-2-1212b` | live | `ks-get-not-older-than-collected` | held | held |
+| `reach-live-1125b` | `reach-live-1212b` | live | `ks-reach-required-events` | held | held |
+| `reach-live-1125b` | `reach-live-1212b` | live | `ks-required-events-reached` | held | held |
+| `reach-control-1125b` | `reach-control-1212b` | control, `requires-invalidated-of-cluster-pressure` | `ks-reach-required-events` | held | held |
+| `reach-control-1125b` | `reach-control-1212b` | control, `requires-invalidated-of-cluster-pressure` | `ks-required-events-reached` | broken | broken |
+| `ordering-live-1125b` | `ordering-live-1212b` | live | `ks-ordering-controls-caught` | held | held |
+| `ordering-live-1125b` | `ordering-live-1212b` | live | `ks-ordering-figure` | held | held |
+| `ordering-premise-unmet-1125b` | `ordering-premise-unmet-1212b` | control, `cluster-order-1-premise-unmet` | `ks-ordering-controls-caught` | broken | broken |
+| `ordering-premise-unmet-1125b` | `ordering-premise-unmet-1212b` | control, `cluster-order-1-premise-unmet` | `ks-ordering-figure` | held | held |
+
+Every run records `complete` true, `left_a_process` 0 and `archive_verified` true. The
+sweep of `reach-control-1212b` exited 1, as a reach control's sweep does; every other
+sweep exited 0.
+
+**What left the tree and where it stands.** The twelve run directories and the twelve
+receipt directories of the retired runs named under "What retires and what stays". They
+stand at `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69` and at the first parent of
+the commit that holds this section. The tools crate's cases read the evidence of the
+retired runs from `7592e8ab22ec6810fe3fce64e2ad1d23224842c1`, as "Answer on the tests
+that read the retired runs" states.
+
+**What stays.** The three pairs of `ks-escape-2075` stay as `main` has them, under the
+stop `chaos/loop/stops/escape-pairs-1210.md`. No run of `ks-escape-2075` was made
+again: beside the stale pairs, a live run of the head that holds its invariant would
+give the status `broken` a finding that `main` does not print.
+
+**The checks on this tree.** The contract check exits 1 with 17 lines, each a line that
+`main` prints: 6 `stale-receipt` and 3 `row-changed-after-run` for the three held pairs,
+`witness-missing` and `control-missing` for `ks-no-fill-admitted-after-close`,
+`status-without-receipts` for `ks-escape-2075`, and the 5 `stale-probe` lines of the
+fences. The receipt replay exits 1 with 6 lines, the six receipts of the held pairs, each
+a line that `main` prints; the 28 new receipts replay equal. At `main` the two commands
+print 65 and 34 lines. The judges' cases,
+`cargo test --locked --package kestrike-tools --lib -- chaos_`, end with 669 passed and
+none failed, and `cargo test --locked -p kestrike-tools --test tools -- chaos_` with 173
+passed and none failed. Each command ran once on an aarch64 Linux worker.
+
+**The claim.** While those findings stand the render exits 1 and writes no claim, so
+`chaos/READINESS.md` is byte for byte the file `main` has. It keeps the counts and the
+build of the retired runs, and it describes the twelve runs of this section only once
+the stop of the three held pairs is answered and the claim is rendered again.
+
+**What a later change does to these receipts.** Each receipt names the judges' and the
+harness's build digests. A change on `main` to a file those digests hash whole, such as
+the merge of #2542, makes all 28 stale again, and the runs are then made again or the
+finding stands.
+
+**No ledger row, judge, harness file or frozen path changes** in the range, and no
+status changes.
 
 ## The plan behind the answer
 

@@ -1,0 +1,75 @@
+# Stop: the three pairs of `ks-escape-2075` stay stale in the tree after the remake of the other twelve
+
+Receipts of record on the branch that makes the runs again
+(`chaos/loop/stops/scenario-rows-1210.md`). Request: say how the three run and receipt
+pairs of `ks-escape-2075` leave the tree, and which record of the fix of #298 replaces
+them. Written with the commit that retires the other twelve pairs, under the answer of
+the owner's delegate of 11 December 2026 at 18:36 UTC and its amendment of 20:02 UTC,
+both recorded outside the repository and relayed by the maintainers, which keep these
+pairs under a stop of their own.
+
+## The finding
+
+Three runs of `ks-escape-2075` stand in the tree with six receipts that the row change
+of 10 December 2026 made stale (`951725f4c226`, on `main` in the merge of #2402):
+
+| Run id | Mode, defect | Build | Receipts and outcomes |
+| --- | --- | --- | --- |
+| `record-escape-live-1125b` | live | `c948fcfa86a0` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
+| `record-loop-1-1125b` | live | `c948fcfa86a0` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
+| `record-escape-judged-open-1125b` | control, `k9-placement-judged-open` | `c948fcfa86a0` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
+
+At the tip that holds this note the contract check prints twelve lines for them and
+their rows, each a line `main` prints: 6 `stale-receipt` and 3 `row-changed-after-run`
+for the runs, `witness-missing` and `control-missing` for
+`ks-no-fill-admitted-after-close`, and `status-without-receipts` for `ks-escape-2075`,
+whose committed status is `broken`. The receipt replay prints six lines, one for each of
+the six receipts, with "the scenario row differs from the row the run started with".
+While these lines stand, the validator renders no claim, and the pre-push checks refuse
+each push whose range changes a path under `chaos/`.
+
+The pairs cannot be made again as the other twelve were. The fix of #298 is on `main`:
+the history `k9-placement-across-close` expects a pass
+(`crates/kestrike/src/net/world_tests/histories/keyops.rs`), so a live run on an archive
+of the head is expected to hold `ks-no-fill-admitted-after-close`, where both live runs
+above broke it. That verdict differs from the retired one, and the delegate's answer
+keeps a pair whose remade verdict differs. The answer also allows one archive at the
+branch's head and no status change on the retirement alone. A held live run of the head
+beside the stale pairs would add `broken-without-receipt` for the status `broken`, a
+finding `main` does not print, so no run of `ks-escape-2075` was made.
+
+`chaos/loop/stops/2075-fix-record.md` asks the question behind this one and has no
+answer in the tree: which run records the fixed build, and under which identity. It
+also names four frozen texts that describe the build before the fix.
+
+## Options
+
+1. **Record the fix, then retire the three pairs.** Under the rows as they stand, one
+   live run and the control on an archive of the worker without the fix come first, so
+   that the status `broken` keeps a usable broken live run of another build; the live
+   runs and the control on the head's archive follow, and `fixed` is recorded as
+   "Statuses" of `docs/agents/chaos.md` states. The three stale pairs leave the tree in
+   the commit that adds those runs. This takes a second archive, which the answer of
+   11 December does not allow, so it needs the owner's word. In a check on the head the
+   fix's change to `storage/writable.rs`, `storage/builder.rs`, `storage/publication.rs`
+   and the history file reverses cleanly, and three other files of the fix conflict.
+   Undo: remove the new runs and restore the three pairs from `main`
+   `820a59653b573fc1045f093382791a5f23c60e3d`.
+2. **Set the status to `open` and make the runs on the head's archive alone.** The three
+   stale pairs leave the tree, the live runs of the head hold both rows, the control
+   breaks the invariant, and the tree carries no record that the scenario broke at an
+   earlier build. The verdicts of the two live runs differ from the retired ones, which
+   the answer's third condition keeps in the tree, so this too needs the owner's word.
+   Undo: restore the status and the three pairs.
+3. **Keep the three pairs until the next freeze.** The contract check keeps its twelve
+   lines and renders no claim, the receipt replay keeps its six, and each push whose
+   range changes a path under `chaos/` needs a route past the pre-push checks. Undo:
+   nothing to undo.
+
+## Recommendation
+
+Option 1. It is the order the guide gives for a fix of the cache, it keeps the record
+that the scenario broke before the fix, and it lets `fixed` be recorded later. The
+answer is the owner's, or that of the person a recorded owner delegation names for it.
+With it goes the answer to `chaos/loop/stops/2075-fix-record.md`, and the four frozen
+texts that note names change at the next freeze.
