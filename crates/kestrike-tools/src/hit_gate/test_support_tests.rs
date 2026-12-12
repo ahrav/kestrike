@@ -102,7 +102,7 @@ const SPARSE_CASE: &str =
     "sparse_fails_its_case_where_the_soft_file_size_limit_is_below_the_length";
 
 /// `soften` sets this process's soft file-size limit to `bytes` and keeps its hard limit.
-fn soften(bytes: u64) {
+fn soften(bytes: libc::rlim_t) {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
