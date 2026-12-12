@@ -3426,15 +3426,44 @@ fn the_replacement_named_spare_after_the_survey_takes_no_attach_request() {
     assert_eq!(cell.shard(1), now, "the peer's spare stays");
 }
 
-/// REPLACE beside ATTACH-ENTRY: shards 1 and 3 share an owner, the one host that can take their replacements: the
-/// zone's other host drains. The owner reports one free attachment slot beyond the one the census owes its standby
-/// entry, which its report does not list; with that slot taken too, the plan gives neither replacement a host.
-/// Both shards hold a created replacement with no attach event, and shard 1's record names another spare. In one
-/// actuation shard 1's step raises `Spare` with no attach record, and shard 3's step names the owner and writes
-/// its attach record there: the replacement that takes no attach leaves the slot. A plan that charged shard 1's
-/// choice would give shard 3 no host.
-#[test]
-fn a_replacement_another_spare_supersedes_leaves_its_host_s_attachment_slot_to_the_next_shard() {
+/// Shards 1 and 3 of one owner, each with a created replacement that holds no attach event. The zone's other host
+/// drains, so the owner alone can attach them. With `superseded`, shard 1's record names another spare under the
+/// owner. The owner reports 63 of 64 attachment slots used and the census owes its standby entry one more, so the
+/// plan gives neither replacement a host.
+struct OneSlot {
+    cell: Cell,
+    owner: Host,
+    first: VolumeId,
+    second: VolumeId,
+    other: Option<VolumeId>,
+}
+
+fn gauge(used: u64) -> crate::failover::report::Gauge {
+    crate::failover::report::Gauge::known(used, 64)
+}
+
+/// Each `Replace` step of `survey`'s plan, as its shard number and host.
+fn replace_hosts(survey: &Survey) -> Vec<(u32, Option<Host>)> {
+    let replace = |step: &Step| match *step {
+        Step::Replace { shard, host, .. } => Some((shard.get(), host)),
+        _ => None,
+    };
+    survey.plan().steps.iter().filter_map(replace).collect()
+}
+
+/// The host, verdict and effect of shard `number`'s `Replace` step among `outcomes`.
+fn replace_step(outcomes: &[Outcome], number: u32) -> (Option<Host>, Verdict, Option<Replaced>) {
+    let found = outcomes.iter().find(
+        |outcome| matches!(outcome.step, Step::Replace { shard: at, .. } if at == shard(number)),
+    );
+    let outcome = found.unwrap_or_else(|| panic!("no step of shard {number}: {outcomes:?}"));
+    let Step::Replace { host, .. } = outcome.step else {
+        unreachable!("the step found is a `Replace`");
+    };
+    (host, outcome.verdict, outcome.replaced)
+}
+
+fn one_slot(superseded: bool) -> OneSlot {
     let mut config = super::config::config_of(8);
     config.replacements_inflight_max = 2;
     let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
@@ -3447,9 +3476,13 @@ fn a_replacement_another_spare_supersedes_leaves_its_host_s_attachment_slot_to_t
         open_with(&mut cell, lost, layout, true);
         cell.fixture.world.volume(lost.active, error());
     }
+    cell.fixture.headroom.attachments = gauge(63);
     let first = created(&mut cell);
-    let other = own_spare_on(&cell, owner);
-    cell.fixture.world.volume(other, in_use());
+    let other = superseded.then(|| {
+        let other = own_spare_on(&cell, owner);
+        cell.fixture.world.volume(other, in_use());
+        other
+    });
     let made = |cell: &Cell| receipt(cell, 3).and_then(|held| held.phase.volume());
     for _ in 0..40 {
         if made(&cell).is_some() {
@@ -3465,52 +3498,206 @@ fn a_replacement_another_spare_supersedes_leaves_its_host_s_attachment_slot_to_t
         .map(crate::failover::sim::host)
         .find(|host| *host != owner);
     cell.drain(peer_host.unwrap());
-    let gauge = crate::failover::report::Gauge::known;
-    cell.fixture.headroom.attachments = gauge(63, 64);
     let full = cell.survey();
-    let hosts = |survey: &Survey| -> Vec<(u32, Option<Host>)> {
-        let steps = survey.plan().steps.iter();
-        let replace = |step: &Step| match *step {
-            Step::Replace { shard, host, .. } => Some((shard.get(), host)),
-            _ => None,
-        };
-        steps.filter_map(replace).collect()
-    };
     assert_eq!(
-        hosts(&full),
+        replace_hosts(&full),
         [(1, None), (3, None)],
         "the census owes the owner's one free slot"
     );
-    cell.fixture.headroom.attachments = gauge(62, 64);
+    OneSlot {
+        cell,
+        owner,
+        first,
+        second,
+        other,
+    }
+}
+
+/// The hosts of `volume`'s recorded attach events, in order.
+fn attachers(cell: &Cell, volume: VolumeId) -> Vec<Host> {
+    let events = record_of(cell, volume).events;
+    events.iter().map(|event| event.host).collect()
+}
+
+/// Another reconciler retires shard 1's named spare `other`, which leaves the shard record with no spare.
+fn clear_spare(cell: &Cell, other: VolumeId) {
+    use crate::failover::retire::{Retirement, Role, Target, Trigger};
+    let target = Target::of(&cell.shard(1));
+    let request = Retirement::new(other, Role::Spare, target, Trigger::VolumeState).unwrap();
+    let cleared = peer(cell).retire_spare(shard(1), &request);
+    assert!(cleared.is_ok(), "{cleared:?}");
+    assert_eq!(cell.shard(1).spare, None);
+}
+
+/// REPLACE beside ATTACH-ENTRY: with one attachment slot free on the owner, shard 1's step raises `Spare` with no
+/// attach record, and shard 3's step names the owner and writes its attach record there: the replacement that
+/// takes no attach leaves the slot. A plan that charged shard 1's choice would give shard 3 no host.
+///
+/// ATTACH-DEBT: shard 3's attach record then owes the owner that slot ahead of its first attach request. Another
+/// reconciler retires shard 1's other spare, and the next plan gives shard 1's replacement no host, so it takes no
+/// attach record on the full host. A plan that held the gauge against the census alone would record it there.
+#[test]
+fn a_replacement_another_spare_supersedes_leaves_its_host_s_attachment_slot_to_the_next_shard() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        other,
+    } = one_slot(true);
+    cell.fixture.headroom.attachments = gauge(62);
     let (survey, outcomes) = cell.tick();
-    assert_eq!(hosts(&survey), [(1, Some(owner)), (3, Some(owner))]);
-    let step = |number: u32| {
-        let found = outcomes.iter().find(|outcome| {
-            matches!(outcome.step, Step::Replace { shard: at, .. } if at == shard(number))
-        });
-        let outcome = found.unwrap_or_else(|| panic!("no step of shard {number}: {outcomes:?}"));
-        let Step::Replace { host, .. } = outcome.step else {
-            unreachable!("the step found is a `Replace`");
-        };
-        (host, outcome.verdict, outcome.replaced)
-    };
+    assert_eq!(replace_hosts(&survey), [(1, Some(owner)), (3, Some(owner))]);
     assert_eq!(
-        step(1),
+        replace_step(&outcomes, 1),
         (Some(owner), Verdict::Alarm(Reason::Spare), None),
         "shard 1"
     );
     assert_eq!(
-        step(3),
+        replace_step(&outcomes, 3),
         (Some(owner), Verdict::Advance, Some(Replaced::Recorded)),
         "shard 3"
     );
     assert!(record_of(&cell, first).events.is_empty());
-    let events = record_of(&cell, second).events;
+    assert_eq!(attachers(&cell, second), [owner]);
+    assert_eq!(attach_requests(&cell, first), 0);
+
     assert_eq!(
-        events.iter().map(|event| event.host).collect::<Vec<_>>(),
-        [owner]
+        attach_requests(&cell, second),
+        0,
+        "shard 3's attach waits for its first request"
+    );
+    clear_spare(&cell, other.unwrap());
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(
+        replace_hosts(&survey),
+        [(1, None), (3, Some(owner))],
+        "shard 3's attach record owes the owner's last slot"
+    );
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (None, Verdict::Wait(Reason::NoCandidate), None),
+        "shard 1"
+    );
+    assert!(record_of(&cell, first).events.is_empty());
+    assert_eq!(attach_requests(&cell, first), 0);
+    assert_eq!(attachers(&cell, second), [owner]);
+}
+
+/// ATTACH-DEBT over two ticks: two created replacements with no attach event and no other spare meet one free
+/// attachment slot on the one host that can attach them. The first tick gives shard 1 the slot and writes its
+/// attach record. On the second tick that record owes the slot, ahead of its attach request, so shard 3 gets no
+/// host and no attach record; the slot stays owed once the request is sent, while the owner's report holds no
+/// entry of the volume. A report of the owner that lists the volume in the role `Replacement` counts its
+/// attachment, and the plan then holds the gauge against the census alone.
+#[test]
+fn a_recorded_replacement_owes_its_host_an_attachment_slot_until_the_host_reports_the_volume() {
+    use crate::failover::report::RecordedRole;
+    use crate::failover::report::tests::bare;
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        ..
+    } = one_slot(false);
+    cell.fixture.headroom.attachments = gauge(62);
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(
+        replace_hosts(&survey),
+        [(1, Some(owner)), (3, None)],
+        "the plan charges shard 1's choice"
+    );
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (Some(owner), Verdict::Advance, Some(Replaced::Recorded))
     );
     assert_eq!(attach_requests(&cell, first), 0);
+
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(
+        replace_hosts(&survey),
+        [(1, Some(owner)), (3, None)],
+        "shard 1's attach record owes the slot"
+    );
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (
+            Some(owner),
+            Verdict::Advance,
+            Some(Replaced::Requested(AttachReply::Accepted))
+        )
+    );
+    assert_eq!(
+        replace_step(&outcomes, 3),
+        (None, Verdict::Wait(Reason::NoCandidate), None)
+    );
+    assert!(record_of(&cell, second).events.is_empty());
+    assert_eq!(attach_requests(&cell, second), 0);
+
+    let requested = cell.survey();
+    assert_eq!(
+        replace_hosts(&requested),
+        [(1, Some(owner)), (3, None)],
+        "the owner's report holds no entry of the volume"
+    );
+    let reported = cell.survey_of(|number| {
+        let listed = VolumeEntry {
+            shard: shard(1),
+            ..bare(first.as_str(), RecordedRole::Replacement)
+        };
+        match crate::failover::sim::host(number) == owner {
+            true => vec![listed],
+            false => Vec::new(),
+        }
+    });
+    assert_eq!(
+        replace_hosts(&reported),
+        [(1, Some(owner)), (3, Some(owner))],
+        "the owner's report counts the attachment"
+    );
+}
+
+/// ATTACH-DEBT ends with the replacement's retirement: shard 1's attach record owes the owner's one free slot, its
+/// listing then shows a foreign instance, and the step retires the replacement in the records. The next plan
+/// gives shard 3's replacement the owner. A plan that held a retired volume's attach record against the gauge
+/// would give it no host while the receipt keeps the rejected volume.
+#[test]
+fn a_retired_replacement_owes_its_host_no_attachment_slot() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    cell.fixture.headroom.attachments = gauge(62);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (Some(owner), Verdict::Advance, Some(Replaced::Recorded))
+    );
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    cell.fixture.world.attach(first, foreign);
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&survey), [(1, Some(owner)), (3, None)]);
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (
+            Some(owner),
+            Verdict::Alarm(Reason::Foreign),
+            Some(Replaced::Rejected)
+        )
+    );
+    assert_eq!(record_of(&cell, first).state, VolumeState::Retired);
+    assert_eq!(attachers(&cell, first), [owner]);
+    let held = receipt(&cell, 1).unwrap();
+    assert_eq!((held.attempt, held.phase), (1, Phase::Created(first)));
+    let retired = cell.survey();
+    assert_eq!(
+        replace_hosts(&retired),
+        [(1, Some(owner)), (3, Some(owner))],
+        "the retired volume's attach record owes nothing"
+    );
 }
 
 /// CORRELATED-HOLD with a hold that latches after the survey, for each effect on a created replacement: the attach
