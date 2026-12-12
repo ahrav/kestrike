@@ -460,6 +460,30 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
 }
 
 #[test]
+fn a_stop_request_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let requested = AtomicBool::new(true);
+    let run = Run {
+        requested: Some(&requested),
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Refused, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!((rig.stops, drivers.get(), rig.contained), (1, 1, 0));
+    assert_eq!(
+        record(&setup, "cell-gated.1")["first_publish"],
+        serde_json::Value::Null
+    );
+    assert_eq!(record(&setup, "cell-open.1")["open"], "refused");
+}
+
+#[test]
 fn a_stop_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
