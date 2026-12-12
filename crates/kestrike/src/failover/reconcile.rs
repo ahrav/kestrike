@@ -217,8 +217,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::flip::{flipped, follows};
 use crate::failover::identity::Key as ReservationKey;
 use crate::failover::loss::{
-    CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, decide,
-    single_reach,
+    CreateError, Decision, Evidence, Health, Phase, Provider, Receipt, Request, SettleError,
+    decide, single_reach,
 };
 use crate::failover::poll::Holder;
 use crate::failover::record::LocalRecord;
@@ -617,8 +617,13 @@ pub enum ReconcileError {
     /// The active volume is lost at the last generation a replacement can activate, so no replacement exists and an
     /// operator diagnoses the shard.
     Exhausted,
-    /// The provider's create returned no volume; a `Failed` attempt raised the receipt's attempt.
+    /// The provider's create returned no volume; a `Failed` attempt raised the receipt's attempt. `Failed` also
+    /// follows a [`Provider::settle`] that returned `Ok(None)` for an issued receipt of a refused layout: the
+    /// attempt is raised on that listing, and a volume can still appear under the earlier token afterwards.
     Create(CreateError),
+    /// [`Provider::settle`] returned this error for an issued receipt whose layout [`Provider::admits`] refuses.
+    /// The receipt keeps its issued token (SETTLE-AFTER-REFUSAL in `failover::loss`).
+    Settle(SettleError),
     /// The step ends before any write when the shard read shows `Instance` or `Attached` reach.
     SingleReach,
     /// A step needs the volume record to name the shard it was given, and the record does not. A retirement step
@@ -1579,7 +1584,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// 3. The receipt's layout must meet the floor. An open receipt must name the generation after the shard
     ///    record's, and the step commits [`Phase::Issued`] over it by an exact-version write. An issued receipt keeps
     ///    its token.
-    /// 4. The step calls `provider` under the receipt's token and layout, creates the returned volume's provisioned
+    /// 4. The step asks `provider` for the token's volume. For an issued receipt whose layout
+    ///    [`Provider::admits`] refuses it calls [`Provider::settle`] (SETTLE-AFTER-REFUSAL in `failover::loss`);
+    ///    for every other receipt it calls [`Provider::create`] under the receipt's token and layout. It creates
+    ///    the returned volume's provisioned
     ///    record as [`Reconciler::provision`] does, naming the shard the receipt names (SHARD-FROM-RECORDS), and
     ///    records the volume in the receipt by an exact-version write.
     /// 5. The step reads the shard record again. An issued receipt whose generation the shard record holds, before
@@ -1587,7 +1595,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///    The second read covers a flip that commits while the provider call is in flight.
     ///
     /// A `Failed` create opens the next attempt, held while `others` other volumes of the AZ are impaired or lost and
-    /// the receipt is unreleased.
+    /// the receipt is unreleased. A [`Provider::settle`] that returns `Ok(None)` opens the next attempt the same
+    /// way, and the step returns [`ReconcileError::Create`] with `Failed`.
     ///
     /// # Errors
     ///
@@ -1601,7 +1610,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]
     /// with `Unknown`, after which a retry repeats the token, and with `Failed` after the exact-version write that
-    /// raised the attempt; [`ReconcileError::Conflict`] for an attempt at `u32::MAX`; the store client's errors, a
+    /// raised the attempt; [`ReconcileError::Settle`] with the error of [`Provider::settle`], after which the
+    /// receipt holds the issue this step read; [`ReconcileError::Conflict`] for an attempt at `u32::MAX`; the
+    /// store client's errors, a
     /// lost version condition on the issue write included; and [`Reconciler::provision`]'s, where a stored record
     /// that differs from the step's by a missing shard alone is no conflict: the step names the receipt's shard on
     /// it. After its `Conflict` the
@@ -1690,6 +1701,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .layout
             .check_floor()
             .map_err(ReconcileError::Layout)?;
+        let refused = current.phase == Phase::Issued && provider.admits(&current.layout).is_err();
         let read = match current.phase {
             Phase::Issued => read,
             _ if !due => return Err(ReconcileError::Stale),
@@ -1709,7 +1721,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             }
         };
         let current = read.value();
-        let volume = match provider.create(&current.token(), current.layout) {
+        let token = current.token();
+        let answer = if refused {
+            match provider.settle(&token, current.layout) {
+                Ok(Some(volume)) => Ok(volume),
+                Ok(None) => Err(CreateError::Failed),
+                Err(unsettled) => return Err(ReconcileError::Settle(unsettled)),
+            }
+        } else {
+            provider.create(&token, current.layout)
+        };
+        let volume = match answer {
             Ok(volume) => volume,
             Err(CreateError::Failed) => {
                 self.client.replace(&read, next_attempt(current, others)?)?;

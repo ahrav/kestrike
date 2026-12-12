@@ -25,7 +25,7 @@ use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
 use crate::failover::takeover::tests::bound_record;
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Verdict};
-use crate::failover::zone_loop::config::{OwnerBounds, ZoneBounds, ZoneConfig};
+use crate::failover::zone_loop::config::{Controller, OwnerBounds, ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
     Color, DerivedKey, Directory, DirectoryState, HostEntry, Listing, Placement as Placed,
     ReconcilerProjection, ShardEntry,
@@ -1148,6 +1148,8 @@ pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
         crate::storage::warm_sim::layout(),
         PathBuf::from(format!("/etc/kestrike/zone-{}.directory", zone.0)),
         REPORT_ROUNDS * ROUND_US,
+        // `Fleet::open_loop` names the controller of a wave's and a planned handoff's loop.
+        Controller::Absent,
     );
     let rounds = |n: u64| n * ROUND_US;
     config.tick_us = rounds(TICK_ROUNDS);
@@ -1256,13 +1258,13 @@ impl Fleet<'_> {
     /// Notes in [`ReconLog::silent_live`] a warmed survey that reads the standby-silence scenario's H5 live on a report
     /// it holds.
     fn observe_silent(&mut self, survey: &Survey) {
-        if self.config.scenario != Scenario::StandbySilent || survey.status.holds.warm_up {
+        if self.config.scenario != Scenario::StandbySilent || survey.status().holds.warm_up {
             return;
         }
         let Some(of) = self.topology.members.get(super::hosts::SILENT_MEMBER) else {
             return;
         };
-        let Ok(zone) = &survey.observation.zone else {
+        let Ok(zone) = &survey.observation().zone else {
             return;
         };
         let live = (zone.hosts.iter()).any(|view| {
@@ -1449,6 +1451,11 @@ impl Fleet<'_> {
         let mut config = zone_config(actor.zone, shards, actor.cap);
         if self.config.scenario == Scenario::EnrollOutage {
             config.enroll_stuck_us = super::degraded::STUCK_ENROLL_ROUNDS * ROUND_US;
+        }
+        // A wave's and a planned handoff's controller serves the loop (`Fleet::control_open`).
+        let scenario = self.config.scenario;
+        if scenario.hands_off().is_some() || scenario.wave().is_some() {
+            config.controller = Controller::Serves;
         }
         let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
         let bounds: ZoneBounds = bounds.expect("the fleet's zone configuration");
@@ -1749,7 +1756,7 @@ impl Fleet<'_> {
             self.ticked(r, before, None);
             return;
         }
-        let logged = Logged::of(&survey.plan);
+        let logged = Logged::of(survey.plan());
         self.plant_storm(r);
         self.actuate_turn(r, survey);
         self.check_census(r);
@@ -1768,7 +1775,7 @@ impl Fleet<'_> {
     fn hold(&self, r: usize, survey: &Survey) -> bool {
         let racing = self.config.scenario == Scenario::Racing && r == 1 && self.recon.raced;
         let designates =
-            (survey.plan.steps.iter()).any(|step| matches!(step, Step::Designate { .. }));
+            (survey.plan().steps.iter()).any(|step| matches!(step, Step::Designate { .. }));
         let first = !self
             .recon
             .refusals
@@ -1792,7 +1799,7 @@ impl Fleet<'_> {
         let Err(discard) = zone_loop.actuate(&gate, &survey, now, &mut Unreached) else {
             panic!("an actuation over an earlier tick's survey applies");
         };
-        for step in &survey.plan.steps {
+        for step in &survey.plan().steps {
             if let Step::Designate { shard, .. } = step {
                 self.recon
                     .refuse(shard.get(), Refused::Discarded(*step, discard));
@@ -1824,6 +1831,7 @@ impl Fleet<'_> {
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
+            self.control_open(r);
             self.sealers.open(r, TICK_ROUNDS * ROUND_US);
         }
         let now = loop_now(self.round);
@@ -1988,7 +1996,7 @@ impl Fleet<'_> {
             self.zone_requests[at][kind] += count;
         }
         self.planted |= planted.is_some();
-        let complete = survey.status.complete;
+        let complete = survey.status().complete;
         self.plane_tick(zone, refused, (complete.instances, complete.volumes));
         let outcomes = match outcomes {
             Ok(outcomes) => outcomes,
@@ -2004,8 +2012,8 @@ impl Fleet<'_> {
         for at in (0..self.cells.len()).filter(|&at| after[at] != before[at]) {
             self.reread_hosts(at);
         }
-        self.reconcilers[r].planned = survey.plan.steps.len();
-        let status = survey.status;
+        self.reconcilers[r].planned = survey.plan().steps.len();
+        let status = survey.status();
         let (dead, taken, condition) = {
             let mut held = effects.borrow_mut();
             let condition = std::mem::take(&mut held.condition);
@@ -2205,7 +2213,7 @@ impl Fleet<'_> {
         }
         let shard = super::hosts::ATTACH_CELL as u32 + 1;
         let h1 = self.topology.members.get(1).map(|of| of.host);
-        let detached = (survey.plan.steps.iter()).any(|step| {
+        let detached = (survey.plan().steps.iter()).any(|step| {
             matches!(step, Step::Detach { shard: of, host } if of.get() == shard && Some(*host) == h1)
         });
         if !detached {
@@ -2229,7 +2237,7 @@ impl Fleet<'_> {
         if self.planted || !self.config.planted(Plant::EndedElsewhere) {
             return;
         }
-        let mut ends = (survey.plan.steps.iter()).filter_map(|step| match *step {
+        let mut ends = (survey.plan().steps.iter()).filter_map(|step| match *step {
             Step::End { shard, host } => Some((shard, host)),
             _ => None,
         });
@@ -2326,12 +2334,16 @@ impl Fleet<'_> {
             _ => return,
         };
         let (shard, kept) = (cell.placement.shard, cell.blocker);
-        let mut rows = survey.status.shards.iter_mut();
+        let mut rows = survey.edit().status.shards.iter_mut();
         let Some(row) = rows.find(|row| row.shard == shard && row.blocker != kept) else {
             return;
         };
         (row.state, row.blocker) = (state, kept);
-        survey.plan.steps.retain(|step| step.shard() != shard);
+        survey
+            .edit()
+            .plan
+            .steps
+            .retain(|step| step.shard() != shard);
         self.planted = true;
     }
 
@@ -2339,9 +2351,9 @@ impl Fleet<'_> {
         self.plant_kept_blocker(survey);
         if self.config.planted(Plant::DetachWithheld) && self.zone_log.returned {
             let detaching = |step: &Step| matches!(step, Step::Detach { .. });
-            let before = survey.plan.steps.len();
-            survey.plan.steps.retain(|step| !detaching(step));
-            self.planted |= survey.plan.steps.len() < before;
+            let before = survey.plan().steps.len();
+            survey.edit().plan.steps.retain(|step| !detaching(step));
+            self.planted |= survey.plan().steps.len() < before;
         }
         let super::Profile::Hostile(Plant::DropNeed, at) = self.config.profile else {
             return;
@@ -2359,9 +2371,9 @@ impl Fleet<'_> {
                     | Step::Designate { .. }
             )
         };
-        let before = survey.plan.steps.len();
-        (survey.plan.steps).retain(|step| step.shard() != shard || !enrolls(step));
-        if survey.plan.steps.len() < before {
+        let before = survey.plan().steps.len();
+        (survey.edit().plan.steps).retain(|step| step.shard() != shard || !enrolls(step));
+        if survey.plan().steps.len() < before {
             self.planted = true;
         }
     }
@@ -2374,7 +2386,7 @@ impl Fleet<'_> {
         if self.log.host_losses == 0 || self.census_now(self.reconcilers[0].zone).is_none() {
             return;
         }
-        let reserves = (survey.plan.steps.iter()).find_map(|step| match step {
+        let reserves = (survey.plan().steps.iter()).find_map(|step| match step {
             Step::Reserve { shard, .. } => Some(*shard),
             _ => None,
         });
@@ -2389,7 +2401,7 @@ impl Fleet<'_> {
             .race_queue
             .take()
             .expect("reconciler 1's survey of the round");
-        self.race_logged = Some(Logged::of(&surveyed.plan));
+        self.race_logged = Some(Logged::of(surveyed.plan()));
         let mut other = self.reconcilers[1]
             .zone_loop
             .take()
@@ -2417,7 +2429,7 @@ impl Fleet<'_> {
         if !due || self.log.host_losses == 0 || self.recon.slot_moved.is_some() {
             return;
         }
-        let designated = (survey.plan.steps.iter()).find_map(|step| match step {
+        let designated = (survey.plan().steps.iter()).find_map(|step| match step {
             Step::Designate { shard, host, .. } => Some((*shard, *host)),
             _ => None,
         });
@@ -2483,7 +2495,7 @@ impl Fleet<'_> {
         }
         let at = super::hosts::FAULTED;
         let shard = self.cells[at].placement.shard;
-        let recorded = (survey.plan.steps.iter()).find_map(|step| match step {
+        let recorded = (survey.plan().steps.iter()).find_map(|step| match step {
             Step::RecordAttach {
                 shard: of, host, ..
             } if *of == shard => Some(*host),
@@ -2604,7 +2616,7 @@ impl Fleet<'_> {
     ) {
         let after_loss = self.log.host_losses > 0;
         let round = self.round - self.host_start;
-        let status = &survey.status;
+        let status = survey.status();
         let need_of = |shard| {
             let row = status.shards.iter().find(|row| row.shard == shard);
             row.and_then(|row| match row.state {
@@ -2633,7 +2645,7 @@ impl Fleet<'_> {
             )
         };
         let surveyed = |shard| {
-            let view = survey.observation.zone.as_ref().ok()?;
+            let view = survey.observation().zone.as_ref().ok()?;
             let held = view.shards.iter().find(|held| held.shard == shard)?;
             Some(held.records.as_ref().ok()?.as_ref()?.record.active)
         };
@@ -2708,10 +2720,10 @@ impl Fleet<'_> {
                 _ => {}
             }
         }
-        if survey.status.holds.warm_up {
+        if survey.status().holds.warm_up {
             return;
         }
-        for row in &survey.status.shards {
+        for row in &survey.status().shards {
             if let Some(at) = self.cell_of(row.shard) {
                 self.full(at, row.blocker);
                 self.collect(at, row.state, row.blocker);

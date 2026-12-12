@@ -43,7 +43,7 @@ pub(crate) fn entries(count: usize) -> Vec<CaptureEntry> {
         .collect()
 }
 
-fn limits() -> super::LoadLimits {
+pub(crate) fn limits() -> super::LoadLimits {
     super::LoadLimits {
         payload_end: 1 << 20,
         slot_count: 1 << 10,

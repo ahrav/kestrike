@@ -27,7 +27,7 @@ pub(super) struct Lock(Dir);
 
 impl Store {
     pub(crate) fn for_collection(path: &Path) -> Result<Self, Error> {
-        let (lock, path) = locked(path)?;
+        let (lock, path) = locked(path, None)?;
         let root = &lock.0;
         sync_root(root)?;
         if !marked(root)? {
@@ -68,7 +68,19 @@ impl Store {
     /// naming the locked directory during startup; [`Error::Io`] for a
     /// failed call, a symlink at `path` included.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let (lock, path) = locked(path)?;
+        Self::open_checked(path, None)
+    }
+
+    /// # Errors
+    ///
+    /// [`Error::Replaced`] when `path` names a directory of another
+    /// identity or no entry; otherwise as [`Store::open`].
+    pub(crate) fn open_as(path: &Path, expected: (u64, u64)) -> Result<Self, Error> {
+        Self::open_checked(path, Some(expected))
+    }
+
+    fn open_checked(path: &Path, expected: Option<(u64, u64)>) -> Result<Self, Error> {
+        let (lock, path) = locked(path, expected)?;
         let root = &lock.0;
         sync_root(root)?;
         // The marker check precedes the first write, so a refused directory
@@ -252,7 +264,7 @@ fn marked(root: &Dir) -> Result<bool, Error> {
     }
 }
 
-fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
+fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), Error> {
     // The path is made absolute once, so a later working-directory
     // change leaves the identity check on the same directory, and its
     // `.` components and trailing separator are dropped, so
@@ -265,7 +277,19 @@ fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(&path)
-    })?;
+    });
+    let file = match file {
+        Err(error) if expected.is_some() && error.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::Replaced);
+        }
+        file => file?,
+    };
+    if let Some(expected) = expected {
+        let opened = step::call(Step::Stat, || file.metadata())?;
+        if (opened.dev(), opened.ino()) != expected {
+            return Err(Error::Replaced);
+        }
+    }
     let locked = step::call(Step::Lock, || match file.try_lock() {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),
@@ -274,8 +298,22 @@ fn locked(path: &Path) -> Result<(Lock, PathBuf), Error> {
     if !locked {
         return Err(Error::Busy);
     }
-    super::view::ancestors(&path)?;
-    let path = step::call(Step::Open, || path.canonicalize())?;
+    let missing = |error: io::Error| {
+        if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
+            Error::Replaced
+        } else {
+            Error::Io(error)
+        }
+    };
+    super::view::ancestors(&path).map_err(|error| match error {
+        Error::Io(error) => missing(error),
+        error => error,
+    })?;
+    let resolved = step::call(Step::Open, || path.canonicalize()).map_err(missing)?;
+    if expected.is_some() && resolved != super::lexical(&path) {
+        return Err(Error::Replaced);
+    }
+    let path = resolved;
     let status = step::call(Step::Stat, || file.metadata())?;
     mount::check(&file, &status)?;
     let pinned = (status.dev(), status.ino());

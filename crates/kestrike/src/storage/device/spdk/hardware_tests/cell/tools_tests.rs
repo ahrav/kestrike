@@ -207,10 +207,16 @@ fn launcher_s_signals() -> io::Result<()> {
 }
 
 /// Each launch starts with a fresh case environment: `launcher` clears both spellings of the inherited child marker and the `KESTRIKE_CELL_CASE_` settings.
-fn launcher(id: &str, said: &Path) -> Command {
+pub(super) fn launcher(id: &str, said: &Path) -> Command {
+    let mut launched = fresh(said);
+    launched.args(["--exact", id, "--test-threads=1"]);
+    launched
+}
+
+/// `fresh` is the test executable with no word, its standard error the new file `said`, and a case environment that holds neither spelling of the child marker and no `KESTRIKE_CELL_CASE_` setting.
+fn fresh(said: &Path) -> Command {
     let mut launched = Command::new(std::env::current_exe().unwrap());
     launched
-        .args(["--exact", id, "--test-threads=1"])
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD")
         .stderr(File::create_new(said).unwrap());
@@ -238,20 +244,193 @@ fn launched_alone(
     super::units::ran(id, launched, true, clock)
 }
 
-fn error_stream(said: &Path) -> String {
+pub(super) fn error_stream(said: &Path) -> String {
     match std::fs::read(said) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => format!("the case's error stream: {error}"),
     }
 }
 
-const INSTALLS: &str = "premise: this thread installs the filter";
+/// Cases that reach the writers of the cell's lines on a thread of libtest: the commands' diagnostics with their `OPEN` and `RELEASE` lines, the merge's and the measure's diagnostics, and an owner that a case starts as its child.
+const TELLING: [&str; 6] = [
+    FULL_LAUNCH,
+    "storage::device::spdk::hardware_tests::cell::commands_tests::check_and_fill_behind_an_ended_owner_exit_1_without_reaching_the_socket",
+    "storage::device::spdk::hardware_tests::cell::commands_tests::a_start_hands_its_unit_its_launch_and_waits_on_the_directory_it_holds",
+    "storage::device::spdk::hardware_tests::cell::extend_tests::an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_keeps_its_device",
+    "storage::device::spdk::hardware_tests::cell::merge_tests::a_removal_that_fails_behind_a_failed_publication_is_named_in_the_refusal",
+    "storage::device::spdk::hardware_tests::cell::device_tests::a_rig_whose_pair_differs_from_its_authority_s_is_refused_with_no_driver_made_and_one_whose_pair_equals_it_reaches_the_registration",
+];
 
-/// `probed` runs `probe` on its own thread and waits up to `limit` for its value. It returns `Err` for the host's seccomp refusal when the probe's `String` or `&str` panic payload contains `INSTALLS`.
+/// `selected` runs `TELLING` in one process of the test executable, selected by name and four at a time, with `flag` as a further word. It returns what the process wrote to its standard output and to its standard error.
 ///
 /// # Panics
 ///
-/// `probed` panics on timeout. It resumes every probe panic except one with a `String` or `&str` payload containing `INSTALLS`.
+/// `selected` panics where the process is unfinished at its limit or a case of it fails.
+fn selected(scratch: &Path, flag: Option<&str>) -> (String, String) {
+    let said = scratch.join(flag.unwrap_or("captured"));
+    let mut harness = fresh(&said);
+    harness.args(TELLING).arg("--test-threads=4").args(flag);
+    harness.env_remove("RUST_TEST_NOCAPTURE");
+    let mut clock = super::measure::clock_us;
+    let cases = u64::try_from(TELLING.len()).unwrap();
+    let limit = clock().unwrap() + (cases * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
+    let ran = super::units::ran("the selection", harness, true, (&mut clock, limit));
+    let said = error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let passed = format!("test result: ok. {cases} passed; 0 failed; 0 ignored;");
+    let passed = status.success() && printed.contains(&passed);
+    assert!(passed, "{status:?}\n{printed}\n{said}");
+    (printed, said)
+}
+
+/// Each entry is selected by its name as a filter, with neither `--exact` nor `--nocapture`, and with no variable of the cell: it exits 2 and its usage text stands on the error stream of its process.
+#[test]
+fn a_command_entry_started_by_a_filter_alone_writes_its_usage_to_its_own_error_stream() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let both_forms = [
+        ("commands::stop", "cell: ", "commands::<case>"),
+        ("measure::measure", "measure: ", "measure::measure"),
+        ("merge::merge", "merge: ", "merge::merge"),
+    ];
+    let other_kinds = [
+        ("binding::kinds::stop", "cell: ", "binding::kinds::stop"),
+        (
+            "binding::kinds::measure",
+            "measure: ",
+            "binding::kinds::measure",
+        ),
+    ];
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let entries = (both_forms.into_iter()).chain(other_kinds.into_iter().filter(|_| head_form));
+    for (row, (entry, by, usage)) in entries.enumerate() {
+        let said = scratch.path().join(format!("stderr-{row}"));
+        let mut command = fresh(&said);
+        let cell = "storage::device::spdk::hardware_tests::cell";
+        let case = format!("{cell}::{entry}");
+        command.args(["--ignored", &case, "--test-threads=1"]);
+        command.env_remove("RUST_TEST_NOCAPTURE");
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"KESTRIKE_CELL_") {
+                command.env_remove(name);
+            }
+        }
+        let mut clock = super::measure::clock_us;
+        let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+        let ran = super::units::ran(&case, command, true, (&mut clock, limit));
+        let said = error_stream(&said);
+        let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+        assert_eq!(status.code(), Some(2), "{entry}:\n{printed}\n{said}");
+        assert!(said.starts_with(by), "{entry}: {said}");
+        let run = format!("  <test executable> --ignored --exact {cell}::{usage} --nocapture\n");
+        assert!(said.contains(&run), "{entry}: {said}");
+    }
+}
+
+const UNHELD: &str = "KESTRIKE_CELL_CASE_UNHELD_LINE";
+
+/// The start routine of a thread that the C library makes, which holds no capture of libtest.
+extern "C" fn tells(_: *mut libc::c_void) -> *mut libc::c_void {
+    super::said::written(&"a line of a thread outside libtest's capture");
+    std::ptr::null_mut()
+}
+
+/// The child is a harness whose standard error is the full device. A panic that left `tells` would abort the child, so its passing run shows that the refused write stopped no caller.
+#[test]
+fn a_line_of_a_thread_outside_libtest_s_capture_continues_where_the_error_stream_is_a_full_device()
+{
+    let case = "storage::device::spdk::hardware_tests::cell::tools_tests::a_line_of_a_thread_outside_libtest_s_capture_continues_where_the_error_stream_is_a_full_device";
+    if std::env::var_os(UNHELD).is_some() {
+        let mut thread = std::mem::MaybeUninit::uninit();
+        // SAFETY: `thread` is writable storage for one thread handle, the attributes are the defaults, and `tells` reads no argument.
+        let made = unsafe {
+            libc::pthread_create(
+                thread.as_mut_ptr(),
+                std::ptr::null(),
+                tells,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(made, 0, "premise: the thread starts");
+        // SAFETY: `pthread_create` returned 0, so it wrote the handle of a joinable thread that no other call joins.
+        let joined = unsafe { libc::pthread_join(thread.assume_init(), std::ptr::null_mut()) };
+        assert_eq!(joined, 0);
+        return;
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let mut harness = Command::new(std::env::current_exe().unwrap());
+    harness.args([case, "--test-threads=1"]).env(UNHELD, "1");
+    harness.env_remove("RUST_TEST_NOCAPTURE");
+    harness
+        .env_remove("EXACT_CHILD")
+        .env_remove("KESTRIKE_EXACT_CHILD");
+    harness.stderr(super::commands_tests::full_device());
+    let mut clock = super::measure::clock_us;
+    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let ran = super::units::ran(case, harness, true, (&mut clock, limit));
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+    let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{status:?}\n{printed}");
+}
+
+/// The run under `--nocapture` is the control: there the same cases put the cell's lines on both streams of their process, so the first run's streams are quiet because libtest's capture holds those lines.
+#[test]
+fn a_harness_of_a_selection_writes_libtest_s_lines_alone_to_its_two_streams() {
+    assert_eq!(children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let (printed, said) = selected(scratch.path(), None);
+    assert_eq!(said, "", "the harness's standard error");
+    let running = format!("running {} tests", TELLING.len());
+    let outcome = |(name, rest): (&str, &str)| {
+        let slow = "has been running for over 60 seconds";
+        TELLING.contains(&name) && (rest == "... ok" || rest == slow)
+    };
+    let own = |line: &str| {
+        let case = line.strip_prefix("test ");
+        let case = case.and_then(|rest| rest.split_once(' '));
+        let summary = line.starts_with("test result: ok. ");
+        line.is_empty() || line == running || summary || case.is_some_and(outcome)
+    };
+    let foreign: Vec<&str> = printed.lines().filter(|line| !own(line)).collect();
+    assert_eq!(foreign, Vec::<&str>::new(), "the harness's standard output");
+    for name in TELLING {
+        let whole = format!("test {name} ... ok");
+        let outcomes = printed.lines().filter(|line| *line == whole).count();
+        assert_eq!(outcomes, 1, "{name}:\n{printed}");
+    }
+    let (printed, said) = selected(scratch.path(), Some("--nocapture"));
+    let told = [
+        "cell: the owner of start 1 has ended with status 0\n",
+        "\nmerge: ",
+        "\nmeasure: ",
+    ];
+    for line in told {
+        assert!(said.contains(line), "the error stream lacks {line:?}");
+    }
+    for tag in ["\nRELEASE {", "\nOPEN {"] {
+        assert!(printed.contains(tag), "{tag:?}:\n{printed}");
+    }
+}
+
+const INSTALLS: &str = "premise: this thread installs";
+const REFUSALS: [libc::c_int; 2] = [libc::EPERM, libc::ENOSYS];
+
+/// The probe treats a line of the panic text that contains `INSTALLS` and ends with the OS error text for `EPERM` or `ENOSYS` as a host refusal. It propagates an install panic whose line ends with the OS error text for `EINVAL`.
+fn refused(said: &str) -> bool {
+    let named = |line: &str, code: &libc::c_int| {
+        let error = io::Error::from_raw_os_error(*code);
+        line.ends_with(&error.to_string())
+    };
+    let installs = |line: &str| line.contains(INSTALLS);
+    (said.lines().filter(|line| installs(line)))
+        .any(|line| REFUSALS.iter().any(|code| named(line, code)))
+}
+
+/// `probed` runs `probe` on its own thread and waits up to `limit` for its value. It returns `Err` for the host's seccomp refusal when `refused` holds for the probe's `String` or `&str` panic payload.
+///
+/// # Panics
+///
+/// `probed` panics on timeout. It resumes every probe panic except one with a `String` or `&str` payload for which `refused` holds.
 fn probed<T: Send + 'static>(
     limit: Duration,
     probe: impl FnOnce() -> T + Send + 'static,
@@ -268,9 +447,7 @@ fn probed<T: Send + 'static>(
     };
     let said = panic.downcast_ref::<String>().map(String::as_str);
     match said.or_else(|| panic.downcast_ref::<&str>().copied()) {
-        Some(said) if said.contains(INSTALLS) => {
-            Err("this host refuses a seccomp filter".to_owned())
-        }
+        Some(said) if refused(said) => Err("this host refuses a seccomp filter".to_owned()),
         _ => std::panic::resume_unwind(panic),
     }
 }
@@ -286,7 +463,7 @@ fn filter_premise(limit: Duration) -> Result<(), String> {
     Ok(())
 }
 
-/// Each case that runs a one-case child sets the signal state it rests on itself. The test executable is started here on each of those cases with the signal state of `launcher_s_signals`, and each case passes: a case that took its state from its launcher fails there.
+/// The launcher ignores `SIGCHLD` and `SIGXFSZ` and blocks `SIGUSR1` and `SIGXFSZ` to check that each listed case establishes the signal state its one-case child requires.
 #[test]
 fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
     assert_eq!(children_awaited(), Ok(()));
@@ -365,9 +542,16 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         assert!(passed, "{status:?}\n{printed}\n{said}");
         return;
     }
-    assert!(
+    let launched = (
         ignored(libc::SIGCHLD),
-        "premise: the launcher starts the marked process with SIGCHLD ignored"
+        ignored(libc::SIGXFSZ),
+        listed("SigBlk:", libc::SIGUSR1),
+        listed("SigBlk:", libc::SIGXFSZ),
+    );
+    assert_eq!(
+        launched,
+        (true, true, true, true),
+        "premise: the launcher starts the marked process with SIGCHLD and SIGXFSZ ignored and SIGUSR1 and SIGXFSZ blocked"
     );
     let other = std::thread::spawn(|| {
         let began = Instant::now();
@@ -379,6 +563,7 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         assert_eq!(children_awaited(), Ok(()));
         let mut outliving = Command::new("/bin/sh");
         outliving.args(["-c", "sleep 2; exit 3"]);
+        outliving.stderr(Stdio::null());
         let mut clock = super::measure::clock_us;
         let limit = clock().unwrap() + 30_000_000;
         let ran = super::units::ran("the outliving child", outliving, false, (&mut clock, limit));
@@ -408,9 +593,38 @@ fn a_probe_s_fault_other_than_a_refused_filter_fails_its_caller() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let limit = Duration::from_secs(20);
     assert_eq!(probed(limit, || 7), Ok(7));
-    let refused = probed(limit, || panic!("{INSTALLS}: Operation not permitted"));
+    let host = |code: libc::c_int| io::Error::from_raw_os_error(code);
     let skipped = "this host refuses a seccomp filter".to_owned();
-    assert_eq!(refused, Err::<(), _>(skipped));
+    for (said, code) in [
+        ("a seccomp filter", libc::EPERM),
+        ("its filter", libc::ENOSYS),
+    ] {
+        let refused = probed(limit, move || {
+            assert_eq!(-1, 0, "{INSTALLS} {said}: {}", host(code));
+        });
+        assert_eq!(refused, Err::<(), _>(skipped.clone()), "{said}");
+    }
+    let unloaded = format!("{INSTALLS} a seccomp filter: {}", host(libc::EINVAL));
+    let text = unloaded.clone();
+    let faulted = catch_unwind(|| probed(limit, move || assert_eq!(-1, 0, "{text}")));
+    let said = faulted.unwrap_err();
+    let said = said.downcast_ref::<String>().unwrap();
+    assert!(
+        said.contains(&unloaded) && said.ends_with("right: 0"),
+        "{said}"
+    );
+    let unset = format!(
+        "premise: this thread sets no_new_privs: {}",
+        host(libc::EPERM)
+    );
+    let text = unset.clone();
+    let faulted = catch_unwind(|| probed(limit, move || assert_eq!(-1, 0, "{text}")));
+    let said = faulted.unwrap_err();
+    let said = said.downcast_ref::<String>().unwrap();
+    assert!(
+        said.contains(&unset) && said.ends_with("right: 0"),
+        "{said}"
+    );
     let faulted = catch_unwind(|| probed::<()>(limit, || panic!("another fault")));
     let said = faulted.unwrap_err();
     assert_eq!(said.downcast_ref::<&str>(), Some(&"another fault"));
@@ -529,11 +743,11 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
         .filter(|call| (call.2, call.3) != (5, 4))
         .collect();
     assert_eq!(other, Vec::<&(&str, usize, usize, usize)>::new());
-    let installer = calls.iter().filter(|call| call.0 == "tools_tests.rs");
+    let installer = calls.iter().filter(|call| call.0 == "binding_start.rs");
     assert_eq!(
         installer.count(),
         2,
-        "the scan reads the filter's two calls"
+        "the scan reads the start form's two calls"
     );
     let two = "fn made() { unsafe { libc::prctl(option, mode, &raw const program) }; }";
     assert_eq!(prctl_operands(two), [(1, 3, 0)]);
@@ -700,7 +914,7 @@ extern "C" fn noted(_signal: libc::c_int) {
 }
 
 /// Changes the calling thread's mask for `signal` by `how`, which is `SIG_BLOCK` or `SIG_UNBLOCK`.
-fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
+pub(crate) fn masked(how: libc::c_int, signal: libc::c_int) -> io::Result<()> {
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: `sigemptyset` initializes the set that `set` points to, `sigaddset` and `pthread_sigmask` read that initialized set, and the null pointer asks for no old mask. The three calls are async-signal-safe and touch no other memory. The standard library has no call that changes a thread's signal mask.
     let changed = unsafe {
@@ -824,6 +1038,7 @@ fn a_child_keeps_its_number_until_the_wait_behind_the_default_disposition() {
         let quiet = super::binding::spawn_quiet();
         let mut child = std::process::Command::new("/bin/sh")
             .args(exits)
+            .stderr(Stdio::null())
             .stdout(Stdio::null())
             .spawn();
         drop(quiet);
@@ -1534,6 +1749,7 @@ fn the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound() {
     let spawned = Command::new("/bin/sh")
         .args(["-c", ":"])
         .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .stdout(Stdio::null())
         .spawn();
     drop(quiet);
@@ -1611,6 +1827,7 @@ fn a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock() {
     let child = || {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", &body]).stdin(Stdio::null());
+        command.stderr(Stdio::null());
         let quiet = super::binding::spawn_quiet();
         let spawned = command.stdout(out).spawn();
         drop(quiet);
@@ -2028,7 +2245,7 @@ fn a_line_outside_the_judges_form_is_refused() {
     assert_eq!(relayed(&two, "made"), Ok(vec![valid, other]));
 }
 
-/// Both tools inherit the calling thread's seccomp filter, under which `socket` and `socketpair` return `EPERM`, and each tool sees descriptors 0, 1 and 2 alone. The sealed image's descriptor carries `FD_CLOEXEC` ahead of both starts. After both starts the parent holds the planted descriptor with `FD_CLOEXEC` set.
+/// Both tools inherit the calling thread's seccomp filter, under which `socket` and `socketpair` return `EPERM`: each tool reports the calling thread's `Seccomp_filters` count. Each tool sees descriptors 0, 1 and 2 alone. The sealed image's descriptor carries `FD_CLOEXEC` ahead of both starts. After both starts the parent holds the planted descriptor with `FD_CLOEXEC` set.
 #[test]
 fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
     let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors";
@@ -2051,23 +2268,30 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
         );
         let census = r#"for fd in /proc/$$/fd/*; do
             if [ -L "$fd" ]; then printf '%s\n' "${fd##*/}"; fi
-        done"#;
+        done
+        while read -r field count; do
+            if [ "$field" = Seccomp_filters: ]; then printf 'filters %s\n' "$count"; fi
+        done < /proc/$$/status"#;
         let shell = sh();
         let image = flags(shell.image().as_raw_fd());
         assert_eq!(image, libc::FD_CLOEXEC, "the sealed image's descriptor");
+        let sockets = || {
+            let paired = std::os::unix::net::UnixStream::pair().map_err(|error| error.kind());
+            let opened = std::os::unix::net::UnixDatagram::unbound().map_err(|error| error.kind());
+            (paired.err(), opened.err())
+        };
+        assert_eq!(sockets(), (None, None), "premise: ahead of the filter");
         refuse_calls(&[libc::SYS_socket, libc::SYS_socketpair]);
-        let paired = std::os::unix::net::UnixStream::pair().map_err(|error| error.kind());
-        assert_eq!(
-            paired.err(),
-            Some(io::ErrorKind::PermissionDenied),
-            "premise: the filter"
-        );
-        let opened = std::os::unix::net::UnixDatagram::unbound().map_err(|error| error.kind());
-        assert_eq!(
-            opened.err(),
-            Some(io::ErrorKind::PermissionDenied),
-            "premise: the filter refuses `socket`"
-        );
+        let denied = Some(io::ErrorKind::PermissionDenied);
+        assert_eq!(sockets(), (denied, denied), "premise: the filter");
+        let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+        let filters = status.lines().find_map(|line| {
+            let count = line.strip_prefix("Seccomp_filters:")?.trim();
+            count.parse::<u64>().ok()
+        });
+        let filters = filters.expect("premise: the kernel counts a thread's filters");
+        assert!(filters > 0, "premise: the calling thread holds its filter");
+        let listed = format!("0\n1\n2\nfilters {filters}\n");
         for name in ["measure-tape", "measure-judge"] {
             let words = [OsStr::new(census), OsStr::new(name)];
             let (code, text) = tool(
@@ -2078,7 +2302,7 @@ fn a_sealed_tool_starts_with_no_socket_and_only_standard_descriptors() {
             )
             .unwrap();
             assert_eq!(code, 0, "{name}");
-            assert_eq!(text, "0\n1\n2\n", "{name}: child descriptors");
+            assert_eq!(text, listed, "{name}: child descriptors and filters");
         }
         assert_eq!(
             flags(inherited.as_raw_fd()),
@@ -2099,6 +2323,132 @@ pub(crate) fn end_at_calls(calls: &[libc::c_long]) {
     filter_calls(calls, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
+/// `available_parallelism` calls `sched_getaffinity` on the filtered thread, causing the kernel to terminate the entire child with `SIGSYS`.
+#[test]
+fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
+    const CASE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::tools_tests::",
+        "a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys",
+    );
+    if crate::exact_child::is_child(CASE) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `none` lives through the call, which lowers this one-case child's core limit ahead of the filter.
+        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+        assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+        let ending = std::thread::spawn(|| {
+            end_at_calls(&[libc::SYS_sched_getaffinity]);
+            std::thread::available_parallelism().map(std::num::NonZero::get)
+        });
+        let read = ending.join();
+        panic!("the affinity read returned to its process: {read:?}");
+    }
+    assert_eq!(children_awaited(), Ok(()));
+    let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = filter_premise(limit) {
+        eprintln!("skipped: {CASE}: {premise}");
+        return;
+    }
+    let child = crate::exact_child::ExactChild::spawn(CASE, &[]).unwrap();
+    let ended = match child.finish(Instant::now() + limit) {
+        crate::exact_child::Outcome::Crashed { signal, .. } => Ok(signal),
+        crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+            Err(format!("{status:?}: {stderr:?}"))
+        }
+        _ => Err("the child passed or stayed past its limit".to_owned()),
+    };
+    assert_eq!(ended, Ok(libc::SIGSYS));
+}
+
+#[test]
+fn a_tagged_line_reaches_its_writer_in_one_write() {
+    struct Counted(Vec<Vec<u8>>);
+    impl Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Counted(Vec::new());
+    super::measure::tagged(&mut out, "RECORD", "{\"exit\":0}").unwrap();
+    assert_eq!(out.0, [b"\nRECORD {\"exit\":0}\n".to_vec()]);
+}
+
+#[test]
+fn a_line_printed_to_a_descriptor_open_for_reading_alone_returns_the_kernel_s_refusal() {
+    let id = "storage::device::spdk::hardware_tests::cell::tools_tests::a_line_printed_to_a_descriptor_open_for_reading_alone_returns_the_kernel_s_refusal";
+    in_a_child_this_process_reaps(id, || {
+        use std::io::Read;
+        // SAFETY: `F_DUPFD_CLOEXEC` returns a fresh descriptor of the open descriptor 1.
+        let kept = unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3) };
+        assert!(kept >= 3, "{}", io::Error::last_os_error());
+        // SAFETY: `F_DUPFD_CLOEXEC` gave this caller sole ownership of `kept`.
+        let kept = unsafe { OwnedFd::from_raw_fd(kept) };
+        // SAFETY: `dup2` replaces descriptor 1 of this one-case child with an open descriptor that the caller keeps open through the call.
+        let placed =
+            |over: &dyn AsRawFd| match unsafe { libc::dup2(over.as_raw_fd(), libc::STDOUT_FILENO) }
+            {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            };
+        let reading = File::open("/dev/null").unwrap();
+        placed(&reading).unwrap();
+        let through_std = super::measure::tagged(&mut io::stdout().lock(), "RECORD", "{}");
+        let refused = super::measure::tagged(&mut super::tools::Printed, "RECORD", "{}");
+        let (mut read, written) = io::pipe().unwrap();
+        let piped = placed(&written);
+        let printed = super::measure::tagged(&mut super::tools::Printed, "RECORD", "{}");
+        let restored = placed(&kept);
+        drop(written);
+        restored.unwrap();
+        piped.unwrap();
+        assert!(
+            through_std.is_ok(),
+            "premise: the standard library's writer reads the refused write as written"
+        );
+        let refused = refused.map_err(|error| error.raw_os_error());
+        assert_eq!(refused, Err(Some(libc::EBADF)));
+        assert!(printed.is_ok(), "{printed:?}");
+        let mut line = String::new();
+        read.read_to_string(&mut line).unwrap();
+        assert_eq!(line, "\nRECORD {}\n");
+    });
+}
+
+#[test]
+fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the_executable() {
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    let sources = || tree.iter().filter(|(path, _)| !path.ends_with("_tests.rs"));
+    assert!(sources().any(|(path, _)| path == "measure.rs"));
+    let naming = |call: &[&str]| {
+        let found = sources().filter(|(_, text)| {
+            let tokens = crate::oracle::guard_tests::tokens(text);
+            tokens.windows(call.len()).any(|run| run == call)
+        });
+        found.map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(naming(&["stdout", "(", ")"]), Vec::<&str>::new());
+    assert_eq!(naming(&["Stdout"]), Vec::<&str>::new());
+    assert_eq!(naming(&["print", "!"]), Vec::<&str>::new());
+    assert_eq!(naming(&["println", "!"]), Vec::<&str>::new());
+    assert_eq!(
+        naming(&["Printed"]).len(),
+        4,
+        "premise: the scan reads the commands' sources"
+    );
+    let images = sources().map(|(_, text)| text.matches("/proc/self/exe").count());
+    assert_eq!(images.sum::<usize>(), 1);
+}
+
 fn filter_calls(calls: &[libc::c_long], action: u32) {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
@@ -2117,25 +2467,7 @@ fn filter_calls(calls: &[libc::c_long], action: u32) {
     }
     filter.push(statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW));
     filter.push(statement(libc::BPF_RET, 0, action));
-    let program = libc::sock_fprog {
-        len: u16::try_from(filter.len()).expect("the filter's statements fit a u16 count"),
-        filter: filter.as_ptr().cast_mut(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    // SAFETY: `prctl` reads four `unsigned long` operands after the option. `PR_SET_NO_NEW_PRIVS` takes the scalar values 1, 0, 0, 0.
-    let unprivileged =
-        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
-    assert_eq!(
-        unprivileged,
-        0,
-        "premise: this thread sets no_new_privs: {}",
-        io::Error::last_os_error()
-    );
-    let mode = libc::c_ulong::from(libc::SECCOMP_MODE_FILTER);
-    let address = (&raw const program).expose_provenance() as libc::c_ulong;
-    // SAFETY: `prctl` reads four `unsigned long` operands after the option. For `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER`, `address` holds the address of `program`, a `sock_fprog` that lives through the call with its statements, and the kernel copies both during the call.
-    let installed = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, address, unused, unused) };
-    assert_eq!(installed, 0, "{INSTALLS}: {}", io::Error::last_os_error());
+    super::binding::filtered(&filter);
 }
 
 fn digest_of(path: &str) -> String {

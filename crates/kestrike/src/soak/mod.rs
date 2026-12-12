@@ -58,7 +58,8 @@ pub use receipt::open_receipt;
 pub use store::STORE_DIR;
 #[cfg(test)]
 pub(crate) use store::{
-    Draw, Records, Tenancy, draw, recorded_tenure_authority, tenancy, tenure_authority,
+    Draw, Records, Tenancy, draw, gated_client, recorded_tenure_authority, tenancy,
+    tenure_authority,
 };
 
 use std::io::Write;

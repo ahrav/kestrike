@@ -5797,4 +5797,9 @@ fn a_drawn_cycles_report_of_a_shape_no_run_plays_fails_the_unscripted_rule_ahead
     let refused = (Err(Refused::Partitions(0)), Err(Refused::Zones(2)));
     assert_eq!(refusals(&partitions), refused);
     assert_eq!(judged(&partitions), Some(oracles::UNSCRIPTED));
+    let mut wide = reshaped(&|shape| shape.reconcilers = 2);
+    assert_eq!(refusals(&wide), (Ok(()), Ok(())));
+    wide.config = wide.config.hostile(Plant::WideCap, 0);
+    let at = "the scenario refuses the shape: Reconcilers(3)".to_owned();
+    assert_eq!(failed_at(&wide), (oracles::UNSCRIPTED, at));
 }

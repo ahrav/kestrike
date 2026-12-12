@@ -91,6 +91,7 @@ pub struct ZoneLoop<S, L> {
     clean: reclaim::Clean,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
+    called: replace::Called,
     unissued: replace::Unissued,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
@@ -110,12 +111,17 @@ pub struct ZoneLoop<S, L> {
     /// listing during the current run. A readable listing that omits the instance ends the run.
     attached: actuate::Sightings,
     detached: reclaim::Detached,
+    detach_turns: reclaim::DetachTurns,
     tried: actuate::Tried,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
     opened: Tally,
     deploy: Option<deploy::Deploy>,
+    /// Whether [`ZoneLoop::open_deploy`] has refused an open `Unserved` (SERVED in [`deploy`]). A deploy controller
+    /// then reached a loop whose configuration names none, and `ZoneLoop::moving` reads every host as under a move
+    /// for the rest of the loop's life.
+    unserved: bool,
 }
 
 /// One tick's result: the survey and the tick's part of the reconciler status.
@@ -152,6 +158,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requests: actuate::Requests::new(),
             clean: reclaim::Clean::new(),
             creates: replace::Creates::new(),
+            called: replace::Called::new(),
             unissued: replace::Unissued::new(),
             displaced: replace::Displaced::new(),
             rejected: replace::Rejected::new(),
@@ -159,10 +166,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             displacing: actuate::Sightings::new(),
             attached: actuate::Sightings::new(),
             detached: reclaim::Detached::new(),
+            detach_turns: reclaim::DetachTurns::new(),
             tried: actuate::Tried::new(),
             telemetry: StatusMemory::default(),
             opened,
             deploy: None,
+            unserved: false,
         }
     }
 
@@ -183,7 +192,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fresh_us: self.bounds.fresh_us(),
             stuck_us: self.bounds.config().attach_stuck_us,
         };
-        let view = survey.observation.zone.as_ref().ok();
+        let view = survey.observation().zone.as_ref().ok();
         let reports = &self.reports;
         let hosts = view.into_iter().flat_map(|view| &view.hosts).map(|host| {
             let silence = reports.silence(host.entry.host, now_us);
@@ -193,7 +202,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             )
         });
         let mut builder = Builder::new(
-            (zone, &survey.status),
+            (zone, survey.status()),
             hosts,
             &mut self.telemetry,
             self.bounds.bounds(),
@@ -201,13 +210,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clock,
         );
         let shards = view.map_or(&[][..], |view| &view.shards[..]);
-        let reserved: std::collections::BTreeSet<_> = (survey.plan.steps.iter())
+        let reserved: std::collections::BTreeSet<_> = (survey.plan().steps.iter())
             .filter_map(|step| match step {
                 Step::Reserve { shard, .. } => Some(*shard),
                 _ => None,
             })
             .collect();
-        for row in &survey.status.shards {
+        for row in &survey.status().shards {
             let records = (shards
                 .binary_search_by_key(&row.shard, |shard| shard.shard)
                 .ok())
