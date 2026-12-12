@@ -85,7 +85,9 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 21] = [
+const CREDITED: [&str; 23] = [
+    "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
+    "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",

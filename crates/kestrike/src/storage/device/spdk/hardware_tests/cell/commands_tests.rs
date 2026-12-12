@@ -8880,6 +8880,125 @@ fn a_refused_announcement_stops_the_driver_and_hands_back_ahead_of_a_stalled_dia
     assert!(places.is_sorted(), "{places:?}");
 }
 
+/// The child records the device hand-back before the parent reads the first byte of SPDK's parse errors from the stalled error stream.
+#[test]
+fn a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream() {
+    use super::binding::HeldLog;
+    use super::measure::Stopped::Clean;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_NATIVE";
+    const PARSES: usize = 400;
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    if let Some(root) = stalled_child_root(ROOT) {
+        let _quiet = super::binding::spawn_quiet();
+        let bound = Bound::on("nvme");
+        let (base, binding) = admitted_on(&bound);
+        let (binder, state) = (bound.binder(), bound.state.as_path());
+        let (_, boot) = bound.mappings.pair();
+        let now = std::cell::Cell::new(0);
+        let hand = Hand {
+            base: &base,
+            ordinal: 1,
+            serial: SERIAL,
+            binder: &binder,
+            early: false,
+            clock: &|| stepped(&now),
+            read: &super::measure::kernel_node,
+            stop_asked: &|| false,
+            pause: &std::thread::sleep,
+        };
+        let mut id = spdk_sys::spdk_nvme_transport_id::default();
+        let text = c"traddr".as_ptr();
+        // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+        let mut refused =
+            || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
+        let begin = || unsafe { HeldLog::begin() };
+        let late = unsafe { HeldLog::begin_at(true) }.is_none();
+        super::owner_tests::put(&root.join("late"), late.to_string().as_bytes()).unwrap();
+        let (held, second) = (begin(), begin());
+        let once = held.is_some() && second.is_none();
+        super::owner_tests::put(&root.join("held"), b"").unwrap();
+        let exit = owned(&base, 1, |lock| {
+            taken(state, 1, boot, false).unwrap();
+            let logged = std::iter::repeat_with(&mut refused)
+                .take(PARSES)
+                .all(|refused| refused);
+            let logged = (once && logged).to_string();
+            super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
+            hand.parted(boot.to_owned(), &binding, Clean, (lock, None))
+        });
+        let ended = end_status(state, 1, &base);
+        let owned = format!("{exit} {ended:?} {}", bound.record().is_none());
+        super::owner_tests::put(&root.join("owned"), owned.as_bytes()).unwrap();
+        drop(held);
+        let behind = (refused() && begin().is_some()).to_string();
+        super::owner_tests::put(&root.join("ended"), behind.as_bytes()).unwrap();
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_native_error_line_waits_for_the_hand_back_ahead_of_a_stalled_error_stream",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let take = || {
+        let read = |name: &str| state::read(root, name).map(Option::unwrap_or_default);
+        let marks = [read("late")?, read("logged")?, read("owned")?];
+        match marks.each_ref().map(String::as_str) {
+            ["true", "true", "0 Ok(Some(0)) true"] => Ok(()),
+            marks => Err(std::io::Error::other(format!(
+                "the latched hold's mark, the refused parses' mark and the owner's end read {marks:?}"
+            ))),
+        }
+    };
+    let (text, ended) = stalled(case, (ROOT, root), take);
+    let told = [
+        ":parse_next_key: *ERROR*: Key without ':' or '=' separator",
+        ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID",
+    ];
+    let whole = |lines: &[&str]| {
+        let pairs = lines.iter().zip(told.iter().cycle());
+        pairs.fold(true, |whole, (line, told)| {
+            whole && line.starts_with('[') && line.ends_with(&format!("{told}\n"))
+        })
+    };
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let count = lines.iter().position(|line| line.starts_with("cell: "));
+    let (held, behind) = lines.split_at(count.unwrap_or(lines.len()));
+    let (counted, live) = behind.split_first().unwrap_or((&"", &[]));
+    let refused = counted.strip_prefix("cell: SPDK's log buffer refused ");
+    let refused = refused.and_then(|count| count.strip_suffix(" lines\n")?.parse::<usize>().ok());
+    assert!(whole(held), "the held lines are the library's, in order");
+    assert!(
+        whole(live) && live.len() == 2,
+        "the lines behind the hold: {live:?}"
+    );
+    let bytes: usize = held.iter().map(|line| line.len()).sum();
+    assert!((1..=65536).contains(&bytes), "{bytes} bytes were held");
+    assert!(refused > Some(0), "{counted:?}");
+    let logged = refused.and_then(|refused| refused.checked_add(held.len()));
+    assert_eq!(logged, Some(2 * PARSES), "{counted:?}");
+    assert!(ended.success(), "{ended}");
+    let behind = state::read(root, "ended").unwrap();
+    assert_eq!(behind.as_deref(), Some("true"), "the child's end: {ended}");
+    let source = include_str!("commands.rs");
+    let served = &source[source.find("\nfn served(").unwrap()..];
+    let served = &served[..served.find("\n}\n").unwrap()];
+    let body = served.split_once(") -> i32 {\n").unwrap().1;
+    let first = body
+        .lines()
+        .find(|line| !line.trim_start().starts_with("//"));
+    let hold = "    let held = unsafe { super::binding::HeldLog::begin() };";
+    assert_eq!(first, Some(hold), "served's first statement");
+    let names = served.split(|point: char| !(point.is_alphanumeric() || point == '_'));
+    let uses = names.filter(|name| *name == "held").count();
+    assert_eq!(uses, 2, "the hold's uses");
+    assert!(served.contains("owned(&exercise.base, ordinal, "));
+    let end = "    });\n    drop(held);\n    drop(serving);\n    exit";
+    assert!(served.ends_with(end), "served's end: {served}");
+}
+
 #[test]
 fn fill_and_check_refuse_a_torn_start_record_of_the_last_start_ahead_of_any_request() {
     let cell = Cell::new(Opened::Warm);

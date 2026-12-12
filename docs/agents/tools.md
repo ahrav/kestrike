@@ -547,6 +547,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/scan_barriers/command.rs` | `scripts/rust-lane.sh` | The four calls of the lane `barriers` and what it reads of them: `limits` (its lines, into the step summary), `select --cargo-json FILE` (the one line it prints, the executable the lane runs and scans, and a nonzero exit as a failed lane), `identity --cargo-json FILE --target-features LIST --pins FILE --output FILE` (a nonzero exit as a failed lane) and `scan --executable PATH --output FILE --demangler CMD --identity FILE --extents FILE` (the exit, and the report's `credited`, `executable`, `sha256`, `reason`, each entry of `sites` with its `site`, `verdict`, `symbol`, `address`, `size`, `barriers`, `reason` and `calls`, and `identity` with `revision` and `ci`, which the lane's start of `lane-summary barriers` prints from the report: `barriers` of `crates/kestrike-tools/src/tools/lane_summary/scans.rs` reads those members). The cases of `crates/kestrike-tools/src/scan_barriers/command_tests.rs` hold the tool's side of the calls; no test holds the lane's words of them or joins the lane to the built tool. |
 | `crates/kestrike-tools/src/test_run/command.rs` | `scripts/rust-lane.sh` | The quarantine lane's reading of a registry row's recipe: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
+| `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>` and `check <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check passes them and each refuses a replaced listing. |
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers) and `worker-executables FILE` (paths, of which the lane takes the last). The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the three of `UNIT_TEST_PROCESSES` and `cargo`, which `peak_bound` and `compiler_bound` pass to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the 30 seconds `stop_group` of the lane gives a stopped session. |
@@ -802,7 +803,7 @@ The ordinary `chaos_recorded` tests compare each eligible limited start and each
 cases with its recording. For a difference they require a witness: a recorded completion on the
 same evidence that the tool gives with and without the limit, a recorded memory fault at the
 stage the tool reached, or a loader refusal. The loader check uses `readelf -lW` on the test's
-own tool image for the case whose load segments exceed the limit. To see every literal difference
+own tool image for the case whose load segments, or whose span, exceed the limit. To see every literal difference
 on the current image, run the three strict diagnostic replays separately from the ordinary tests:
 
 ```sh
@@ -813,6 +814,52 @@ cargo test -p kestrike-tools --test tools -- --ignored --nocapture --exact \
 ```
 
 The strict replays compare each start only with its own recording and fail on a mismatch.
+
+Each limited start of the judges' replays runs under a limit moved by the size of the built image.
+The rule covers the rows of
+`crates/kestrike-tools/tests/chaos_recorded/judges_limit_command_recorded.json`, the planted-sources
+row of `judges_hasher_rows.json` and the 23 panel cases. The validator's limited starts
+(`contract_child.rs`) and the stream limits run under their limits as recorded. An address space
+limit applies to two extents of the image. At `execve` the kernel maps the first segment of a
+position-independent image over the span from the first segment's page to the end of the furthest
+segment's page, and then unmaps what lies past that segment. After `execve` the image keeps the
+pages of its `LOAD` segments at the host's page size: a page two segments share counts once and the
+pages between segments count as none. A segment of no memory size covers no page on Linux from 6.7
+on, from 6.6.92 on in the 6.6 series and from 6.1.140 on in the 6.1 series, and in every other
+release the page that holds its start where it starts inside a page; the image's read takes the
+running kernel's release from `/proc/sys/kernel/osrelease` and counts as that kernel maps. The
+cutoffs are read from the kernel's stable tags: the loader that maps file bytes only where a segment
+has some stands in 6.7, 6.6.92 and 6.1.140, and in no release of 5.4, 5.10, 5.15 or 6.2 to 6.5 up to
+5.4.302, 5.10.276, 5.15.227, 6.2.16, 6.3.13, 6.4.16 and 6.5.13. The other releases' rule was run on
+no such kernel, and a vendor kernel that carries the loader under another number is counted by its
+number. That file's
+`tool_room` holds both extents of the image the rows were checked against, the sizes the limits are
+counted from: `base_kept_kib`, 24,156 KiB of kept pages, and `base_span_kib`, 24,296 KiB of span,
+on Linux AArch64, pages of 4 KiB, Rust 1.99.0, the `workspace` lane's profile values. The moved
+limit is the row's limit plus the larger of two differences: the image's kept pages less
+`base_kept_kib`, and its span less `base_span_kib`. A binary that gains a tool, or a build under
+another profile, then has at least the room above each extent that each row had on that image, and
+exactly that room above the extent that grew more; an image of another size is no reason to change
+a base. Where the span grows more than the kept pages, a start has that difference more above its
+kept pages than its row had. The witness case
+`chaos_recorded::panel_cases::stage_forms::each_eligible_limit_start_has_its_recorded_result_or_a_witness`
+prints the image's two extents and both bases as its first line under `--nocapture`.
+
+`tool_room` also names `headroom_kib`. The case
+`the_starts_nearest_the_image_s_size_keep_their_results_with_the_headroom_less` classifies the three
+starts nearest the image's size under their limits and again with that much less, and requires the
+same class. A start with no class under its own limit is reported apart, and the witness case
+reports it too. When a start loses its class only with the headroom less, the tool's start needs
+more address space above its image than the rows leave to spare. The failure alone does not name the
+cause: it can be a new shared library, a deeper stack, a larger allocation ahead of the decision, a
+judge's own among them, or a host whose loader, C library or page size differs from the measured
+one. The sizes are unmeasured on other targets. Find what the start gained before changing a size.
+Where the gain stays, lowering `base_kept_kib` and `base_span_kib` by the same size gives every
+start that room, the loader starts among them: the start recorded at 21,500 KiB must stay under the
+image's segment sum or its span, and those at 25,000 KiB short of mapping a shared library. Run
+`cargo test --locked -p kestrike-tools --test tools -- chaos_recorded::`, which shows both, and
+record the change of the bases, its size and its reason in `docs/DECISIONS.md`: from then on the
+bases differ from the measured extents by what was granted.
 
 ## The Kani judge
 
