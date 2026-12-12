@@ -855,13 +855,6 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     step::call(Step::Sync, || parent.sync_all())
 }
 
-/// Syncs pending changes across the filesystem containing host path
-/// `path`, including changes outside the subtree rooted at `path`.
-pub fn sync_filesystem_host(path: &Path) -> io::Result<()> {
-    let opened = step::call(Step::Open, || fs::File::open(path))?;
-    step::call(Step::Sync, || crate::sys::sync_filesystem(&opened))
-}
-
 /// Removes the file at host path `path` when one is there.
 ///
 /// # Errors
