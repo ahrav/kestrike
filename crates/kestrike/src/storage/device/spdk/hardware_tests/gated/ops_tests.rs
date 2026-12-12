@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Op, Ops, Outcome, Request, content, key_bytes};
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{Opened, Shape};
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::ops::{self, Link, PLANT, Plant, Seen};
@@ -408,6 +408,36 @@ fn a_get_naming_a_smaller_class_hits_with_the_whole_object_of_a_larger_class() {
     let told = replied(&replies);
     assert_eq!(told[0], Replied::Acked, "{told:?}");
     assert_eq!(hit(&told[1]), Some(&bytes(15, 1, class)[..]), "{told:?}");
+}
+
+#[test]
+fn a_shape_of_one_operation_with_no_record_acknowledges_a_fill_and_hits_it() {
+    let single = Shape {
+        concurrency: 1,
+        ..shape()
+    };
+    let setup = owner_setup();
+    let arena = single.arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let run = Run {
+        shape: single,
+        ..Run::of(1)
+    };
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        run,
+        Plant::default(),
+        &[fill(24, 1, 0), get(24, 0)],
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    let told = replied(&replies);
+    assert_eq!(told[0], Replied::Acked, "{told:?}");
+    assert_eq!(hit(&told[1]), Some(&bytes(24, 1, 0)[..]), "{told:?}");
 }
 
 #[test]
