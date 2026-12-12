@@ -1,149 +1,35 @@
-//! The operand checks cover direct `syscall` and `fcntl` call forms.
+//! These cases flag call-shaped uses of `syscall` and `fcntl` in `tests/restart` by name,
+//! regardless of which function the name resolves to.
 
 use std::fs;
 use std::path::Path;
 
-use kestrike_tools::rust_tokens::{self, Bracket, Kind, Tokens};
+use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
-/// `spelled` joins the tokens of the entry `at` with single spaces, a group's brackets included.
-fn spelled(text: &str, tokens: &Tokens, at: usize) -> String {
-    let entry = &tokens.entries()[at];
-    let Kind::Group { open, close, .. } = entry.kind() else {
-        return text[entry.range()].to_owned();
-    };
-    let inner: Vec<String> = tokens
-        .direct_entries(Some(at))
-        .into_iter()
-        .flatten()
-        .map(|(index, _)| spelled(text, tokens, index))
-        .collect();
-    let (open, close) = (&text[*open..=*open], &text[*close..=*close]);
-    format!("{open}{}{close}", inner.join(" "))
-}
-
-#[derive(Debug, PartialEq)]
-struct Call {
-    line: usize,
-    callee: &'static str,
-    operands: Vec<Vec<String>>,
-}
-
-#[derive(Debug, Default, PartialEq)]
-struct Read {
-    calls: Vec<Call>,
-    defined: Vec<String>,
-}
-
-fn read(text: &str) -> Result<Read, String> {
+fn calls(text: &str) -> Result<Vec<(usize, &'static str)>, String> {
     let tokens = rust_tokens::read(text)
         .map_err(|refused| format!("line {} does not lex: {}", refused.line(), refused.reason()))?;
     let entries = tokens.entries();
-    let word = |at: usize| {
-        let entry = entries.get(at)?;
+    let mut found = Vec::new();
+    for (entry, next) in entries.iter().zip(entries.iter().skip(1)) {
         let spelled = &text[entry.range()];
-        matches!(entry.kind(), Kind::Ident { .. })
-            .then(|| spelled.strip_prefix("r#").unwrap_or(spelled))
-    };
-    let mut found = Read::default();
-    for (at, entry) in entries.iter().enumerate() {
-        let callee = match word(at) {
-            Some("syscall") => "syscall",
-            Some("fcntl") => "fcntl",
-            Some("Word") if at > 0 && word(at - 1) == Some("type") => {
-                found.defined.push(item(text, &tokens, at - 1));
-                continue;
-            }
-            Some("ZERO") if at > 0 && word(at - 1) == Some("const") => {
-                found.defined.push(item(text, &tokens, at - 1));
-                continue;
-            }
+        let callee = match spelled.strip_prefix("r#").unwrap_or(spelled) {
+            "syscall" => "syscall",
+            "fcntl" => "fcntl",
             _ => continue,
         };
-        let group = entries.get(at + 1).filter(|group| {
-            group.group() == entry.group()
-                && matches!(
-                    group.kind(),
-                    Kind::Group {
-                        bracket: Bracket::Parenthesis,
-                        ..
-                    }
-                )
-        });
-        if group.is_none() {
-            continue;
-        }
-        let mut operands = vec![Vec::new()];
-        for (index, _) in tokens.direct_entries(Some(at + 1)).into_iter().flatten() {
-            match spelled(text, &tokens, index) {
-                comma if comma == "," => operands.push(Vec::new()),
-                token => operands.last_mut().expect("one operand stands").push(token),
+        let called = matches!(
+            next.kind(),
+            Kind::Group {
+                bracket: Bracket::Parenthesis,
+                ..
             }
+        );
+        if matches!(entry.kind(), Kind::Ident { .. }) && called && next.group() == entry.group() {
+            found.push((entry.line(), callee));
         }
-        if operands.last().is_some_and(Vec::is_empty) {
-            operands.pop();
-        }
-        found.calls.push(Call {
-            line: entry.line(),
-            callee,
-            operands,
-        });
     }
     Ok(found)
-}
-
-fn item(text: &str, tokens: &Tokens, from: usize) -> String {
-    let entry = &tokens.entries()[from];
-    let mut item = Vec::new();
-    let direct = tokens.direct_entries(entry.group()).into_iter().flatten();
-    for (index, _) in direct.skip(entry.place()) {
-        item.push(spelled(text, tokens, index));
-        if item.last().is_some_and(|token| token == ";") {
-            break;
-        }
-    }
-    item.join(" ")
-}
-
-fn refusal(call: &Call) -> Option<String> {
-    let operands = &call.operands;
-    let shown = |operand: &[String]| operand.join(" ");
-    if call.callee == "syscall" {
-        if operands.len() != 7 {
-            let count = operands.len();
-            return Some(format!(
-                "syscall passes {count} operands where its form holds the number and six words"
-            ));
-        }
-        let narrow = operands[1..].iter().find(|operand| {
-            !matches!(operand.as_slice(), [zero] if zero == "ZERO")
-                && !matches!(
-                    operand.as_slice(),
-                    [word, colons, from, group]
-                        if word == "Word" && colons == "::" && from == "from" && group.starts_with('(')
-                )
-        })?;
-        return Some(format!(
-            "syscall passes the operand `{}`, spelled neither `ZERO` nor `Word::from(..)`",
-            shown(narrow)
-        ));
-    }
-    if operands.len() != 3 {
-        let count = operands.len();
-        return Some(format!(
-            "fcntl passes {count} operands where its form holds three"
-        ));
-    }
-    let cast = matches!(
-        operands[2].as_slice(),
-        [_, cast, libc, colons, long]
-            if cast == "as" && libc == "libc" && colons == "::" && long == "c_ulong"
-    );
-    (!cast).then(|| {
-        format!(
-            "fcntl passes the third operand `{}`, which is no one token cast `as libc::c_ulong`",
-            shown(&operands[2])
-        )
-    })
 }
 
 fn sources(directory: &Path) -> Result<Vec<(String, String)>, String> {
@@ -159,7 +45,7 @@ fn sources(directory: &Path) -> Result<Vec<(String, String)>, String> {
             .file_type()
             .map_err(|error| format!("{name}: {error}"))?;
         if !kind.is_file() {
-            if name.starts_with('.') {
+            if name.starts_with('.') && !kind.is_dir() {
                 continue;
             }
             return Err(format!("{name}: the entry is no regular file"));
@@ -175,141 +61,95 @@ fn sources(directory: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 #[test]
-fn each_call_of_syscall_and_fcntl_in_this_directory_passes_the_words_of_its_form() {
+fn no_source_of_this_directory_spells_syscall_or_fcntl_before_a_parenthesis_group() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/restart");
     let sources = sources(&directory).unwrap_or_else(|refused| panic!("{refused}"));
-    let (mut calls, mut refused, mut defined) = (Vec::new(), Vec::new(), Vec::new());
+    let mut found = Vec::new();
     for (name, text) in &sources {
-        let read = read(text).unwrap_or_else(|refused| panic!("{name}: {refused}"));
-        for call in &read.calls {
-            let named = call.operands.get(usize::from(call.callee == "fcntl"));
-            let named = named.map_or_else(String::new, |operand| operand.join(" "));
-            calls.push(format!("{name}: {} {named}", call.callee));
-            let line = call.line;
-            refused.extend(refusal(call).map(|refusal| format!("{name}:{line}: {refusal}")));
-        }
-        defined.extend(read.defined.iter().map(|item| format!("{name}: {item}")));
+        let calls = calls(text).unwrap_or_else(|refused| panic!("{name}: {refused}"));
+        found.extend(
+            calls
+                .into_iter()
+                .map(|(line, callee)| format!("{name}:{line}: {callee}")),
+        );
     }
-    assert_eq!(refused, Vec::<String>::new());
-    assert_eq!(
-        defined,
-        [
-            "bounded.rs: type Word = libc :: c_long ;",
-            "bounded.rs: const ZERO : Word = 0 ;",
-        ]
-    );
-    assert_eq!(
-        calls,
-        [
-            "bounded.rs: syscall libc :: SYS_pidfd_send_signal",
-            "bounded.rs: fcntl libc :: F_GETFL",
-            "bounded.rs: fcntl libc :: F_SETFL",
-            "limits.rs: syscall libc :: SYS_pidfd_send_signal",
-            "limits.rs: fcntl libc :: F_GETFL",
-        ]
-    );
+    assert_eq!(found, Vec::<String>::new());
+    for read in ["bounded.rs", "limits.rs", "operands.rs"] {
+        assert!(sources.iter().any(|(name, _)| name == read), "{read}");
+    }
 }
 
 #[test]
-fn a_short_or_narrow_operand_is_refused_and_each_full_form_is_accepted() {
-    let short = |count: usize| {
-        format!("syscall passes {count} operands where its form holds the number and six words")
-    };
-    let narrow = |operand: &str| {
-        format!(
-            "syscall passes the operand `{operand}`, spelled neither `ZERO` nor `Word::from(..)`"
-        )
-    };
-    let uncast = |operand: &str| {
-        format!(
-            "fcntl passes the third operand `{operand}`, which is no one token cast `as libc::c_ulong`"
-        )
-    };
-    let rows: [(&str, Vec<String>); 17] = [
-        ("libc::syscall(libc::SYS_pidfd_open, id, 0)", vec![short(3)]),
+fn a_call_is_found_by_its_line_and_a_mention_without_operands_is_not() {
+    let rows: [(&str, &[(usize, &str)]); 11] = [
         (
-            "libc::syscall(call, watch.as_raw_fd(), libc::SIGKILL, none, 0)",
-            vec![short(5)],
+            "libc::syscall(libc::SYS_pidfd_open, id, 0)",
+            &[(1, "syscall")],
         ),
-        ("libc::r#syscall(number)", vec![short(1)]),
+        ("libc::r#syscall(number)", &[(1, "syscall")]),
         (
-            "libc::syscall(n, Word::from(id), 0, ZERO, ZERO, ZERO, ZERO)",
-            vec![narrow("0")],
+            "fn f() {\n    unsafe { libc::fcntl(fd, libc::F_GETFL) };\n    syscall(n)\n}",
+            &[(2, "fcntl"), (3, "syscall")],
         ),
-        (
-            "libc::syscall(n, id, ZERO, ZERO, ZERO, ZERO, ZERO)",
-            vec![narrow("id")],
-        ),
-        (
-            "libc::syscall(n, i32::from(id), ZERO, ZERO, ZERO, ZERO, ZERO)",
-            vec![narrow("i32 :: from (id)")],
-        ),
-        (
-            "libc::syscall(n, Word::from(id) as i32, ZERO, ZERO, ZERO, ZERO, ZERO)",
-            vec![narrow("Word :: from (id) as i32")],
-        ),
-        (
-            "libc::syscall(n, ZERO, ZERO, ZERO, ZERO, ZERO, r#ZERO)",
-            vec![narrow("r#ZERO")],
-        ),
-        (
-            "libc::fcntl(descriptor, libc::F_GETFL)",
-            vec!["fcntl passes 2 operands where its form holds three".to_owned()],
-        ),
-        (
-            "libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK)",
-            vec![uncast("flags | libc :: O_NONBLOCK")],
-        ),
-        (
-            "libc::fcntl(fd, libc::F_GETFL, 0 as libc::c_int)",
-            vec![uncast("0 as libc :: c_int")],
-        ),
-        (
-            "libc::fcntl(fd, libc::F_GETFL, a == 0 as libc::c_ulong)",
-            vec![uncast("a = = 0 as libc :: c_ulong")],
-        ),
-        (
-            "libc::syscall(\n    libc::SYS_pidfd_open,\n    Word::from(watch.as_raw_fd()),\n    \
-             ZERO,\n    ZERO,\n    ZERO,\n    ZERO,\n    ZERO,\n)",
-            vec![],
-        ),
-        (
-            "libc::fcntl(fd, libc::F_SETFL, (flags | libc::O_NONBLOCK) as libc::c_ulong)",
-            vec![],
-        ),
-        (
-            "libc::fcntl(fd, libc::F_GETFL, 0 as libc::c_ulong,)",
-            vec![],
-        ),
+        ("stop!(fcntl(fd, F_SETFL, flags));", &[(1, "fcntl")]),
+        ("syscall\n    (n, a, b, c, d, e, f)", &[(1, "syscall")]),
         (
             "let fcntl = libc::fcntl;\nlet syscall = [libc::syscall];",
-            vec![],
+            &[],
         ),
+        ("(libc::syscall)(n);\n[libc::fcntl](fd)", &[]),
         (
             "const NAMES: [&str; 2] = [\"syscall(1)\", \"fcntl(1)\"];",
-            vec![],
+            &[],
+        ),
+        ("/* fcntl(2) */ fn f() {}", &[]),
+        ("fn f() {} // libc::syscall(1)", &[]),
+        (
+            "fcntl_getfl(stream)?;\npidfd_send_signal(watch, Signal::KILL)?;",
+            &[],
         ),
     ];
-    for (text, refusals) in rows {
-        let read = read(text).unwrap_or_else(|refused| panic!("{text}: {refused}"));
-        let refused: Vec<String> = read.calls.iter().filter_map(refusal).collect();
-        assert_eq!(refused, refusals, "{text}");
-        let calls = usize::from(!text.starts_with("let ") && !text.starts_with("const "));
-        assert_eq!(read.calls.len(), calls, "{text}");
+    for (text, found) in rows {
+        assert_eq!(calls(text).as_deref(), Ok(found), "{text}");
     }
-    let defined = "pub(super) type Word = libc::c_long;\npub(super) const ZERO: Word = 0;\n\
-                   fn f() {\n    type Word = i32;\n    const ZERO: i32 = 0;\n}\n";
     assert_eq!(
-        read(defined).expect("the text lexes").defined,
-        [
-            "type Word = libc :: c_long ;",
-            "const ZERO : Word = 0 ;",
-            "type Word = i32 ;",
-            "const ZERO : i32 = 0 ;",
-        ]
-    );
-    assert_eq!(
-        read("fn f() {\n    (\n"),
+        calls("fn f() {\n    (\n"),
         Err(format!("line 2 does not lex: {}", rust_tokens::Reason::Lex))
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hidden_regular_source_is_read_and_a_visible_entry_of_another_kind_is_refused() {
+    let scratch = super::run::Removed::new("operands");
+    let directory = &scratch.0;
+    let hidden = "fn f() {\n    libc::syscall(1);\n}\n";
+    fs::write(directory.join(".hidden.rs"), hidden).expect("the hidden source is written");
+    fs::write(directory.join("b.rs"), "fn b() {}\n").expect("the source is written");
+    fs::write(directory.join("notes.txt"), "syscall(1)").expect("the notes are written");
+    std::os::unix::fs::symlink("b.rs", directory.join(".link.rs")).expect("the link is made");
+    let read = sources(directory).expect("the directory reads");
+    assert_eq!(
+        read,
+        [
+            (".hidden.rs".to_owned(), hidden.to_owned()),
+            ("b.rs".to_owned(), "fn b() {}\n".to_owned()),
+        ]
+    );
+    assert_eq!(calls(&read[0].1), Ok(vec![(2, "syscall")]));
+    std::os::unix::fs::symlink("b.rs", directory.join("link.rs")).expect("the link is made");
+    assert_eq!(
+        sources(directory),
+        Err("link.rs: the entry is no regular file".to_owned())
+    );
+    fs::remove_file(directory.join("link.rs")).expect("the link is removed");
+    for nested in ["nested", ".kept"] {
+        fs::create_dir(directory.join(nested)).expect("the directory is made");
+        assert_eq!(
+            sources(directory),
+            Err(format!("{nested}: the entry is no regular file"))
+        );
+        fs::remove_dir(directory.join(nested)).expect("the directory is removed");
+    }
+    assert_eq!(sources(directory).as_ref(), Ok(&read));
 }
