@@ -1544,7 +1544,9 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert_eq!(leftovers(dir), Vec::<String>::new());
 }
 
-fn entries(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+type Entries = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+fn entries(dir: &Path) -> Entries {
     let mut found = Vec::new();
     let names = std::fs::read_dir(dir).unwrap();
     let mut names: Vec<PathBuf> = names.map(|entry| entry.unwrap().path()).collect();
@@ -2495,7 +2497,7 @@ fn a_draw_removes_the_marker_of_the_directory_its_lock_holds_and_none_of_a_direc
 }
 
 /// The identity of the live store in `dir` and every entry of `dir` by its path under it, with each file's bytes.
-fn standing(dir: &Path) -> (String, Vec<(PathBuf, Option<Vec<u8>>)>) {
+fn standing(dir: &Path) -> (String, Entries) {
     let found = entries(dir).into_iter();
     let found = found.map(|(path, bytes)| (path.strip_prefix(dir).unwrap().to_owned(), bytes));
     (identity_of(&dir.join("soak-store")), found.collect())
