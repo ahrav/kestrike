@@ -22,15 +22,26 @@
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
 //!   step on: that step and the shard's later write steps run, in plan order, after every other step of the call,
 //!   and the yielding shards run in the order of the last charged call of their first tried step, the least recent
-//!   first. A write that fails on every tick therefore takes a write only from the budget that the other shards'
-//!   write steps leave. The write steps of one shard keep plan order in every call, the attach and detach steps
-//!   keep their CALL-ROTATION positions, and every gone mark still follows every attach and detach. A step leaves
-//!   the tried steps when it advances, leaves the plan, or runs without a charge; a step that waited on the budget
-//!   or behind its shard's stop stays. The tried steps are process memory, so the first call of a process runs in
-//!   plan order. A shard that enrolls for a fresh need yields nothing: its write steps keep their plan positions,
-//!   ahead of the write steps the plan puts behind them, so its write that fails on every tick takes a write on
-//!   every tick. The release of a census entry outside the view is no step of this rule: it is not counted among
-//!   the plan's write steps, is never a tried step, and runs last in every call.
+//!   first. A shard's `Replace` step yields on its own mark alone, in the order of that mark's call. A tried step
+//!   of its shard ahead of it leaves the `Replace` step its CALL-ROTATION place, so a write of the shard that
+//!   fails on every tick holds back no call of the shard's replacement. The `Replace` step is its shard's last
+//!   step in the plan and reads no effect of the others, so it acts on the survey as it does in a call without
+//!   them, and its own verdict stops none of them. A write that fails on every tick therefore takes a write only
+//!   from the budget that the other shards' write steps leave. The write steps of one shard other than its
+//!   `Replace` step keep plan order in every call, the attach and detach steps keep their CALL-ROTATION
+//!   positions, and every gone mark still follows every attach and detach. A step leaves the tried steps when it
+//!   advances, leaves the plan, or runs with a write left and takes none. A step that ran with no write left,
+//!   waited on the budget or behind its shard's stop stays, whatever wait the step itself returned: a `Replace`
+//!   step runs while a call is left, and its wait for a write there keeps its mark. The bound: a yielding step
+//!   runs behind every write step that does not yield and behind every yielding step whose mark is older. So `f`
+//!   steps whose writes fail on every tick take at most `f` writes ahead of another shard's step that does not
+//!   yield, a delay of at most `⌈f / writes_per_tick⌉` ticks in all, and the yielding steps take the writes that
+//!   the other steps leave in turn. The tried steps are process memory, so the first call of a process runs in
+//!   plan order.
+//!   A shard that enrolls for a fresh need yields nothing and stands outside that bound: its write steps keep
+//!   their plan positions, ahead of the write steps the plan puts behind them, so its write that fails on every
+//!   tick takes a write on every tick. The release of a census entry outside the view is no step of this rule: it
+//!   is not counted among the plan's write steps, is never a tried step, and runs last in every call.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then every other attach
 //!   of a fresh need and every detach; then every other attach. Within a band the step whose last request is
@@ -39,13 +50,24 @@
 //!   retry and of every standby need's attach. A detach goes out once per volume and instance per
 //!   `detach_settle_us`, so the detaches take a bounded share of the calls and a retrying attach cannot hold the
 //!   call budget against them. The loop reorders `Replace` steps for pending, unheld receipts within their
-//!   original slots by `replace_call` rank. A later shard's token or a created replacement's attach request
-//!   sorts first when its `replace_call` rank is lower. The plan lists the `Replace` steps together behind every other step of
-//!   the view's shards, so each shard's steps keep their order. Outcomes keep plan order.
+//!   original slots by `replace_call` rank: the step of the shard whose `Replace` step least recently spent a
+//!   call runs first, one that spent none before any other. The call is a create, a settling read or the
+//!   replacement's attach request. The loop keeps its time by shard while the shard's receipt is pending,
+//!   through every attempt and phase of the receipt and while the directory omits the shard, so a replacement
+//!   that returns to the view takes its turn by the loop's last call for it. The plan lists the `Replace` steps
+//!   together behind every other step of the view's shards. In a call whose plan holds a ranked `Replace` step
+//!   that can send a call, the `Attach` and `Detach` steps leave one call of the tick to the `Replace` steps:
+//!   each of them waits `Budget` once one call is left. Every ranked step can send a call but one whose effect on
+//!   the tick is the hold's write or an alarm that needs no budget. A validated configuration so leaves the
+//!   `Attach` and `Detach` steps `calls_per_tick - 1` calls, at least `enroll_inflight_max`. The bound: each call
+//!   moves its `Replace` step behind the other ranked steps, so of `m` ranked steps outside the yielding ones
+//!   that are each due a call on every tick, each sends one within `m` ticks on which it finds the write that a
+//!   create or a settling read spends with its call. Outcomes keep plan order.
 //! - ACKNOWLEDGED-ONLY: a step advances only on the witness its `Reconciler` step returned in this call or on a read
 //!   in this call that shows the effect made. After an unknown outcome or a record that moved, the steps of the
 //!   shard that run later in the call wait for the next tick's survey, which rereads the records and listings
-//!   first.
+//!   first. A `Replace` step's outcome holds none of them back: the plan orders every other step of the shard
+//!   ahead of it, and each of those makes its own reads of the records it writes.
 //! - STANDBY-WRITE-ORDER: `record_standby` follows a census read, made in the same step, that lists the slot for the
 //!   host at the step's target, and a complete survey listing of the volume that omits the host's instance. The
 //!   attach request follows, in the same step, a shard record read at the step's target and active volume, a census
