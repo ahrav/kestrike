@@ -79,17 +79,34 @@ fn prepare() -> (Run, PathBuf, PathBuf) {
         Some(crate::red_green::tree::blob_id::<sha1::Sha1>(&output.stdout).as_str())
     );
     fs::write(top.join(path), output.stdout).unwrap();
-    let files = package.join("../../chaos/runs").join(RUN);
+    // `stored` returns a file of the run [`RUN`] as the recording commit holds it, read from the
+    // checkout's history and held to the blob the recorded corpus names for its path.
+    let stored = |name: &str| {
+        let path = format!("chaos/runs/{RUN}/{name}");
+        let output = Command::new("git")
+            .args(["--no-replace-objects", "show", &format!("{commit}:{path}")])
+            .current_dir(package)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{path}: {:?}", output.status);
+        let blob = string(member(member(recorded, "blobs"), &path)).expect(&path);
+        assert_eq!(
+            blob.to_str(),
+            Some(crate::red_green::tree::blob_id::<sha1::Sha1>(&output.stdout).as_str()),
+            "{path}"
+        );
+        output.stdout
+    };
     for name in ["findings.json", "history.jsonl", "suspects.jsonl"] {
-        run.write(name, &fs::read(files.join(name)).unwrap());
+        run.write(name, &stored(name));
     }
-    let mut record = fs::read(files.join("run.json")).unwrap();
+    let mut record = stored("run.json");
     let old = b"c85eaabd9ff2c2bf0b8353bf0b8ca88d5f2d85546202b23a16c6050d6b766ae7";
     let new = b"1db3563a6beab39d0e3edb0e9935b50122fb35dbdf96850790ebc4f0e1aa4a07";
     assert_eq!(&record[3855..3919], old);
     record[3855..3919].copy_from_slice(new);
     run.write("run.json", &record);
-    let status = fs::read(files.join("sweep-status.json")).unwrap();
+    let status = stored("sweep-status.json");
     let mut writer =
         BufWriter::new(File::create_new(run.directory().join("sweep-status.json")).unwrap());
     writer.write_all(b"{\"filler\":[1000").unwrap();
