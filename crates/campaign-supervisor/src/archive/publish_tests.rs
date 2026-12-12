@@ -1414,6 +1414,59 @@ fn a_publication_returns_no_archive_that_took_the_output_s_path_behind_its_recor
 }
 
 #[test]
+fn a_publication_returns_no_archive_whose_build_record_is_another_than_it_wrote() {
+    let _processes = processes();
+    let case = Case::new();
+    let output = case.root.join("archive");
+    let built = built();
+    let (clean, steps) = scripted([], || publish(&output, &built).map(drop));
+    assert!(
+        clean.expect("the run returns").is_ok(),
+        "premise: an undisturbed publication succeeds"
+    );
+    let made = fs::metadata(&output).expect("the published archive's status reads");
+    let made = (made.dev(), made.ino());
+    let (closed, closing) = scripted([], || {
+        let mut archive = Archive::load_as(&output, made)?;
+        archive.verify().map(drop)
+    });
+    assert!(
+        closed.expect("the run returns").is_ok(),
+        "premise: the published archive loads and verifies"
+    );
+    fs::remove_dir_all(&output).expect("the probe's archive is removed");
+    let load = steps.len() - closing.len();
+    assert_eq!(
+        &steps[load..],
+        &closing[..],
+        "premise: the publication ends with its closing load and verification"
+    );
+    let (archived, mut reached) = (output.clone(), 0_usize);
+    let result = observed(
+        move |_| {
+            if reached == load {
+                reseal(&archived, |build| {
+                    build.provenance.dirty = !build.provenance.dirty;
+                });
+            }
+            reached += 1;
+        },
+        || publish(&output, &built).map(|archive| archive.record().provenance.dirty),
+    );
+    let sealed = Archive::load(&output).expect("premise: the replaced record is valid");
+    assert_ne!(
+        sealed.record().provenance.dirty,
+        built.provenance.dirty,
+        "premise: the record was replaced inside the publication"
+    );
+    let failed = match result {
+        Err(failed) => failed,
+        Ok(dirty) => panic!("the publication returned another build's record: dirty {dirty}"),
+    };
+    assert_eq!(failed.exit(), crate::exit::Sim::Incomplete, "{failed}");
+}
+
+#[test]
 fn a_refused_output_stays_in_place_and_the_error_names_it() {
     let _processes = processes();
     let case = Case::new();

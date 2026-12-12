@@ -75,7 +75,7 @@ pub fn archive(cargo: &Path, output: &Path) -> Result<Archive, Error> {
 /// - [`Error::Invalid`] for output-path, executable or library-policy refusals before writes.
 /// - The function returns [`Error::Refused`] when the store refuses to open the output directory.
 /// - [`Error::Store`] for a store that fails to open for a reason other than a refusal, [`store::Error::Busy`] included, or fails after it opened, write failures included; the output directory stays in place.
-/// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation, library-directory lookup, an existing entry during create-once, or failed closing verification.
+/// - [`Error::Incomplete`] for failed source/interpreter reads or loader invocation, changed sources, failed output creation, library-directory lookup, an existing entry during create-once, a loaded build record that differs from the one written, or failed closing verification.
 pub fn publish(output: &Path, built: &Built) -> Result<Archive, Error> {
     let search = std::env::var_os("LD_LIBRARY_PATH");
     publish_with(output, built, search.as_deref())
@@ -229,6 +229,10 @@ fn publish_scoped(
     let incomplete =
         |invalid: Invalid| Error::Incomplete(format!("the published archive: {invalid}"));
     let mut archive = Archive::load_as(&output, made.identity()).map_err(incomplete)?;
+    if archive.record() != &build {
+        let reason = "the published archive: its build record differs from the one written";
+        return Err(Error::Incomplete(reason.to_owned()));
+    }
     // The verification is the command's check after its writes; the
     // command runs nothing from the archive, so no use follows it.
     archive.verify().map(drop).map_err(incomplete)?;
