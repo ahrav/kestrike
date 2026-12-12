@@ -1184,7 +1184,7 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
     );
 }
 
-/// A retirement marker beside no store names no directory, and the tenure removes it ahead of the store's making. The store the first tenure makes repeats the identity the marker held, as a filesystem can give a directory made behind a removal the removed directory's inode number and birth time, and the second tenure opens it.
+/// A retirement marker beside no store names no directory, and the tenure removes it ahead of the store's making. The store the first tenure makes repeats the identity the marker held, as a filesystem can give a directory made behind a removal the removed directory's inode number and birth time, and the second tenure opens it. With the marker put back beside the store, a tenure ends as `store` while the identity repeats and opens the store once it reads its own.
 #[test]
 fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_repeats_the_marker_s_identity()
  {
@@ -1198,13 +1198,26 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     let repeating = Repeating::of(marker);
     let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
     let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
-    drop(repeating);
     assert_eq!(
         (first.open, second.open),
         (Opened::Cold, Opened::Warm),
         "{first:?} {second:?}"
     );
     assert!(absent(&setup.state.join("soak-store.retiring")));
+
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let named = refused_with_no_driver(&setup, Run::of(3), "store");
+    assert!(
+        (named.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
+        "premise: a tenure reads the store as the one the marker names: {named:?}"
+    );
+    drop(repeating);
+    let own = tenure_of(&mut rig, &mut doubled, &setup, 4);
+    assert_eq!(
+        own.open,
+        Opened::Warm,
+        "premise: the store's own identity differs from the marker's: {own:?}"
+    );
 }
 
 /// The tenure removes a marker that names no directory ahead of the store's making. A tenure whose unlink of that marker fails ends as `store` with the marker standing, no store made and no driver started. The next tenure reaches the marker's unlink and the sync behind it with the live name absent at both, the marker standing at the first and gone at the second, and opens a new store.

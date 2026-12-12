@@ -2157,7 +2157,7 @@ fn a_repeating_guard_puts_back_the_line_that_stood_before_it_on_return_and_on_un
     assert_eq!(identity_of(scratch.path()), own, "behind the outer guard");
 }
 
-/// A removal that ends between the staging directory's removal and the marker's unlink leaves a marker that names no directory. The next draw makes a store, which here repeats the removed store's identity. The draw removes the marker ahead of the store's making, so it gives both sessions of the new store and the store stays drawable.
+/// A removal that ends between the staging directory's removal and the marker's unlink leaves a marker that names no directory. The next draw makes a store, which here repeats the removed store's identity. The draw removes the marker ahead of the store's making, so it gives both sessions of the new store and the store stays drawable. With the marker put back beside the new store, a draw is refused as `store` while the identity repeats and is given once the store reads its own: the removed directory is held open, so the new one has another inode number.
 #[test]
 fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_removed_store_s_identity()
  {
@@ -2168,6 +2168,7 @@ fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_re
         let live = dir.join("soak-store");
         let (mut lock, earlier) = stored(&scratch);
         let removed = identity_of(&live);
+        let held = std::fs::File::open(&live).unwrap();
         let cut = Cut::new("soak-store InputOutputError");
         assert_eq!(cut_removal(dir, place), Err(cut), "{place}");
         assert_eq!(leftovers(dir), [RETIRING], "{place}");
@@ -2180,16 +2181,26 @@ fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_re
 
         let repeating = Repeating::of(&removed);
         let taken = taken_authorities(&mut lock, 2);
-        assert_eq!(
-            identity_of(&live),
-            removed,
-            "premise: the store the draw made repeats the removed store's identity"
-        );
         assert_eq!(numbers(&taken), &earlier[..2], "{place}");
         assert_eq!(leftovers(dir), ["soak-store"], "{place}");
         let next = numbers(&taken_authorities(&mut lock, 1));
         assert!(next[0] > earlier[1], "{place}: {next:?}");
+
+        let mut refusal = || authorities(&mut lock, 1).pop_front().unwrap().err();
+        state::publish(dir, RETIRING, removed.as_bytes()).unwrap();
+        assert_eq!(
+            refusal(),
+            Some(Refused::new("store")),
+            "premise: a draw reads the new store as the one the marker names: {place}"
+        );
         drop(repeating);
+        assert_eq!(
+            refusal(),
+            None,
+            "premise: the new store's own identity differs from the held one's: {place}"
+        );
+        state::remove(dir, RETIRING).unwrap();
+        drop(held);
         assert_eq!(remove_store(dir), Ok(()), "{place}");
         assert_eq!(leftovers(dir), Vec::<String>::new(), "{place}");
     }

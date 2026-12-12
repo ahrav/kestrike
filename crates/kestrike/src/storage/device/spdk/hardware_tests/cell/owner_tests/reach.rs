@@ -1022,17 +1022,13 @@ fn a_deferred_take_removes_a_marker_that_names_no_directory_ahead_of_the_store_i
     let taken: Vec<Option<Refused>> = (sessions.take().into_iter())
         .map(Result::err)
         .collect();
-    assert_eq!(
-        identity_of(&store),
-        removed,
-        "premise: the store the take made repeats the removed store's identity"
-    );
     drop(repeating);
     assert_eq!(taken, [None, None]);
+    assert!(store.exists(), "the takes made no store");
     assert_eq!(state::read(dir, RETIRING).unwrap(), None);
 }
 
-/// The device rig's `authority` takes a deferred draw as `Sessions::take` does. Behind a removal that ended at its marker's unlink, a take whose removal of the marker fails is refused as `store` with the marker standing, no store made and no records installed. The next takes remove the marker ahead of the store, give their sessions though the store repeats the removed store's identity, and install the store's records.
+/// The device rig's `authority` takes a deferred draw as `Sessions::take` does. Behind a removal that ended at its marker's unlink, a take whose removal of the marker fails is refused as `store` with the marker standing, no store made and no records installed. The next takes remove the marker ahead of the store, give their sessions and install the store's records.
 #[test]
 fn the_device_rig_s_deferred_take_removes_a_marker_that_names_no_directory_or_makes_no_store() {
     let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
@@ -1055,18 +1051,11 @@ fn the_device_rig_s_deferred_take_removes_a_marker_that_names_no_directory_or_ma
     assert!(!store.exists() && rig.records.is_none());
     assert_eq!(state::read(dir, RETIRING).unwrap().as_ref(), Some(&removed));
 
-    let repeating = owner::Repeating::of(&removed);
     for taken in 0..2 {
         assert_eq!(rig.authority().err(), None, "{taken}");
-        assert!(rig.records.is_some(), "{taken}");
-        assert_eq!(
-            identity_of(&store),
-            removed,
-            "premise: the store the take made repeats the removed store's identity"
-        );
+        assert!(store.exists() && rig.records.is_some(), "{taken}");
         assert_eq!(state::read(dir, RETIRING).unwrap(), None, "{taken}");
     }
-    drop(repeating);
     assert!(rig.authorities.is_empty());
 }
 
