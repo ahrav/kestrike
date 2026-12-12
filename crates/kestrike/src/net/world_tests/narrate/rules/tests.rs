@@ -991,6 +991,82 @@ fn rules_resolve_by_their_full_hash_alone() {
     assert_eq!(resolve(&hash(&long[..41])), None);
 }
 
+/// A block function binds its name in its block, and a call through that
+/// binding credits the rule: `caller` reaches `block_only`, the one
+/// function of that name in the file.
+#[test]
+fn a_block_function_with_an_unshared_name_credits_its_callers() {
+    let text = r#"
+        fn dispatch() {
+            {
+                fn block_only(rule: &str) { Failure::Violation(0, rule); }
+                fn caller() { block_only("block only"); }
+            }
+        }
+    "#;
+    assert_ast_rules(ast_scan(text), &["block only"]);
+}
+
+#[test]
+fn a_constant_of_the_group_in_another_file_keeps_an_opaque_header_blocking() {
+    let report = ast_fixture(
+        &[
+            ("a.rs", "fn raise() { Failure::Violation(0, RULE_TEXT); }"),
+            ("a/mod.rs", "const RULE_TEXT: &str = \"decoy\";"),
+            ("z.rs", "wrap! { const RULE_TEXT: &str = \"hidden\"; }"),
+        ],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["z.rs:1:15: opaque wrap can declare rule constant RULE_TEXT"]
+    );
+}
+
+#[test]
+fn a_history_writes_the_text_of_a_catalog_constant_an_expression_names() {
+    let catalog = corpus()
+        .catalog_constants("net/world_tests/narrate/rules.rs")
+        .unwrap();
+    assert!(
+        catalog
+            .iter()
+            .any(|(name, text)| name == "COMPLETE_MISREAD" && text == super::COMPLETE_MISREAD),
+        "{catalog:?}"
+    );
+    let constants = [("SAVED".into(), "actual rule".into())];
+    let history = "net/world_tests/histories/check.rs";
+    let raising = "fn judge(first: &FirstFailure) { first.record(Failure::Violation(0, SAVED)); }";
+    for (path, source, writes) in [
+        (history, raising, true),
+        (history, "const MISREAD: &str = SAVED;", true),
+        ("net/world_tests/check.rs", raising, false),
+        (
+            history,
+            "fn judge() -> u64 { let count = SAVED_COUNT; mark(\"SAVED\") }",
+            false,
+        ),
+        (
+            history,
+            "//! The control fails through SAVED.\nfn judge() {}",
+            false,
+        ),
+    ] {
+        let corpus = ast_fixture(&[(path, source)], false);
+        assert_eq!(
+            corpus.writes(
+                |path| path.starts_with("net/world_tests/histories"),
+                "actual rule",
+                &constants
+            ),
+            writes,
+            "{path}: {source}"
+        );
+    }
+}
+
 /// The world scope holds exactly the cataloged texts the single-owner
 /// world's source writes outside its tests. `HISTORY_SHARED` contains
 /// exactly the oracle texts that originate in a history source's own
