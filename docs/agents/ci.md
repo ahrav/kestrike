@@ -125,10 +125,13 @@ Pull requests and pushes to `main` run, in dependency order:
    and the simulation worker's target each compile the whole tree, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
    `failover_unit` in `build-failover`, `storage_unit` in `build-storage`,
-   the library's test target in `build-library` and
-   the rest of the selection in `build`, one of the five compilers at a
+   the library's test target in `build-library`, the tools crate's
+   library test target, which holds that crate's unit tests and whose
+   compiler is the lane's third largest, in `build-tools-library` and
+   the rest of the selection in `build`, one of the six compilers at a
    time, ahead of the listings, which then compile nothing. `build` holds
-   the tools crate's two test targets and the workspace's other units.
+   the tools crate's `tools` test executable and the workspace's other
+   units.
    A host of `cargo test -p kestrike-tools --test tools` needs a user
    service manager that gives `systemd-run --user --scope -p Delegate=yes`:
    the case
@@ -146,7 +149,7 @@ Pull requests and pushes to `main` run, in dependency order:
    Each build
    step's Cargo starts through `bash scripts/tool.sh peak-rss run`, which records the
    step's largest process in `<step>-peak.txt` in the evidence, and the
-   lane's output and its summary state the six figures. On two Cargo
+   lane's output and its summary state the seven figures. On two Cargo
    workers, the workflow's
    count, the lane fails a step whose figure is above `COMPILER_PEAK_MIB`
    in `scripts/rust-lane.sh` (11264 MiB) or whose record holds no row; on
@@ -166,21 +169,26 @@ Pull requests and pushes to `main` run, in dependency order:
    name to the entry. `bash scripts/tool.sh select-tests check` fails for a
    missing name of each of the three.
 
-   Check and clippy link no test binary, so the lane's six build steps,
+   Check and clippy link no test binary, so the lane's seven build steps,
    `cargo test --locked --workspace --no-run` with `--test sim_worker`, with
    `--test net_unit`, with `--test failover_unit`, with `--test
-   storage_unit`, with `--lib` and eight `--exclude` options, and with
+   storage_unit`, with `--lib` and eight `--exclude` options, with
+   `--lib` and six, and with
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
    target directory holds none. The steps have deadlines of 8, 15, 7, 11,
-   22 and 28
+   18, 18 and 18
    minutes and write `build-worker.txt`, `build-net.txt`,
-   `build-failover.txt`, `build-storage.txt`, `build-library.txt` and
+   `build-failover.txt`, `build-storage.txt`, `build-library.txt`,
+   `build-tools-library.txt` and
    `build.txt` in the evidence. `build-storage`'s 11 minutes are twice
    the 325 s that step took behind the steps ahead of it in one target
-   directory, rounded up to whole minutes; the lane's deadlines sum to
-   215.5 minutes, and the workflow's step holds 223 and the job 243. The two listings behind them name
+   directory, rounded up to whole minutes, and the 18 minutes of each of
+   `build-library`, `build-tools-library` and `build` are twice the 532,
+   534 and 530 s of the run of 2026-12-11 below, rounded up; the lane's
+   deadlines sum to
+   218 minutes, and the workflow's step holds 223 and the job 243. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -193,13 +201,47 @@ Pull requests and pushes to `main` run, in dependency order:
    `kestrike-reconciler` stay in the selection, since without either the
    units the kernel library depends on take other features and another
    hash; the step builds their library test targets too, under 1 GiB each
-   and in its first 70 seconds. The list holds for the manifests as they
+   and in its first 70 seconds. The tools crate's tests enable `process`
+   of `rustix`, and the kernel library's tests reach `rustix` through
+   `quint-connect`; the dev-dependencies of `campaign-monitor` name that
+   feature, so `build-library`'s selection gives `rustix` the features
+   `test --workspace` gives it. `build-tools-library` names `--lib` with
+   six of those members excluded and with `kestrike-tools` and
+   `source-anchors` in its selection, since their dependencies give the
+   packages of the tools crate's tests their features. It finds the
+   kernel library's test target built and compiles the tools library's,
+   alone. Both lists hold for the manifests as they
    stand. A manifest change that makes an excluded member the only one
-   to enable a feature of a dependency the kernel library shares gives
-   the step's units other hashes, and `build` then compiles the library's
-   test target again, beside the tools crate's. On a runner with an empty
-   target directory `build.txt` shows it: the artifact message of the
-   library's test target then reads `"fresh":false`.
+   to enable a feature of a package one of the two selections holds gives
+   that step's units other hashes, and a later step would then compile
+   the step's target again beside its own compilers: the kernel library's
+   test compiler beside the tools library's is more than a runner's
+   memory. So the lane lists, ahead of the build steps, the packages and
+   features of `test --workspace` and of each of the two selections with
+   `cargo tree`, each selection twice: over every edge into
+   `<name>-features.txt` in the evidence, and over the normal and dev
+   edges alone (`-e no-build,no-proc-macro`) into
+   `<name>-target-features.txt`, under the names `workspace`,
+   `build-library` and `build-tools-library` (`same_features`). The tool
+   `lane-read other-features` compares each listing of a step with the
+   whole selection's listing of the same edges, and the lane fails where
+   a package line of the step's listing is absent from the whole
+   selection's, with the package and its features.
+   The fix names the feature in the dev-dependencies of a member the
+   step keeps, as `crates/campaign-monitor/Cargo.toml` does, or changes
+   the members the step excludes. The comparison reads what `cargo tree`
+   resolves for the host's target, line by line: a line names a package,
+   its version and its features and carries no mark of the copy it
+   lists, so a step's line passes where any copy of that package in the
+   whole selection's listing of the same edges has those features. The
+   listing over every edge holds the copies that build scripts and
+   procedural macros use beside the target's, and the listing over normal
+   and dev edges holds the tree of a member that is a procedural macro.
+   No check compares the hashes
+   themselves: on a runner with an empty target directory `build.txt`
+   shows a unit a step built under another hash, since the artifact
+   message of the kernel library's or the tools library's test target
+   then reads `"fresh":false`.
    The lane exports `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG` at the value
    of `CARGO_PROFILE_DEV_DEBUG`. Under Cargo's default a unit that only
    build scripts and procedural macros depend on takes the ordinary debug
@@ -222,17 +264,29 @@ Pull requests and pushes to `main` run, in dependency order:
    doctests and 0.5 seconds without them, 5.3 seconds again pinned to
    one CPU, at a peak under 0.5 GiB resident. The listings have 2
    minutes each, 22 times that, so a listing that reaches its deadline
-   hung. Check has 6 minutes and clippy 31. In a run of the lane's lints
+   hung. Check has 4 minutes and clippy 31. In a run of the lane's lints
    and build steps on an aarch64 host of 32 CPUs at two Cargo jobs, from
    an empty target directory, in a cgroup
    with a runner service's four-CPU quota and 12 GiB memory maximum and
    no swap, check took 37 seconds, clippy on its one job 451, and the
    five build steps the lane then had
    200, 427, 200, 639 and 618 seconds, and in a later run in such a
-   cgroup `build-storage` took 325 seconds behind the steps ahead of it:
-   each build step's deadline holds
+   cgroup `build-storage` took 325 seconds behind the steps ahead of it.
+   In a run of the seven build steps on 2026-12-11, on such a host and
+   in such a cgroup, from an empty target directory, they took 226, 444,
+   218, 281, 532, 534 and 530 seconds, and the largest process of each
+   read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB; the two
+   largest compilers of `build`, the `tools` test executable's and the
+   supervisor library's test compiler, together read 5,304 MiB. That
+   run started each step's Cargo with `--timings` and ran outside the
+   lane, with no lint ahead of the steps.
+   Each build step's deadline holds
    twice its build and at most three times it, and the deadlines of check
-   and clippy hold above four times theirs. The step `tool`, between
+   and clippy hold above four times theirs. Each of the six listings
+   of `same_features` has 5 seconds: in the lane's frame the three over
+   every edge took at most one second each, and on an aarch64 host of 32
+   CPUs outside that frame each of the six took under 0.1 second in three
+   runs with the registry read. The step `tool`, between
    clippy and the build steps, runs
    `bash scripts/tool.sh peak-rss run true` with its record at the null
    device, so the launcher's build of the tools fails in a step of its
@@ -244,11 +298,13 @@ Pull requests and pushes to `main` run, in dependency order:
    step's 2 minutes hold twice that; the lane's `tool took` line on the
    runner class that runs the job is the figure to judge the deadline by. The lane's
    deadlines, the
-   60 seconds of the unheld case's step and the 30 seconds of the probe
-   of the suite's hold among them, sum to 215.5 minutes, and the
-   workflow's step for the lane, 223 minutes, holds them with 7.5
-   minutes of margin, above the five minutes the lane's self-test asks;
-   the job holds 243.
+   60 seconds of the unheld case's step, the 30 seconds of the probe
+   of the suite's hold and the 30 seconds of the six listings of
+   `same_features` among them, sum to 218 minutes, and the
+   workflow's step for the lane, 223 minutes, holds them with the five
+   minutes of margin the lane's self-test asks and no more, so a step
+   that needs a longer deadline moves the workflow's step and its job
+   with it; the job holds 243.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
    so `build.txt` also holds Cargo's artifact messages, one line of JSON
@@ -298,14 +354,14 @@ Pull requests and pushes to `main` run, in dependency order:
    ahead of `clippy` writes its own. The suite runs from `judge`
    under its 60-minute watchdog, and the probe of the suite's hold runs
    in `suite_hold` under its 30 seconds, neither through `step`, so a
-   job's log holds no line for those 60.5 of the lane's 215.5 minutes
+   job's log holds no line for those 60.5 of the lane's 218 minutes
    of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
    beside the seconds the total left each batch, then `kani-run`, the
    seconds of all batches beside the total. Of the figures above, those
-   of check, clippy and the six build steps are an aarch64 host's under
+   of check, clippy and the seven build steps are an aarch64 host's under
    a runner service's limits, and the
    listing's is of a hand run. Judge a step's
    deadline, and change one, against the lines of the runner class
@@ -5133,7 +5189,9 @@ here says whether a compile fits a runner service's 12 GiB maximum there.
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
 the crate's whole module tree: the simulation worker's, `net_unit`,
-`failover_unit`, `storage_unit` and the library's test target. The workspace lane builds them
+`failover_unit`, `storage_unit` and the library's test target. Behind them
+comes the compiler of the tools crate's library test target, which holds
+that crate's unit tests. The workspace lane builds the six
 one at a time, each in
 a build step of its own, and on two Cargo workers it holds each step's
 largest process to `COMPILER_PEAK_MIB` of `scripts/rust-lane.sh`, 11 GiB,
@@ -5167,6 +5225,20 @@ steps. The acceptance of the move is one cold run of the lane in that
 frame, on two Cargo jobs and four test threads, from empty target
 directories, which reads the library's compiler at or under 10,240 MiB and
 every other compiler within the bound.
+On 2026-12-11 the lane's `build` step, which then held both test targets
+of the tools crate, was killed in such a cgroup on an aarch64 host of 32
+CPUs: the tools library's test compiler stood at 9,059 MiB beside the
+compiler of the `tools` test executable at 3,603 MiB, 12,432 MiB of
+resident sets in the last sample before the kill. `build-library`'s
+selection had also come to give `rustix` other features than
+`test --workspace`, so `build` held the kernel library's test target a
+second time, which the kill came ahead of. With the tools library's test
+target in `build-tools-library` and the selections held alike by
+`same_features`, the seven steps read 5,939 MiB for the worker's target,
+9,659 MiB for `net_unit`, 7,292 MiB for `failover_unit`, 7,874 MiB for
+`storage_unit`, 10,394 MiB for the library's test target, 9,345 MiB for the
+tools library's and 4,064 MiB for `build`, with no kill, and `build` found
+both library test targets built.
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
