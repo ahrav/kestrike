@@ -1,0 +1,289 @@
+//! The scan attributes a rule to its resolved source or reports the use site.
+
+use super::super::super::{assert_ast_refusal, assert_ast_refusals, ast_fixture};
+
+#[test]
+fn a_bare_constant_cannot_choose_between_other_files_by_ancestry() {
+    let report = ast_fixture(
+        &[
+            ("lib.rs", "mod parent; mod sibling;"),
+            (
+                "parent.rs",
+                "mod child; const RULE_TEXT: &str = \"ancestor\";",
+            ),
+            ("sibling.rs", "const RULE_TEXT: &str = \"imported\";"),
+            (
+                "parent/child.rs",
+                "use crate::sibling::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }",
+            ),
+        ],
+        false,
+    )
+    .scan();
+    assert_ast_refusals(
+        &report,
+        &["parent/child.rs:2:12: ambiguous rule constant RULE_TEXT"],
+    );
+
+    let report = ast_fixture(
+        &[
+            ("parent.rs", "const RULE_TEXT: &str = \"local\"; mod child { use super::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"),
+            ("sibling.rs", "const RULE_TEXT: &str = \"decoy\";"),
+        ],
+        false,
+    )
+    .scan();
+    assert_eq!(report.rules, ["local".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_relative_qualifier_names_the_child_and_never_a_suffix() {
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"
+mod rules {
+    const RULE_TEXT: &str = "outer decoy";
+    mod runner {
+        mod rules { const RULE_TEXT: &str = "child"; }
+        fn raise() { Failure::Violation(0, rules::RULE_TEXT); }
+    }
+}
+mod sibling { mod rules { const RULE_TEXT: &str = "sibling decoy"; } }
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_eq!(report.rules, ["child".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_unresolved_qualified_path_cannot_credit_a_suffix_namesake() {
+    let report = ast_fixture(
+        &[(
+            "fixture.rs",
+            r#"mod real { const RULE_TEXT: &str = "actual"; fn emit(_: &str) {} }
+mod elsewhere { mod labels {
+    const RULE_TEXT: &str = "decoy constant";
+    fn emit(rule: &str) { Failure::Violation(0, rule); }
+}}
+mod runner {
+    use super::real as labels;
+    fn raise() { Failure::Violation(0, labels::RULE_TEXT); }
+    fn send() { labels::emit("decoy argument"); }
+    fn take() { let _ = labels::emit; }
+}
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_ast_refusals(
+        &report,
+        &["fixture.rs:8:18: cannot resolve rule constant path labels::RULE_TEXT"],
+    );
+}
+#[test]
+fn an_associated_helper_matches_its_type_and_reports_function_values() {
+    let report = ast_fixture(
+        &[(
+            "fixture.rs",
+            r#"struct Checker;
+struct Other;
+impl Checker {
+    fn emit(rule: &str) { Failure::Violation(0, rule); }
+    fn run() { Self::emit("self"); Checker::emit("typed"); Other::emit("decoy"); }
+    fn take() { let _ = entries.map(Self::emit); }
+}
+impl Other {
+    fn emit(_: &str) {}
+    fn run() { Self::emit("other self"); let _ = entries.map(Self::emit); }
+}
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_eq!(
+        report.rules,
+        ["self".into(), "typed".into()].into(),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.failures,
+        ["fixture.rs:6:37: emit used other than as a call"]
+    );
+}
+#[test]
+fn an_extern_qualifier_cannot_name_the_local_module() {
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"mod labels {
+    const RULE_TEXT: &str = "decoy constant";
+    fn emit(rule: &str) { Failure::Violation(0, rule); }
+}
+fn raise() { Failure::Violation(0, ::labels::RULE_TEXT); }
+fn send() { ::labels::emit("decoy argument"); }
+fn take() { let _ = ::labels::emit; }
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_ast_refusals(
+        &report,
+        &[
+            "lib.rs:5:14: cannot resolve rule constant path ::labels::RULE_TEXT",
+            "lib.rs:6:13: cannot resolve helper path ::labels::emit",
+            "lib.rs:7:21: cannot resolve helper path ::labels::emit",
+        ],
+    );
+}
+
+#[test]
+fn a_resolved_unrelated_helper_path_and_reference_stay_inert() {
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"mod outer { mod labels {
+    pub(crate) fn run() { self::emit("actual"); }
+    fn emit(rule: &str) { Failure::Violation(0, rule); }
+}}
+mod runner {
+    mod labels { pub(crate) fn emit(_: &str) {} }
+    fn send() { labels::emit("decoy argument"); }
+    fn take() { let _ = labels::emit; }
+}
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_eq!(report.rules, ["actual".into()].into(), "{report:?}");
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+#[test]
+fn an_import_masks_relative_qualification_only_in_its_scope() {
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"mod labels { const RULE_TEXT: &str = "local"; }
+mod different { const RULE_TEXT: &str = "imported"; }
+fn raise() {
+    {
+        use self::different as labels;
+        Failure::Violation(0, labels::RULE_TEXT);
+    }
+    Failure::Violation(0, labels::RULE_TEXT);
+}
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_eq!(report.rules, ["local".into()].into(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["lib.rs:6:9: cannot resolve rule constant path labels::RULE_TEXT"]
+    );
+}
+#[test]
+fn an_import_cannot_credit_the_only_namesake_in_another_module() {
+    for (text, reason) in [
+        (
+            r#"use crate::intended::RULE_TEXT; mod intended {} mod other { const RULE_TEXT: &str = "decoy"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#,
+            "cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            r#"const RULE_TEXT: &str = "ancestor"; mod intended { pub const RULE_TEXT: &str = "imported"; } mod child { use super::intended::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            r#"const RULE_TEXT: &str = "ancestor"; mod source { pub const RULE_TEXT: &str = "imported"; } mod exporter { pub use crate::source::RULE_TEXT; } mod child { use crate::exporter as via; use via::*; fn run() { Failure::Violation(0, RULE_TEXT); } }"#,
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("lib.rs", text)], false).scan();
+        assert_ast_refusal(&report, reason);
+    }
+    let scoped = ast_fixture(&[("lib.rs", r#"use crate::intended::RULE_TEXT; mod intended { pub const RULE_TEXT: &str = "imported"; } fn run() { Failure::Violation(0, RULE_TEXT); }"#)], false).scan();
+    assert_eq!(scoped.rules, ["imported".into()].into());
+    assert!(scoped.failures.is_empty(), "{scoped:?}");
+}
+
+#[test]
+fn a_qualified_root_uses_its_own_source_file() {
+    let report = ast_fixture(&[
+        ("lib.rs", r#"type RULE_TEXT = u8; const RULE_TEXT: &str = "library"; fn run() { Failure::Violation(0, crate::RULE_TEXT); Failure::Violation(0, RULE_TEXT); }"#),
+        ("main.rs", r#"const RULE_TEXT: &str = "binary";"#),
+    ], false).scan();
+    assert_eq!(report.rules, ["library".into()].into());
+    assert!(report.failures.is_empty(), "{report:?}");
+}
+
+#[test]
+fn aliased_helper_paths_report_calls_and_references() {
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"
+        mod producing { fn check(rule: &str) { Failure::Violation(0, rule); } }
+        mod unrelated { pub fn check(_: &str) {} }
+        mod observer { use crate::producing as via; fn run() {
+            via::check("aliased"); let _ = via::check;
+            { use crate::unrelated as via; via::check("shadowed"); let _ = via::check; }
+        } }
+    "#,
+        )],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 2);
+    assert!(
+        report
+            .failures
+            .iter()
+            .all(|failure| failure.ends_with("cannot resolve helper path via::check")),
+        "{report:?}"
+    );
+    let method = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"
+        struct Checker; type Alias = Checker;
+        impl Checker { fn check(&self, rule: &str) { Failure::Violation(0, rule); } }
+        fn run() { Alias::check(&Checker, "qualified alias"); }
+    "#,
+        )],
+        false,
+    )
+    .scan();
+    assert_ast_refusal(&method, "check used as a qualified method call");
+}
+
+#[test]
+fn a_scoped_import_blocks_a_bare_constant_namesake() {
+    let report = ast_fixture(
+        &[(
+            "lib.rs",
+            r#"const RULE_TEXT: &str = "local decoy";
+mod other { pub const RULE_TEXT: &str = "imported"; }
+fn raise() {
+    use other::RULE_TEXT;
+    Failure::Violation(0, RULE_TEXT);
+}
+"#,
+        )],
+        false,
+    )
+    .scan();
+    assert_ast_refusals(
+        &report,
+        &["lib.rs:5:5: cannot resolve imported rule constant RULE_TEXT"],
+    );
+}

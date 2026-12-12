@@ -48,10 +48,13 @@ impl<'ast, F: FnMut(&syn::PatIdent, Option<&[Slot]>)> Visit<'ast> for Names<'_, 
                         !Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| !attrs.active)
                     })
                     .collect();
-                let rest = parts.iter().position(|part| matches!(part, Pat::Rest(_)));
-                let width = rest.is_none().then_some(parts.len());
+                let unknown_from = parts.iter().position(|pat| {
+                    matches!(pat, Pat::Rest(_))
+                        || Attributes::read(pat_attrs(pat)).is_ok_and(|attrs| attrs.conditional)
+                });
+                let width = unknown_from.is_none().then_some(parts.len());
                 for (index, pat) in parts.into_iter().enumerate() {
-                    if rest.is_some_and(|rest| index >= rest) {
+                    if unknown_from.is_some_and(|first| index >= first) {
                         let saved = self.projection.take();
                         self.visit_pat(pat);
                         self.projection = saved;
@@ -108,14 +111,18 @@ impl Index {
         self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
     }
 
-    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr) {
+    pub(super) fn bind_expr(&mut self, pat: &Pat, expr: &Expr, conditional: bool) {
         let mut found = Vec::new();
         let mut borrowed = false;
         let mut collect = |pat: &syn::PatIdent, path: Option<&[Slot]>| {
             borrowed |= pat.by_ref.is_some() && pat.mutability.is_some();
-            let value = path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
-                self.value(expr, path)
-            });
+            let value = if conditional {
+                Value::Unknown("conditional rule binding")
+            } else {
+                path.map_or(Value::Unknown("unsupported binding pattern"), |path| {
+                    self.value(expr, path)
+                })
+            };
             found.push((pat.ident.clone(), pat.mutability.is_some(), value));
         };
         Names {
@@ -185,18 +192,18 @@ impl Index {
             }
             Expr::Block(expr) => self.block_operand(&expr.block, indices),
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => Value::Diverges,
-            Expr::Macro(expr)
-                if expr.mac.path.is_ident("panic") || expr.mac.path.is_ident("unreachable") =>
-            {
-                Value::Diverges
-            }
+            Expr::Macro(expr) if diverging_macro(&expr.mac) => Value::Diverges,
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
                 let elems = self.active_args(&tuple.elems);
-                if width.is_some_and(|width| elems.len() != width) {
+                if !elems.stable(index) {
+                    return Value::Unknown("conditional tuple rule slot");
+                }
+                if width.is_some_and(|width| !elems.contains_arity(width)) {
                     return Value::Unknown("rule tuple has the wrong arity");
                 }
                 elems
+                    .values
                     .get(index)
                     .map_or(Value::Unknown("tuple arm binds no rule"), |elem| {
                         self.value(elem, &indices[1..])
@@ -211,7 +218,7 @@ impl Index {
                         .iter()
                         .all(|seg| seg.arguments.is_empty()) =>
             {
-                let parts = path_names(&expr.path);
+                let parts = fact_path(&expr.path);
                 let name = parts.last().expect("a parsed path has a segment");
                 if expr.path.leading_colon.is_none()
                     && parts.len() == 1
@@ -268,13 +275,7 @@ impl Index {
                 if init.diverge.is_some() || !pure_operand(&init.expr) {
                     return false;
                 }
-                if attrs.conditional {
-                    self.bind_pattern(&local.pat, |_, _| {
-                        Value::Unknown("conditional rule binding")
-                    });
-                } else {
-                    self.bind_expr(&local.pat, &init.expr);
-                }
+                self.bind_expr(&local.pat, &init.expr, attrs.conditional);
                 true
             }
             Stmt::Expr(expr, _) if !self.active(expr_attrs(expr)) => true,
