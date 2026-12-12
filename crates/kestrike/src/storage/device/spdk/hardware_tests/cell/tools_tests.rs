@@ -207,7 +207,7 @@ fn launcher_s_signals() -> io::Result<()> {
 }
 
 /// Each launch starts with a fresh case environment: `launcher` clears both spellings of the inherited child marker and the `KESTRIKE_CELL_CASE_` settings.
-fn launcher(id: &str, said: &Path) -> Command {
+pub(super) fn launcher(id: &str, said: &Path) -> Command {
     let mut launched = fresh(said);
     launched.args(["--exact", id, "--test-threads=1"]);
     launched
@@ -244,7 +244,7 @@ fn launched_alone(
     super::units::ran(id, launched, true, clock)
 }
 
-fn error_stream(said: &Path) -> String {
+pub(super) fn error_stream(said: &Path) -> String {
     match std::fs::read(said) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) => format!("the case's error stream: {error}"),

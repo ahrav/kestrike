@@ -177,6 +177,8 @@ const CASE: &str = concat!(
 
 /// `Manager` launches `CASE` as the unit's main process. The owner's standard output and error are pipes of the
 /// manager's own, so the owner writes to no stream of the harness.
+///
+/// During a panic's unwinding, the manager's drop reports the owner's captured error stream with the failed case.
 struct Manager {
     unit: String,
     main: Child,
@@ -231,8 +233,7 @@ impl Manager {
         while !reached(self) {
             let _ = self.erred.read(Duration::ZERO);
             let said = String::from_utf8_lossy(&self.said.text).into_owned();
-            let erred = String::from_utf8_lossy(&self.erred.text).into_owned();
-            assert!(began.elapsed() < PATIENCE, "{what}: {said}\n{erred}");
+            assert!(began.elapsed() < PATIENCE, "{what}: {said}");
             let _ = self.said.read(TICK);
         }
     }
@@ -254,6 +255,15 @@ impl Drop for Manager {
     fn drop(&mut self) {
         let _ = self.main.kill();
         let _ = self.main.wait();
+        if !std::thread::panicking() {
+            return;
+        }
+        let began = Instant::now();
+        while !self.erred.ended && began.elapsed() < PATIENCE {
+            let _ = self.erred.read(TICK);
+        }
+        let erred = String::from_utf8_lossy(&self.erred.text);
+        super::said::written(&format_args!("the owner's error stream: {erred}"));
     }
 }
 
@@ -481,4 +491,35 @@ fn an_owner_held_behind_an_unwritten_mark_outlives_a_failed_start_s_unwind_and_k
 #[test]
 fn an_owner_held_behind_an_unwritten_mark_outlives_the_stop_command_and_keeps_its_device() {
     held_through_a_stop_of_its_unit(By::Stop);
+}
+
+const ENDED: &str = "KESTRIKE_CELL_CASE_ENDED_OWNER_ROOT";
+const OVER: &str = "the case fails over its ended owner";
+
+#[test]
+fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream() {
+    const NAME: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::extend_tests::",
+        "a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stream",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    if let Some(root) = std::env::var_os(ENDED) {
+        let words = cased_words("unit", LIMIT_S, (&[], &[]), "/opt/kestrike-test", CASE);
+        let mut manager = Manager::launched("unit".to_owned(), &words, Path::new(&root));
+        manager.awaited(|manager| !manager.running(), "the owner ends");
+        panic!("{OVER}");
+    }
+    let scratch = Scratch::new();
+    let said = scratch.path().join("stderr");
+    let mut child = super::tools_tests::launcher(NAME, &said);
+    child.env(ENDED, scratch.path());
+    let mut clock = clock_us;
+    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let ran = super::units::ran(NAME, child, true, (&mut clock, limit));
+    let said = super::tools_tests::error_stream(&said);
+    let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+    let failed = status.code() == Some(101) && printed.contains(OVER);
+    assert!(failed, "premise: {status:?}\n{printed}\n{said}");
+    let owner_s = said.contains(CASE) && said.contains("panicked at ");
+    assert!(owner_s, "{said:?}\n{printed}");
 }
