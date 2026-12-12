@@ -939,6 +939,7 @@ pub(crate) fn mark_written(
         if !std::mem::replace(&mut printed, true) {
             let held = "the process keeps the owner lock and writes the mark again; ending it is a killed owner";
             super::said::said(format_args!("{UNSTOPPED}: {failed}: {held}"));
+            binding::HeldLog::aside();
         }
         pause();
     }
@@ -1938,9 +1939,11 @@ pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// `queued` holds each Rust line sent through `said` until `command` returns, so the stop mark's writes precede those lines. A native library that writes to standard error itself during a tenure bypasses the queue; a stalled write there can hold the stop mark.
 pub(crate) fn command(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {
-    queued(|| measured(var, kind))
+    let held = unsafe { binding::HeldLog::begin() };
+    let exit = queued(|| measured(var, kind));
+    drop(held);
+    exit
 }
 
 fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) -> i32 {

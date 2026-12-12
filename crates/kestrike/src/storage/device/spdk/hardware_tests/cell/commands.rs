@@ -1526,12 +1526,21 @@ fn served(
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
     binder: &dyn Owner,
 ) -> i32 {
+    owner_held(&exercise.base, ordinal, |lock| {
+        tenure(exercise, (ordinal, lock), loaded, shape, binder)
+    })
+}
+
+pub(crate) fn owner_held(base: &Base, ordinal: u64, tenure: impl FnOnce(OwnerLock) -> bool) -> i32 {
+    let (serving, banner) = super::binding::serving();
     // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
     let held = unsafe { super::binding::HeldLog::begin() };
-    let serving = Serving::start(Duration::MAX);
-    let exit = owned(&exercise.base, ordinal, |lock| {
-        tenure(exercise, (ordinal, lock), loaded, shape, binder)
-    });
+    let said = super::said::Deferred::begin();
+    if let Some(banner) = banner {
+        super::said::said(format_args!("{banner}"));
+    }
+    let exit = owned(base, ordinal, tenure);
+    drop(said);
     drop(held);
     drop(serving);
     exit

@@ -53,7 +53,8 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
 | `head_form!` | expands its tokens | expands to nothing |
-| `HeldLog` | the hold on SPDK's log lines over the shim's log callback, in `cell/binding/held_log.rs` | a type with no value, whose `begin` and `begin_at` return none: the start commit's shim has no log callback, and the start form holds no line |
+| `HeldLog` | the hold on the lines SPDK and DPDK log, over the shim's log callback and stream, in `cell/binding/held_log.rs`; `HeldLog::aside` starts a thread that writes the lines held so far | a type with no value, whose `begin` and `begin_at` return none and whose `aside` does nothing: the start commit's shim has no log callback, and the start form holds no line |
+| `serving` | the owner's SIGTERM guard, installed with no write, and the banner the owner queues through `said` | the start commit's `Serving::start`, which writes the banner at once, and no banner to queue |
 | `forward_single_reach!` | the capped driver's forward of the single-reach statement | expands to nothing |
 
 The start form therefore runs no record-window pause and no shard-record read. The measure command attaches a
@@ -77,6 +78,17 @@ The binding file also holds the macro `forward_single_reach!`, which `cell/cap.r
 driver's `Disk` impl. In `cell/binding.rs` it expands to `single_reach`, the forward of the inner driver's
 single-reach statement, with that forward's case. In `cell/binding_start.rs` it expands to an empty item
 list, since the `Disk` trait of the start commit ends at the reservation methods.
+
+The binding file also holds `HeldLog`, which `cell/commands.rs` opens around the owner's run, `cell/measure.rs`
+around the measure command, and whose `aside` the stop mark's hold calls. `cell/binding/held_log.rs` and its
+cases' file `cell/binding/held_log_tests.rs` are the two files of the executor that name a log function of the
+shim or the environment's latch, neither of which the start commit holds. The one line `mod held_log;` of
+`cell/binding.rs` names the first, a `path` attribute in it names the second, and no line of
+`cell/binding_start.rs` names either, so the start tree leaves both as text. A case that needs the hold
+therefore stands in `cell/binding/held_log_tests.rs`, or returns at its first statement where the two forms of
+the binding file are one text. The case
+`binding_tests::the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone`
+holds the rule.
 
 The binding file also holds the macro `refusal_cases!`, which `cell/measure_tests.rs` puts around the case
 of a flush whose key reservation the test allocator refuses. That case arms the one-shot refusal of the

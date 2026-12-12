@@ -17,7 +17,7 @@ impl HeldLog {
     ///
     /// # Safety
     ///
-    /// During the call that installs the callback, the caller must keep other threads from logging through SPDK.
+    /// During callback installation, the caller must prevent other threads from logging through SPDK or DPDK or calling `spdk_log_open` or `rte_openlog_stream`.
     pub(crate) unsafe fn begin() -> Option<Self> {
         // SAFETY: During callback installation, the caller excludes concurrent SPDK logging.
         unsafe { Self::begin_at(Environment::latched()) }
@@ -27,55 +27,87 @@ impl HeldLog {
     ///
     /// # Safety
     ///
-    /// During the call that installs the callback, the caller must exclude concurrent SPDK logging.
+    /// During callback installation, the caller must prevent other threads from logging through SPDK or DPDK or calling `spdk_log_open` or `rte_openlog_stream`.
     pub(crate) unsafe fn begin_at(latched: bool) -> Option<Self> {
-        if LIVE.swap(true, Ordering::AcqRel) {
-            return None;
-        }
         // SAFETY: On the installing call, the caller keeps other threads from logging through SPDK until `begin_at` returns.
         let hold = || unsafe { sys::spdk_sys_log_hold() };
-        let held = match INSTALLED.load(Ordering::Acquire) {
-            true => {
-                hold();
-                true
-            }
-            false => !latched && Environment::ahead(hold),
-        };
-        if held {
-            INSTALLED.store(true, Ordering::Release);
-            return Some(Self(()));
-        }
-        LIVE.store(false, Ordering::Release);
-        None
+        let ahead = |install: &mut dyn FnMut()| Environment::ahead(install);
+        entered((&LIVE, &INSTALLED), latched, ahead, hold).then(|| Self(()))
     }
+
+    pub(crate) fn aside() {
+        if LIVE.load(Ordering::Acquire) {
+            let drain = || drained(&mut std::io::stderr().lock());
+            let _ = super::super::tools::threaded(Box::new(drain));
+        }
+    }
+}
+
+fn entered(
+    (live, installed): (&AtomicBool, &AtomicBool),
+    latched: bool,
+    ahead: impl FnOnce(&mut dyn FnMut()) -> bool,
+    hold: impl Fn(),
+) -> bool {
+    if !installed.load(Ordering::Acquire) {
+        if latched {
+            return false;
+        }
+        let mut won = false;
+        let clear = ahead(&mut || {
+            won = !live.swap(true, Ordering::AcqRel);
+            if won {
+                hold();
+                installed.store(true, Ordering::Release);
+            }
+        });
+        if won || clear || !installed.load(Ordering::Acquire) {
+            return won;
+        }
+    }
+    if live.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    hold();
+    true
+}
+
+fn drained(err: &mut impl Write) {
+    let (mut part, mut refused, mut ended) = ([0u8; 4096], 0u64, true);
+    loop {
+        let mut counted = 0;
+        // SAFETY: `part` is writable for its length and `counted` for one count.
+        let taken = unsafe {
+            sys::spdk_sys_log_take(part.as_mut_ptr().cast(), part.len(), &raw mut counted)
+        };
+        refused = refused.saturating_add(counted);
+        if let Some(last) = part[..taken].last() {
+            ended = *last == b'\n';
+        }
+        let _ = err.write_all(&part[..taken]);
+        // A short take emptied the buffer.
+        if taken < part.len() {
+            break;
+        }
+    }
+    if refused > 0 {
+        if !ended {
+            let _ = err.write_all(b"\n");
+        }
+        let _ = writeln!(err, "cell: the held log's buffer refused {refused} lines");
+    }
+    let _ = err.flush();
 }
 
 impl Drop for HeldLog {
     fn drop(&mut self) {
         // SAFETY: the call touches the shim's own state alone.
         unsafe { sys::spdk_sys_log_release() };
-        let mut err = std::io::stderr().lock();
-        let (mut part, mut refused) = ([0u8; 4096], 0u64);
-        loop {
-            let mut counted = 0;
-            // SAFETY: `part` is writable for its length and `counted` for one count.
-            let taken = unsafe {
-                sys::spdk_sys_log_take(part.as_mut_ptr().cast(), part.len(), &raw mut counted)
-            };
-            refused = refused.saturating_add(counted);
-            let _ = err.write_all(&part[..taken]);
-            // A short take emptied the buffer.
-            if taken < part.len() {
-                break;
-            }
-        }
-        if refused > 0 {
-            let _ = writeln!(err, "cell: SPDK's log buffer refused {refused} lines");
-        }
-        let _ = err.flush();
+        drained(&mut std::io::stderr().lock());
         LIVE.store(false, Ordering::Release);
     }
 }
 
 #[cfg(test)]
+#[path = "held_log_tests.rs"]
 mod tests;

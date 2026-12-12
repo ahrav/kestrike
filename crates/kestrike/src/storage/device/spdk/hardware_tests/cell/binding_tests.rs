@@ -499,6 +499,49 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
     assert_eq!(naming, Vec::<&str>::new());
 }
 
+#[test]
+fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone() {
+    let shim = concat!("spdk_sys", "_log_");
+    let latch = [
+        concat!("Environment::", "latched"),
+        concat!("Environment::", "ahead"),
+    ];
+    let names = |text: &str| text.contains(shim) || latch.iter().any(|name| text.contains(name));
+    for sample in [
+        format!("        unsafe {{ sys::{shim}hold() }};"),
+        format!("use spdk_sys::{shim}take;"),
+        format!("let read = {}();", latch[0]),
+        format!("{}(install)", latch[1]),
+    ] {
+        assert!(names(&sample), "{sample}");
+    }
+    for sample in [
+        "let held = unsafe { super::binding::HeldLog::begin() };",
+        "spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text)",
+        "Environment::initialize(&config)",
+    ] {
+        assert!(!names(sample), "{sample}");
+    }
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "commands_tests.rs", "measure.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let naming = tree.iter().filter(|(_, text)| names(text));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, ["binding/held_log.rs", "binding/held_log_tests.rs"]);
+    let recipe = include_str!("start-commit-recipe.md");
+    let flat = recipe.split_whitespace().collect::<Vec<_>>().join(" ");
+    let rule = concat!(
+        "`cell/binding/held_log.rs` and its cases' file `cell/binding/held_log_tests.rs` are the two files of the ",
+        "executor that name a log function of the shim or the environment's latch",
+    );
+    assert_eq!(flat.matches(rule).count(), 1, "the recipe's rule");
+}
+
 /// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to a single `single_reach` method that delegates to `self.disk.single_reach()`; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
@@ -631,7 +674,7 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on SPDK's log lines, which the start form declares as a type with no value.
-const REPLACEMENTS: [(&str, &str, &str); 45] = [
+const REPLACEMENTS: [(&str, &str, &str); 46] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1231,6 +1274,14 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
     ),
     (
         HELD,
+        concat!(
+            "    let said = format!(\"owner serving until {:?} or SIGTERM\", Duration::MAX);\n",
+            "    (crate::net::serving::Serving::installed(), Some(said))\n",
+        ),
+        "    (crate::net::serving::Serving::start(Duration::MAX), None)\n",
+    ),
+    (
+        HELD,
         "mod held_log;\npub(crate) use held_log::HeldLog;\n",
         concat!(
             "pub(crate) enum HeldLog {}\n",
@@ -1243,6 +1294,8 @@ const REPLACEMENTS: [(&str, &str, &str); 45] = [
             "    pub(crate) unsafe fn begin_at(_latched: bool) -> Option<Self> {\n",
             "        None\n",
             "    }\n",
+            "\n",
+            "    pub(crate) fn aside() {}\n",
             "}\n",
         ),
     ),
@@ -9222,9 +9275,10 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
     let mut tree = Vec::new();
     crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
     assert!(tree.iter().any(|(path, _)| path == "binding_start.rs"));
+    let cases = ("binding/held_log.rs".to_owned(), "[path=".to_owned());
     let expected = match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => Vec::new(),
-        false => vec![("binding.rs".to_owned(), "modkinds;".to_owned())],
+        true => vec![cases],
+        false => vec![("binding.rs".to_owned(), "modkinds;".to_owned()), cases],
     };
     assert_eq!(kinds_named(&tree), expected);
 

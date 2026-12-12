@@ -1274,5 +1274,10 @@ macro_rules! head_form {
 }
 pub(crate) use head_form;
 
+pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
+    let said = format!("owner serving until {:?} or SIGTERM", Duration::MAX);
+    (crate::net::serving::Serving::installed(), Some(said))
+}
+
 mod held_log;
 pub(crate) use held_log::HeldLog;
