@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,14 +10,14 @@ use super::super::cell::ops::{Op, Outcome, Request, content, key_bytes};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
-use super::ops::{self, Link, PLANT, Plant};
-use super::owner::Tenured;
+use super::ops::{self, Link, PLANT, Plant, Seen};
+use super::owner::{Drain, Tenured};
 use super::owner_tests::{Doubled, Run, SEED, record, rig, shape, shard_record, tenured_by};
 use super::sizing::Pattern;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::CoveragePage;
-use crate::net::link::Faults;
-use crate::net::{Invalidated, Outcome as Fetched, Status, UploadOutcome};
+use crate::net::link::{Faults, Net};
+use crate::net::{Invalidated, KIND_AT, Kind, Outcome as Fetched, Status, UploadOutcome};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 
@@ -24,6 +26,12 @@ const WAIT_US: u64 = 500_000;
 
 fn largest() -> usize {
     shape().largest().unwrap()
+}
+
+fn largest_class() -> usize {
+    (shape().classes.iter())
+        .position(|class| class.staged() == largest())
+        .unwrap()
 }
 
 fn asked(op: Op, key: u64, version: u64, class: usize) -> Request {
@@ -51,6 +59,14 @@ fn bytes(key: u64, version: u64, class: usize) -> Vec<u8> {
     content(SEED, key, version, shape().classes[class].staged())
 }
 
+type Log = Rc<RefCell<Vec<Seen>>>;
+
+fn logged(plant: Plant) -> (Plant, Log) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let seen = Some(Rc::clone(&log));
+    (Plant { seen, ..plant }, log)
+}
+
 fn served(
     (rig, doubled, setup): (&mut Sim<'_>, &mut Doubled, &Setup),
     run: Run<'_>,
@@ -61,7 +77,7 @@ fn served(
     let requested = run.requested.unwrap_or(&asked);
     let dir = setup.state.clone();
     PLANT.with(|planted| *planted.borrow_mut() = plant);
-    std::thread::scope(|threads| {
+    let (tenured, replies) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let clock = clock_us as fn() -> Option<u64>;
             let remote = Remote::adopt(&dir, (RUN, CYCLE), largest(), (clock, SPAN));
@@ -80,7 +96,13 @@ fn served(
         let tenured = tenured_by(rig, doubled, setup, run);
         requested.store(true, Ordering::Release);
         (tenured, client.join().unwrap())
-    })
+    });
+    let taken = PLANT.with(|planted| {
+        let planted = planted.borrow();
+        planted.link.is_none() && planted.seen.is_none() && planted.wait_us.is_none()
+    });
+    assert!(taken, "the tenure's operations took the plant");
+    (tenured, replies)
 }
 
 fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
@@ -93,26 +115,95 @@ fn replied(replies: &[Result<Reply, String>]) -> Vec<Replied> {
         .collect()
 }
 
-fn hit(replied: &Replied) -> Option<&[u8]> {
+fn stamped(replied: &Replied, timed: bool) -> Option<&[u8]> {
     match replied {
         Replied::Hit {
             version: 0,
             bytes,
-            at_us: Some(_),
+            at_us,
             judged_error: false,
-        } => Some(bytes),
+        } if at_us.is_some() == timed => Some(bytes),
         _ => None,
     }
 }
 
-fn lossy(op: Op) -> Plant {
+fn hit(replied: &Replied) -> Option<&[u8]> {
+    stamped(replied, true)
+}
+
+fn faults(loss: u64) -> Faults {
+    Faults {
+        loss,
+        ..Faults::default()
+    }
+}
+
+fn lossy(op: Op, after: u64) -> Plant {
+    let mut from = None;
     let link: Link = Box::new(move |(request, ended), net| {
-        let losing = ended.is_none() && request.is_some_and(|request| request.op == op);
-        let faults = Faults {
-            loss: if losing { 100 } else { 0 },
-            ..Faults::default()
-        };
-        net.set_faults(0, faults);
+        let asking = ended.is_none() && request.is_some_and(|request| request.op == op);
+        let delivered = net.report(0).delivered;
+        from = asking.then(|| from.unwrap_or(delivered));
+        let losing = from.is_some_and(|from| delivered.saturating_sub(from) >= after);
+        net.set_faults(0, faults(if losing { 100 } else { 0 }));
+    });
+    Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+fn invalidates(bytes: &[u8]) -> bool {
+    bytes.get(KIND_AT) == Some(&(Kind::Invalidate as u8))
+}
+
+fn first_invalidate(net: &mut Net<'_>) -> Option<Vec<u8>> {
+    let mut first = None;
+    net.retain(1, |bytes| match invalidates(bytes) && first.is_none() {
+        true => {
+            first = Some(bytes.to_vec());
+            false
+        }
+        false => true,
+    });
+    first
+}
+
+fn dropping_the_first_send() -> Plant {
+    let mut dropped = false;
+    let link: Link = Box::new(move |(request, ended), net| {
+        let asking = ended.is_none() && request.is_some_and(|request| request.op == Op::Invalidate);
+        if asking && !dropped {
+            dropped = first_invalidate(net).is_some();
+        }
+    });
+    Plant {
+        wait_us: Some(WAIT_US),
+        link: Some(link),
+        ..Plant::default()
+    }
+}
+
+fn delivering_the_first_send_behind_a_resend() -> Plant {
+    let (mut held, mut delivered) = (None, false);
+    let link: Link = Box::new(move |(request, ended), net| {
+        let asking = ended.is_none() && request.is_some_and(|request| request.op == Op::Invalidate);
+        if !asking {
+            return;
+        }
+        if delivered {
+            net.retain(1, |bytes| !invalidates(bytes));
+            return;
+        }
+        match (first_invalidate(net), held.take()) {
+            (Some(first), None) => held = Some(first),
+            (Some(_), Some(first)) => {
+                net.inject(1, &first);
+                delivered = true;
+            }
+            (None, kept) => held = kept,
+        }
     });
     Plant {
         wait_us: Some(WAIT_US),
@@ -136,10 +227,11 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
         fill(1, 2, 0),
         get(1, 0),
     ];
+    let (plant, log) = logged(Plant::default());
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
         Run::of(1),
-        Plant::default(),
+        plant,
         &requests,
     );
     assert_eq!(
@@ -148,11 +240,11 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
         "{tenured:?}"
     );
     let seen = replied(&replies);
-    let words: Vec<_> = (seen.iter())
+    let hits: Vec<_> = (seen.iter())
         .map(|replied| hit(replied).is_some())
         .collect();
     assert_eq!(
-        words,
+        hits,
         [false, true, false, false, false, false, true],
         "{seen:?}"
     );
@@ -172,6 +264,10 @@ fn a_fill_hits_an_invalidation_misses_and_a_fill_at_the_next_version_hits() {
     for reply in &replies {
         assert_eq!(reply.as_ref().ok().map(|reply| reply.session), session);
     }
+    let refusal = |seen: &Seen| matches!(seen, Seen::Refused(_) | Seen::Late(_));
+    assert!(!log.borrow().iter().any(refusal), "{:?}", log.borrow());
+    let refused = Seen::Uploaded(UploadOutcome::Failed(Status::Contended));
+    assert!(log.borrow().contains(&refused), "{:?}", log.borrow());
 }
 
 #[test]
@@ -180,21 +276,23 @@ fn one_fill_and_one_get_of_the_largest_class_complete() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let class = (shape().classes.iter())
-        .position(|class| class.staged() == largest())
-        .unwrap();
+    let class = largest_class();
     let requests = [fill(2, 1, class), get(2, class)];
+    let run = Run {
+        timed: false,
+        ..Run::of(1)
+    };
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(1),
+        run,
         Plant::default(),
         &requests,
     );
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
     let seen = replied(&replies);
     assert_eq!(seen[0], Replied::Acked, "{seen:?}");
-    assert_eq!(hit(&seen[1]).map(<[u8]>::len), Some(largest()));
-    assert_eq!(hit(&seen[1]), Some(&bytes(2, 1, class)[..]));
+    assert_eq!(stamped(&seen[1], false).map(<[u8]>::len), Some(largest()));
+    assert_eq!(stamped(&seen[1], false), Some(&bytes(2, 1, class)[..]));
 }
 
 #[test]
@@ -298,29 +396,30 @@ fn a_stop_request_with_a_fill_in_flight_ends_the_fill_ahead_of_a_clean_stop() {
         requested: Some(&requested),
         ..Run::of(1)
     };
+    let class = largest_class();
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
         first,
         plant,
-        &[fill(3, 1, 1)],
+        &[fill(3, 1, class)],
     );
     assert_eq!(
-        (tenured.open, &tenured.stopped),
-        (Opened::Cold, &Stopped::Clean)
+        (tenured.open, &tenured.stopped, &tenured.ended),
+        (Opened::Cold, &Stopped::Clean, &None)
     );
     assert!(
-        replies[0].is_err(),
-        "the stop closed the channel ahead of the reply: {replies:?}"
+        matches!(replied(&replies)[..], [Replied::Acked | Replied::Error]),
+        "{replies:?}"
     );
 
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
         Run::of(2),
         Plant::default(),
-        &[get(3, 1)],
+        &[get(3, class)],
     );
     assert_eq!(tenured.open, Opened::Warm, "{tenured:?}");
-    assert_eq!(hit(&replied(&replies)[0]), Some(&bytes(3, 1, 1)[..]));
+    assert_eq!(hit(&replied(&replies)[0]), Some(&bytes(3, 1, class)[..]));
 }
 
 #[test]
@@ -341,13 +440,10 @@ fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure
         limit_s: 0,
         ..Run::of(1)
     };
-    let (tenured, replies) = served(
-        (&mut rig, &mut doubled, &setup),
-        first,
-        plant,
-        &[fill(4, 1, 0), fill(5, 1, 0)],
-    );
+    let fills = [fill(4, 1, 0), fill(5, 1, 0)];
+    let (tenured, replies) = served((&mut rig, &mut doubled, &setup), first, plant, &fills);
     assert_eq!(replied(&replies)[0], Replied::Acked, "{replies:?}");
+    assert_eq!(tenured.ended, None, "{tenured:?}");
     let Stopped::Unfinished(cut) = &tenured.stopped else {
         panic!("the drain's window ended first: {tenured:?}");
     };
@@ -367,52 +463,185 @@ fn a_drain_window_that_ends_on_an_open_suffix_reads_unfinished_and_a_warm_tenure
 }
 
 #[test]
-fn an_invalidated_of_another_interval_a_passed_get_deadline_and_an_unknown_upload_each_read_error()
-{
+fn the_drain_window_is_a_quarter_of_the_limit_and_the_close_ends_inside_three_eighths() {
+    let cut = |text: &str| Some(Err(text.to_owned()));
+    let drain = Drain::from(Some(1_000), 4);
+    assert_eq!(drain.step(Some(1_000_999), 1, true), None);
+    assert_eq!(drain.step(Some(1_000_999), 0, false), None);
+    assert_eq!(drain.step(Some(1_000_999), 0, true), Some(Ok(())));
+    assert_eq!(
+        drain.step(Some(1_001_000), 1, true),
+        cut("an operation stayed in flight")
+    );
+    assert_eq!(
+        drain.step(Some(1_001_000), 0, false),
+        cut("the suffix stayed open")
+    );
+    let unknown = cut("the drain's deadline passed or is unknown");
+    assert_eq!(drain.step(Some(1_001_000), 0, true), unknown);
+    assert_eq!(drain.step(None, 0, true), unknown);
+    assert_eq!(Drain::from(None, 4).step(Some(1), 0, true), unknown);
+    assert_eq!(
+        Drain::from(Some(0), u64::MAX).step(Some(1), 0, true),
+        unknown
+    );
+    assert_eq!(drain.closed(Some(1_500_999)), Ok(()));
+    assert_eq!(
+        drain.closed(Some(1_501_000)),
+        Err("the checkpoint's deadline passed".to_owned())
+    );
+    assert_eq!(
+        drain.closed(None),
+        Err("the clock is unreadable at the checkpoint".to_owned())
+    );
+    let past = Drain::from(Some(0), u64::MAX / 300_000);
+    assert_eq!(past.step(Some(1), 0, true), Some(Ok(())));
+    assert_eq!(
+        past.closed(Some(1)),
+        Err("the checkpoint's deadline is unknown".to_owned())
+    );
+}
+
+fn seen(log: &Log) -> Vec<Seen> {
+    log.borrow().clone()
+}
+
+#[test]
+fn an_invalidated_of_another_interval_acknowledges_nothing_and_the_operation_ends_at_its_wait() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
-    let wider = Plant {
+    let (plant, log) = logged(Plant {
         wait_us: Some(WAIT_US),
         high_past: 1,
         ..Plant::default()
-    };
+    });
     let requests = [fill(6, 1, 0), invalidate(6, 1), get(6, 0)];
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
         Run::of(1),
-        wider,
+        plant,
         &requests,
     );
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-    let seen = replied(&replies);
-    assert_eq!(seen, [Replied::Acked, Replied::Error, Replied::Miss]);
+    assert_eq!(
+        replied(&replies),
+        [Replied::Acked, Replied::Error, Replied::Miss]
+    );
+    let wider = |seen: &Seen| matches!(seen, Seen::Unmatched(Invalidated { key, low: 1, high: 2, .. }) if *key == key_bytes(6));
+    let seen = seen(&log);
+    assert!(seen.iter().any(wider), "{seen:?}");
+    assert!(seen.contains(&Seen::Late(Op::Invalidate)), "{seen:?}");
+}
 
+#[test]
+fn an_invalidation_is_acknowledged_by_a_resend_and_by_the_first_send_answered_behind_one() {
+    for plant in [
+        dropping_the_first_send(),
+        delivering_the_first_send_behind_a_resend(),
+    ] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (plant, log) = logged(plant);
+        let requests = [fill(9, 1, 0), invalidate(9, 1), get(9, 0)];
+        let (tenured, replies) = served(
+            (&mut rig, &mut doubled, &setup),
+            Run::of(1),
+            plant,
+            &requests,
+        );
+        assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+        let seen = seen(&log);
+        assert_eq!(
+            replied(&replies),
+            [Replied::Acked, Replied::Acked, Replied::Miss],
+            "{seen:?}"
+        );
+    }
+}
+
+#[test]
+fn a_get_whose_deadline_passed_reads_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (plant, log) = logged(Plant {
+        wait_us: Some(30_000),
+        ..lossy(Op::Get, 0)
+    });
     let requests = [fill(7, 1, 0), get(7, 0), get(7, 0)];
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(2),
-        lossy(Op::Get),
+        Run::of(1),
+        plant,
         &requests,
     );
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-    let seen = replied(&replies);
+    let seen = seen(&log);
     assert_eq!(
-        [&seen[0], &seen[1]],
-        [&Replied::Acked, &Replied::Error],
+        replied(&replies),
+        [Replied::Acked, Replied::Error, Replied::Error],
         "{seen:?}"
     );
+    let timed_out = Seen::Fetched(Fetched::Failed(Status::TimedOut), 0);
+    assert_eq!(
+        seen.iter().filter(|seen| **seen == timed_out).count(),
+        2,
+        "{seen:?}"
+    );
+}
 
-    let requests = [fill(8, 1, 0), get(8, 0)];
+#[test]
+fn a_get_that_took_fragments_and_ended_short_of_complete_reads_error_with_no_bytes() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let class = largest_class();
+    let (plant, log) = logged(lossy(Op::Get, 3));
+    let requests = [fill(10, 1, class), get(10, class)];
     let (tenured, replies) = served(
         (&mut rig, &mut doubled, &setup),
-        Run::of(3),
-        lossy(Op::Fill),
+        Run::of(1),
+        plant,
         &requests,
     );
     assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
-    assert_eq!(replied(&replies)[0], Replied::Error, "{replies:?}");
+    let seen = seen(&log);
+    assert_eq!(
+        replied(&replies),
+        [Replied::Acked, Replied::Error],
+        "{seen:?}"
+    );
+    let short = |seen: &Seen| matches!(seen, Seen::Fetched(fetched, taken) if *fetched != Fetched::Complete && *taken > 0);
+    assert!(seen.iter().any(short), "{seen:?}");
+}
+
+#[test]
+fn an_upload_that_ends_unknown_reads_error() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (plant, log) = logged(lossy(Op::Fill, 0));
+    let (tenured, replies) = served(
+        (&mut rig, &mut doubled, &setup),
+        Run::of(1),
+        plant,
+        &[fill(8, 1, 0)],
+    );
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+    let seen = seen(&log);
+    let replies = replied(&replies);
+    assert_eq!(replies[0], Replied::Error, "{seen:?}");
+    assert!(
+        seen.contains(&Seen::Uploaded(UploadOutcome::Unknown)),
+        "{seen:?}"
+    );
 }
 
 #[test]
@@ -440,21 +669,15 @@ fn an_invalidated_acknowledges_only_its_key_its_interval_and_a_request_it_sent()
 #[test]
 fn an_upload_reads_acked_only_when_published_and_a_get_hits_only_when_complete_in_order() {
     assert_eq!(ops::uploaded(UploadOutcome::Published), Outcome::Acked);
-    assert_eq!(
-        ops::uploaded(UploadOutcome::Failed(Status::Contended)),
-        Outcome::Refused
-    );
+    let contended = UploadOutcome::Failed(Status::Contended);
+    assert_eq!(ops::uploaded(contended), Outcome::Refused);
     assert_eq!(ops::uploaded(UploadOutcome::Unknown), Outcome::Error);
     assert_eq!(ops::uploaded(UploadOutcome::NotStarted), Outcome::Error);
     assert_eq!(ops::fetched(Fetched::Complete, true), Outcome::Hit);
     assert_eq!(ops::fetched(Fetched::Complete, false), Outcome::Error);
     assert_eq!(ops::fetched(Fetched::Missing, true), Outcome::Miss);
-    assert_eq!(
-        ops::fetched(Fetched::Failed(Status::TimedOut), true),
-        Outcome::Error
-    );
-    assert_eq!(
-        ops::fetched(Fetched::Incomplete(Status::TimedOut), true),
-        Outcome::Error
-    );
+    let timed_out = Fetched::Failed(Status::TimedOut);
+    assert_eq!(ops::fetched(timed_out, true), Outcome::Error);
+    let short = Fetched::Incomplete(Status::TimedOut);
+    assert_eq!(ops::fetched(short, true), Outcome::Error);
 }

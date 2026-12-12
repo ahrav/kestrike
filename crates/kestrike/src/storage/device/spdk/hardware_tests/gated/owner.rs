@@ -1273,6 +1273,7 @@ where
             server: None,
             ended: Vec::with_capacity(1),
             drain: None,
+            drained: false,
             cut: None,
         });
         let mut recovery = Vec::new();
@@ -1343,7 +1344,8 @@ where
                 kept: owner,
             } => (ending, kept(&rig, owner, "shutdown")),
         };
-        let released = match serving.ok().and_then(|serving| serving.cut) {
+        let closed = (gated.clock_us)();
+        let released = match serving.ok().and_then(|serving| serving.closed(closed)) {
             Some(cut) => Err(Cut::new(cut).behind(released)),
             None => released,
         };
@@ -1422,6 +1424,7 @@ struct Serving<'m, 'c> {
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
+    drained: bool,
     cut: Option<String>,
 }
 
@@ -1456,36 +1459,48 @@ impl Serving<'_, '_> {
                 server.ended(outcome, verified, stamp);
             }
         }
-        if self.drain.is_none() && gated.requested.load(Ordering::Acquire) {
+        if self.drain.is_none() {
+            if let Some(server) = self.server.as_mut() {
+                let listened = server.turn(&mut self.wire);
+                listened.map_err(|error| format!("socket {:?}", error.kind()))?;
+            }
+            if !gated.requested.load(Ordering::Acquire) {
+                return Ok(());
+            }
             self.drain = Some(Drain::from((gated.clock_us)(), gated.limit_s));
         }
-        let Some(drain) = &self.drain else {
-            let Some(server) = self.server.as_mut() else {
-                return Ok(());
-            };
-            let listened = server.turn(&mut self.wire);
-            return listened.map_err(|error| format!("socket {:?}", error.kind()));
-        };
-        if gated.stop.load(Ordering::Acquire) {
+        let Some(drain) = self.drain.as_ref().filter(|_| !self.drained) else {
             return Ok(());
-        }
+        };
         let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
         if let Some(drained) = drain.step((gated.clock_us)(), self.wire.in_flight(), idle) {
             self.cut = drained.err();
+            self.drained = true;
+            self.server = None;
             gated.stop.store(true, Ordering::Release);
         }
         Ok(())
     }
+
+    /// `closed` returns the drain cut if present. After a clean drain, it returns any checkpoint deadline error at
+    /// the reading `now`.
+    fn closed(&self, now: Option<u64>) -> Option<String> {
+        match (&self.cut, &self.drain) {
+            (Some(cut), _) => Some(cut.clone()),
+            (None, Some(drain)) if self.drained => drain.closed(now).err(),
+            (None, _) => None,
+        }
+    }
 }
 
-/// The drain window and the checkpoint deadline, counted on the cell's clock from the stop request's reading.
-struct Drain {
+/// Both deadlines use the cell clock reading from the turn that first observes the stop request.
+pub(super) struct Drain {
     drain_us: Option<u64>,
     checkpoint_us: Option<u64>,
 }
 
 impl Drain {
-    fn from(seen: Option<u64>, limit_s: u64) -> Self {
+    pub(super) fn from(seen: Option<u64>, limit_s: u64) -> Self {
         let end = |us_per_limit_s: u64| {
             let window = limit_s.checked_mul(us_per_limit_s);
             (window.zip(seen)).and_then(|(window, seen)| seen.checked_add(window))
@@ -1496,10 +1511,14 @@ impl Drain {
         }
     }
 
-    /// `None` while the drain waits. A reading at or past the drain window, or an unknown one, ends the drain with
-    /// its cut; an empty drain over an idle suffix admits the stop's checkpoint step only below the checkpoint
-    /// deadline.
-    fn step(&self, now: Option<u64>, in_flight: usize, idle: bool) -> Option<Result<(), String>> {
+    /// `step` returns a cut if `drain_us` or `now` is unknown, or if `now >= drain_us`; `Ok` for an empty drain over
+    /// an idle suffix; and `None` otherwise.
+    pub(super) fn step(
+        &self,
+        now: Option<u64>,
+        in_flight: usize,
+        idle: bool,
+    ) -> Option<Result<(), String>> {
         if !(self.drain_us.zip(now)).is_some_and(|(end, now)| now < end) {
             let cut = match (in_flight, idle) {
                 (0, false) => "the suffix stayed open",
@@ -1508,14 +1527,16 @@ impl Drain {
             };
             return Some(Err(cut.to_owned()));
         }
-        if in_flight > 0 || !idle {
-            return None;
-        }
-        Some(match (self.checkpoint_us, now) {
+        (in_flight == 0 && idle).then_some(Ok(()))
+    }
+
+    pub(super) fn closed(&self, now: Option<u64>) -> Result<(), String> {
+        match (self.checkpoint_us, now) {
             (None, _) => Err("the checkpoint's deadline is unknown".to_owned()),
+            (Some(_), None) => Err("the clock is unreadable at the checkpoint".to_owned()),
             (Some(end), Some(now)) if now < end => Ok(()),
-            (Some(_), _) => Err("the checkpoint's deadline passed".to_owned()),
-        })
+            (Some(_), Some(_)) => Err("the checkpoint's deadline passed".to_owned()),
+        }
     }
 }
 
