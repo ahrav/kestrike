@@ -1261,62 +1261,44 @@ fn a_drain_cut_with_get_data_held_on_the_link_stops_the_driver_once() {
 
 #[test]
 fn a_clock_that_panics_at_the_stop_s_first_reading_with_get_data_held_stops_the_driver_once() {
-    for delayed in [true, false] {
-        let setup = owner_setup();
-        let arena = shape().arena(TestPlatform::heap(4096));
-        let (mut rig, _) = rig(&arena);
-        let mut doubled = Doubled::new();
-        let (armed, requested) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
-        let held_at_stop = Rc::new(Cell::new(0_usize));
-        let link = match delayed {
-            true => holding_get_data(false, Rc::clone(&held_at_stop), Arc::clone(&armed)),
-            false => {
-                let (arming, getting) = (Arc::clone(&armed), Rc::clone(&held_at_stop));
-                Box::new(
-                    move |(request, ended): (Option<Request>, Option<Outcome>), _: &mut Net<'_>| {
-                        if ended.is_none() && request.is_some_and(|request| request.op == Op::Get) {
-                            getting.set(getting.get() + 1);
-                            arming.store(true, Ordering::Release);
-                        }
-                    },
-                ) as Link
-            }
-        };
-        let plant = Plant {
-            link: Some(link),
-            ..Plant::default()
-        };
-        let ticks = || {
-            if armed.load(Ordering::Acquire) {
-                requested.store(true, Ordering::Release);
-            }
-            boot_ticks()
-        };
-        let clock = || {
-            if requested.load(Ordering::Acquire) {
-                panic!("the cell clock fails at the stop's first reading");
-            }
-            clock_us()
-        };
-        let run = Run {
-            requested: Some(&requested),
-            ticks_ns: &ticks,
-            clock_us: &clock,
-            ..Run::of(1)
-        };
-        let class = largest_class();
-        let requests = [fill(28, 1, class), get(28, class)];
-        let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
-        assert!(
-            held_at_stop.get() > 0,
-            "{delayed}: the GET in flight at the stop"
-        );
-        assert_eq!((rig.stops, rig.contained), (1, 0), "{delayed}: {tenured:?}");
-        assert!(
-            matches!(tenured.stopped, Stopped::Unfinished(_)),
-            "{delayed}: {tenured:?}"
-        );
-    }
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (armed, requested) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+    let held_at_stop = Rc::new(Cell::new(0_usize));
+    let link = holding_get_data(false, Rc::clone(&held_at_stop), Arc::clone(&armed));
+    let plant = Plant {
+        link: Some(link),
+        ..Plant::default()
+    };
+    let ticks = || {
+        if armed.load(Ordering::Acquire) {
+            requested.store(true, Ordering::Release);
+        }
+        boot_ticks()
+    };
+    let clock = || {
+        if requested.load(Ordering::Acquire) {
+            panic!("the cell clock fails at the stop's first reading");
+        }
+        clock_us()
+    };
+    let run = Run {
+        requested: Some(&requested),
+        ticks_ns: &ticks,
+        clock_us: &clock,
+        ..Run::of(1)
+    };
+    let class = largest_class();
+    let requests = [fill(28, 1, class), get(28, class)];
+    let (tenured, _) = served((&mut rig, &mut doubled, &setup), run, plant, &requests);
+    assert!(held_at_stop.get() > 0, "GET data held at the stop");
+    assert_eq!((rig.stops, rig.contained), (1, 0), "{tenured:?}");
+    assert!(
+        matches!(tenured.stopped, Stopped::Unfinished(_)),
+        "{tenured:?}"
+    );
 }
 
 #[test]

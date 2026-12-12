@@ -791,21 +791,23 @@ fn the_slot_pool_keeps_a_free_slot_beside_every_resident_key_put_and_retired_obj
         bytes: 128 << 20,
         ..shape()
     };
-    for (fills, admitted) in [(retired, true), (retired + 1, false)] {
-        let pattern = Pattern {
-            fills: fills - 1,
-            invalidations: 1,
-        };
-        let sized = sizing::sized(&roomy, pattern, &BOUNDS);
-        let built = (sized.as_ref().map_err(String::clone))
-            .and_then(|sized| sizing::storage(&roomy, pattern, &sized.layout).map(|_| ()));
-        let refused = built.as_ref().err().cloned().unwrap_or_default();
-        assert_eq!(built.is_ok(), admitted, "{fills}: {refused}");
-        assert_eq!(sized.is_ok(), admitted, "{fills}: refused at the sizing");
-        assert!(
-            admitted || refused.contains("slots for retired objects"),
-            "{refused}"
-        );
+    let within = Pattern {
+        fills: retired - 1,
+        invalidations: 1,
+    };
+    let layout = sizing::sized(&roomy, within, &BOUNDS).unwrap().layout;
+    assert!(sizing::storage(&roomy, within, &layout).is_ok());
+    let past = Pattern {
+        fills: retired,
+        ..within
+    };
+    let refusals = [
+        sizing::sized(&roomy, past, &BOUNDS).map(|_| ()),
+        sizing::storage(&roomy, past, &layout).map(|_| ()),
+    ];
+    for refused in refusals {
+        let refused = refused.err().unwrap_or_default();
+        assert!(refused.contains("slots for retired objects"), "{refused}");
     }
 }
 
