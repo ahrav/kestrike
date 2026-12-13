@@ -269,7 +269,10 @@ pub(crate) fn xattr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Resul
 /// component, so a symlink anywhere in `path` fails with `ELOOP`; the open
 /// is read-only with `O_DIRECTORY` and `O_CLOEXEC`.
 pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    open_nofollow(path, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+
+pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File> {
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
     openat2(libc::AT_FDCWD, path, flags, 0, resolve)
 }
@@ -386,13 +389,25 @@ pub(crate) fn rmdir(dir: &File, name: &CStr) -> io::Result<()> {
 /// `identity` returns the device and inode for `name` in `dir`. If `name`
 /// is a symlink, the pair identifies the link itself.
 pub(crate) fn identity(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
+    status(dir, name).and_then(|status| identified(&status))
+}
+
+/// `directory` returns the pair [`identity`] returns when `name` in `dir`
+/// is a directory, and `None` for an entry of another type.
+pub(crate) fn directory(dir: &File, name: &CStr) -> io::Result<Option<(u64, u64)>> {
+    let status = status(dir, name)?;
+    let named = identified(&status)?;
+    Ok((status.st_mode & libc::S_IFMT == libc::S_IFDIR).then_some(named))
+}
+
+fn status(dir: &File, name: &CStr) -> io::Result<libc::stat> {
     // SAFETY: `stat` is plain integers, for which all zeros is valid.
     let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
     let flags = libc::AT_SYMLINK_NOFOLLOW;
     // SAFETY: `name` outlives the call, and `status` provides writable
     // storage for one `libc::stat`.
     result(unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &raw mut status, flags) })?;
-    identified(&status)
+    Ok(status)
 }
 
 pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
@@ -1542,7 +1557,7 @@ pub(crate) mod tests {
         const ID: &str = "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent";
         let _processes = processes();
         assert_eq!(std::thread::current().name(), Some(ID));
-        if child::is_child(ID) {
+        if crate::store::fixture::is_child_alone(ID) {
             child::report(&child::entered(ID));
             let mut program = Command::new("/bin/sh");
             program.args(["-c", "echo gate $$; exit 7"]);
@@ -1989,6 +2004,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_gate_and_no_orphan_body() {
+        let _processes = processes();
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        for case in [
+            "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent",
+            "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error",
+        ] {
+            let output = Command::new(&exe)
+                .args([case, "--test-threads=1", "--nocapture"])
+                .env("EXACT_CHILD", case)
+                .stdin(Stdio::null())
+                .output()
+                .expect("premise: the test executable starts");
+            let refused = String::from_utf8_lossy(&output.stderr).contains(&format!(
+                "the marker names {case} in a process that runs other cases"
+            ));
+            assert!(
+                !output.status.success() && refused,
+                "the case's body ran in the process that inherited its marker: {output:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption() {
         use std::os::fd::AsRawFd;
         const ID: &str =
@@ -2428,7 +2467,7 @@ pub(crate) mod tests {
             return;
         }
         assert_eq!(std::thread::current().name(), Some(ID));
-        if !child::is_child(ID) {
+        if !crate::store::fixture::is_child_alone(ID) {
             let lowered = ["-c", "ulimit -f 1 && exec \"$0\" \"$@\""];
             let outcome =
                 ExactChild::spawn_under_through(Launch::spawn, "/bin/sh", &lowered, ID, &[])

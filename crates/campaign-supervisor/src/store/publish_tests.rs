@@ -1474,6 +1474,26 @@ fn a_tree_removal_reads_no_entry_of_its_path_s_parent() {
 }
 
 #[test]
+fn a_tree_removal_follows_no_symlink_in_its_parent_s_path() {
+    let case = Case::new();
+    let (real, link) = (case.root.join("real"), case.root.join("link"));
+    std::os::unix::fs::symlink(&real, &link).expect("a link to a directory");
+    for tree in ["tree", "below/tree"] {
+        fs::create_dir_all(real.join(tree)).expect("the tree is made");
+        fs::write(real.join(tree).join("file"), b"file").expect("a file in the tree");
+        let removal = super::remove_tree(&link.join(tree));
+        assert_eq!(
+            (
+                removal.map_err(|error| error.raw_os_error()),
+                fs::read(real.join(tree).join("file")).ok().as_deref()
+            ),
+            (Err(Some(libc::ELOOP)), Some(&b"file"[..])),
+            "the removal's result through a symlink above {tree}, and the file behind the link"
+        );
+    }
+}
+
+#[test]
 fn a_tree_removal_holds_no_list_of_a_directory_s_entries() {
     const ID: &str = "store::publish_tests::a_tree_removal_holds_no_list_of_a_directory_s_entries";
     const ENTRIES: usize = 40_000;

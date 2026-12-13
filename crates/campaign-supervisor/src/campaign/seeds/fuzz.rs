@@ -405,8 +405,8 @@ fn foreign(name: &str) -> io::Error {
 ///
 /// The record is `<inode>` and one newline. The field must match its
 /// parsed `u64`'s `to_string()` output.
-fn pending(root: &Path) -> io::Result<Option<u64>> {
-    let bytes = match crate::store::read_entry_host(&root.join(PENDING), 64) {
+fn pending(root: &crate::store::HeldDir) -> io::Result<Option<u64>> {
+    let bytes = match root.read(&entry(PENDING), 64) {
         Ok(None) => return Ok(None),
         Ok(Some(bytes)) => bytes,
         Err(crate::store::Unreadable::Io(error)) => return Err(error),
@@ -430,12 +430,9 @@ fn pending(root: &Path) -> io::Result<Option<u64>> {
 }
 
 /// Syncing `root` makes removal of [`PENDING`] durable.
-fn settled(root: &Path) -> io::Result<()> {
-    let record = root.join(PENDING);
-    crate::step::call(crate::step::Step::Unlink, || {
-        crate::store::remove_host(&record)
-    })?;
-    crate::store::sync_parent(&record)
+fn settled(root: &crate::store::HeldDir) -> io::Result<()> {
+    root.remove(&entry(PENDING))?;
+    root.sync()
 }
 
 /// On success, `root` contains `corpus/`. Recovery compares `corpus/`
@@ -450,58 +447,56 @@ fn settled(root: &Path) -> io::Result<()> {
 /// neither; the recovery then keeps every directory and the record.
 /// Recovery propagates errors from restoring `corpus.old` to `corpus/`.
 fn recovered(root: &Path) -> io::Result<()> {
-    let (corpus, old) = (root.join("corpus"), root.join("corpus.old"));
+    let held = crate::store::HeldDir::open(root)?;
+    let (corpus, old) = (entry("corpus"), entry("corpus.old"));
     let unresolved = |state: &str| {
         let reason = format!("a swap is pending and {state}: every corpus directory is kept");
         io::Error::new(io::ErrorKind::InvalidData, reason)
     };
-    let back = || crate::store::HeldDir::open(root)?.moved(&entry("corpus.old"), &entry("corpus"));
-    match pending(root)? {
-        Some(inode) if crate::store::directory_host(&corpus, inode)? => {
-            crate::store::sync_parent(&corpus)?;
-            settled(root)?;
+    let recorded = match pending(&held)? {
+        Some(inode) => Some((held.identity()?.0, inode)),
+        None => None,
+    };
+    let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
+    match (recorded, current.is_some(), backup.is_some()) {
+        (Some(_), true, _) if recorded == current => {
+            held.sync()?;
+            settled(&held)?;
         }
-        Some(_) => {
-            match (present_host(&corpus)?, present_host(&old)?) {
-                (true, true) => {
-                    return Err(unresolved(
-                        "corpus is another directory than the recorded one",
-                    ));
-                }
-                (false, false) => return Err(unresolved("the root holds no corpus")),
-                (false, true) => {
-                    back()?;
-                    crate::store::sync_parent(&corpus)?;
-                }
-                (true, false) => {}
-            }
-            settled(root)?;
+        (Some(_), true, true) => {
+            return Err(unresolved(
+                "corpus is another directory than the recorded one",
+            ));
         }
-        None => {
-            if !present_host(&corpus)? && present_host(&old)? {
-                back()?;
-            }
+        (Some(_), false, false) => return Err(unresolved("the root holds no corpus")),
+        (Some(_), false, true) => {
+            held.moved(&old, &corpus)?;
+            held.sync()?;
+            settled(&held)?;
         }
+        (Some(_), true, false) => settled(&held)?,
+        (None, false, true) => held.moved(&old, &corpus)?,
+        (None, false, false) => held.create_dir(&corpus)?,
+        (None, true, _) => {}
     }
-    crate::store::create_dirs(&corpus)?;
-    crate::store::remove_host(&root.join(format!("{PENDING}.tmp")))?;
-    remove_tree(&root.join("corpus.new"))?;
-    remove_tree(&old)
+    held.remove(&entry(&format!("{PENDING}.tmp")))?;
+    held.remove_tree(&entry("corpus.new"))?;
+    held.remove_tree(&old)
 }
 
 fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
-    let (corpus, new) = (root.join("corpus"), root.join("corpus.new"));
     let (current, old, candidate) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
     merged.sync_filesystem()?;
-    if !merged.named_by(&new)? {
+    let held = crate::store::HeldDir::open(root)?;
+    let named = |name| Ok::<_, io::Error>(held.directory(name)? == Some(merged.identity()));
+    if !named(&candidate)? {
         return Err(foreign("corpus.new"));
     }
-    let held = crate::store::HeldDir::open(root)?;
     let record = format!("{}\n", merged.identity().1);
-    crate::store::replace_host(&root.join(PENDING), record.as_bytes())?;
+    held.replace(&entry(PENDING), record.as_bytes())?;
     held.moved(&current, &old)?;
     let installed = held.moved(&candidate, &current).and_then(|()| {
-        if merged.named_by(&corpus)? {
+        if named(&current)? {
             return Ok(());
         }
         Err(foreign("corpus"))
@@ -512,7 +507,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
                 held.exchanged(&current, &old)?;
                 match held.moved(&old, &candidate) {
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                        crate::store::sync_parent(&corpus)?;
+                        held.sync()?;
                         return Err(refused);
                     }
                     moved => moved?,
@@ -520,13 +515,13 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
             }
             restored => restored?,
         }
-        crate::store::sync_parent(&corpus)?;
-        settled(root)?;
+        held.sync()?;
+        settled(&held)?;
         return Err(refused);
     }
-    crate::store::sync_parent(&corpus)?;
-    settled(root)?;
-    remove_tree(&root.join("corpus.old"))
+    held.sync()?;
+    settled(&held)?;
+    held.remove_tree(&old)
 }
 
 fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {

@@ -1241,7 +1241,9 @@ A run goes through these steps:
    swap: where `corpus.swap` stands, `corpus/` is kept only when it is
    the directory that file records, and a root that holds another
    directory at `corpus/` beside `corpus.old/` ends the run with exit 4
-   and every corpus directory as it stands. It makes `findings.jsonl`
+   and every corpus directory as it stands. An entry at `corpus` or
+   `corpus.old` that is no directory ends the run with exit 4 before
+   anything is renamed or removed. It makes `findings.jsonl`
    and the key counts agree with the
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.

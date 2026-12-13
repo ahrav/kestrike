@@ -611,24 +611,21 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
     swap.unwrap().unwrap();
     let steps = [
         Step::Sync,
-        Step::Check,
         Step::Open,
+        Step::Check,
         Step::Sync,
         Step::Rename,
-        Step::Open,
         Step::Sync,
         Step::Rename,
         Step::Rename,
         Step::Check,
-        Step::Open,
         Step::Sync,
         Step::Unlink,
-        Step::Open,
         Step::Sync,
         Step::Unlink,
     ];
     assert_eq!(reached, steps);
-    let kept = [["old"; 9].as_slice(), ["merged"; 7].as_slice()].concat();
+    let kept = [["old"; 8].as_slice(), ["merged"; 5].as_slice()].concat();
     for (at, kept) in kept.into_iter().enumerate() {
         for kill in 0.. {
             assert!(cut(Some(at)).0.is_none(), "the swap is cut at step {at}");
@@ -660,7 +657,7 @@ fn a_failed_lookup_in_recovery_keeps_every_copy() {
         std::fs::write(root.join(name).join(file), file).unwrap();
     }
     let before = snapshot(&root);
-    for (at, step) in [(1, Step::Stat), (2, Step::Stat), (4, Step::Rename)] {
+    for (at, step) in [(2, Step::Check), (3, Step::Check), (4, Step::Rename)] {
         let failed = [(at, Outcome::Errno(libc::EIO))];
         let (recovery, reached) = scripted(failed, || recovered(&root));
         assert!(recovery.unwrap().is_err(), "step {at}");
@@ -2237,4 +2234,115 @@ fn a_merge_s_cleanup_leaves_a_directory_that_takes_its_name_behind_its_compariso
         "whether the cleanup failed, and the file of the directory that took its name"
     );
     assert!(names(&root.join("aside")).is_empty());
+}
+
+#[test]
+fn a_recovery_changes_no_root_whose_corpus_name_holds_another_entry_than_a_directory() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let place = |name: &str, link: bool| match link {
+        true => std::os::unix::fs::symlink(root.join("target"), root.join(name)).unwrap(),
+        false => std::fs::write(root.join(name), "file").unwrap(),
+    };
+    let placed = [
+        ("corpus", false),
+        ("corpus.old", false),
+        ("corpus.old", true),
+    ];
+    for record in [Some("1\n"), None] {
+        for (name, link) in placed {
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::create_dir_all(root.join("target")).unwrap();
+            std::fs::write(root.join("target/input"), "input").unwrap();
+            place(name, link);
+            if let Some(record) = record {
+                std::fs::write(root.join("corpus.swap"), record).unwrap();
+            }
+            let (before, entries) = (snapshot(&root), names(&root));
+            let label = format!("record {record:?}, {name} of {entries:?}");
+            let held = recovered(&root).expect_err(&label);
+            assert_eq!(
+                (snapshot(&root), names(&root)),
+                (before, entries),
+                "{label}: the recovery changed the root"
+            );
+            assert!(
+                matches!(
+                    (held.kind(), held.raw_os_error()),
+                    (io::ErrorKind::InvalidData, _) | (_, Some(libc::ENOTDIR | libc::ELOOP))
+                ),
+                "{label}: {held}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_swap_and_a_recovery_change_the_root_they_opened_alone() {
+    let case = Case::new();
+    let (root, aside) = (case.root.join("fuzz"), case.root.join("aside"));
+    let place = |root: &Path| {
+        for (name, file) in [("corpus.new", "theirs"), ("corpus.old", "kept")] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join(file), file).unwrap();
+        }
+    };
+    let theirs: crate::store::fixture::Snapshot = [
+        ("corpus.new", None),
+        ("corpus.new/theirs", Some(b"theirs".to_vec())),
+        ("corpus.old", None),
+        ("corpus.old/kept", Some(b"kept".to_vec())),
+    ]
+    .map(|(path, bytes)| (PathBuf::from(path), bytes))
+    .into();
+    let merged = merged_root(&root);
+    let (from, to) = (root.clone(), aside.clone());
+    let (mut checks, mut placed) = (0, false);
+    let swap = crate::store::fixture::observed(
+        move |step| {
+            checks += usize::from(step == Step::Check);
+            if checks == 2 && step != Step::Check && !placed {
+                placed = true;
+                std::fs::rename(&from, &to).unwrap();
+                place(&from);
+            }
+        },
+        || swapped(&root, &merged),
+    );
+    swap.expect("the swap of the root it opened");
+    assert_eq!(
+        (snapshot(&root), names(&aside)),
+        (theirs.clone(), vec!["corpus".to_owned()]),
+        "the directory that took the root's path behind the swap's comparison, and the root \
+         the swap opened"
+    );
+    assert_eq!(snapshot(&aside.join("corpus")), corpus("merged"));
+
+    for directory in [&root, &aside] {
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    for (name, file) in [("corpus.old", "old"), ("corpus.new", "merged")] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join(file), file).unwrap();
+    }
+    let (from, to) = (root.clone(), aside.clone());
+    let mut placed = false;
+    let recovery = crate::store::fixture::observed(
+        move |step| {
+            if step == Step::Rename && !placed {
+                placed = true;
+                std::fs::rename(&from, &to).unwrap();
+                place(&from);
+            }
+        },
+        || recovered(&root),
+    );
+    recovery.expect("the recovery of the root it opened");
+    assert_eq!(
+        (snapshot(&root), names(&aside)),
+        (theirs, vec!["corpus".to_owned()]),
+        "the directory that took the root's path ahead of the recovery's rename, and the root \
+         the recovery opened"
+    );
+    assert_eq!(snapshot(&aside.join("corpus")), corpus("old"));
 }

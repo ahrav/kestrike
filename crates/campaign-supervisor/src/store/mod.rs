@@ -137,7 +137,7 @@ pub use self::host::{
     present_host, private_dir, read_host, regular_files, remove_host, remove_tree, rename_host,
     replace_host, subdirectories, sync_parent, trim_host, vacant_entry,
 };
-pub use self::host::{directory_host, names_host, read_entry_host, typed_host};
+pub use self::host::{names_host, typed_host};
 pub use self::name::Name;
 #[cfg(test)]
 pub(crate) use self::publish::COPY_CHUNK;

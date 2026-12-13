@@ -172,13 +172,26 @@ pub(crate) fn selects_alone(id: &str, arguments: &[String]) -> bool {
 /// [`kept_threads::child::enters`] can propagate a panic. If it returns
 /// `true`, [`selects_alone`] must also return `true`.
 pub(crate) fn enters_alone(id: &str, deadline: std::time::Duration) -> bool {
-    let entered = kept_threads::child::enters(id, deadline);
+    alone(id, kept_threads::child::enters(id, deadline))
+}
+
+/// As [`kept_threads::child::is_child`], for a case that branches into
+/// a child body that changes or replaces its whole process.
+///
+/// # Panics
+///
+/// If the marker names `id`, [`selects_alone`] must return `true`.
+pub(crate) fn is_child_alone(id: &str) -> bool {
+    alone(id, kept_threads::child::is_child(id))
+}
+
+fn alone(id: &str, child: bool) -> bool {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(
-        !entered || selects_alone(id, &arguments),
+        !child || selects_alone(id, &arguments),
         "the marker names {id} in a process that runs other cases: {arguments:?}"
     );
-    entered
+    child
 }
 
 /// A test's own directory, removed on drop, and its mode-0700 `state`
