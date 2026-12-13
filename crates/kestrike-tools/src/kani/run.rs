@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use super::declaration::{BatchFiles, Declaration, batch_files, batches, declaration};
 use super::evidence::{Entry, Evidence};
+use super::top::{CEILING, ceiling};
 use super::{KINDS, RUN_RECORD, WORKERS, is_batch_file, located_batch};
 use crate::decimal::nearest_double;
 use crate::environ::Environ;
@@ -548,20 +549,22 @@ struct Git<'a> {
 }
 
 impl Git<'_> {
-    /// `at` runs `git LEAD... -C TOP WORDS...` with inherited standard input and captures both output
-    /// streams. If the child still runs at `limit`, `at` kills and reaps it, then returns the refusal
-    /// `git WORDS did not end within N seconds` with no output.
     fn at(&self, top: &Path, lead: &[&str], words: &[&str]) -> Result<Output, Error> {
         refuse_ignored_sigchld().map_err(failure)?;
+        let ceiling = ceiling(top, self.environ).map_err(failure)?;
         let child = crate::git::spawned(self.environ, "git", |command| {
             command
                 .args(lead)
                 .arg("-C")
                 .arg(top)
+                .arg("--work-tree=.")
                 .args(words)
                 .stdin(Stdio::inherit())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            if let Some(ceiling) = &ceiling {
+                command.env(CEILING, ceiling);
+            }
             Ok(())
         })
         .map_err(|error| os(Path::new("git"), error))?;
