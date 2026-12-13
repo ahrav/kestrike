@@ -5,7 +5,7 @@
 //! entries than its commit holds, so each arm of the replay's row starts only behind this
 //! comparison.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
@@ -41,7 +41,10 @@ type Held = BTreeMap<String, (String, String)>;
 /// else, byte for byte. `chaos/` holds no symbolic link and no entry of a further kind, in
 /// `records` and in `tree`, and the walk follows none. Each receipt the replay judges names its
 /// run's evidence below `chaos/`. Each path of the judges' digest holds the blob of `judged` in
-/// `tree`, and no entry where `judged` holds none. At the tip both commits are the tip. At a
+/// `tree`, and no entry where `judged` holds none; `judged` holds a file or no entry at each
+/// such path and a directory or no entry at each directory above one, read by the type Git
+/// records for the entry, so a link or a directory that a checkout leaves out refuses as one
+/// the checkout holds. At the tip both commits are the tip. At a
 /// base `records` is the base and `judged` the tip, whose digest entries the hook has given the
 /// base's worktree: that overlay is the one place where an arm's worktree holds other entries
 /// than the arm's own commit. `faithful` opens each file once with symlink following disabled
@@ -58,7 +61,7 @@ pub(super) fn faithful(
     records: &Text,
     judged: &Text,
 ) -> Result<Result<(), String>, Ended> {
-    let held = match listed(environ, tree, records, &[CHAOS.to_owned()], true)? {
+    let held = match listed(environ, tree, records, &[CHAOS.to_owned()], WITH_TREES)? {
         Ok(held) => held,
         Err(reason) => return Ok(Err(reason)),
     };
@@ -68,10 +71,24 @@ pub(super) fn faithful(
         .iter()
         .map(|file| crate::judges::below_top(file))
         .collect();
-    let digest = match listed(environ, tree, judged, &sources, false)? {
+    let mut digest = match listed(environ, tree, judged, &sources, WITH_TREES)? {
         Ok(digest) => digest,
         Err(reason) => return Ok(Err(reason)),
     };
+    // Git lists a tree above a source and no other entry there, so each directory above a
+    // source that the listing lacks is read by its own path: a link, a file or no entry.
+    let unread: Vec<String> = unread(&digest, &sources).into_iter().collect();
+    if !unread.is_empty() {
+        match listed(environ, tree, judged, &unread, &[])? {
+            Ok(above) => {
+                if let Some(path) = above.keys().find(|path| !unread.contains(path)) {
+                    return Ok(Err(format!("unexpected git ls-tree record of {path}")));
+                }
+                digest.extend(above);
+            }
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
     Ok(whole(tree, records, &held)
         .and_then(|()| sourced(tree, judged, &digest, &sources))
         .map_err(|reason| {
@@ -83,23 +100,26 @@ pub(super) fn faithful(
         }))
 }
 
-/// `listed` reads the blobs of `commit` at and below `paths` with `git ls-tree -r -z --full-tree`,
-/// and with `-t`, where `trees` is set, each tree at and below them as well.
+/// The options with which [`listed`] reads each blob at and below its paths, each tree at and
+/// below them and each tree above them.
+const WITH_TREES: &[&str] = &["-r", "-t"];
+
+/// `listed` reads the entries of `commit` at `paths` with `git ls-tree -z --full-tree` and
+/// `options`: with [`WITH_TREES`] each blob and each tree at, below and above a path, and with
+/// no option the entry at each path alone, where no path lies below another.
 fn listed(
     environ: &Environ,
     tree: &Path,
     commit: &Text,
     paths: &[String],
-    trees: bool,
+    options: &[&str],
 ) -> Result<Result<Held, String>, Ended> {
     let commit = argument(commit);
-    let mut args: Vec<&OsStr> = ["ls-tree", "-r", "-z", "--full-tree"]
+    let mut args: Vec<&OsStr> = ["ls-tree", "-z", "--full-tree"]
         .iter()
+        .chain(options)
         .map(OsStr::new)
         .collect();
-    if trees {
-        args.push(OsStr::new("-t"));
-    }
     args.push(&commit);
     args.push(OsStr::new("--"));
     args.extend(paths.iter().map(OsStr::new));
@@ -298,20 +318,50 @@ fn evidenced(path: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// `sourced` compares `tree` at `names`, the paths of the judges' digest, with `held`, the blobs
-/// of `commit` at and below them.
+/// The directories above `name`, a path of plain names, from the top down.
+fn above(name: &str) -> impl Iterator<Item = &str> {
+    name.match_indices('/').map(|(at, _)| &name[..at])
+}
+
+/// `unread` gives, for each of `names`, the first directory above it at which `held`, a listing
+/// of `names` with trees, holds no tree. Git lists each tree it passes on the way to a path and
+/// no entry of another type there, so the commit holds at such a directory a link, a file,
+/// another entry that is no tree, or no entry. No path of the result lies below another.
+pub(super) fn unread(held: &Held, names: &[String]) -> BTreeSet<String> {
+    names
+        .iter()
+        .filter_map(|name| {
+            above(name).find(|directory| held.get(*directory).is_none_or(|(mode, _)| mode != TREE))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `sourced` compares `tree` at `names`, the paths of the judges' digest, with `held`: the
+/// entries of `commit` at and below them with each tree above one, and the entry at each
+/// directory of [`unread`]. The commit holds a directory or no entry at each directory above a
+/// name, and a file or no entry at the name. `tree` holds a directory or no entry where the
+/// commit holds a directory above a name, the commit's blob at a name, and no entry at a name
+/// the commit lacks.
 ///
 /// # Errors
 ///
-/// A blob of `held` below one of `names`, the refusal of [`unlinked`] for a name, the first name
-/// whose blob [`same`] refuses, and the first name that `tree` holds and `held` lacks.
+/// An entry of `held` below one of `names`. Then for each name in turn: the refusal of
+/// [`unlinked`]; the first directory above it where `commit` holds a symbolic link or another
+/// entry than a directory, or holds a directory where `tree` holds another entry than one; a
+/// name `commit` holds as a directory; a name whose blob [`same`] refuses; and a name that
+/// `tree` holds and `commit` lacks.
 pub(super) fn sourced(
     tree: &Path,
     commit: &Text,
     held: &Held,
     names: &[String],
 ) -> Result<(), String> {
-    if let Some(path) = held.keys().find(|path| !names.contains(path)) {
+    let directories: BTreeSet<&str> = names.iter().flat_map(|name| above(name)).collect();
+    let below = held
+        .keys()
+        .find(|path| !names.contains(path) && !directories.contains(path.as_str()));
+    if let Some(path) = below {
         return Err(format!(
             "the commit {} holds {path} below a path the replay reads as a file",
             short(commit)
@@ -319,7 +369,48 @@ pub(super) fn sourced(
     }
     for name in names {
         unlinked(tree, name)?;
+        // Whether the checkout holds each directory above `name` read so far.
+        let mut present = true;
+        for directory in above(name) {
+            match held.get(directory) {
+                None => break,
+                Some((mode, _)) if mode == TREE && !present => (),
+                Some((mode, _)) if mode == TREE => {
+                    match fs::symlink_metadata(tree.join(directory)) {
+                        Ok(status) if status.is_dir() => (),
+                        Err(error) if ignored(&error) => present = false,
+                        Err(error) => return Err(format!("{directory}: {error}")),
+                        Ok(_) => {
+                            return Err(format!(
+                                "the checkout holds another entry than a directory at \
+                                 {directory}, above {name}, and the commit {} holds a directory \
+                                 there",
+                                short(commit)
+                            ));
+                        }
+                    }
+                }
+                Some((mode, _)) => {
+                    return Err(format!(
+                        "the commit {} holds {} at {directory}, above {name}, and the replay \
+                         reads a judged source only below directories of its commit",
+                        short(commit),
+                        if mode == "120000" {
+                            "a symbolic link"
+                        } else {
+                            "another entry than a directory"
+                        }
+                    ));
+                }
+            }
+        }
         match held.get(name) {
+            Some((mode, _)) if mode == TREE => {
+                return Err(format!(
+                    "the commit {} holds a directory at {name}, a path the replay reads as a file",
+                    short(commit)
+                ));
+            }
             Some((mode, id)) => drop(same(tree, commit, name, mode, id)?),
             None => match fs::symlink_metadata(tree.join(name)) {
                 Err(error) if ignored(&error) => (),

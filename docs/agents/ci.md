@@ -4178,8 +4178,14 @@ above that path is a symbolic link in the tip's worktree or in the base's,
 so each read, removal and write stays inside its worktree.
 
 Each arm of the row replays only a checkout that holds the replay's inputs
-as its commit does. Before the replay starts at the tip, and before it
-starts at a base, the hook checks the worktree in this order. The receipt
+as its commit does, and the row starts no replay until both arms have
+passed this check. Ahead of the tip's replay the hook checks the tip's
+worktree and then each base: it makes a worktree at the base, gives it the
+tip's judged sources, checks it and removes it. A base that refuses there,
+or on an earlier ground of its checkout, leaves the tip unreplayed. Behind
+the tip's replay the hook makes each base's worktree again and checks it
+again before the base's replay starts in it. The check reads the worktree
+in this order. The receipt
 directory `chaos/receipts` stands in the worktree as a directory, and the
 arm's own commit holds a tree at that path. `chaos/` holds no symbolic link
 and no entry other than directories and regular files, and the walk follows
@@ -4194,7 +4200,14 @@ receipt the replay judges, a `.json` file of a directory of
 itself where it starts with a slash, so a run id that starts with a slash
 or holds a part `..` refuses the row. Each path the judges' digest covers
 holds the blob of the tip's commit, below directories that are no links,
-and holds no entry where the tip's commit holds none; the base's checkout
+and holds no entry where the tip's commit holds none. The hook reads the
+type Git records for the tip's commit at each such path and at each
+directory above it, with `git ls-tree -r -t -z --full-tree` and, for a
+directory that listing lacks, `git ls-tree -z --full-tree` at the directory.
+A commit that holds a directory at such a path, an empty one included, or a
+link or another entry than a directory above one, refuses the row, as does
+a worktree that holds another entry than a directory where the commit holds
+a directory above such a path. The base's checkout
 holds the tip's entries at those paths by then, so this compares the base's
 overlay with the tip's inputs. That overlay is the one place where an arm's
 worktree holds other entries than the arm's own commit. A worktree without

@@ -1286,3 +1286,102 @@ fn a_directory_alone_that_differs_between_the_trees_selects_the_replay() {
         assert_eq!(fx.worktrees(), 1);
     }
 }
+
+/// `with_directory` returns a commit behind `parent` whose tree is that of `commit` with one
+/// more entry: a tree without entries at `path`, a name of the top or of `chaos/`.
+fn with_directory(fx: &Fixture, commit: &str, parent: &str, path: &str) -> String {
+    let empty = tree_of(fx, "");
+    let records = |tree: &str, without: &str| -> String {
+        fx.git(&["ls-tree", tree])
+            .lines()
+            .filter(|record| !record.ends_with(&format!("\t{without}")))
+            .map(|record| format!("{record}\n"))
+            .collect()
+    };
+    let top = match path.strip_prefix("chaos/") {
+        Some(name) => {
+            let chaos = records(&format!("{commit}:chaos"), name);
+            let chaos = tree_of(fx, &format!("{chaos}040000 tree {empty}\t{name}\n"));
+            format!("{}040000 tree {chaos}\tchaos\n", records(commit, "chaos"))
+        }
+        None => format!("{}040000 tree {empty}\t{path}\n", records(commit, path)),
+    };
+    let top = tree_of(fx, &top);
+    fx.git(&["commit-tree", "-p", parent, "-m", "a directory", &top])
+}
+
+/// The tip's commit holds a tree without entries at `Cargo.lock`, a path of the judges' digest.
+/// A checkout holds no entry for such a tree, as it holds none where the commit holds no entry,
+/// and the row reads the commit's entry by its type: it refuses the tip before the replay
+/// starts. The same tree with no entry at the path is replayed.
+#[test]
+fn a_directory_the_commit_holds_at_a_judged_source_s_path_refuses_the_replay() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let changed = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let run = fx.push(&[(&changed, &clean)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&counted(&clean, 0, 0)),
+        "{}",
+        run.stderr
+    );
+    let tip = with_directory(&fx, &changed, &clean, "Cargo.lock");
+    let kind = fx.git(&["cat-file", "-t", &format!("{tip}:Cargo.lock")]);
+    assert_eq!(kind, "tree", "the tip's commit holds the directory");
+    let run = fx.push(&[(&tip, &clean)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let start = format!(
+        "tip {}: {DIFFERS}the commit {} holds a directory at Cargo.lock, a path the replay \
+         reads as a file; ",
+        &tip[..12],
+        &tip[..12]
+    );
+    assert!(failure.starts_with(&start), "{}", run.stderr);
+    assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+/// The tip's checkout is that of its commit and its replay would print one diagnostic, which the
+/// hook writes to standard output where the row refuses behind the tip's replay. The base's
+/// commit holds a directory its checkout lacks, so the base's check refuses: the row reads both
+/// checkouts ahead of either replay, starts none and prints no diagnostic of the tip.
+#[test]
+fn a_base_whose_checkout_refuses_leaves_the_tip_unreplayed() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let printed = format!("chaos-receipt-replay: {UNBUILT}\n{}", completion(1));
+    let run = fx.push(&[(&stale, &clean)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        refused(&run),
+        [format!(
+            "refs/heads/x: remote base {}: new: {UNBUILT}",
+            &clean[..12]
+        )],
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.stdout, printed, "the tip's replay ran: {}", run.stderr);
+
+    let deeper = with_directory(&fx, &clean, &clean, "chaos/empty");
+    let run = fx.push(&[(&stale, &deeper)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let start = format!(
+        "refs/heads/x: remote base {}: {DIFFERS}the checkout holds no directory at \
+         chaos/empty, and the commit {} holds one there; ",
+        &deeper[..12],
+        &deeper[..12]
+    );
+    assert!(failure.starts_with(&start), "{}", run.stderr);
+    assert_eq!(run.stdout, "", "no replay ran: {}", run.stderr);
+    assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Held, TREE, blob_id, entries, sourced, whole};
+use super::{Held, TREE, blob_id, entries, sourced, unread, whole};
 use crate::text::Text;
 
 const COMMIT: &str = "1111111111111111111111111111111111111111";
@@ -456,5 +456,78 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
              judged source only below directories of the worktree's own"
         ))
     );
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// The commit's entry at a path of the judges' digest is a file or none, and at each directory
+/// above one a directory or none, by the type Git records. A checkout holds no directory for a
+/// tree without files and, under sparse patterns, no link the commit holds above a source, so
+/// the worktree reads as it does where the commit holds no entry: a directory at a source's
+/// path, a link above a source and a file above a source each refuse there. A file the checkout
+/// holds where the commit holds a directory above a source refuses, and a directory the
+/// checkout lacks refuses through the source alone.
+#[test]
+fn a_committed_source_is_a_file_below_directories_by_the_types_git_records() {
+    let scratch = scratch();
+    let tree = scratch.join("tree");
+    let sources = "crates/kestrike-tools/src/chaos_judges";
+    let names = [SOURCE.to_owned(), LOCK.to_owned()];
+    let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names);
+    let tree_at = |path: &str| (path.to_owned(), (TREE.to_owned(), id(b"tree")));
+    fs::create_dir_all(&tree).expect("made");
+
+    // The worktree holds neither source, as a checkout of each commit below leaves it.
+    let absent = Held::new();
+    assert_eq!(judged(&absent), Ok(()));
+    let mut empty = held(&[(SOURCE, "100644", b"j\n")]);
+    empty.extend([tree_at(SOURCE)]);
+    assert_eq!(
+        judged(&empty),
+        Err(format!(
+            "the commit 111111111111 holds a directory at {SOURCE}, a path the replay reads as \
+             a file"
+        ))
+    );
+    let above = |mode: &str, found: &str| {
+        let mut held = held(&[(sources, mode, b"x")]);
+        assert_eq!(
+            unread(&held, &names),
+            [sources.to_owned()].into(),
+            "the listing with trees holds no entry at {sources}"
+        );
+        held.remove(sources);
+        assert_eq!(unread(&held, &names), [sources.to_owned()].into());
+        held.insert(sources.to_owned(), (mode.to_owned(), id(b"x")));
+        assert_eq!(
+            judged(&held),
+            Err(format!(
+                "the commit 111111111111 holds {found} at {sources}, above {SOURCE}, and the \
+                 replay reads a judged source only below directories of its commit"
+            ))
+        );
+    };
+    above("120000", "a symbolic link");
+    above("100644", "another entry than a directory");
+    above("160000", "another entry than a directory");
+
+    // Every directory above the source is a tree of the commit: none is unread, and a
+    // directory the checkout lacks refuses through the source's blob alone.
+    let whole = held(&[(SOURCE, "100644", b"j\n")]);
+    assert_eq!(unread(&whole, &names), [].into());
+    assert_eq!(judged(&whole), lacks(SOURCE, b"j\n"));
+    let mut directories = whole.clone();
+    directories.remove(SOURCE);
+    assert_eq!(judged(&directories), Ok(()));
+    write(&tree, sources, b"a file\n");
+    assert_eq!(
+        judged(&directories),
+        Err(format!(
+            "the checkout holds another entry than a directory at {sources}, above {SOURCE}, \
+             and the commit 111111111111 holds a directory there"
+        ))
+    );
+    fs::remove_file(tree.join(sources)).expect("removed");
+    write(&tree, SOURCE, b"j\n");
+    assert_eq!(judged(&whole), Ok(()));
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }

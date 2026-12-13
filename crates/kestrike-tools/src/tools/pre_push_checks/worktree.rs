@@ -591,11 +591,42 @@ fn checks_in(
             say(&format!("pre-push: {}: {line}", short(tip))).map_err(Ended::Stream)?;
             continue;
         }
-        if *check == Check::Replay
-            && let Err(reason) = fidelity::faithful(environ, tree, tip, tip)?
-        {
-            failures.push(format!("{command}: tip {}: {reason}", short(tip)));
-            continue;
+        if *check == Check::Replay {
+            if let Err(reason) = fidelity::faithful(environ, tree, tip, tip)? {
+                failures.push(format!("{command}: tip {}: {reason}", short(tip)));
+                continue;
+            }
+            // Each base is made ready and checked in a worktree of its own before the tip's
+            // replay starts, so a base that refuses ahead of its replay leaves the row with no
+            // replay at either arm.
+            let mut unready = Vec::new();
+            for pair in plan.comparisons(tip, *check) {
+                let (label, base) =
+                    match labelled(&command, &pair.reference, pair.base.as_ref(), pair.new_ref) {
+                        Ok(named) => named,
+                        Err(reason) => {
+                            unready.push(reason);
+                            continue;
+                        }
+                    };
+                say(&format!("pre-push: {}: {label}", short(tip))).map_err(Ended::Stream)?;
+                if pair.new_ref
+                    && let Err(reason) = fresh_base(environ, tree, base, tip)?
+                {
+                    unready.push(format!("{label}: {reason}"));
+                    continue;
+                }
+                let arms = Arms {
+                    tip_tree: tree,
+                    tip,
+                    base,
+                };
+                unready.extend(base_results(environ, top, &arms, *check, None, &label)?);
+            }
+            if !unready.is_empty() {
+                failures.extend(unready);
+                continue;
+            }
         }
         let paired = compared(*check);
         let output = paired
@@ -699,28 +730,23 @@ fn checks_in(
             match report {
                 Ok(report) => {
                     for pair in plan.comparisons(tip, *check) {
-                        let source = if pair.new_ref {
-                            "new ref, origin/main merge base"
-                        } else {
-                            "remote base"
+                        let (label, base) = match labelled(
+                            &command,
+                            &pair.reference,
+                            pair.base.as_ref(),
+                            pair.new_ref,
+                        ) {
+                            Ok(named) => named,
+                            Err(reason) => {
+                                failures.push(reason);
+                                continue;
+                            }
                         };
-                        let Some(base) = &pair.base else {
-                            failures.push(format!(
-                                "{command}: {}: {source} unavailable",
-                                pair.reference
-                            ));
-                            continue;
-                        };
-                        let label =
-                            format!("{command}: {}: {source} {}", pair.reference, short(base));
-                        say(&format!("pre-push: {}: {label}", short(tip)))
-                            .map_err(Ended::Stream)?;
-                        if *check == Check::Replay
-                            && pair.new_ref
-                            && let Err(reason) = fresh_base(plan.environ(), tree, base, tip)?
-                        {
-                            failures.push(format!("{label}: {reason}"));
-                            continue;
+                        // The replay's row names each base and reads its freshness ahead of
+                        // the tip's replay.
+                        if *check != Check::Replay {
+                            say(&format!("pre-push: {}: {label}", short(tip)))
+                                .map_err(Ended::Stream)?;
                         }
                         let arms = Arms {
                             tip_tree: tree,
@@ -732,7 +758,7 @@ fn checks_in(
                             top,
                             &arms,
                             *check,
-                            &report,
+                            Some(&report),
                             &label,
                         )?);
                     }
@@ -754,6 +780,32 @@ fn checks_in(
         }
     }
     Ok(failures)
+}
+
+/// `labelled` names the comparison of `command` at the ref `reference` with `base`: the label the
+/// hook's lines and reasons start with, and the base's commit.
+///
+/// # Errors
+///
+/// The reason that refuses the row for a ref whose base is unavailable.
+fn labelled<'a>(
+    command: &str,
+    reference: &Text,
+    base: Option<&'a Text>,
+    new_ref: bool,
+) -> Result<(String, &'a Text), String> {
+    let source = if new_ref {
+        "new ref, origin/main merge base"
+    } else {
+        "remote base"
+    };
+    match base {
+        Some(base) => Ok((
+            format!("{command}: {reference}: {source} {}", short(base)),
+            base,
+        )),
+        None => Err(format!("{command}: {reference}: {source} unavailable")),
+    }
 }
 
 /// The launcher and the base Cargo run both build in a private worktree. Only a fresh target
@@ -1109,12 +1161,18 @@ fn older_than_validator(
         .map_err(|reason| format!("{label}: {reason}")))
 }
 
+/// `base_results` makes a worktree at the base of `arms`, readies it for `check` and removes
+/// it. With the tip's report in `tip` it runs the check there and returns each reason by which
+/// that report refuses the row against the base's. With no report, which the replay's row
+/// gives ahead of the tip's replay, it starts no check and returns the reasons that refuse the
+/// base ahead of one: those of the checkout, of the marker, of the tip's judged sources it gives
+/// the base and of [`fidelity::faithful`].
 fn base_results(
     environ: &Environ,
     top: &Path,
     arms: &Arms<'_>,
     check: Check,
-    tip: &comparison::Report,
+    tip: Option<&comparison::Report>,
     label: &str,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
@@ -1124,6 +1182,7 @@ fn base_results(
         base,
     } = *arms;
     let skipped = |why: &str| -> Result<Vec<String>, Ended> {
+        let tip = tip.expect("only the replay's row readies a base ahead, and it skips none");
         say(&format!("pre-push: {label}: {why}, so {}", alone(check))).map_err(Ended::Stream)?;
         Ok(tip
             .refusals(&comparison::Report::empty(check))
@@ -1201,6 +1260,9 @@ fn base_results(
         {
             return Ok(vec![format!("{label}: {reason}")]);
         }
+        let Some(tip) = tip else {
+            return Ok(Vec::new());
+        };
         let file = comparison::capture(&tree)
             .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
         let (program, args) = if row.image {
