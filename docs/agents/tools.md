@@ -1204,11 +1204,14 @@ deadline. It opens a process descriptor after launch
 and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
-second signal. Where the kernel's `waitid` takes no process descriptor, or the descriptor's wait
-fails with an error other than `ESRCH` or `ECHILD`, which count as the child's reap, the
-supervisor polls for the killed child's reap by its process ID within the five seconds the reap
-has from the signal. It reports a failed descriptor wait once the
-child is reaped, and that failure joined to the reap's failure or timeout otherwise. On error, a
+second signal, and the descriptor's wait can fail in three ways. `ESRCH` or `ECHILD` counts as
+the child's reap. `EINVAL` or `ENOSYS`, which a kernel whose `waitid` takes no process descriptor
+returns, makes the supervisor poll for the killed child's reap by its process ID and report the
+result of that reap alone. Every other error is kept: the supervisor makes no further descriptor
+wait, polls for the reap by the process ID, and reports the kept error once the child is reaped,
+and that error joined to the reap's failure or timeout otherwise. Each poll for a reap, the one
+behind a refused signal included, runs for five seconds from its start and then makes one more
+wait, and a reap that wait finds counts. On error, a
 direct-child reap and a bounded worker join can follow the deadline.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
@@ -2250,8 +2253,10 @@ writes what `cargo config get` prints. Both words start
 that child and the null device as its standard error, and read its standard output in the tool's own
 process: `printed` of `crates/kestrike-tools/src/tools/cargo_config/merged.rs` gives Cargo 60 seconds to
 exit and to end that output, and takes at most 1 MiB of it. An output past either bound ends the tool
-with exit 1 and one line. The tool `weaken-orderings` gives the Cargo it starts in its copy to the same
-`printed` and records the projection in its own evidence directory. The
+with exit 1 and one line. A Cargo that still runs at the 60 seconds gets SIGKILL and 10 seconds to be
+reaped; where that reap does not come, the line ends with
+`it stayed unreaped for 10 seconds after SIGKILL`. The tool `weaken-orderings` gives the Cargo it starts
+in its copy to the same `printed` and records the projection in its own evidence directory. The
 configuration holds every value Cargo merged from the files above `DIR` and under `CARGO_HOME`, a
 registry token and a proxy URL with credentials included, and Cargo's standard error lists the
 `CARGO_*` variables with their values. The tool writes none of it: a Cargo that fails ends the tool with
@@ -2279,8 +2284,10 @@ names its two profile variables and `CARGO_TARGET_DIR`. A command line of anothe
 usage.
 
 The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary over a stand-in `cargo`,
-and one case over the host's Cargo with a configuration file above the directory and one under a
-scratch `CARGO_HOME`. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
+two cases over the host's Cargo with a configuration file above the directory and a scratch
+`CARGO_HOME`, and one case the tool's `answer` under a limit of 2 seconds over a stand-in that stalls.
+The cases of `crates/kestrike-tools/src/tools/cargo_config/merged_tests.rs` hold the read to its limit
+and to the grace behind SIGKILL, over a scripted child and over a child of the host. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
 `crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
 `STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error. The cases of
 `crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the

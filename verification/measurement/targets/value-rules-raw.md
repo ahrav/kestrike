@@ -1,0 +1,51 @@
+# Value rules for the device-kind targets: the rules of `nvme` and `hdd` alone
+
+## The workload's figures
+
+- `volume_gib` and `population_objects`: On a rotating disk this span is a part of the platter, so a positioning there is shorter than across the whole disk. R is read on the same span.
+- `requests_per_second`: `nvme` takes the `ebs` figure; on `hdd`, half of the raw disk's random-read rate at queue depth 1 over the size mix, rounded down to a ten, on the slower of the kind's cells.
+
+## Rows
+
+| Id suffix | Raw counterpart |
+|---|---|
+| `hit-latency-p50` | `raw-read-p50` |
+| `hit-latency-p90` | `raw-read-p90` |
+| `hit-latency-p99` | `raw-read-p99` |
+| `hit-latency-large-p99` | `raw-read-large-p99` |
+| `fill-latency-p99` | `raw-write-p99` |
+| `hit-throughput` | `raw-read-rate` |
+| `fill-throughput` | `raw-write-rate` |
+| `first-recovered-hit` | none |
+| `origin-load` | none |
+| `refill-time` | `raw-write-rate` |
+
+The raw figures come from the raw mode of the measured run: the workload's object sizes, by its weights, read at uniform random offsets of the cell's span and written in sequence, straight to the device with no cache, after the span was written once. Where the workload file sets `rates.raw_flush`, each raw write of an object is followed by a flush, since a fill is acknowledged once its bytes are durable. A kind's workload file sets it where a device of the kind reports a volatile write cache. The latency figures use the workload's rate. The rate figures use a closed loop at the workload's concurrency.
+
+## Inputs of a value
+
+- **F**, the noise floor of a row on a cell:
+  - On a cell of another kind (`nvme`, `hdd`): the ten `noise` runs are raw-mode runs at the start commit. F is the largest distance from M of the row's raw counterpart, plus P × (F of the same row on the `ebs` cell ÷ M of that row on the `ebs` cell). For a row with no raw counterpart the first term is 0. For a row whose unit is a count of requests the second term is F of the same row on the `ebs` cell as it stands, with no quotient, so a row whose M on the `ebs` cell is 0 has an F on every kind. P is the row's base figure, defined per kind below.
+- **R**, the raw figure of a row on a cell: the median of the row's raw counterpart over the first five complete `characterization` runs.
+- **A**, what the cache adds to a latency row on `ebs`: B − R on the `ebs` cell for that row, and 0 where that difference is negative.
+- **Q**, the share of the raw rate the cache reaches on `ebs` for a throughput row: B ÷ R on the `ebs` cell for that row, and 1 where that quotient exceeds 1.
+
+## The value of a row
+
+### `nvme`: the level `ebs` delivers today, capped by the ceilings
+
+- P = B of the same row on the `ebs` cell, for every row.
+- For `hit-latency-p90`, `hit-latency-p99` and `hit-latency-large-p99` the value is the smaller of P + 2F and the ceiling for that quantile (1.0 ms, 3.0 ms, 5.0 ms).
+- For `first-recovered-hit` the value is the smaller of P + 2F and 15.0 s, the bound `scripts/hardware-profiles.json` states under `qualification.recovery.first_hit_s`.
+
+### `hdd`: one positioning of the disk a hit, and what the cache adds today
+
+Each cell of this kind takes R from its own disk.
+
+- Hit-latency rows and `fill-latency-p99`: P = R + A.
+- `hit-throughput` and `fill-throughput`: P = R × Q.
+- `refill-time`: P = B of `refill-time` on the `ebs` cell × (R of `raw-write-rate` on the `ebs` cell ÷ R of `raw-write-rate` on this cell).
+- `origin-load`: P = B of `origin-load` on the `ebs` cell.
+- `first-recovered-hit`: the value is 15.0 s, and F is P × (F ÷ M of the row on the `ebs` cell) with P = 15.0 s.
+
+The report on this kind states each measured hit latency beside the ceilings of `policy.json` as a fact. The rows above decide the kind's line.

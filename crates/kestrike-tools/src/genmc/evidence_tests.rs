@@ -242,7 +242,17 @@ fn every_shaping_table_and_build_key_is_named_in_order() {
          build.rustc-wrapper, build.rustc-workspace-wrapper, build.target, build.target-dir, \
          build.build-dir, build.rustflags, build.rustdocflags"
     );
-    for table in ["profile", "target", "unstable", "patch", "source"] {
+    for table in [
+        "profile",
+        "target",
+        "unstable",
+        "patch",
+        "source",
+        "paths",
+        "resolver",
+        "host",
+        "target-applies-to-host",
+    ] {
         let text = format!(r#"{{"{table}": {{}}}}"#);
         assert_eq!(
             refused(&text),

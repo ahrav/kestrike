@@ -1787,17 +1787,17 @@ fn limit_file_size() -> io::Result<()> {
     if unblocked != 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut limit = libc::rlimit {
+    let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which names `limit`.
-    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
+    // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which names `limit`.
+    if unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     limit.rlim_cur = FILE_LIMIT;
-    // SAFETY: `setrlimit` reads one initialized `rlimit` through the pointer.
-    if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) } != 0 {
+    // SAFETY: `setrlimit64` reads one initialized `rlimit64` through the pointer.
+    if unsafe { libc::setrlimit64(libc::RLIMIT_FSIZE, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
