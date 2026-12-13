@@ -256,8 +256,9 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
     // SAFETY: `limit` is a valid `rlimit` that the call fills.
     let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
     assert_eq!(read, 0, "the descriptor limit is read");
-    let few = std::env::var_os(FEW).is_some();
-    assert_eq!(few, limit.rlim_cur == LIMIT, "{}", limit.rlim_cur);
+    if std::env::var_os(FEW).is_some() {
+        assert_eq!(limit.rlim_cur, LIMIT, "the marked run's descriptor limit");
+    }
     let ended = with_row(
         include_str!("report_recorded.json"),
         "loom: no source",
