@@ -836,7 +836,9 @@ fn readied(
     let base = based(&setup.state);
     let digest = "ab".repeat(32);
     let stop = Arc::new(AtomicBool::new(false));
-    let started = super::commands::Readying::start((&base, 2, &digest), publish, Arc::clone(&stop));
+    let held = std::fs::File::open(&setup.state);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
     let finished = started.finished(Duration::from_secs(20));
     let name = super::super::cell::units::ready_name(2);
     let stands = state::read(&setup.state, &name).unwrap();
@@ -922,8 +924,12 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     });
     let stop = Arc::new(AtomicBool::new(false));
     let begun = std::time::Instant::now();
-    let started =
-        super::commands::Readying::start((&base, 2, &digest), blocking, Arc::clone(&stop));
+    let started = super::commands::Readying::start(
+        std::fs::File::open(&setup.state),
+        (&base, 2, &digest),
+        blocking,
+        Arc::clone(&stop),
+    );
     assert!(
         begun.elapsed() < Duration::from_secs(5),
         "the start waits for no write"
@@ -947,6 +953,46 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     assert!(!stop.load(Ordering::Acquire));
     let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
     assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+}
+
+#[test]
+fn the_ready_record_s_writer_writes_in_the_directory_it_is_handed_and_a_failed_open_raises_stop() {
+    let setup = owner_setup();
+    let other = owner_setup();
+    let base = based(&other.state);
+    let digest = "ab".repeat(32);
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&setup.state);
+    let publish = Box::new(state::publish);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    assert_eq!(started.finished(Duration::from_secs(20)), Ok(Vec::new()));
+    assert!(!stop.load(Ordering::Acquire));
+    let name = super::super::cell::units::ready_name(2);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+    assert_eq!(
+        state::read(&other.state, &name).unwrap(),
+        None,
+        "the base's state path receives no record"
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let unopened = Err(std::io::ErrorKind::NotFound.into());
+    let unwritten = Box::new(
+        |_: &std::path::Path, _: &str, _: &[u8]| -> std::io::Result<()> {
+            panic!("a writer with no directory writes nothing")
+        },
+    );
+    let started = super::commands::Readying::start(
+        unopened,
+        (&base, 3, &digest),
+        unwritten,
+        Arc::clone(&stop),
+    );
+    assert!(stop.load(Ordering::Acquire), "a failed open raises stop");
+    let notes = started.finished(Duration::from_secs(20)).unwrap_err();
+    assert_eq!(notes, ["the ready record: NotFound"]);
 }
 
 #[test]

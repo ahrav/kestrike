@@ -338,6 +338,7 @@ fn tenure(
     let guard = AbortOnUnwind;
     let parting = hand.looked();
     let readying = std::cell::RefCell::new(None);
+    let ready_dir = std::cell::RefCell::new(Some(Readying::held(&lock)));
     let (requested, stop) = (AtomicBool::new(false), Arc::new(AtomicBool::new(false)));
     let ticks = || {
         if hand.asked(&parting) {
@@ -346,8 +347,12 @@ fn tenure(
         boot_ticks()
     };
     let opened = || {
+        let Some(held) = ready_dir.borrow_mut().take() else {
+            return;
+        };
         let published = (base, ordinal, workload_sha256);
-        let started = Readying::start(published, Box::new(state::publish), Arc::clone(&stop));
+        let publish = Box::new(state::publish);
+        let started = Readying::start(held, published, publish, Arc::clone(&stop));
         *readying.borrow_mut() = Some(started);
     };
     let intake = || (readying.borrow().as_ref()).is_some_and(Readying::confirmed);
@@ -442,18 +447,25 @@ pub(crate) struct Readying {
 }
 
 impl Readying {
+    /// `held` opens the directory `lock` holds for the ready record's writer. `tenure` opens it before the
+    /// serving turn, and the `opened` hook passes the saved result to [`Readying::start`].
+    pub(crate) fn held(lock: &OwnerLock) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(super::super::cell::binding::held_state(lock))
+    }
+
+    /// `start` spawns the writer of the ready record in the directory `held` opened.
     pub(crate) fn start(
+        held: std::io::Result<std::fs::File>,
         (base, ordinal, workload_sha256): (&Base, u64, &str),
         mut publish: Publishing,
         stop: Arc<AtomicBool>,
     ) -> Self {
-        use std::os::unix::fs::OpenOptionsExt;
         let (report, done) = mpsc::channel();
         let (base, digest) = (base.clone(), workload_sha256.to_owned());
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(&base.state);
         let raised = Arc::clone(&stop);
         let (confirmed, cancelled) = (
             Arc::new(AtomicBool::new(false)),
