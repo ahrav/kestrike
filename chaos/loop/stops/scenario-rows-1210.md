@@ -27,6 +27,35 @@ the import `bf2133988`, and those of `19ccc6ce024a` equal those of `main`. The f
 changed at `42499a4a2cee` and `69a72acafebb`, which makes the five fence receipts stale.
 The same two merges removed the Python harness and judges from the tree.
 
+**Corrected on 13 December 2026: the receipts read stale from the import on.** A review
+of the remake's commit found, and the session that made the runs reproduced, that the
+paragraph above names the wrong cause. With the Python validator that each tree holds,
+the contract check exits 1 with the same 60 lines, byte for byte, at the import
+`bf21339884be` and at `7592e8ab22ec` of 8 December 2026: the 34 `stale-receipt`, the
+15 `row-changed-after-run`, the 5 `witness-missing`, the 5 `control-missing` and the
+`status-without-receipts` that `main` prints. The commits of 10 December added the
+five `stale-probe` lines and no other line. So the row digests that the 34 receipts
+record match the rows of `chaos/ledger.json` at none of those trees, the first commit
+of this repository among them, and what first made them differ lies outside this
+repository's history. The change of `judge` on 10 December changed rows that already
+differed, and it does change the digests a receipt is held to: restoring the rows of
+9 December clears no finding. The evidence differs as well. At `main` `d05a6694032d`,
+as at the import, `run.json` and `sweep-status.json` of each of the fifteen runs do not
+hash to the digests their receipts record, and `findings.json`, `history.jsonl` and
+`suspects.jsonl` do. The validator does not print that difference while
+`row-changed-after-run` stands. This session did not establish why the bytes differ.
+
+The answers below were given on this note as first written. The first answer names the
+pairs "made stale by `69a72acafebb` and `19ccc6ce024a`" and accepts the late note for
+those two commits alone. No answer has been given on the corrected cause. The session
+that made the runs put it to the maintainers on 13 December 2026. The pairs are the
+fifteen this note names by run id, each `stale-receipt` at this note's tip. Each commit
+named below as the place where the retired evidence stands keeps the files the tree
+held, and two of each run's five files there do not verify against the retired
+receipts. Where a later section of this note says that a `row-changed-after-run` comes
+from the row change of 10 December, the difference it names stood at the import
+already.
+
 **What the checks print at `main`.** The contract check with the claim check exits 1 and
 prints 65 findings:
 
@@ -89,19 +118,20 @@ the answer, with this note's recommendation.
 one identity, a Unix user with one AWS role and the owner's GitHub login, that "runs the
 harness and the fence probes, writes the receipts and sets each status", and three fence
 rows attribute their refusals to that role. `chaos/loop/stops/2075-fix-record.md`, item
-1, records that runs made by a session of another workstream, on its own worker and
-under its own role, "count for nothing under the contract", and that note has no answer
-in the tree. The session that wrote this note is such a session: its worker is not the
-one the fence receipts name, its probes would record another role and the sessions'
-GitHub App in place of the owner's login, and it has run no probe. The probe of
-`ks-no-workflow-file-push` reads the OAuth scopes of the token `gh` holds, and what it
-prints for the credential of another worker is unknown until it runs; where it ends
-`probe-not-refused`, the guide starts no run. Question: which session makes
-the runs, and under which identity do they count? Recommendation: a session on the
-worker of the declared identity makes them, after its fence check. Where the answer
-gives the runs to another worker, it says that the runs of that worker's identity count
-for the record until the next freeze words the identity again (option 2 of
-`2075-fix-record.md`), and what the session does when a fence probe is not refused.
+1, records of runs made by a session of another workstream, on its own worker and under
+its own role, that "Receipts probed for one principal credit no run under a contract
+that names another", and that note has no answer in the tree. The session that wrote
+this note is such a session: its worker is not the one the fence receipts name, its
+probes would record another role and the sessions' GitHub App in place of the owner's
+login, and it has run no probe. The probe of `ks-no-workflow-file-push` reads the OAuth
+scopes of the token `gh` holds, and what it prints for the credential of another worker
+is unknown until it runs; where it ends `probe-not-refused`, the guide starts no run.
+Question: which session makes the runs, and under which identity do they count?
+Recommendation: a session on the worker of the declared identity makes them, after its
+fence check. Where the answer gives the runs to another worker, it says that the runs of
+that worker's identity count for the record until the next freeze words the identity
+again (option 2 of `2075-fix-record.md`), and what the session does when a fence probe
+is not refused.
 
 **2. The fix of #298.** The history `k9-placement-across-close` expects a pass on `main`
 (`crates/kestrike/src/net/world_tests/histories/keyops.rs`), so a live run of
@@ -116,8 +146,8 @@ status stays `broken` with a usable broken run of another build and `fixed` can 
 recorded later as "Statuses" of the guide states. (b) The status goes to `open` and the
 tree holds the head's runs alone. Recommendation: (a), and (b) only where the session
 shows that the head's `campaign` binary and harness cannot sweep an archive without the
-fix. The two frozen sentences that `2075-fix-record.md` names stay as they are until the
-next freeze.
+fix. The four frozen texts that `2075-fix-record.md` names stay as they are until the next
+freeze.
 
 **3. The five fence receipts.** Each is `stale-probe`: it records the Python probe's
 strings. The fence check of "Run a scenario" records each probe again, and the probe
@@ -131,9 +161,10 @@ question 1 names, committed before its first run as the guide states.
 1. **Retire the fifteen pairs and make each run again.** Fifteen runs under new run ids,
    one for each retired run with its scenario, mode and defect, on one archive of the
    branch's head after a merge of `main`, with the scratch builds that the controls of
-   `ks-required-events-reached` and `ks-ordering-controls-caught` state. About 15 sweeps
-   of 120 s and the builds. Undo: remove the new pairs and restore the fifteen from
-   `820a59653b57`, which brings back the 65 findings.
+   `ks-required-events-reached` and `ks-ordering-controls-caught` state. Thirteen sweeps
+   of 120 s and the two of `ks-ordering-figure` of 600 s, 46 minutes of scheduled sweep
+   time, with the builds beside them. Undo: remove the new pairs and restore the fifteen
+   from `820a59653b57`, which brings back the 65 findings.
 2. **Retire the fifteen pairs and make ten runs.** One live run and one control for each
    scenario, which is what `witness-missing` and `control-missing` ask for. The five
    further live runs of the rehearsal's record (`record-upload-1-1125b`,
@@ -208,11 +239,11 @@ the tree at this note's first tip, `e7823834960b`. The session that makes the ru
 each open point to the maintainers before it retires a pair.
 
 - *The commits.* The answer names `69a72acafebb` and `19ccc6ce024a`. In the table of
-  "The finding", the `judge` change that makes the 34 receipts stale was written at
-  `951725f4c226` and reaches `main` in the merge `19ccc6ce024a`, and `69a72acafebb`
-  changed one fence row. So the fifteen pairs are the pairs this note names under
-  `19ccc6ce024a`. The acceptance of condition 2 names the ids of two of the table's four
-  commits, and `951725f4c226` and `42499a4a2cee` are outside it.
+  "The finding", the `judge` change was written at `951725f4c226`, the branch merge
+  `19ccc6ce024a` carries it, and it reached `main` in `16c8a4336cd7`, the merge of
+  #2402; `69a72acafebb` changed one fence row. So the fifteen pairs are the pairs this
+  note names under `19ccc6ce024a`. The acceptance of condition 2 names the ids of two of
+  the table's four commits, and `951725f4c226` and `42499a4a2cee` are outside it.
 - *The findings.* At the tip the contract check prints `stale-receipt` for each of the
   34 receipts, so each of the fifteen pairs meets the answer's second test. It also
   prints one `row-changed-after-run` for each of the fifteen runs, from the same row
@@ -332,34 +363,48 @@ ks-run-keeps-earlier-runs: refused as 'unix user tsw; aws role <the worker's rol
 ```
 
 The lines are the probe script's, with the role's name replaced by the words in angle
-brackets, since a public tree names no role.
+brackets: the campaign keeps the names of its workers' roles out of this repository.
+The role the probes printed is not `bsw-ct1-worker-host`, the role that `trusted_base`
+and `enforced_by` of the three AWS fence rows name.
 
 **The evidence of the mint.** `chaos/loop/stops/scenario-rows-1210-reduced-token.jsonl`,
 beside this note, holds it. Each line but the last is one mint, as the campaign's driver
 recorded it, byte for byte: `minted_at` and `expires_at`, the permission names with
 their levels under `permissions`, the repository list under `repositories` with
-`repository_selection`, and under `gh_active_credential` the word "equal", the result
-of a comparison inside one process of the active credential of `gh` with the minted
-token, made at `compared_at`. `parameter_version` and `gh_version` count the driver's
-mints. The file holds no value of a token and no name of the place that keeps one. The
-last line is this session's copy of the identity line that the four refusals print,
-with the role's name replaced. The file holds two mints, of 2026-12-12T22:34:19Z and
-2026-12-12T23:05:42Z, each lasting one hour, with the comparisons of 22:34:22Z and
-23:07:44Z. The twelve runs started and ended between 2026-12-12T22:46:26Z and
-2026-12-12T23:27:34Z, inside the first mint's hour. The second mint fell inside the
-run `reach-control-1212b`, and its comparison was made 21 seconds after the launch of
-`ordering-live-1212b`. Which of the two tokens `gh` held between that mint and its
-comparison is not recorded. Both have the same permissions: `actions` write, `checks`
-read, `contents` write, `issues` write, `metadata` read, `pull_requests` write and
-`statuses` write, for `ahrav/kestrike` alone, with no `workflows` and no
+`repository_selection`, and under `gh_active_credential` the word "equal", the result of
+a comparison inside one process of the active credential of `gh` with the minted token,
+made at `compared_at`. Both lines hold `parameter_version`, 11 and 12; the second line
+alone holds `gh_version`, 12, and the first holds no such field. The driver's record
+says no more of either field than its value. The file holds no value of a token and no
+name of the place that keeps one. The last line is this session's copy of the identity
+line that the four refusals print, with the role's name replaced. The file holds two
+mints, of 2026-12-12T22:34:19Z and 2026-12-12T23:05:42Z, each lasting one hour, with the
+comparisons of 22:34:22Z and 23:07:44Z. The twelve runs started and ended between
+2026-12-12T22:46:26Z and 2026-12-12T23:27:34Z, inside the first mint's hour. The second
+mint fell inside the run `reach-control-1212b`, and its comparison was made 21 seconds
+after the launch of `ordering-live-1212b`. Which of the two tokens `gh` held between
+that mint and its comparison is not recorded. Both have the same permissions: `actions`
+write, `checks` read, `contents` write, `issues` write, `metadata` read, `pull_requests`
+write and `statuses` write, for `ahrav/kestrike` alone, with no `workflows` and no
 `administration`.
 
 **What the tree carries for the fences.** Nothing under `chaos/receipts/fences/` changes
 in the remake. The five fence receipts stay the ones `main` has, and the contract check
 keeps printing `stale-probe` for each of the five as it does at `main`. No receipt
 stands in for `ks-no-workflow-file-push`: the record of its boundary is the evidence of
-the mint beside this note. Question 3 of "What the remake meets" is answered that way,
-and question 1 by this worker's identity under the reduced token.
+the mint beside this note.
+
+**A departure from the guide that no answer covers.** "Run a scenario" of
+`docs/agents/chaos.md` says to commit the new fence receipts before the session's first
+run. The four probes of 22:35 UTC wrote four receipts, and the campaign keeps them
+outside the repository, because each holds the identity line with the worker's role by
+name. The tree therefore shows the four refusals by the lines above alone, and it keeps
+the five `stale-probe` findings. The delegate's waiver names one fence,
+`ks-no-workflow-file-push`; its point 5 asks that the four other fences be refused
+under the reduced token before the first run and says nothing of where their receipts
+stand. So question 3 of "What the remake meets" has no answer for those four receipts,
+and question 1 is answered only as far as point 6 goes: the identity texts are stale
+for these runs and go to a stop of their own, `chaos/loop/stops/app-identity-1212.md`.
 
 **Unfenced reach, as point 6 asks.** The route that mints the reduced token is outside
 every fence of this contract: the party that mints a token without the `workflows`
@@ -367,8 +412,12 @@ permission can mint one with it, and no probe bounds that party. `trusted_base` 
 `chaos/project.yaml` names the owner's GitHub login and one AWS role as the identity
 that runs the harness, and `enforced_by` of `ks-no-workflow-file-push` describes the
 OAuth scopes of the owner's token. Both texts are stale for runs made under the App on
-this worker. Both are frozen, so they change by the route of an edit under
-`frozen_paths`, with an amendment of the probe, under a stop of their own.
+this worker. So is `enforced_by` of `ks-fleet-object-storage-is-unreachable`,
+`ks-fleet-compute-is-unreachable` and `ks-no-new-paid-resource`, which attributes each
+refusal to the role `trusted_base` names, where the probes of these runs printed
+another role. All are frozen, so they change by the route of an edit under
+`frozen_paths`, with an amendment of the probe, under a stop of their own:
+`chaos/loop/stops/app-identity-1212.md`, which is open.
 
 ## Answer on the tests that read the retired runs
 
@@ -426,8 +475,8 @@ changed a path under `chaos/`, the remake's own among them.
 
 **The answer.** The answer of the owner's delegate of 12 December 2026 at 05:20 UTC,
 recorded outside the repository. The maintainers relayed its text, and the owner did
-not write it. `docs/DECISIONS.md` quotes its words in full under "Guidance", in the
-entry of 2026-12-12 on the build digest's two projections. Its points:
+not write it. `docs/DECISIONS.md` quotes its words in full under "Judges and receipts",
+in the entry of 2026-12-12 on the build digest's two projections. Its points:
 
 1. The hook's replay row compares its lines with the base's. That ends the standing
    refusal of pushes. It leaves `main`'s receipts stale, the findings in place and the
@@ -462,16 +511,24 @@ every receipt this remake adds; its description says the same of `main`'s receip
 
 Twelve runs were made again, once each, between 2026-12-12T22:46:26Z and
 2026-12-12T23:27:34Z, on the worker and under the reduced token that "Answer on the
-fence `ks-no-workflow-file-push`" describes. Each first attempt was valid and is the run
-kept. The commit that holds this section adds the twelve runs with their 28 receipts and
-removes the twelve retired pairs. `chaos/loop/log.md` lists every attempt.
+fence `ks-no-workflow-file-push`" describes. Each is the first attempt under its run id,
+each was valid, and each is the run kept. The commit that holds this section adds the
+twelve runs with their 28 receipts and removes the twelve retired pairs.
+`chaos/loop/log.md` lists every attempt.
 
 **The first make, which the tree does not hold.** A helper session of #1613 made the
 twelve runs a first time between 2026-12-11T23:56Z and 2026-12-12T00:38Z, under run ids
 that end in `-1211` and `-1212`. Its commit reached no branch of the repository. It
 removed evidence that 33 cases of the tools crate read, and a line that `main` took in
 `Cargo.lock` two hours later made its 28 receipts stale. The two answers of 12 December
-above treat both causes. No run, receipt or build of the first make is used here.
+above treat both causes. `chaos/loop/log.md` enters each of its twelve attempts with its
+times, its launcher's exit and its receipts' outcomes: all 28 read as the retired
+receipts read and as the receipts of this section read. So each run kept here is the
+second sweep made for its retired pair. Condition 4 of the first answer keeps the first
+valid run of each; point 4 of the answer of 05:20 UTC orders the runs made again after
+both of its changes, and the runs kept were made again behind #2546 alone, as "What
+rests on the maintainers' words" below states. No run, receipt or build of the first
+make is used here.
 
 **The builds.** All from commit `db35d6a6c5bef762b2fcadd1f2dee871aea3845c`, the branch's
 head after its merge of `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, which holds
@@ -551,52 +608,66 @@ passed and none failed. Each command ran once on an aarch64 Linux worker.
 
 **The claim.** While those findings stand the render exits 1 and writes no claim, so
 `chaos/READINESS.md` is byte for byte the file `main` has. It keeps the counts and the
-build of the retired runs, and it describes the twelve runs of this section only once
-the stop of the three held pairs is answered and the claim is rendered again.
+build of the retired runs. Two groups of findings hold the render: the twelve lines of
+the three held pairs and their rows, under `chaos/loop/stops/escape-pairs-1210.md`, and
+the five `stale-probe` lines of the fences, under
+`chaos/loop/stops/app-identity-1212.md`. An answer to either stop clears no finding by
+itself. The claim describes the twelve runs of this section only once the records
+behind both groups pass and a render exits 0. The finding of `ks-no-workflow-file-push`
+clears only through an amended probe or a probe under another credential, since its
+probe exits 2 under every installation token.
+
+**What the mint evidence covers.** Ten launches, from `upload-live-1212b` to
+`reach-control-1212b`, follow the first mint's comparison and precede the second mint.
+`ordering-premise-unmet-1212b` follows the second mint's comparison.
+`ordering-live-1212b` launched at 23:07:23Z, between the second mint of 23:05:42Z and
+its comparison of 23:07:44Z: for that span the record does not say which of the two
+tokens `gh` held, and the second mint has no identity line of its own. Both tokens
+record the same permissions and the one repository, which bounds what the unrecorded
+span could reach. Point 3 of the fence answer is therefore shown for eleven launches
+and is open for `ordering-live-1212b`.
+
+**The push of this section's commit.** On an aarch64 Linux worker the pre-push checks
+ran whole on a plain push of `60a70541d764` over the branch's remote head
+`0431847c5c08`, which is the base the paired rows compared. One row refused: the
+receipt replay, with the six lines of the held runs. The contract row passed its
+comparison, "findings: tip 17, base 65", and the judges' row read "failing cases: tip
+0, base 0". The contract row's 17 lines hold the five `stale-probe` lines of the
+fences beside the twelve of the held runs and their rows; they are no lines of a
+refusing row. The session made no push around the hook. The campaign's driver placed
+the commit on the branch once, under the amendment of 20:02 UTC, on five facts shown at
+that tip against a freshly fetched `main`. The campaign keeps those facts and the
+digest of each output outside the repository.
+
+**What rests on the maintainers' words.** Three readings behind this section are the
+maintainers', relayed to the sessions, and this note can cite no words of the delegate
+and no recorded owner delegation for them: that a `row-changed-after-run` of a retiring
+pair is no other finding in the sense of condition 1 (11 December, 23:07 UTC; the
+reading speaks of "the same row change", and the correction under "The finding" shows
+that the rows differed from the import on);
+that the control pair of `ks-escape-2075` stays with the two live pairs (11 December,
+23:13 UTC); and that the runs are made again behind #2546 alone, where point 4 of the
+answer of 05:20 UTC orders them after both changes (12 December, relayed with the task
+of the session that made the runs). The twelve retirements and the order of the remake
+rest on those readings.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
 harness's build digests. A change on `main` to a file those digests hash whole, such as
 the merge of #2542, makes all 28 stale again, and the runs are then made again or the
-finding stands.
+finding stands. No session is named for that remake yet. The guide's order asks for its
+stop note before the merge that makes the receipts stale.
 
 **No ledger row, judge, harness file or frozen path changes** in the range, and no
 status changes.
 
 ## The plan behind the answer
 
-No run is made, no receipt is removed and no fence is probed until the answer stands.
-With it, the session the answer names does this, in this order:
-
-1. Merges `main` into the branch, so that a later merge changes no digest a receipt
-   records, and builds one archive from that clean head with
-   `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive`, and the `campaign` binary from
-   the same commit.
-2. Makes its fence check as "Run a scenario" states: the contract check first, then the
-   probe of each of the five fences, and commits the new fence receipts before its first
-   run. A probe that is not refused stops the session, which keeps that receipt and asks.
-3. Removes the fifteen approved run directories and receipt directories, and makes the
-   runs again one at a time, each in its own delegated scope, after a `--dry-run` of its
-   run id. A new run id is the stem of the run it replaces and the month and day of its
-   sweep: `upload-live-1211` for `upload-live`, `record-upload-1-1211` for
-   `record-upload-1-1125b`, and so on for a sweep of 11 December. The live runs and the
-   controls that select a profile use the one archive. The control of
-   `ks-required-events-reached` sweeps under a `campaign` binary built with `--locked`
-   in a scratch copy of the same commit with the one change its row states, and the
-   control of `ks-ordering-controls-caught` sweeps a scratch archive of the same commit
-   with the one line its row states, each with the `Cargo.lock` of the live build. For
-   `ks-escape-2075` the order follows the answer to question 2.
-4. Reads each verdict from the receipts the launch wrote, and compares it with the
-   verdict of the run it replaces. A verdict that differs, other than the ones question
-   2 expects, stops the session with a note.
-5. In the one commit that adds the new runs and receipts and removes the retired ones,
-   renders the claim once into a new file that `mktemp` makes in `chaos/`, puts it over
-   `chaos/READINESS.md` with `chmod 644` and `mv -T`, and runs the contract check with
-   `--check-claim`, which must print nothing, the receipt replay, which must exit 0, and
-   `cargo test --locked --package kestrike-tools --lib -- chaos_`.
-6. Writes the session's dated note in `chaos/loop/log.md` with the commit, the digest of
-   each archive and binary, each new run id with the run it replaces and its verdicts,
-   and the commit at which the retired pairs stand, and adds the answer and the new run
-   ids to this note.
+The plan this note proposed with its first text stands at `e7823834960b`. It spoke of
+fifteen pairs, and the answers above replace it. Twelve pairs retired, each in the
+commit that adds its valid replacement with every receipt's outcome equal row by row.
+The three pairs of `ks-escape-2075` stay in the tree under
+`chaos/loop/stops/escape-pairs-1210.md`, and nothing in this note lets a session remove
+them. "The remake of 12 December 2026" records what was done.
 
 ## The replay's lines
 

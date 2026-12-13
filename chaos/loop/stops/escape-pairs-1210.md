@@ -3,15 +3,20 @@
 Receipts of record on the branch that makes the runs again
 (`chaos/loop/stops/scenario-rows-1210.md`). Request: say how the three run and receipt
 pairs of `ks-escape-2075` leave the tree, and which record of the fix of #298 replaces
-them. Written with the commit that retires the other twelve pairs, under the answer of
-the owner's delegate of 11 December 2026 at 18:36 UTC and its amendment of 20:02 UTC,
-both recorded outside the repository and relayed by the maintainers, which keep these
-pairs under a stop of their own.
+them. Written with the commit that retires the other twelve pairs. The amendment of
+20:02 UTC to the answer of the owner's delegate of 11 December 2026 at 18:36 UTC, both
+recorded outside the repository and relayed by the maintainers, keeps the four receipts
+of the two live runs under a stop of their own. The maintainers' word of 11 December
+2026 at 23:13 UTC keeps the control pair with them. All three pairs stay under this
+stop.
 
 ## The finding
 
-Three runs of `ks-escape-2075` stand in the tree with six receipts that the row change
-of 10 December 2026 made stale (`951725f4c226`, on `main` in the merge of #2402):
+Three runs of `ks-escape-2075` stand in the tree with six receipts that read stale.
+The rows those receipts record match the rows of `chaos/ledger.json` at no tree read
+for this note, the import `bf21339884be` among them, and the row change of 10 December
+2026 (`951725f4c226`, on `main` in the merge of #2402) changed those rows again.
+`chaos/loop/stops/scenario-rows-1210.md` states the measurement under "The finding":
 
 | Run id | Mode, defect | Build | Receipts and outcomes |
 | --- | --- | --- | --- |
@@ -26,7 +31,9 @@ for the runs, `witness-missing` and `control-missing` for
 whose committed status is `broken`. The receipt replay prints six lines, one for each of
 the six receipts, with "the scenario row differs from the row the run started with".
 While these lines stand, the validator renders no claim, and the pre-push checks refuse
-each push whose range changes a path under `chaos/`.
+each push whose range changes a path under `chaos/`. The five `stale-probe` lines of the
+fences hold the render as well, under `chaos/loop/stops/app-identity-1212.md`, so an
+answer to this stop alone renders no claim.
 
 The pairs cannot be made again as the other twelve were. The fix of #298 is on `main`:
 the history `k9-placement-across-close` expects a pass
@@ -50,9 +57,20 @@ also names four frozen texts that describe the build before the fix.
    runs and the control on the head's archive follow, and `fixed` is recorded as
    "Statuses" of `docs/agents/chaos.md` states. The three stale pairs leave the tree in
    the commit that adds those runs. This takes a second archive, which the answer of
-   11 December does not allow, so it needs the owner's word. In a check on the head the
-   fix's change to `storage/writable.rs`, `storage/builder.rs`, `storage/publication.rs`
-   and the history file reverses cleanly, and three other files of the fix conflict.
+   11 December does not allow, so it needs the owner's word. The source of the unfixed
+   archive is not settled, and the answer names it. One source is a commit below the
+   fix `b02472a5c`: its build record names that revision and a clean tree, and whether
+   the head's `campaign` binary and harness can sweep its archive is not shown. The
+   other is the head with the fix reversed by hand, whose build record names the head
+   and a dirty tree and which is no archive of an earlier build: in a check of
+   11 December on the branch's head of that day the fix's change to
+   `storage/writable.rs`, `storage/builder.rs`, `storage/publication.rs` and the
+   history file reversed cleanly, and `storage/readiness.rs`, `storage/mod.rs` and
+   `campaign/known.rs` conflicted. The two ledger texts among the four frozen texts of
+   `2075-fix-record.md` are fields of their rows' digests, so the runs this option
+   makes read stale once those texts change at the next freeze and are made again
+   then; changing the texts at a freeze first and making the runs once avoids that
+   second remake and takes the route of an edit under `frozen_paths`.
    Undo: remove the new runs and restore the three pairs from `main`
    `820a59653b573fc1045f093382791a5f23c60e3d`.
 2. **Set the status to `open` and make the runs on the head's archive alone.** The three
@@ -60,11 +78,19 @@ also names four frozen texts that describe the build before the fix.
    breaks the invariant, and the tree carries no record that the scenario broke at an
    earlier build. The verdicts of the two live runs differ from the retired ones, which
    the answer's third condition keeps in the tree, so this too needs the owner's word.
-   Undo: restore the status and the three pairs.
+   Undo: remove every run and receipt directory this option adds, restore the three
+   pairs from the commit option 1 names and set the status to `broken` again. The
+   contract check then prints for `ks-escape-2075` the lines it prints today,
+   `status-without-receipts` among them.
 3. **Keep the three pairs until the next freeze.** The contract check keeps its twelve
    lines and renders no claim, the receipt replay keeps its six, and each push whose
    range changes a path under `chaos/` needs a route past the pre-push checks. Undo:
    nothing to undo.
+
+Options 1 and 2 make runs. The fence waiver of 11 December 2026 at 23:18 UTC covers the
+runs of the remake of the other twelve pairs alone. Runs under either option are made
+under the declared identity with five refused probes, or after a new answer on the
+identity and a new mint, as `chaos/loop/stops/app-identity-1212.md` asks.
 
 ## Recommendation
 
