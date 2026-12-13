@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use toml::de::{DeTable, DeValue};
 
 use super::declaration::Declaration;
 use super::evidence::Evidence;
+use super::top::{CEILING, LEVEL, below, ceiling, unredirected};
 use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, tool_failure};
@@ -43,12 +44,16 @@ pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;
 
-/// `compiled_sources` returns [`MANIFESTS`], then each name that `git -C <top> ls-files -z --` lists
+/// `compiled_sources` returns [`MANIFESTS`], then each name that
+/// `git -C <top> --work-tree=. ls-files -z --` lists
 /// for the pathspecs `<top>/crates/kestrike`, `<top>/crates/spdk-sys` and `top.join(root)` for each
 /// `root` in `extra`, sorted component by component; every
-/// path is relative to `top`. For a nonempty relative `top`, `listed` first joins `top` to the
+/// path is relative to `top`. `--work-tree=.` pins Git's work tree to `top`, overriding
+/// `core.worktree`, and `listed` sets [`CEILING`] to the value of [`ceiling`] for `top`.
+/// For a nonempty relative `top`, `listed` first joins `top` to the
 /// working directory, so Git resolves the package paths under the directory named by `-C`. Git
-/// starts in `environ`, with this process's standard input and both output streams captured under
+/// starts in `environ` after [`unredirected`] removes [`crate::git::REPOSITORY_VARIABLES`] from
+/// the child environment, with this process's standard input and both output streams captured under
 /// [`GIT_SECONDS`]; when polling detects a timeout, the capture kills and reaps the child if it is
 /// still running. The capture reads the process-wide [`INTERRUPT`], which retains the signal
 /// recorded by the crate's signal handlers for the rest of the process. A recorded signal ends the
@@ -66,6 +71,11 @@ pub const GIT_SECONDS: u64 = 60;
 /// other than 0, is killed by a signal, runs past the bound or whose capture fails, and a signal
 /// recorded in [`INTERRUPT`]; and `git ls-files lists a compiled path that is not UTF-8: <words>`
 /// for a listing that is no UTF-8.
+///
+/// A `top` below the top level of the repository Git finds from it gives `<words>` of the form
+/// `<top> is not the top level of its repository, <level>`, and an error of [`ceiling`] gives its
+/// message as `<words>`. A listing that names no file is the tool failure `git ls-files lists no
+/// file of the compiled packages`.
 pub fn compiled_sources(
     top: &Path,
     environ: &Environ,
@@ -87,12 +97,19 @@ pub fn compiled_sources(
         .filter(|name| !name.is_empty())
         .map(PathBuf::from)
         .collect();
+    if tracked.is_empty() {
+        return Err(tool_failure(
+            "git ls-files lists no file of the compiled packages".to_owned(),
+        ));
+    }
     tracked.sort();
     Ok(MANIFESTS.iter().map(PathBuf::from).chain(tracked).collect())
 }
 
 /// `listed` returns Git's standard output when Git exits 0 and capture of both streams succeeds
-/// within `limit` while `interrupt` holds no signal, or the words of its failure.
+/// within `limit` while `interrupt` holds no signal, or an error message otherwise. When Git exits
+/// with a nonzero status and [`below`] reports a mismatch for the output of `git -C <top>` with
+/// [`LEVEL`], `listed` returns that mismatch.
 pub(super) fn listed(
     top: &Path,
     environ: &Environ,
@@ -108,30 +125,53 @@ pub(super) fn listed(
     } else {
         top.to_path_buf()
     };
-    let mut child = git_spawned(environ, |git| {
+    let ceiling = ceiling(&top, environ)?;
+    let output = captured(environ, limit, interrupt, |git| {
         git.arg("-C")
             .arg(&top)
+            .arg("--work-tree=.")
             .args(["ls-files", "-z", "--"])
-            .args(COMPILED.iter().chain(extra).map(|root| top.join(root)))
-            .stdin(Stdio::inherit())
+            .args(COMPILED.iter().chain(extra).map(|root| top.join(root)));
+        if let Some(ceiling) = &ceiling {
+            git.env(CEILING, ceiling);
+        }
+    })?;
+    if !output.status.success() {
+        let found = captured(environ, limit, interrupt, |git| {
+            git.arg("-C").arg(&top).args(LEVEL);
+        });
+        if let Some(refusal) = found.ok().and_then(|found| below(&top, &found)) {
+            return Err(refusal);
+        }
+    }
+    exited(output)
+}
+
+fn captured(
+    environ: &Environ,
+    limit: Duration,
+    interrupt: &Interrupt,
+    mut set: impl FnMut(&mut Command),
+) -> Result<Output, String> {
+    let mut child = git_spawned(environ, |git| {
+        unredirected(git);
+        set(git);
+        git.stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         Ok(())
     })
     .map_err(|error| format!("git cannot start: {error}"))?;
-    let output = match process::captured_from(&mut child, limit, interrupt) {
-        Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => {
-            return Err(format!(
-                "git ls-files did not end within {} seconds",
-                limit.as_secs_f64()
-            ));
-        }
-        Ok(Err(error)) if lost(&error) => return Err(format!("its capture failed: {error}")),
-        Ok(Err(error)) => return Err(ended(child, format!("its capture failed: {error}"))),
-        Err(Interrupted(signal)) => return Err(format!("signal {signal} interrupted it")),
-    };
-    exited(output)
+    match process::captured_from(&mut child, limit, interrupt) {
+        Ok(Ok(Some(output))) => Ok(output),
+        Ok(Ok(None)) => Err(format!(
+            "git ls-files did not end within {} seconds",
+            limit.as_secs_f64()
+        )),
+        Ok(Err(error)) if lost(&error) => Err(format!("its capture failed: {error}")),
+        Ok(Err(error)) => Err(ended(child, format!("its capture failed: {error}"))),
+        Err(Interrupted(signal)) => Err(format!("signal {signal} interrupted it")),
+    }
 }
 
 /// `lost` holds for a capture error that says the child's id names no child of this process; for

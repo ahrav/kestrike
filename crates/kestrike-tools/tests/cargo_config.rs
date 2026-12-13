@@ -1,13 +1,16 @@
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use kestrike_tools::json;
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::tools::cargo_config::USAGE;
+use kestrike_tools::tools::cargo_config::{USAGE, answer};
+use kestrike_tools::tools::json_field::document::Stop;
 
 use crate::plant_runner::roots::pinned_cargo;
 use crate::planted_support::{WORD, note, token, url};
@@ -18,6 +21,7 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 const CARGO: &str = r#"#!/bin/bash
 state=${0%/*}/../state
+[ ! -e "$state/stall" ] || { echo "$$" > "$state/pid"; exec sleep 600; }
 printf '%s\n' "$PWD" "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP-unset}" "$@" > "$state/started"
 printf 'note: The following environment variables may affect the loaded values.\n' >&2
 printf '%s\n' "$(< "$state/note")" >&2
@@ -390,6 +394,14 @@ fn check_names_each_entry_of_the_configuration_that_shapes_a_build() {
             r#"{"profile":{"dev":{"opt-level":3}},"unstable":{"build-std":["std"]}}"#,
             "profile, unstable",
         ),
+        (
+            r#"{"host":{"linker":"/opt/marigold/ld","rustflags":["--cfg","marigold"]}}"#,
+            "host",
+        ),
+        (
+            r#"{"host":{"aarch64-unknown-linux-gnu":{"runner":"marigold"}},"target-applies-to-host":false}"#,
+            "host, target-applies-to-host",
+        ),
     ];
     for (printed, entries) in rows {
         let case = Case::new(printed.as_bytes(), 0);
@@ -407,6 +419,70 @@ fn check_names_each_entry_of_the_configuration_that_shapes_a_build() {
             (Some(code), "", err),
             "{printed}"
         );
+    }
+    let ran = Case::new(b"{}", 0).check(&[("CARGO_HOST_LINKER", "/opt/marigold/ld")], &[]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err),
+        (
+            Some(1),
+            "",
+            refused(&format!(
+                "the environment sets CARGO_HOST_LINKER, {VARIABLES}"
+            ))
+        )
+    );
+}
+
+#[test]
+fn the_host_s_cargo_prints_both_host_tables_and_the_host_switch_which_the_tool_names() {
+    let case = Case::new(b"", 0);
+    fs::remove_file(case.path("bin/cargo")).expect("the stand-in is removed");
+    symlink(pinned_cargo(), case.path("bin/cargo")).expect("the host's cargo is linked");
+    for directory in [".cargo", "home"] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(case.path(directory))
+            .expect("a configuration directory is made");
+    }
+    let home = case.text("home");
+    let env = [("CARGO_HOME", home.as_str())];
+    let (work, output) = (case.text("work"), case.text("out/cargo-config.json"));
+    let record = ["record", "--directory", &work, "--output", &output];
+    let rows = [
+        (format!("[host]\nlinker = \"/opt/{WORD}/ld\"\n"), "host"),
+        (
+            format!("[host.{WORD}-triple]\nrunner = \"{WORD}\"\n"),
+            "host",
+        ),
+        (
+            "target-applies-to-host = false\n".to_owned(),
+            "target-applies-to-host",
+        ),
+    ];
+    for (text, entry) in rows {
+        fs::write(case.path(".cargo/config.toml"), &text).expect("the file is written");
+        let ran = case.check(&env, &[]);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err),
+            (
+                Some(1),
+                "",
+                refused(&format!("the cargo configuration sets {entry}"))
+            ),
+            "{text}"
+        );
+        let ran = case.ran(&record, &env);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (Some(0), "", ""),
+            "{text}"
+        );
+        let written = fs::read_to_string(&output).expect("the record reads");
+        let json::Value::Object(parsed) = json::parse(&written).expect("the record is JSON") else {
+            panic!("the record is a table: {written}");
+        };
+        assert_eq!(parsed.get(entry), Some(&json::Value::Null), "{written}");
+        assert!(!written.contains(WORD), "{written}");
     }
 }
 
@@ -486,6 +562,32 @@ fn a_command_line_outside_the_usage_ends_with_the_usage_and_starts_no_cargo() {
     }
     assert_eq!(case.started(), None);
     assert_eq!(listed(&case.path("out")), Vec::<String>::new());
+}
+
+#[test]
+fn a_cargo_that_runs_past_the_limit_is_killed_and_reaped_and_the_refusal_names_the_limit() {
+    let case = Case::new(b"{}", 0);
+    fs::write(case.path("state/stall"), "").expect("the stall is asked for");
+    let work = case.text("work");
+    let mut path = case.path("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    let environ = vec![("PATH".into(), path)];
+    let args = ["check", "--directory", &work].map(OsString::from);
+    let began = Instant::now();
+    let ended = answer(&args, &environ, Duration::from_secs(2));
+    let took = began.elapsed();
+    assert_eq!(
+        ended,
+        Err(Stop::refused(format!(
+            "cargo config get in '{work}' did not end within 2 seconds"
+        )))
+    );
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let pid = fs::read_to_string(case.path("state/pid")).expect("the stand-in wrote its id");
+    assert!(
+        !Path::new("/proc").join(pid.trim()).exists(),
+        "the stand-in {pid} is reaped"
+    );
 }
 
 #[test]

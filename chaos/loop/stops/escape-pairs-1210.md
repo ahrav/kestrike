@@ -130,6 +130,17 @@ changes and no record of the fix of #298 replaces the pairs. The second half of 
 stop's request, which record of the fix replaces them, has no answer here, and
 `chaos/loop/stops/2075-fix-record.md` still asks it.
 
+**The fix of #298 is unmeasured.** No run of `ks-escape-2075` was made on an archive of
+the head, in the remake of the other twelve pairs or since. So no record under this
+contract shows what the fixed build gives: the tree holds no receipt that reads
+`ks-no-fill-admitted-after-close` held for a build with the fix, and none that reads it
+broken. "The finding" above says that a live run on an archive of the head "is expected
+to hold" the invariant. That sentence is an expectation read from the history's source,
+which expects a pass, and it is no measurement. The three runs of the fixed build that
+the entry of 2026-11-27T05:40Z in `chaos/loop/log.md` names were made under another
+identity than the contract declares, count for nothing under it, and are not in this
+tree.
+
 **What the tree prints after it.** Of the twelve lines under "The finding", the nine of
 the runs are gone, 6 `stale-receipt` and 3 `row-changed-after-run`. Three stay, each a
 line `main` prints: `witness-missing` and `control-missing` for
