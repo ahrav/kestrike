@@ -72,13 +72,16 @@ fn a_capture_waits_for_the_child_and_its_output() {
     );
 }
 
+pub(crate) const UNSTARTED: &str =
+    "the fixture starts no child under the action its runner handed down";
+
 /// # Panics
 ///
 /// `sole_waiter` panics if this process ignores SIGCHLD or carries `SA_NOCLDWAIT`: the kernel would
-/// then reap a fixture's child, and the child's id could name another process.
-fn sole_waiter() {
+/// then reap a fixture's untraced child, and the child's id could name another process.
+pub(crate) fn sole_waiter() {
     if let Err(reason) = super::refuse_ignored_sigchld() {
-        panic!("the fixture starts no child under the action its runner handed down: {reason}");
+        panic!("{UNSTARTED}: {reason}");
     }
 }
 

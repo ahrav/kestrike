@@ -1628,35 +1628,52 @@ mod communicate {
     /// The variable [`the_stop_cases_pass_where_sigchld_is_ignored`] sets for the cases it
     /// starts.
     const IGNORED: &str = "KESTRIKE_GIT_STOP_IGNORED";
+    const FLAGGED: &str = "KESTRIKE_GIT_STOP_NOCLDWAIT";
+
+    const STOPS: [&str; 2] = [
+        "a_refused_reservation_kills_and_reaps_the_child",
+        "a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld",
+    ];
 
     /// A stand-in that ignores SIGPIPE and SIGTERM and sleeps 30 seconds, so pipe closure leaves
     /// it running and SIGKILL can end it early.
     #[cfg(target_os = "linux")]
     const SLEEPER: &str = "trap '' PIPE TERM; exec sleep 30";
 
-    /// `kernel_reaps` returns whether the SIGCHLD action in effect after setup lets the
-    /// kernel reap a child at its exit, as [`IGNORED`] says: `ignored` for a start by
-    /// `env --ignore-signal=CHLD`, and `nocldwait` for a start in which this function installs
-    /// the default handler with `SA_NOCLDWAIT`. It requires [`unkept`] to read the same.
-    fn kernel_reaps() -> bool {
-        let expected = match std::env::var(IGNORED).as_deref() {
-            Ok("ignored") => true,
-            Ok("nocldwait") => {
-                // SAFETY: all-zero bytes are a valid `sigaction`, and `new` is a live local.
-                // `sigemptyset` writes the mask of `new`, and `sigaction` reads `new`, whose
-                // handler is `SIG_DFL`, so the kernel calls no function of this process.
-                unsafe {
-                    let mut new: libc::sigaction = std::mem::zeroed();
-                    new.sa_sigaction = libc::SIG_DFL;
-                    new.sa_flags = libc::SA_NOCLDWAIT;
-                    assert_eq!(libc::sigemptyset(&raw mut new.sa_mask), 0);
-                    let set = libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut());
-                    assert_eq!(set, 0);
-                }
-                true
+    /// `kernel_reaps` returns whether it claims a start: the one [`FLAGGED`] names, or else the
+    /// one [`IGNORED`] names. After claiming the [`FLAGGED`] start it sets SIGCHLD to `SIG_DFL`
+    /// with `SA_NOCLDWAIT` for the whole process. The returned value equals what [`unkept`] reads:
+    /// whether the kernel reaps the children of this process when they exit.
+    ///
+    /// # Panics
+    ///
+    /// `kernel_reaps` panics before claiming either start if [`FLAGGED`] or [`IGNORED`] is set
+    /// and the arguments after `argv[0]` differ from [`crate::restart::words`] for case `name`.
+    fn kernel_reaps(name: &str) -> bool {
+        let test = crate::restart::case_id(module_path!(), name);
+        let words = crate::restart::words(&test);
+        let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let named = [FLAGGED, IGNORED].map(std::env::var_os);
+        assert!(
+            named.iter().all(Option::is_none) || given == words,
+            "{FLAGGED} or {IGNORED} is set, and this process has the arguments {given:?} where \
+             a rerun of the case has {words:?}"
+        );
+        let flagged = crate::restart::started_again(FLAGGED).is_some();
+        if flagged {
+            // SAFETY: all-zero bytes are a valid `sigaction`, and `new` is a live local.
+            // `sigemptyset` writes the mask of `new`, and `sigaction` reads `new`, whose
+            // handler is `SIG_DFL`, so the kernel calls no function of this process.
+            unsafe {
+                let mut new: libc::sigaction = std::mem::zeroed();
+                new.sa_sigaction = libc::SIG_DFL;
+                new.sa_flags = libc::SA_NOCLDWAIT;
+                assert_eq!(libc::sigemptyset(&raw mut new.sa_mask), 0);
+                let set = libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut());
+                assert_eq!(set, 0);
             }
-            _ => false,
-        };
+        }
+        let expected = flagged || crate::restart::started_again(IGNORED).is_some();
         assert_eq!(unkept().expect("the action of SIGCHLD reads"), expected);
         expected
     }
@@ -1698,7 +1715,7 @@ mod communicate {
     /// so pipe closure leaves the loop running and SIGKILL can end it early.
     #[test]
     fn a_refused_reservation_kills_and_reaps_the_child() {
-        kernel_reaps();
+        kernel_reaps(STOPS[0]);
         let script = "trap '' PIPE TERM; i=0; while [ $i -lt 3000 ]; do echo line; sleep 0.01; \
                       i=$((i+1)); done 2>/dev/null";
         let began = Instant::now();
@@ -1864,7 +1881,7 @@ mod communicate {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld() {
-        let reaps = kernel_reaps();
+        let reaps = kernel_reaps(STOPS[1]);
         let began = Instant::now();
         let mut child = shell(SLEEPER);
         let held = identified(&child);
@@ -1878,24 +1895,102 @@ mod communicate {
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
-    /// Each case starts alone in a test executable of its own with [`IGNORED`] set: once by
-    /// `env --ignore-signal=CHLD`, and once with the value that makes the case install the
-    /// default handler with `SA_NOCLDWAIT` itself. Under both actions the kernel reaps a child
-    /// at its exit.
     #[test]
     #[cfg(target_os = "linux")]
     fn the_stop_cases_pass_where_sigchld_is_ignored() {
-        let ignored = format!("{IGNORED}=ignored");
-        let flagged = format!("{IGNORED}=nocldwait");
-        for name in [
-            "a_refused_reservation_kills_and_reaps_the_child",
-            "a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld",
-        ] {
-            let options = ["--ignore-signal=CHLD", ignored.as_str()];
-            crate::restart::passes_under(module_path!(), name, &options);
-            crate::restart::passes_under(module_path!(), name, &[flagged.as_str()]);
+        let own = || std::env::current_exe().expect("the test executable");
+        for name in STOPS {
+            let mut ignoring = Command::new("/usr/bin/env");
+            ignoring.args(["--ignore-signal=CHLD", "--"]).arg(own());
+            crate::restart::rerun(ignoring, module_path!(), name, IGNORED);
+            crate::restart::rerun(Command::new(own()), module_path!(), name, FLAGGED);
         }
     }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_start_variable_that_names_no_token_leaves_the_action_of_sigchld_as_it_stood() {
+        const NAME: &str =
+            "a_start_variable_that_names_no_token_leaves_the_action_of_sigchld_as_it_stood";
+        const ROLE: &str = "KESTRIKE_GIT_STOP_TOKENLESS_ROLE";
+        if crate::restart::started_again(ROLE).is_some() {
+            let reaps = kernel_reaps(NAME);
+            let unkept = unkept().expect("the action of SIGCHLD reads");
+            assert_eq!((reaps, unkept), (false, false));
+            return;
+        }
+        let empty = crate::paths::tests::Scratch::new("tokenless");
+        let place = empty.0.as_os_str();
+        for (ignored, flagged) in [
+            (place, Some(place)),
+            ("ignored".as_ref(), None),
+            ("nocldwait".as_ref(), None),
+        ] {
+            let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+            role.env(IGNORED, ignored);
+            match flagged {
+                Some(place) => role.env(FLAGGED, place),
+                None => role.env_remove(FLAGGED),
+            };
+            crate::restart::rerun(role, module_path!(), NAME, ROLE);
+        }
+    }
+
+    /// One libtest process runs both [`STOPS`] cases before the SIGCHLD check.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable() {
+        const NAME: &str =
+            "a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable";
+        const ROLE: &str = "KESTRIKE_GIT_STOP_BESIDE_ROLE";
+        if crate::restart::started_again(ROLE).is_some() {
+            let unkept = unkept().expect("the action of SIGCHLD reads");
+            assert!(!unkept, "a stop case changed the action of SIGCHLD");
+            return;
+        }
+        let id = |name| crate::restart::case_id(module_path!(), name);
+        let [first, second] = STOPS.map(id);
+        let witness = id(NAME);
+        for mode in [FLAGGED, IGNORED] {
+            let mut beside = Command::new(std::env::current_exe().expect("the test executable"));
+            beside
+                .args(crate::restart::words(&first))
+                .args([&second, &witness])
+                .env_remove(FLAGGED)
+                .env_remove(IGNORED)
+                .stdin(Stdio::null());
+            let given = format!("{:?}", beside.get_args().collect::<Vec<_>>());
+            let start = crate::restart::Start::of(&mut beside, mode);
+            let role = crate::restart::Start::of(&mut beside, ROLE);
+            let output = crate::restart::bounded(beside, Duration::from_secs(120));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let report = crate::restart::reported(&witness, &stdout, &stderr);
+            let named = |words: &str| stdout.matches(words).count() + stderr.matches(words).count();
+            assert_eq!(output.status.code(), Some(101), "{mode}\n{report}");
+            let summary = "test result: FAILED. 1 passed; 2 failed;";
+            assert!(stdout.contains(summary), "{mode}: {summary}\n{report}");
+            assert_eq!(named(&given), 2, "{mode}: {given}\n{report}");
+            let at = |line: String| {
+                stdout
+                    .find(&line)
+                    .unwrap_or_else(|| panic!("{mode}: {line}\n{report}"))
+            };
+            let passed = at(format!("test {witness} ... ok\n"));
+            for stop in [&first, &second] {
+                let failed = at(format!("test {stop} ... FAILED\n"));
+                assert!(
+                    failed < passed,
+                    "{mode}: the role runs behind {stop}\n{report}"
+                );
+                let words = format!("{:?}", crate::restart::words(stop));
+                assert_eq!(named(&words), 1, "{mode}: {words}\n{report}");
+            }
+            assert!(!start.taken(), "{mode} names a start that keeps its token");
+            role.expect_taken();
+        }
+    }
+
     /// The case reaps the child itself first. On Linux the open of `identified` then finds no
     /// such process; elsewhere the wait of `communicated` fails with `ECHILD`, the error of a
     /// wait where SIGCHLD is ignored.
