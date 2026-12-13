@@ -765,10 +765,12 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     unmoved(&held, &current, stood)?;
     let offered = named(&candidate);
     if !offered.as_ref().is_ok_and(|found| *found == install) {
-        written(&held, restored)?;
-        offered?;
-        settled_behind(&held, stood, None)?;
-        return Err(foreign("corpus.new"));
+        let pin = written(&held, restored);
+        if offered.is_ok() && pin.is_ok() {
+            settled_behind(&held, stood, None)?;
+        }
+        let refused = offered.err().unwrap_or_else(|| foreign("corpus.new"));
+        return Err(beside(refused, pin));
     }
     held.moved(&current, &old).map_err(left)?;
     unmoved(&held, &old, stood)?;
@@ -782,10 +784,14 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         if held.moved(&old, &current).is_err() {
             return Err(left(failed));
         }
-        unmoved(&held, &current, stood)?;
-        written(&held, restored)?;
-        settled_behind(&held, stood, None)?;
-        return Err(failed);
+        let pin = written(&held, restored);
+        if let Err(moved) = unmoved(&held, &current, stood) {
+            return Err(beside(moved, pin));
+        }
+        if pin.is_ok() {
+            settled_behind(&held, stood, None)?;
+        }
+        return Err(beside(failed, pin));
     }
     // The open handle keeps the inode of the directory read at `corpus`
     // from reuse, so `found` names that directory alone through the
@@ -802,17 +808,21 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         }
         unmoved(&held, &old, stood)?;
         held.exchanged(&current, &old).map_err(left)?;
-        unmoved(&held, &current, stood)?;
-        written(&held, restored)?;
+        let pin = written(&held, restored);
+        if let Err(moved) = unmoved(&held, &current, stood) {
+            return Err(beside(moved, pin));
+        }
         unmoved(&held, &old, found)?;
         match held.moved(&old, &candidate) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
             moved => {
                 moved?;
-                settled_behind(&held, stood, None)?;
+                if pin.is_ok() {
+                    settled_behind(&held, stood, None)?;
+                }
             }
         }
-        return Err(foreign("corpus"));
+        return Err(beside(foreign("corpus"), pin));
     }
     drop(installed);
     let kept = merged.identity().1;
