@@ -273,6 +273,7 @@ where
                 limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,
+                intake: &|| true,
                 ticks_ns: run.ticks_ns,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
@@ -1468,6 +1469,15 @@ fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_ta
     std::fs::rename(&aside, &state).unwrap();
     let kept = state::read(&substitute, "soak-store.retiring").unwrap();
     assert_eq!(kept.as_deref(), Some(marker), "{tenured:?}");
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "store")
+    );
+    let store = crate::soak::STORE_DIR;
+    assert!(
+        absent(&substitute.join(store)) && absent(&state.join(store)),
+        "{tenured:?}"
+    );
     std::fs::remove_dir_all(&substitute).unwrap();
 }
 

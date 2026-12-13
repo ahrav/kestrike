@@ -234,6 +234,7 @@ pub(crate) struct Gated<'g> {
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
     pub(crate) opened: &'g dyn Fn(),
+    pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
@@ -1524,7 +1525,7 @@ impl Serving<'_, '_> {
             }
         }
         if self.drain.is_none() {
-            if let Some(server) = self.server.as_mut() {
+            if let Some(server) = self.server.as_mut().filter(|_| (gated.intake)()) {
                 let listened = server.turn(&mut self.wire);
                 listened.map_err(|error| format!("socket {:?}", error.kind()))?;
             }

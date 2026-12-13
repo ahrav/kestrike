@@ -816,12 +816,23 @@ fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_b
     assert_ne!(word.content(0, 1), word.content(0, 2));
     assert_eq!(resolved(&word, &[1, 2], 0, &word.content(0, 2)), Ok(2));
     assert_eq!(resolved(&word, &[1, 2], 0, &[0x5a; 8]), Ok(0));
+    let source = include_str!("../cell/exercise.rs");
+    let body = &source[source.find("\npub(crate) fn judged_under(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let resolving = "(Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,";
+    assert_eq!(
+        body.split_whitespace()
+            .collect::<String>()
+            .matches(&resolving.split_whitespace().collect::<String>())
+            .count(),
+        1
+    );
 }
 
 fn readied(
     setup: &Setup,
     publish: super::commands::Publishing,
-) -> (Result<(), Vec<String>>, bool, Option<String>) {
+) -> (Result<Vec<String>, Vec<String>>, bool, Option<String>) {
     let base = based(&setup.state);
     let digest = "ab".repeat(32);
     let stop = Arc::new(AtomicBool::new(false));
@@ -847,7 +858,11 @@ fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed
         }
     });
     let (finished, stopped, stands) = readied(&setup, synced);
-    assert_eq!(finished, Ok(()));
+    let notes = finished.unwrap();
+    assert!(
+        notes.iter().any(|note| note.contains("confirmation")),
+        "{notes:?}"
+    );
     assert!(!stopped, "a confirmed line that stands raises no stop");
     assert_eq!(stands, Some(confirmed));
 
@@ -883,8 +898,20 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     );
     let name = super::super::cell::units::ready_name(2);
     assert_eq!(state::read(&setup.state, &name).unwrap(), None);
+    assert!(
+        !started.confirmed(),
+        "the intake stays closed while the write is held"
+    );
     drop(release);
-    assert_eq!(started.finished(Duration::from_secs(20)), Ok(()));
+    let begun = std::time::Instant::now();
+    while !started.confirmed() && begun.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        started.confirmed(),
+        "the intake opens behind the confirmed record"
+    );
+    assert_eq!(started.finished(Duration::from_secs(20)), Ok(Vec::new()));
     assert!(!stop.load(Ordering::Acquire));
     let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
     assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));

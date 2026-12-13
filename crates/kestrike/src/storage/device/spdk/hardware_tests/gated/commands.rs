@@ -350,6 +350,7 @@ fn tenure(
         let started = Readying::start(published, Box::new(state::publish), Arc::clone(&stop));
         *readying.borrow_mut() = Some(started);
     };
+    let intake = || (readying.borrow().as_ref()).is_some_and(Readying::confirmed);
     let timed = || in_host_time(Path::new("/proc")).unwrap_or(false);
     let mut rig = Spdk {
         lock: &lock,
@@ -390,6 +391,7 @@ fn tenure(
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
         opened: &opened,
+        intake: &intake,
         ticks_ns: &ticks,
         clock_us: &clock_us,
         timed: &timed,
@@ -416,16 +418,16 @@ fn tenure(
     };
     let readied = (readying.into_inner()).map(|readying| readying.finished(PATIENCE));
     let accepted = ended_clean(&tenured);
-    let served = accepted && stopped == Stopped::Clean && matches!(readied, Some(Ok(())));
+    let served = accepted && stopped == Stopped::Clean && matches!(readied, Some(Ok(_)));
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
     match readied {
-        Some(Err(notes)) => notes.iter().for_each(|note| told(format_args!("{note}"))),
+        Some(Ok(notes) | Err(notes)) => notes.iter().for_each(|note| told(format_args!("{note}"))),
         None if accepted => told(format_args!("the tenure wrote no ready record")),
-        Some(Ok(())) | None => {}
+        None => {}
     }
     parted && served
 }
@@ -433,8 +435,10 @@ fn tenure(
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + Send>;
 
 pub(crate) struct Readying {
-    done: mpsc::Receiver<Result<(), Vec<String>>>,
+    done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
     unstarted: Option<Vec<String>>,
+    confirmed: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Readying {
@@ -451,19 +455,31 @@ impl Readying {
             .custom_flags(libc::O_DIRECTORY)
             .open(&base.state);
         let raised = Arc::clone(&stop);
+        let (confirmed, cancelled) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (readied, withdrawn) = (Arc::clone(&confirmed), Arc::clone(&cancelled));
         let writer = move |held: std::fs::File| {
             move || {
                 let within = commands::pinned(&held);
                 let mut notes = Vec::new();
                 let published = (&base, ordinal, digest.as_str());
+                let mut guarded = |dir: &Path, name: &str, bytes: &[u8]| {
+                    if withdrawn.load(Ordering::Acquire) {
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    publish(dir, name, bytes)
+                };
                 let write =
-                    || commands::ready_confirmed(&within, published, &mut *publish, &mut notes);
-                let confirmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
-                if !matches!(confirmed, Ok(true)) {
-                    raised.store(true, Ordering::Release);
+                    || commands::ready_confirmed(&within, published, &mut guarded, &mut notes);
+                let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
+                match written {
+                    Ok(true) => readied.store(true, Ordering::Release),
+                    Ok(false) | Err(_) => raised.store(true, Ordering::Release),
                 }
-                let result = match confirmed {
-                    Ok(true) => Ok(()),
+                let result = match written {
+                    Ok(true) => Ok(notes),
                     Ok(false) => Err(notes),
                     Err(_) => Err(vec!["the ready record's writer panicked".to_owned()]),
                 };
@@ -480,18 +496,30 @@ impl Readying {
             stop.store(true, Ordering::Release);
             vec![why]
         });
-        Self { done, unstarted }
+        Self {
+            done,
+            unstarted,
+            confirmed,
+            cancelled,
+        }
     }
 
-    pub(crate) fn finished(self, wait: std::time::Duration) -> Result<(), Vec<String>> {
+    pub(crate) fn confirmed(&self) -> bool {
+        self.confirmed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn finished(self, wait: std::time::Duration) -> Result<Vec<String>, Vec<String>> {
         if let Some(notes) = self.unstarted {
             return Err(notes);
         }
         match self.done.recv_timeout(wait) {
             Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(vec![format!(
-                "the ready record's writer gave no answer within {wait:?}"
-            )]),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.cancelled.store(true, Ordering::Release);
+                Err(vec![format!(
+                    "the ready record's writer gave no answer within {wait:?}"
+                )])
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(vec![
                 "the ready record's writer ended with no answer".to_owned(),
             ]),
