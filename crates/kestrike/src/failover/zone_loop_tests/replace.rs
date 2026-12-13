@@ -4130,6 +4130,38 @@ fn a_retired_replacement_owes_its_attachment_slot_while_its_listing_shows_the_ho
 }
 
 #[test]
+fn a_listing_that_shows_the_instance_between_two_absent_ones_restarts_the_absence_count() {
+    fn absent_for(cell: &mut Cell, owner: Host, span_us: u64) {
+        for _ in 0..span_us / (10 * S) {
+            cell.now_us += 10 * S;
+            assert_eq!(replace_hosts(&cell.survey()), [(1, Some(owner)), (3, None)]);
+        }
+    }
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    cell.fixture.world.attach(first, foreign);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(replace_step(&outcomes, 1).2, Some(Replaced::Rejected));
+    let instance = super::directory::instance(owner.get());
+    let settle_us = cell.bounds.config().detach_settle_us;
+    cell.fixture.world.detach(first, instance);
+    absent_for(&mut cell, owner, settle_us + settle_us / 2);
+    cell.fixture.world.attach(first, instance);
+    let sighted = cell.survey();
+    assert_eq!(replace_hosts(&sighted), [(1, Some(owner)), (3, None)]);
+    cell.fixture.world.detach(first, instance);
+    absent_for(&mut cell, owner, settle_us - settle_us / 4);
+    let rounds = surveys_until_free(&mut cell, owner) as u64;
+    assert!(rounds * 10 * S < settle_us, "{rounds} surveys");
+}
+
+#[test]
 fn a_replacement_retired_ahead_of_its_accepted_attach_owes_the_slot_when_the_attach_lands() {
     let OneSlot {
         mut cell,
