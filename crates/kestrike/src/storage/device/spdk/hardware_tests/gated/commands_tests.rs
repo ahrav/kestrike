@@ -21,7 +21,6 @@ use super::owner::{BOUNDS, SERVICING, Tenured};
 use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::storage::device::disk::CommandToken;
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -97,7 +96,6 @@ impl Drop for Raised<'_> {
 struct Held {
     removals: Rc<Cell<bool>>,
     killed: Rc<Cell<bool>>,
-    tokens: Rc<RefCell<Vec<CommandToken>>>,
 }
 
 impl Held {
@@ -124,7 +122,6 @@ impl Held {
                 let removal = bytes[10] == 1 && region.contains(&start);
                 if held.killed.get() || (held.removals.get() && removal) {
                     control.hold(token);
-                    held.tokens.borrow_mut().push(token);
                 }
             }
         };
@@ -356,7 +353,10 @@ fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passe
     assert_eq!(in_flight.op, Op::Invalidate, "the seed's last act");
     assert_eq!(unjudged(&acts(), &written), Some(in_flight.key));
     let refused = super::super::cell::measure::marked(&dir, FIRST_BOOT).unwrap_err();
-    assert!(refused.contains("reboot the host"), "{refused}");
+    assert!(
+        refused.contains("reboot the host"),
+        "neither the owner's death nor a later controller reset proves that its DMA stopped: {refused}"
+    );
     super::super::cell::measure::marked(&dir, SECOND_BOOT).unwrap();
     super::super::cell::commands::taken(&dir, 2, SECOND_BOOT, true).unwrap();
     let fresh = shape().arena(TestPlatform::heap(4096));
@@ -870,7 +870,7 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     let blocking = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
-        drop(held.lock().unwrap().recv_timeout(Duration::from_secs(10)));
+        let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
         state::publish(dir, name, bytes)
     });
     let stop = Arc::new(AtomicBool::new(false));
@@ -933,7 +933,6 @@ mod custody {
     pub(super) struct Watched {
         pub(super) binder: Binder,
         pub(super) log: Log,
-        pub(super) admitted: RefCell<Option<Recorded>>,
     }
 
     impl Watched {
@@ -1007,9 +1006,7 @@ mod custody {
             whole: Option<&Recorded>,
         ) -> Result<Recorded, Refused> {
             self.noted("admitted");
-            let admitted = admitted_volume(lock, pair, serial, whole)?;
-            *self.admitted.borrow_mut() = Some(admitted.clone());
-            Ok(admitted)
+            admitted_volume(lock, pair, serial, whole)
         }
 
         fn case(&self) -> &'static str {
@@ -1141,7 +1138,6 @@ mod custody {
                 Ok(Box::new(Watched {
                     binder: Binder::new(host.clone(), state.clone()),
                     log: log.clone(),
-                    admitted: RefCell::new(None),
                 }))
             }
         }

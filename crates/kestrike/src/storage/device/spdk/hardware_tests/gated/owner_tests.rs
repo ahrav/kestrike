@@ -1447,11 +1447,9 @@ fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_ta
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let state = setup.state.clone();
-    let (aside, substitute) = (
-        state.with_file_name("held-aside"),
-        state.with_file_name("substitute"),
-    );
-    std::fs::create_dir(&substitute).unwrap();
+    let parent = state.parent().unwrap();
+    let aside = crate::scratch::own_dir(parent, "held-aside", 0o700);
+    let substitute = crate::scratch::own_dir(parent, "substitute", 0o700);
     std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700)).unwrap();
     let marker = "7 11\n";
     state::publish(&substitute, "soak-store.retiring", marker.as_bytes()).unwrap();

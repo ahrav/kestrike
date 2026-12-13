@@ -1194,10 +1194,9 @@ pub(crate) fn check(
     judged(scene, held, call, clock).map(|(result, _)| result)
 }
 
-fn issued(pattern: &Pattern, ledger: &Ledger, peer: Option<Peer<'_>>) -> Vec<Vec<u64>> {
+fn issued(pattern: &Pattern, ledger: &Ledger) -> Vec<Vec<u64>> {
     let mut issued = vec![Vec::new(); pattern.keys as usize];
-    let former = peer.into_iter().flat_map(|peer| &peer.ledger.lines);
-    let fills = (ledger.lines.iter().chain(former))
+    let fills = (ledger.lines.iter())
         .map(|line| (line.op, line.key, line.version))
         .chain(pattern.steps().map(|act| (act.op, act.key, act.version)));
     for (op, key, version) in fills {
@@ -1267,13 +1266,8 @@ pub(crate) fn judged_under(
     }
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
-    let matched = matches!(open.composition, Composition::Cache { .. }).then(|| {
-        issued(
-            pattern,
-            &ledger,
-            scene.peer.filter(|_| scene.event == Event::Successor),
-        )
-    });
+    let matched =
+        matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),

@@ -1507,8 +1507,7 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
-    owner_by(var, caller, kind, served)
+    owner_with(var, (0, (own_euid(), &Host::system())), kind)
 }
 
 pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {

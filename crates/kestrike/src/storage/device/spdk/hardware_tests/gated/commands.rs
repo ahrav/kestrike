@@ -252,6 +252,7 @@ pub(crate) fn served(
         Err(why) => return usage(&why),
     };
     let _composed = composing(Composition::Cache { named: false });
+    // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
     let held = unsafe { HeldLog::begin() };
     let serving = Serving::start(std::time::Duration::MAX);
     let exit = commands::owned(&exercise.base, ordinal, |lock| {
@@ -385,7 +386,7 @@ fn tenure(
         pattern,
         seed: exercise.seed,
         requested: &requested,
-        stop: &*stop,
+        stop: &stop,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
         opened: &opened,
