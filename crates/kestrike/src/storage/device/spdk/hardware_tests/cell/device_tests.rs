@@ -4182,7 +4182,7 @@ fn a_rig_s_own_limits_reach_the_bind_step_in_place_of_the_device_limits() {
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
-    let gated = super::super::gated::owner::limits().unwrap();
+    let gated = crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
     assert_ne!(
         Ok(gated),
         limits(),
