@@ -3941,6 +3941,32 @@ fn attachments_of(cell: &mut Cell, volume: VolumeId) -> &mut Vec<String> {
 }
 
 #[test]
+fn a_second_write_of_an_attach_record_keeps_its_debt_s_start() {
+    use crate::failover::sim::host;
+    use crate::failover::zone_loop::plan::Debts;
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let (first, second) = (host(1), host(2));
+    let owed = |debts: &Debts, now_us: u64| {
+        let by_host = debts.by_host(now_us, 100);
+        [first, second].map(|host| by_host.get(&host).copied().unwrap_or_default())
+    };
+    let mut debts = Debts::default();
+    debts.owe(volume, (shard(1), first), 5);
+    debts.owe(volume, (shard(1), first), 50);
+    assert_eq!(owed(&debts, 104), [1, 0]);
+    assert_eq!(
+        owed(&debts, 105),
+        [0, 0],
+        "the bound counts from the first write"
+    );
+    debts.owe(volume, (shard(1), first), 110);
+    assert_eq!(owed(&debts, 110), [0, 0], "a write behind the bound");
+    debts.owe(volume, (shard(1), second), 120);
+    assert_eq!(owed(&debts, 219), [0, 1], "another host's record");
+    assert_eq!(owed(&debts, 220), [0, 0]);
+}
+
+#[test]
 fn an_attach_record_this_loop_wrote_owes_the_slot_while_a_survey_leaves_its_shard_unread() {
     let OneSlot {
         mut cell, owner, ..

@@ -2307,19 +2307,11 @@ impl Debt {
 pub struct Debts(BTreeMap<VolumeId, Debt>);
 
 impl Debts {
-    /// Starts at `now_us` the debt of the attach record this loop wrote for `volume` of `shard` on `host`. A debt
-    /// that charges that host for the volume keeps its start.
-    pub(super) fn owe(
-        &mut self,
-        volume: VolumeId,
-        (shard, host): (Shard, Host),
-        now_us: u64,
-        config: &ZoneConfig,
-    ) {
-        let standing = self.0.get(&volume);
-        if !standing
-            .is_some_and(|debt| debt.host == host && debt.charges(now_us, config.debt_max_us))
-        {
+    /// Starts at `now_us` the debt of the attach record this loop wrote for `volume` of `shard` on `host`. An entry
+    /// the volume holds under that host stays as it is, ended or standing, so a second write of the record starts
+    /// no second debt.
+    pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), now_us: u64) {
+        if (self.0.get(&volume)).is_none_or(|debt| debt.host != host) {
             self.0.insert(volume, Debt::new(shard, host, now_us));
         }
     }
@@ -2340,8 +2332,8 @@ impl Debts {
             .retain(|&volume, debt| debt.observe(view, volume, now_us, config));
     }
 
-    /// The count of debts that charge each host at `now_us`.
-    fn by_host(&self, now_us: u64, max_us: u64) -> BTreeMap<Host, u64> {
+    /// The count of debts that charge each host at `now_us` under the bound `max_us`.
+    pub(super) fn by_host(&self, now_us: u64, max_us: u64) -> BTreeMap<Host, u64> {
         let mut owed: BTreeMap<Host, u64> = BTreeMap::new();
         for debt in self.0.values().filter(|debt| debt.charges(now_us, max_us)) {
             let count = owed.entry(debt.host).or_default();

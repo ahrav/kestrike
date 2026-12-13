@@ -629,8 +629,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         match self.reconciler.record_attach(volume, host, era) {
             Ok(_) => {
-                let (owed, config) = ((observed.shard, host), self.bounds.config());
-                (self.survey.debts).owe(volume, owed, tick.now_us, config);
+                let owed = (observed.shard, host);
+                self.survey.debts.owe(volume, owed, tick.now_us);
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
