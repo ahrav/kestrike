@@ -103,8 +103,8 @@ Read once on an aarch64 Linux worker on 13 December 2026, on the files of that c
 28 receipts record 140 digests of the 60 evidence files under `key.evidence`, and each
 equals the SHA-256 of its file. The receipts of one run record the same digest for a file,
 so the table gives one digest for each file. The receipts read `stale-receipt` at that
-commit because the build digest of each judge changed with the probe's source, and for no
-difference in the evidence.
+commit because the build digests of the judges' library and of the harness's library
+changed with the probe's source, and for no difference in the evidence.
 
 | Run | File | SHA-256 of the file, equal to the digest its receipts record |
 | --- | --- | --- |

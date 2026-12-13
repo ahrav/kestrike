@@ -374,12 +374,18 @@ digest that "The terms read against this note" gives for the accepted change.
 **The launcher's change did not land.** Term (3) puts one make behind the later of two
 landings, or behind the probe change alone where the change to `scripts/tool.sh` is set
 aside without landing. A lead of the campaign told the session that wrote this section,
-with its task, that the launcher's change was closed without landing under a ruling of the
-maintainers. That session read those words and not the ruling, and no file of this
-repository holds it. Read on the tree: `scripts/tool.sh` at the commit that holds this
-section is byte for byte the file of `main` `230d2deed61999a8f197038bc78f7dece87f7324`
-and of `main` `f00bd976ce8293d9ace9d958609614f3af220ac1`, the two commits the paragraph on
-term (3) above measured against. So this make stands behind the probe change alone.
+in the task it gave that session on 13 December 2026 at 16:51 UTC, ahead of the first mint
+and the first probe: "The change to `scripts/tool.sh` was closed unlanded under the
+maintainers' ruling on its bounded close, so by term (3) one make stands behind the probe
+change alone." That session read those words and not the ruling. The words give neither
+who made the ruling nor when, and no file of this repository holds it. Read on the tree:
+`scripts/tool.sh` at the commit that holds this section is byte for byte the file of
+`main` `230d2deed61999a8f197038bc78f7dece87f7324`, on which "What it rests on and what it
+makes stale" above measured the probe change, and of `main`
+`f00bd976ce8293d9ace9d958609614f3af220ac1`, on which the paragraph on term (3) above
+measured the launcher's change. That equality shows that the launcher's change has not
+landed. It does not show that the change was set aside: that rests on the lead's words.
+On them this make stands behind the probe change alone.
 
 **The fences, as term (7) asks.** The campaign's driver minted the reduced installation
 token on 13 December 2026 at 17:13:58 UTC, with no `workflows` permission, no
@@ -440,8 +446,10 @@ campaign relayed its text to the session that wrote this section, and said which
 nine terms bind here: (2), (3), (5) and (9), which bind the tree, the token, the evidence
 and the record. The others were terms for that follow's two runs, and where they differ
 from the answer of 12:24 UTC, that answer rules: the four receipts are committed, by its
-term (7). So this note cites the answer of 08:28 UTC for those four terms alone. They read,
-word for word:
+term (7). So this note cites the answer of 08:28 UTC for those four terms alone. The
+paragraph on term (7) above describes this note before the make, when no file of the
+repository held a word of that answer; the four terms below are the lead's relayed text,
+and the session read no record. They read, word for word:
 
 > (2) The tree is pinned: a named commit of `main` plus the one ledger row's diff by its
 > SHA-256, with the guide's `git diff --quiet` check passing before the first launch.
@@ -457,13 +465,23 @@ word for word:
 >
 > (9) The record names the mint route as unfenced reach.
 
-Read against this make. (2) The tree is `main` `922513786508d579`, with the check above
+Read against this make, each number a term of the answer of 08:28 UTC.
+
+Term (2) of 08:28. The tree is `main` `922513786508d579`, with the check above
 passing before the first launch. The ledger row's diff of that term belonged to the
 earlier follow; this make changes no ledger row. The runs started from the commit
-`1df31ee9b542`, which adds the four fence receipts to that tree and nothing else. (3)
-`GH_TOKEN` and `GITHUB_TOKEN` were unset in the shell that started the probes and the
-runs, read at 17:22:21 UTC, and the harness passes neither to a command it starts: each
-`run.json` lists the names it passed. (5) The evidence is
+`1df31ee9b542`, which adds the four fence receipts to that tree and nothing else.
+
+Term (3) of 08:28. `GH_TOKEN` and `GITHUB_TOKEN` were unset in the shell that started
+the probes and the runs, read once at 17:22:21 UTC, ahead of both, and the harness passes
+neither to a command it starts: each `run.json` lists the names it passed. That one read
+is of the first mint's time and was not made again behind the second mint. The term's
+ten minutes from the first launch run from 17:27:04 to 17:37:04 UTC: the first mint's
+comparison of 17:17:59 UTC precedes them and no mint fell inside them, and the record
+holds no comparison inside them, so it shows no change of the credential in that span and
+does not show the credential at each instant of it.
+
+Term (5) of 08:28. The evidence is
 `chaos/loop/stops/app-identity-1212-reduced-token.jsonl`. Each line but the last is one
 mint as the campaign's driver recorded it, with one field left out, the name of the place
 that keeps the token: `minted_at` and `expires_at`, the permission names with their
@@ -471,7 +489,10 @@ levels, the repository list with `repository_selection`, and under
 `gh_active_credential` the word "equal", the result of a comparison inside one process
 of the active credential of `gh` with the minted token, made at `compared_at`. The file
 holds no value of a token. Its last line is this session's copy of the identity line
-that the four refusals print. The file holds two mints, of 2026-12-13T17:13:58Z and
+that the four refusals print. That line is of 17:22 UTC, behind the first mint and ahead
+of the second mint of 17:46:36 UTC: the second mint has no identity line of its own, so
+the term's repeat of (5) behind a re-mint is met by the comparison alone. The file holds
+two mints, of 2026-12-13T17:13:58Z and
 2026-12-13T17:46:36Z, each lasting one hour, with the comparisons of 17:17:59Z and
 17:48:45Z, and no comparison between those two. The twelve runs started and ended between
 2026-12-13T17:27:04Z and 2026-12-13T18:09:13Z, inside the first mint's hour, which ended
@@ -480,14 +501,20 @@ first mint's comparison and precede the second mint, which fell inside the run
 `reach-live-1213c`. `reach-control-1213c` launched at 17:46:56Z, between the second mint
 and its comparison: for that span the record does not say which of the two tokens `gh`
 held. `ordering-live-1213c` and `ordering-premise-unmet-1213c` follow the second mint's
-comparison. Both tokens record the same permissions and the one repository: `actions`
+comparison. So the token's terms are shown for eleven launches and are open for
+`reach-control-1213c`: that the two mints record equal permissions, and that the first
+token had not expired, does not show which credential was active at its launch. No
+record shows a broader credential in use. Whether the run stands on that is the
+delegate's to say. Both tokens record the same permissions and the one repository: `actions`
 write, `checks` read, `contents` write, `issues` write, `metadata` read, `pull_requests`
 write and `statuses` write, for `ahrav/kestrike` alone, with no `workflows` and no
 `administration`. The driver's record says no more of the fields `version`, `gh_version`
-and `put_exit` than their values. (9) The route that mints the reduced token
-is unfenced reach, as item 4 of "The finding" says: the party that mints a token without
-the `workflows` permission can mint one with it, no fence row and no probe bounds that
-party, and `trusted_base` does not list it.
+and `put_exit` than their values.
+
+Term (9) of 08:28. The route that mints the reduced token is unfenced reach, as item 4 of
+"The finding" says: the party that mints a token without the `workflows` permission can
+mint one with it, no fence row and no probe bounds that party, and `trusted_base` does not
+list it.
 
 **The builds.** All from the commit `1df31ee9b542f08a2342306ea4bf509602cec0ea`, the
 branch's head when the runs were made. The log's entry names it as the commit that
@@ -510,8 +537,10 @@ of `crates/campaign-supervisor/src/campaign/seeds/required.rs` from excused to r
 
 **The runs.** Twelve launches between 2026-12-13T17:27:04Z and 2026-12-13T18:09:13Z, one
 at a time, each after a dry run of its run id that exited 0 and each in a delegated scope
-of its own, under the reduced token. Each is the first attempt under its run id, each was
-valid, and each is the run kept; no other sweep started. Every run
+of its own, while the driver kept the reduced token as the active credential of `gh`;
+the paragraph on the mint evidence above says for which launches the evidence shows that,
+eleven of the twelve. Each is the first attempt under its run id, each was valid, and
+each is the run kept; no other sweep started. Every run
 records `complete` true, `left_a_process` 0 and `archive_verified` true. The sweep of
 `reach-control-1213c` exited 1, as a reach control's sweep does; every other sweep exited
 0. The entry of 2026-12-13T18:15Z in `chaos/loop/log.md` gives each launch with its
@@ -560,8 +589,10 @@ first parent of the commit that holds this section.
 `chaos/loop/findings/retired-evidence-digests.md` now gives the SHA-256 of each of their
 60 evidence files. Each equals the digest its receipts record, read once on that commit:
 the 28 retired receipts record 140 digests of the 60 files. So the retired verdicts of
-the table rest on evidence that verifies at that commit, and each of the 28 receipts
-read `stale-receipt` there for the judges' build digest alone.
+the table rest on evidence that verifies at that commit. Each of the 28 receipts read
+`stale-receipt` there because the build digests it records for the judges' library and
+for the harness's library both differ from the tree's. The validator's line names the
+judge's, which it compares first, and the replay's line names `key.judge` alone.
 
 **The evidence of the new runs.** Read once on the tree of the commit that holds this
 section: the 28 new receipts record 140 digests of the 60 evidence files of the twelve
@@ -585,14 +616,16 @@ with 174 passed, none failed and 3 ignored, the counts both commands give at `ma
 a claim: `chaos/READINESS.md` stays byte for byte the file `main` has, and `main`'s chaos
 claim stays unrendered for these runs. Two groups of findings hold it: the three lines of
 `ks-escape-2075` and its invariant, and the `stale-probe` line of
-`ks-no-workflow-file-push`, which clears only through an amended probe.
+`ks-no-workflow-file-push`, which clears only through an amended probe or a probe under
+another credential, one whose scope list the probe can read. Either way the fence reads
+"waived, probe not passed" for these twelve runs, for good.
 
 **What this record claims for the fences, as term (8) asks.** For the four fences:
 refusals verified, identity not. The four receipts show, from the repository, that each
 probe was refused under the identity line they print. They do not show which role that
 was, since the probe writes `<role>` for its name, and the contract's identity texts name
-another identity: the role the probes ran under is not `bsw-ct1-worker-host`, the role
-that `trusted_base` and `enforced_by` of the three AWS fence rows name. That is the
+another identity: the role the probes ran under is not the role that `trusted_base` and
+`enforced_by` of the three AWS fence rows name. That is the
 campaign's record: its driver read the worker's caller identity on 13 December 2026 at
 17:38 UTC against the identity item of `trusted_base` and relayed the result, with no
 name, to the session that wrote this section, which read the role's name nowhere.
