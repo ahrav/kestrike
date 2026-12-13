@@ -95,37 +95,18 @@ fn result(code: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// Descriptor 0 as it stood ahead of a call that returns a new descriptor.
-enum Zero {
-    Closed,
-    /// The device and inode of the file that descriptor 0 named.
-    Open((u64, u64)),
-}
-
 /// # Safety
 ///
 /// The caller must supply a new, exclusively owned descriptor when `fd`
-/// is positive, or when `fd` is 0 and either `zero` is [`Zero::Closed`]
-/// or descriptor 0 names a file of another device or inode than
-/// [`Zero::Open`] holds. `zero` is the result of [`zero`] read ahead of
-/// the call that returned `fd`.
-unsafe fn owned(fd: libc::c_long, zero: Zero) -> io::Result<File> {
+/// is positive, or when `fd` is 0 and `vacant` is true. `vacant` is the
+/// result of [`zero_closed`] read ahead of the call that returned `fd`.
+unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-    let earlier = match (fd, zero) {
-        (0, Zero::Open(before)) => {
-            let named = descriptor_identity(fd).map_err(|error| {
-                let reason = format!("an open returned 0, whose status does not read: {error}");
-                io::Error::new(io::ErrorKind::InvalidData, reason)
-            })?;
-            named == before
-        }
-        _ => false,
-    };
-    if earlier {
+    if fd == 0 && !vacant {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "an open returned 0, which is refused as a descriptor number",
@@ -201,19 +182,15 @@ fn identified(status: &libc::stat) -> io::Result<(u64, u64)> {
     Ok((status.st_dev, status.st_ino))
 }
 
-fn descriptor_identity(number: libc::c_int) -> io::Result<(u64, u64)> {
-    // SAFETY: `stat` is plain integers, for which all zeros is valid.
-    let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
-    // SAFETY: `status` provides writable storage for one `libc::stat`.
-    result(unsafe { libc::fstat(number, &raw mut status) })?;
-    Ok((status.st_dev, status.st_ino))
-}
-
-fn zero() -> io::Result<Zero> {
-    match descriptor_identity(0) {
-        Ok(named) => Ok(Zero::Open(named)),
-        Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(Zero::Closed),
-        Err(error) => Err(error),
+fn zero_closed() -> io::Result<bool> {
+    let words = [0, Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    if unsafe { raw(libc::SYS_fcntl, words) } >= 0 {
+        return Ok(false);
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::EBADF) => Ok(true),
+        error => Err(error),
     }
 }
 
@@ -302,7 +279,7 @@ fn openat2(
     how.flags = u64::from((flags | libc::O_CLOEXEC).cast_unsigned());
     how.mode = u64::from(mode);
     how.resolve = resolve;
-    let zero = zero()?;
+    let vacant = zero_closed()?;
     // SAFETY: `name` and `how` outlive the call, and the size is `how`'s.
     let fd = unsafe {
         raw(
@@ -318,7 +295,7 @@ fn openat2(
         )
     };
     // SAFETY: a nonnegative return is the new descriptor of this open.
-    unsafe { owned(fd, zero) }
+    unsafe { owned(fd, vacant) }
 }
 
 /// Whether `dir` carries a default POSIX ACL, which entries created in it
@@ -362,11 +339,11 @@ pub(crate) fn clear_default_acl(dir: &File) -> io::Result<()> {
 /// Opens the parent directory of the directory `dir` refers to.
 pub(crate) fn open_parent(dir: &File) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    let zero = zero()?;
+    let vacant = zero_closed()?;
     // SAFETY: the name is a NUL-terminated literal.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), c"..".as_ptr(), flags) };
     // SAFETY: a nonnegative return is the new descriptor of this open.
-    unsafe { owned(fd.into(), zero) }
+    unsafe { owned(fd.into(), vacant) }
 }
 
 /// Creates directory `name` in `dir` with `mode`.
@@ -1029,7 +1006,7 @@ impl Signals {
             ));
         }
         child_exits()?;
-        let zero = zero()?;
+        let vacant = zero_closed()?;
         let set = interruptions()?;
         let mut previous = MaybeUninit::<libc::sigset_t>::zeroed();
         // SAFETY: both signal sets outlive the call, which fills previous.
@@ -1043,7 +1020,7 @@ impl Signals {
         let descriptor =
             unsafe { libc::signalfd(-1, &set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
         // SAFETY: a successful signalfd returns a fresh descriptor.
-        let file = match unsafe { owned(descriptor.into(), zero) } {
+        let file = match unsafe { owned(descriptor.into(), vacant) } {
             Ok(file) => file,
             Err(error) => {
                 mask(libc::SIG_SETMASK, &previous)?;
@@ -1938,10 +1915,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_open_owns_a_descriptor_zero_that_closes_between_its_read_and_the_call() {
+    fn an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::\
-            an_open_owns_a_descriptor_zero_that_closes_between_its_read_and_the_call";
+            an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
         let _processes = processes();
         if !enters(ID) {
             return;
@@ -1949,14 +1926,18 @@ pub(crate) mod tests {
         let owned = zero_closing_at(libc::SYS_openat2, || {
             super::open_dir_nofollow(c"/").map(|file| file.as_raw_fd())
         });
-        assert_eq!(owned, (Some(0), true), "the number owned, and 0 closed");
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
     }
 
     #[test]
-    fn a_parent_s_open_owns_a_descriptor_zero_that_closes_between_its_read_and_the_call() {
+    fn a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::\
-            a_parent_s_open_owns_a_descriptor_zero_that_closes_between_its_read_and_the_call";
+            a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
         let _processes = processes();
         if !enters(ID) {
             return;
@@ -1965,14 +1946,18 @@ pub(crate) mod tests {
         let owned = zero_closing_at(libc::SYS_openat, || {
             super::open_parent(&below).map(|file| file.as_raw_fd())
         });
-        assert_eq!(owned, (Some(0), true), "the number owned, and 0 closed");
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
     }
 
     #[test]
-    fn a_signal_descriptor_owns_a_descriptor_zero_that_closes_between_its_read_and_the_call() {
+    fn a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::\
-            a_signal_descriptor_owns_a_descriptor_zero_that_closes_between_its_read_and_the_call";
+            a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
         let _processes = processes();
         if !enters(ID) {
             return;
@@ -1980,7 +1965,11 @@ pub(crate) mod tests {
         let owned = zero_closing_at(libc::SYS_signalfd4, || {
             super::Signals::open().map(|signals| signals.file.as_raw_fd())
         });
-        assert_eq!(owned, (Some(0), true), "the number owned, and 0 closed");
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
     }
 
     #[test]
@@ -2050,7 +2039,7 @@ pub(crate) mod tests {
         assert_eq!(shut, 0, "premise: the duplicate closes");
         // SAFETY: The test closed `dead` before calling `owned`, and it
         // forgets a value that adopts the number.
-        let refused = match unsafe { super::owned(libc::c_long::from(dead), super::Zero::Closed) } {
+        let refused = match unsafe { super::owned(libc::c_long::from(dead), false) } {
             Ok(adopted) => {
                 std::mem::forget(adopted);
                 panic!("the number {dead}, which names no descriptor, is adopted");
