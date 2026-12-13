@@ -2,8 +2,8 @@
 
 Read this before changing source comments, as `AGENTS.md` directs.
 `scripts/forbid-comment-markers.sh` rejects comment-lint override markers and
-`scripts/forbid-tracker-references.sh` rejects tracker references; the other
-rules below need judgment.
+the tool `tracker-references` rejects tracker references; the other rules
+below need judgment.
 
 ## A comment describes the code and nothing else
 
@@ -56,13 +56,19 @@ lowercase words joined by hyphens, as `store-qualification` or
 `failover-completion`. A tool compares such a name as text and reads no
 tracker.
 
-`bash scripts/forbid-tracker-references.sh` scans the tracked tree, and with
-`--staged` the lines a commit adds. It exits 1 and lists each reference by file
-and line. The pre-commit hook and the `tracker-references` workflow run it. The
-script's header lists the forms it reports and the uses of `#` before a number
-that it passes: an AArch64 immediate operand, a numbered protocol message such
-as `Report #1`, a stack frame or fuzzer log line, a standard's name and a
-numeric character reference.
+`bash scripts/tool.sh tracker-references --commit HEAD` reads every file of
+the head's tree, and `--staged` reads each file that the index changes against
+`HEAD`, whole and from the index. The tool exits 1 and lists each reference by
+file and line, and exits 2 where Git fails. The pre-commit hook runs the
+staged form and the `tracker-references` workflow the other. A file that
+already holds a reference therefore fails the hook on its next change, until
+the reference is gone. The tool's help, `-h`, lists the forms it reports and
+the uses of `#` before a number that it passes: an AArch64 immediate in an
+instruction, a numbered protocol message such as `Report #1`, a stack frame or
+fuzzer log line, a standard's name, a numeric character reference, a colour
+value of an SVG file and the recorded disassembly of the tag-compare scan.
+`Report` and its number may stand on two adjacent lines. The rule stands in
+`crates/kestrike-tools/src/tools/tracker_references/rule.rs` with its cases.
 
 The check passes two sets of files, which stand as they are until the chaos
 contract changes with its owner:
@@ -78,7 +84,8 @@ contract changes with its owner:
 - the `issue` member of the campaign supervisor's known-findings rows
   (`crates/campaign-supervisor/src/campaign/known.rs` and `seeds.rs` with their
   cases, and the example in `crates/campaign-supervisor/README.md`). The sweep
-  status prints it and a frozen chaos judge reads it.
+  status prints it and a frozen chaos judge reads it. Every other reference in
+  those files is reported.
 
 ## What to document
 

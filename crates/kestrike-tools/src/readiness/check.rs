@@ -615,8 +615,8 @@ fn texts_of(names: &[&str]) -> Value {
 /// `check` first compares `sources.root()` with `ctx.context.root` as given and returns a fault
 /// naming both paths if they differ.
 ///
-/// `check` runs the readiness record's rules in order to the first refusal: the record's keys, kind,
-/// version and parent; [`check_pins`]; the kinds; [`check_alarms`], [`check_runbooks`] over
+/// `check` runs the readiness record's rules in order to the first refusal: the record's keys, kind
+/// and version; [`check_pins`]; the kinds; [`check_alarms`], [`check_runbooks`] over
 /// `sources`, [`check_fis`], [`check_gameday_catalog`] over the runbook ids and `owners`,
 /// [`check_classes`], [`check_items`] and [`check_gamedays`] over the context whose `packages` the
 /// catalog's check gave; then [`check_gates`] over the reasons of [`monitors`], the runbooks' check,
@@ -639,9 +639,7 @@ fn texts_of(names: &[&str]) -> Value {
 ///
 /// # Errors
 ///
-/// `check` propagates each check's refusals and faults. A missing `parent` in
-/// `ctx.context.acceptance`, a missing `digest` in that parent, a missing `contract` when the
-/// digests are equal, and an acceptance record or a parent that is no object are faults.
+/// `check` propagates each check's refusals and faults.
 pub fn check(
     record: &Value,
     ctx: &Committed,

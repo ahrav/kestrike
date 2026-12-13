@@ -39,6 +39,20 @@ fn owner_gives_the_recorded_result_on_each_row() {
     check("OWNER", OWNER);
 }
 
+/// `OWNER` takes lowercase words of letters and digits joined by single hyphens, the first word
+/// starting with a letter.
+#[test]
+fn owner_takes_hyphenated_lowercase_names_alone() {
+    for name in ["a", "store", "item-1", "a1-2b", "v2-frame-removal", "nan"] {
+        assert!(OWNER.fullmatch(&Text::from(name)), "{name}");
+    }
+    for name in [
+        "", "a--b", "a-", "-a", "1a", "A", "a-B", "a_b", "a b", " a", "a ", "a.b", "a\n",
+    ] {
+        assert!(!OWNER.fullmatch(&Text::from(name)), "{name:?}");
+    }
+}
+
 #[test]
 fn snake_gives_the_recorded_result_on_each_row() {
     check("SNAKE", SNAKE);

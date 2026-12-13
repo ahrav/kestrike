@@ -2004,7 +2004,7 @@
   },
   {
    "row": "another sizing worksheet",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2023,7 +2023,7 @@
   },
   {
    "row": "another policy",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2043,7 +2043,7 @@
   },
   {
    "row": "a family member left out",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "remove",
@@ -2062,7 +2062,7 @@
   },
   {
    "row": "a family member twice",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "append",
@@ -2081,7 +2081,7 @@
   },
   {
    "row": "a dropped manifest exclusion",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "delete",
@@ -2099,7 +2099,7 @@
   },
   {
    "row": "dropped staging owners",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "delete",
@@ -2117,7 +2117,7 @@
   },
   {
    "row": "a class excluded",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2136,7 +2136,7 @@
   },
   {
    "row": "a dropped unmeasured domain",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "delete",
@@ -2154,7 +2154,7 @@
   },
   {
    "row": "a dropped assumption",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "delete",
@@ -2172,7 +2172,7 @@
   },
   {
    "row": "a repeated source record",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "append",
@@ -2192,7 +2192,7 @@
   },
   {
    "row": "an unknown source record",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "append",
@@ -2212,7 +2212,7 @@
   },
   {
    "row": "a dropped package class",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "delete",
@@ -2254,7 +2254,7 @@
   },
   {
    "row": "another P-N-341",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2276,7 +2276,7 @@
   },
   {
    "row": "two cold classes",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2307,7 +2307,7 @@
   },
   {
    "row": "an unknown column",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2329,7 +2329,7 @@
   },
   {
    "row": "an extra top-level key",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2347,7 +2347,7 @@
   },
   {
    "row": "another record version",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2365,7 +2365,7 @@
   },
   {
    "row": "a column out of order",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2424,7 +2424,7 @@
   },
   {
    "row": "a column entry that is no object",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2446,7 +2446,7 @@
   },
   {
    "row": "a property no column maps",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "remove",
@@ -2466,7 +2466,7 @@
   },
   {
    "row": "a source issue that is no ticket",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2486,7 +2486,7 @@
   },
   {
    "row": "another issue of the earlier tracker",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2506,7 +2506,7 @@
   },
   {
    "row": "a source issue that is no text",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2528,7 +2528,7 @@
   },
   {
    "row": "a source class outside the record",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "append",
@@ -2548,7 +2548,7 @@
   },
   {
    "row": "a source column outside the five",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "append",
@@ -2568,7 +2568,7 @@
   },
   {
    "row": "records on a hardware source",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2590,7 +2590,7 @@
   },
   {
    "row": "an unknown frame class",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2610,7 +2610,7 @@
   },
   {
    "row": "an empty citation list",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2632,7 +2632,7 @@
   },
   {
    "row": "a repeated citation",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "append",
@@ -2654,7 +2654,7 @@
   },
   {
    "row": "a dropped class",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "delete",
@@ -2709,7 +2709,7 @@
   },
   {
    "row": "a quantitative map that is no list",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2731,7 +2731,7 @@
   },
   {
    "row": "reopen requirements that are no object",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2753,7 +2753,7 @@
   },
   {
    "row": "another reopen owner",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",
@@ -2772,7 +2772,7 @@
   },
   {
    "row": "an empty assumption",
-   "case": "the_record_pins_its_records_parents_family_and_exclusions",
+   "case": "the_record_pins_its_records_family_and_exclusions",
    "edits": [
     [
      "set",

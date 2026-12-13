@@ -190,9 +190,9 @@ block device.
   file: an issue, ticket or pull request number, or a link to one. This holds
   for code, comments, documents, records and test fixtures. State what the
   code or the record holds, and name a piece of work by what it delivers.
-  `scripts/forbid-tracker-references.sh` reports each reference; the
-  pre-commit hook runs it on staged additions and the `tracker-references`
-  workflow on the tracked tree. See
+  The tool `tracker-references` reports each reference; the pre-commit hook
+  runs it on each file the index changes and the `tracker-references`
+  workflow on the head's tree. See
   [Tracker references](docs/agents/comments.md#tracker-references).
 
 ## What gets committed

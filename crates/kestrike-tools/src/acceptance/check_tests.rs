@@ -578,11 +578,8 @@ fn each_evidence_kind_is_cited_or_declared_unrun_never_both() {
 }
 
 #[test]
-fn the_record_pins_its_records_parents_family_and_exclusions() {
-    carried(
-        "the_record_pins_its_records_parents_family_and_exclusions",
-        34,
-    );
+fn the_record_pins_its_records_family_and_exclusions() {
+    carried("the_record_pins_its_records_family_and_exclusions", 34);
 }
 
 /// The thirteen cases make 93 calls, of which 92 are refused and the committed record passes.

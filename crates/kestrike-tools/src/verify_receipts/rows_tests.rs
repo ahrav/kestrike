@@ -344,6 +344,13 @@ fn a_disagreement_without_both_sources_is_refused() {
             ["sources needs two citations"]
         );
     }
+    for corrected in [r#", "corrected": false"#, ""] {
+        assert_eq!(
+            gaps(&format!(r#"{{{cited}, "holds": "the spec"{corrected}}}"#)),
+            ["holds and no corrected that reads true"],
+            "{corrected:?}"
+        );
+    }
     assert_eq!(
         gaps(&format!(r#"{{{cited}, "holds": " ", "corrected": 12}}"#)),
         [

@@ -364,8 +364,9 @@ names the fix, its regression test (`proof`), the profiles the run sweeps for
 it, which the rule below selects (`expected`), and the cause of a miss
 (`miss_cause`). A plant of a removed or narrowed condition says in `restores`
 that it restores no fixed defect, takes the next free `row`, names in `fix`
-the pull request that added the plant and the commit that pull request's
-branch was cut from, and takes a test of the condition as its `proof`. The
+the commit that the branch which added the plant was cut from, and takes a
+test of the condition as its `proof`. A plant that restores a fixed defect
+names in `fix` the commit of the fix. The
 score counts both kinds in `n`. No crate compiles a plant. The runner refuses
 a plant whose
 files differ from the commit it scores. Commit the plants, then run the store

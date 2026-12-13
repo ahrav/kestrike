@@ -2732,7 +2732,7 @@ the store client. The successor of
 opens its suffix through `checkpoint::open_suffix`, called from the test: a
 warm load requires the log, so the fill publishes only once it is open. These
 gaps wait on an owner turn that runs the capture, the checkpoint and the suffix
-writer: #1446c, which is on this base, gives `open_suffix` and
+writer: the suffix-writer change, which is on this base, gives `open_suffix` and
 `suffix_step` no production caller and adds no owner turn that starts a
 capture or stages a checkpoint.
 
@@ -8386,7 +8386,7 @@ execution on its host; its family in [the case dispatch](../crates/kestrike-tool
 searches check an admission deadline for the model's machine of a former
 owner, and claim nothing stronger. The contract restated is the decision of
 2026-12-01 on the single-reach window in `docs/DECISIONS.md` and
-`property-catalog-ownership-identity c-record-window-bounds-admission` in the obligation record
+`c-record-window-bounds-admission` in the obligation record
 `single-reach-window-renews-on-the-record-read`. The Rust tests of that record
 check the implementation, and the overlap family's record does not check
 correspondence.
@@ -8632,7 +8632,7 @@ record `overlap-former-owner-window-bounds-admission-model`: `noH1` in `L`,
 under the shared tick counter and the same-instance premise. The record
 names, as the contract restated, the decision of 2026-12-01 on the
 single-reach window in `docs/DECISIONS.md` and
-`property-catalog-ownership-identity c-record-window-bounds-admission` in the obligation record
+`c-record-window-bounds-admission` in the obligation record
 `single-reach-window-renews-on-the-record-read`: the model checks the
 admission deadline implied by that decision, which runs from the naming read's
 send and not from its delivery, and the five checks are no proof of the whole

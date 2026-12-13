@@ -4901,8 +4901,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   method. A second site in another file goes in `note` with its own path, and
   a planted control's row names its control. While `fix` is
   `not-delivered`, `site.path` names a file of the repository.
-- `fix` holds `state` `merged` with its `pull_request` number, or
-  `not-delivered`, and optionally `fix.regression`: a `path`, a Rust file
+- `fix` holds `state`, `merged` or `not-delivered`, and optionally
+  `fix.regression`: a `path`, a Rust file
   under the `src/` or `tests/` of a crate (a directory of `crates/` that
   holds its `Cargo.toml`), and a nonempty `tests` list of test IDs without
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
@@ -4981,15 +4981,15 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
   `action` `none` with a `reason`. A disagreement holds two distinct
-  `sources`, and `holds` (the owner's answer) with `corrected` (the pull
-  request number that corrected the other text) once the owner answers.
+  `sources`, and once the owner answers, `holds` (the owner's answer) with
+  `corrected`, which reads `true` once the other text is corrected. An open
+  disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
   the path and the command that show the gap. A cause without that evidence
   is unverified; report it as unverified.
 - A pull request that fixes an escape, changing the code its row's `site`
-  names, sets that row's `fix` (state `merged`, its pull request, its
-  regression) and, where the row holds `catch`, replaces `catch.tally`, and
+  names, sets that row's `fix` (state `merged` and its regression) and, where the row holds `catch`, replaces `catch.tally`, and
   each tally under `catch.also`, with the tally of the run on the fixed code.
   Every `missed` count is 0 there as
   well: a history that still expects its violation and passes on the fixed
@@ -5138,7 +5138,10 @@ records with `"outcome": "timeout"`, without a class:
 ## Runner roles
 
 - GitHub-hosted `ubuntu-24.04`: comment policy, lane scripts, rustfmt and the
-  Rust gate on every event, and reviews, one fresh machine per job.
+  Rust gate on every event, and reviews, one fresh machine per job. The
+  workflow `tracker-references` runs its one job there on pull requests and on
+  pushes to `main`, outside the lanes' order: it installs the pinned stable
+  and runs `bash scripts/tool.sh tracker-references --commit HEAD`.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new

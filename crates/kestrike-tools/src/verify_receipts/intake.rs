@@ -33,7 +33,11 @@ const AGREED_PLACES: [&str; 6] = [
 ];
 const ACTION_PLACES: [&str; 3] = ["obligation", "rule", "model"];
 const CATCH_FIELDS: [&str; 3] = ["history", "rule", "tally"];
-const FIX_STATES: [&str; 2] = ["merged", "not-delivered"];
+pub(super) const FIX_STATES: [&str; 2] = ["merged", "not-delivered"];
+
+/// The member that held a fix's pull request number. A row that still holds it is refused, so a
+/// row written to the earlier form does not pass with the number in it.
+pub(super) const RETIRED_FIX_MEMBER: &str = "pull_request";
 
 /// `Lookups` answers the questions of [`intake_judgment`] that need the checkout's sources. Each
 /// method returns a [`Fault`] when a source it needs cannot be read, and `intake_judgment` returns
@@ -173,6 +177,13 @@ impl Judge<'_> {
             )]);
         };
         let mut gaps: Vec<Text> = Vec::new();
+        if fix.get(RETIRED_FIX_MEMBER).is_some() {
+            gaps.push(text!(
+                "fix holds ",
+                RETIRED_FIX_MEMBER,
+                ", a member no fix carries: the state alone says that the fix merged"
+            ));
+        }
         let Some(regression) = fix.get("regression") else {
             return Ok(gaps);
         };

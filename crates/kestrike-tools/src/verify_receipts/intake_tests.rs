@@ -3,7 +3,7 @@
 use std::fs;
 
 use super::fault::Fault;
-use super::intake::{Lookups, intake_judgment};
+use super::intake::{FIX_STATES, Lookups, RETIRED_FIX_MEMBER, intake_judgment};
 use super::rows::Target;
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -362,6 +362,22 @@ fn a_fix_s_regression_names_a_target_and_each_test_once() {
         gaps(r#"{"state": "pending"}"#),
         ["fix needs a state among merged, not-delivered"]
     );
+    let retired =
+        "fix holds pull_request, a member no fix carries: the state alone says that the fix merged";
+    for state in FIX_STATES {
+        let plain = gaps(&format!(r#"{{"state": "{state}"}}"#));
+        assert!(!plain.iter().any(|gap| gap == retired), "{state}");
+        let numbered = gaps(&format!(
+            r#"{{"state": "{state}", "{RETIRED_FIX_MEMBER}": 7}}"#
+        ));
+        let others: Vec<_> = numbered
+            .iter()
+            .filter(|gap| *gap != retired)
+            .cloned()
+            .collect();
+        assert_eq!(numbered.len(), plain.len() + 1, "{state}: {numbered:?}");
+        assert_eq!(others, plain, "{state}");
+    }
     let regression = |path: &str, tests: &str| {
         format!(r#"{{"state": "merged", "regression": {{"path": "{path}", "tests": {tests}}}}}"#)
     };

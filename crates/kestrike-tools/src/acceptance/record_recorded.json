@@ -551,7 +551,7 @@
    "owner_after": {}
   },
   {
-   "row": "189 ticket origin passes",
+   "row": "189 a named origin passes",
    "edits": [
     [
      "set",
@@ -581,7 +581,7 @@
    }
   },
   {
-   "row": "189 origin matches no ticket",
+   "row": "189 origin is no name",
    "edits": [
     [
      "set",
@@ -608,7 +608,7 @@
    "owner_after": {}
   },
   {
-   "row": "189 issue is a number",
+   "row": "189 origin is a number",
    "edits": [
     [
      "set",
@@ -635,7 +635,7 @@
    "owner_after": {}
   },
   {
-   "row": "189 issue is a list holding a ticket",
+   "row": "189 origin is a list holding a name",
    "edits": [
     [
      "set",

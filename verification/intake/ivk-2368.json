@@ -10,7 +10,7 @@
   "property": {
     "text": "From the turn after a peer below its write-command share first finds no command, and while a PUT of such a peer ends each turn with a write to submit and no command for it, every command goes to a peer below its share.",
     "place": "documentation",
-    "pointer": "crates/kestrike/src/net/put.rs, module documentation, \"Write commands\"; stated by merged the restore-put-capacity-lending change"
+    "pointer": "crates/kestrike/src/net/put.rs, module documentation, \"Write commands\""
   },
   "fix": {
     "state": "merged",

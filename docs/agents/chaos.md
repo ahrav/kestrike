@@ -563,9 +563,9 @@ What remains for the owner is the list of `chaos/interview.md`, "Open for the ow
 - **The approval of each exclusion** (OQ-4, with OQ-4.1 to OQ-4.4).
 - **A scheduled contract check with the freeze id** (OQ-7). A workflow job that runs
   the validator with `--freeze-commit <freeze id>` and `--check-claim chaos/READINESS.md`
-  on the scheduled tier. [the escape-chaos-scenario-rehearsal change](the escape-chaos-scenario-rehearsal change),
-  the pull request of registered-escape-enrolled-chaos, states its workflow lines,
-  since no session of this work changes a workflow file.
+  on the scheduled tier. The job is proposed and no workflow holds it: the
+  change that rehearsed the escape scenario states the workflow lines it would
+  take, since no session of this work changes a workflow file.
 - **Who else uses the host on which the owner runs the loop afterwards,** and when (the
   second part of A1). No scenario run starts on that host before the owner answers.
 - **The fleets for a fence probe** from a session the owner runs (A5).

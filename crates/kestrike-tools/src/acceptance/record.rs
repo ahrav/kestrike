@@ -63,8 +63,8 @@ pub const SOURCE_KEYS: [&str; 6] = ["origin", "kind", "judge", "evidence", "clas
 /// The keys of a class, a set.
 pub const CLASS_KEYS: [&str; 6] = ["frame", "cold", "package", "meaning", "evidence", "unrun"];
 
-/// Each origin with the evidence kind it is quoted under, a set. [`check_source`] reads the origin of
-/// each pair.
+/// Each origin with the evidence kind it is quoted under, a set. The whole-record check requires a
+/// source for each pair, and each origin is a name that [`check_source`] admits.
 pub const ORIGINS: [(&str, &str); 7] = [
     ("warm-cycle-histories", "simulation"),
     ("cross-model-invariants", "model"),
@@ -357,7 +357,7 @@ pub fn check_source(
     })?;
     let held = |key: &str| s.get(key).expect("keys_are holds each key of keys in s");
     let (origin, kind, judge) = (held("origin"), held("kind"), held("judge"));
-    let quoted = OWNER.fullmatch(&str_of(origin)) || ORIGINS.iter().any(|&(at, _)| is(origin, at));
+    let quoted = matches!(origin, Value::String(_)) && OWNER.fullmatch(&str_of(origin));
     refuse(
         quoted && EVIDENCE.iter().any(|&evidence| is(kind, evidence)) && mf::text(held("evidence")),
         || text!("source ", name),

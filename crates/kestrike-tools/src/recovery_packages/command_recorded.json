@@ -6,7 +6,7 @@
   "columns": "80",
   "files": {
    "scripts/hardware-lane.py": "88042d84fb1720247e7d5ae9b05903215ad9d810",
-   "scripts/hardware-profiles.json": "b922314db5a23014e5c243d64d05993221945c25",
+   "scripts/hardware-profiles.json": "939154371143db0b9a543d999f5b7e5fae65ef62",
    "scripts/hit-gate.py": "d7ddbc7496d29cf2c6d0cd9e9ccea198699c350a",
    "scripts/recovery-package-lines.json": "fc7625bd1d9a6181e856129c36aeae0bc46516aa",
    "scripts/recovery-packages.py": "1a0fd96bcb7e135b301c5515621b510549cd9d8e",
