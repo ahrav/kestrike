@@ -1490,8 +1490,10 @@ fn sleeper() -> Child {
 /// Under an ignored SIGCHLD the kernel reaps each child as it ends, and the child's id can then
 /// name another process. The case reruns itself alone under `env --ignore-signal=CHLD`. There
 /// each of the three fixtures whose child a case pins by its id panics with [`UNWAITED`] and the
-/// sentence of the ignored action. The rerun then holds no running child: a `sleep` that
-/// `sleeper` or `trapped` had started would run for 30 seconds and answer the wait with 0.
+/// sentence of the ignored action, and the rerun then has no child: its wait for any child
+/// answers `ECHILD`. The case holds what a fixture returns through that wait, so a `sleep` that
+/// `sleeper` or `trapped` had started would answer the wait as a child that runs or stands in
+/// its trace stop.
 #[test]
 fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
     const ROLE: &str = "KESTRIKE_TLC_CHILD_FIXTURE_REAP_ROLE";
@@ -1507,26 +1509,29 @@ fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
         );
         return;
     }
-    let fixtures: [(&str, fn()); 3] = [
-        ("sleeper", || drop(sleeper())),
-        ("ended_witness", || drop(ended_witness())),
-        ("trapped", || drop(trapped())),
+    type Fixture = fn() -> Box<dyn std::any::Any>;
+    let fixtures: [(&str, Fixture); 3] = [
+        ("sleeper", || Box::new(sleeper())),
+        ("ended_witness", || Box::new(ended_witness())),
+        ("trapped", || Box::new(trapped())),
     ];
-    let panics = fixtures.map(|(name, fixture)| {
-        let panic = std::panic::catch_unwind(fixture).err();
-        let text = panic.and_then(|panic| panic.downcast::<String>().ok());
-        (name, text.map(|text| *text))
-    });
+    let returned = fixtures.map(|(name, fixture)| (name, std::panic::catch_unwind(fixture)));
     let mut status = 0;
     // SAFETY: `waitpid` writes the status through a pointer to a live local.
     let found = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
     let childless = found == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
+    let panics = returned.map(|(name, returned)| {
+        let text = returned
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok());
+        (name, text.map(|text| *text))
+    });
     let refused = format!("{UNWAITED}: {}", process::SIGCHLD_IGNORED);
     let names = ["sleeper", "ended_witness", "trapped"];
-    assert_eq!(panics, names.map(|name| (name, Some(refused.clone()))));
-    assert!(
-        childless,
-        "a fixture's child runs: waitpid returned {found}"
+    assert_eq!(
+        (panics, childless),
+        (names.map(|name| (name, Some(refused.clone()))), true),
+        "each fixture's panic, and whether the wait for any child answered ECHILD: it returned {found}"
     );
 }
 
