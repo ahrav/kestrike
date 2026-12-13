@@ -271,6 +271,9 @@ pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File>
 
 type Word = libc::c_long;
 
+// Casting `usize` to `Word` preserves every address bit.
+const _: () = assert!(size_of::<usize>() == size_of::<Word>());
+
 /// # Safety
 ///
 /// The caller must satisfy the argument requirements for system call
@@ -301,8 +304,8 @@ fn openat2(
             libc::SYS_openat2,
             [
                 Word::from(dir),
-                name.as_ptr() as usize as Word,
-                (&raw const how) as usize as Word,
+                name.as_ptr().expose_provenance() as Word,
+                (&raw const how).expose_provenance() as Word,
                 Word::try_from(size_of::<libc::open_how>()).map_err(io::Error::other)?,
                 0,
                 0,
@@ -549,7 +552,7 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             libc::SYS_getdents64,
             [
                 Word::from(dir.as_raw_fd()),
-                buffer.as_mut_ptr() as usize as Word,
+                buffer.as_mut_ptr().expose_provenance() as Word,
                 Word::try_from(buffer.len()).map_err(io::Error::other)?,
                 0,
                 0,

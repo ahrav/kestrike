@@ -462,7 +462,7 @@ fn each_raw_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_ze
 
 /// The calling thread's count of seccomp filters, the `Seccomp_filters`
 /// field of `/proc/thread-self/status`.
-fn thread_filters() -> u64 {
+pub(crate) fn thread_filters() -> u64 {
     let status = std::fs::read("/proc/thread-self/status").expect("read the status");
     crate::seccomp::filter_count(&status).expect("the filter count")
 }
@@ -474,7 +474,7 @@ pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
 /// The error number an [`answer_words`] filter gives a call of its number
 /// with any word that differs.
-const UNMATCHED: libc::c_int = libc::ERANGE;
+pub(crate) const UNMATCHED: libc::c_int = libc::ERANGE;
 
 /// `answer_words` installs on this thread a filter that answers each later
 /// invocation of `call` ahead of its handler. On an exact match of both
@@ -491,6 +491,20 @@ const UNMATCHED: libc::c_int = libc::ERANGE;
 ///
 /// As [`errno_action`] for `matched`, before any filter is installed.
 pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
+    answer_compared_words(call, words.map(Some), matched);
+}
+
+/// The filter uses [`answer_words`]'s matching and return rules for
+/// `call`, with `None` slots as wildcards.
+///
+/// # Panics
+///
+/// As [`answer_words`].
+pub(crate) fn answer_compared_words(
+    call: libc::c_long,
+    words: [Option<tool::Word>; 6],
+    matched: libc::c_int,
+) {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -509,6 +523,7 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
     let halves: Vec<(u32, u32)> = (16_u32..)
         .step_by(8)
         .zip(words)
+        .filter_map(|(offset, word)| word.map(|word| (offset, word)))
         .flat_map(|(offset, word)| {
             let [a, b, c, d, e, f, g, h] = word.to_ne_bytes();
             [
@@ -517,8 +532,9 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
             ]
         })
         .collect();
-    // Statements 0 and 1 load and compare the number, each half takes a load
-    // and a compare, and the three returns follow: match, mismatch, allow.
+    // Statements 0 and 1 load and compare the number, each compared half
+    // takes a load and a compare, and the three returns follow: match,
+    // mismatch, allow.
     let unmatched_at = 2 + 2 * halves.len() + 1;
     let allowed_at = unmatched_at + 1;
     let number = u32::try_from(call).expect("a system call number");
@@ -549,7 +565,7 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
 ///
 /// `call` with `words` and a sixth word of 1 meets [`tool::raw`]'s contract
 /// as if its handler ran.
-unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
+pub(crate) unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
     words[5] = 1;
     // SAFETY: the caller's contract covers the call with these words.
     let answer = unsafe { tool::raw(call, words) };
@@ -558,7 +574,7 @@ unsafe fn assert_unmatched(call: libc::c_long, mut words: [tool::Word; 6]) {
     assert_eq!(error.raw_os_error(), Some(UNMATCHED), "{error}");
 }
 
-fn on_own_thread(name: &str, row: fn()) {
+pub(crate) fn on_own_thread(name: &str, row: fn()) {
     thread::Builder::new()
         .name(name.to_owned())
         .spawn(row)

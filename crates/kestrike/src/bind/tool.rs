@@ -687,7 +687,7 @@ fn refused(sent: &io::Result<()>) -> bool {
 
 /// One argument slot of a raw system call: the machine word Linux reads
 /// from each argument register on the workspace's targets.
-pub(super) type Word = libc::c_long;
+pub(crate) type Word = libc::c_long;
 
 // An address passes as a `Word` by an `as` cast, which keeps every bit
 // where the two types have one width.
@@ -699,7 +699,7 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 ///
 /// A Linux system call handler reads only the parameters it declares. An
 /// entry observer such as a seccomp filter sees all six words, so each
-/// binder call fills the slots its handler leaves unread with zero.
+/// caller fills the slots its handler leaves unread with zero.
 ///
 /// # Safety
 ///
@@ -719,7 +719,7 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// that the call registers must be safe at each time it runs. The call's
 /// effect must leave each descriptor, mapping and thread that Rust code
 /// owns as that code expects.
-pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
+pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the signature fixes one `c_long` for each of the six argument
     // slots the wrapper reads after `number`. The caller's contract covers
