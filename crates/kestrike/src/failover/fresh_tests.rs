@@ -74,8 +74,8 @@ pub(crate) fn volume_record() -> VolumeRecord {
 
 pub(crate) fn store(shard: ShardRecord, volume: VolumeRecord) -> Shared {
     let store = Shared::new();
+    crate::storage::store_tests::seed_shard(&store, shard);
     let mut seed = client(&store);
-    seed.create_shard(shard).unwrap();
     seed.create(Key::Volume(volume.volume), volume).unwrap();
     let spare = VolumeRecord {
         volume: spare_id(),

@@ -2076,6 +2076,144 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
     }
 }
 
+#[test]
+fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_one_and_its_creator_admits_a_later_clear()
+ {
+    use crate::failover::records::CodecError;
+    let refused = Err(StoreError::Codec(CodecError::Field));
+    let named = ShardRecord {
+        attempts: 1,
+        checkpoint: Some(NAMED),
+        ..record()
+    };
+    let of_session = |session: u64| NamedCheckpoint { session, ..NAMED };
+    let foreign = [
+        (
+            "a session of the generation before",
+            of_session((2 << 32) | 2),
+        ),
+        ("an odd epoch", of_session((3 << 32) | 1)),
+        ("a session above the current one", of_session((3 << 32) | 4)),
+        (
+            "a session of the next generation",
+            of_session((4 << 32) | 2),
+        ),
+    ];
+    for (what, checkpoint) in foreign {
+        let store = Shared::new();
+        let log = MemLog::default();
+        let mut creator = Client::open(store.clone(), log.clone()).unwrap();
+        let record = ShardRecord {
+            checkpoint: Some(checkpoint),
+            ..named
+        };
+        assert_eq!(
+            creator.create_shard(record).map(drop),
+            refused,
+            "{what}: {checkpoint:?}"
+        );
+        assert_eq!(
+            creator.create(key(), record).map(drop),
+            refused,
+            "{what}, through create: {checkpoint:?}"
+        );
+        let mut admitting = client(&store);
+        admitting.admit_single_reach_creates();
+        assert_eq!(
+            admitting.create_shard(record).map(drop),
+            refused,
+            "{what}, from a client that admits single-reach creates: {checkpoint:?}"
+        );
+        assert_eq!(
+            store.0.borrow().keys().count(),
+            0,
+            "{what}: each refusal comes before any write"
+        );
+        assert!(
+            log.held().shard_mark(shard()).is_none() && creator.alarm() == Alarm::Clear,
+            "{what}: the refused create raises no mark for the shard"
+        );
+    }
+
+    let store = Shared::new();
+    let log = MemLog::default();
+    let mut creator = Client::open(store.clone(), log.clone()).unwrap();
+    let created = creator.create_shard(named).unwrap();
+    assert_eq!(
+        created.value().checkpoint,
+        Some(NAMED),
+        "control: a capture of an activated session of the record's generation, at its current session, is created"
+    );
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(key()).unwrap();
+    let bumped = writer.bump(&read).unwrap().committed().clone();
+    let current = of_session((3 << 32) | 4);
+    let renamed = ShardRecord {
+        checkpoint: Some(current),
+        ..*bumped.value()
+    };
+    let published = writer.replace(&bumped, renamed).unwrap();
+    let committed = writer.bump(&published).unwrap().committed().clone();
+    let target = Target::of(committed.value());
+    let dropped = writer
+        .drop_checkpoint(&committed, &tenure(target, committed.value()), current)
+        .unwrap();
+    assert_eq!(*dropped.value(), cleared_of(committed.value()));
+    let mut reopened = Client::open(store.clone(), log).unwrap();
+    let clients = [
+        ("the live creator", &mut creator),
+        ("the creator reopened on its log", &mut reopened),
+    ];
+    for (who, client) in clients {
+        let presence = (client.read::<ShardRecord>(key())).map(|read| read.value().checkpoint);
+        assert_eq!(presence, Ok(None), "control: {who} admits the clear");
+        assert_eq!(client.alarm(), Alarm::Clear, "control: {who}");
+    }
+}
+
+#[test]
+fn a_changed_name_within_an_earlier_generation_the_record_already_names_is_refused() {
+    use crate::failover::records::{Record, SuccessorRule};
+    use crate::storage::store::{Outcome, Store, Write};
+    let earlier = |epoch: u64| NamedCheckpoint {
+        session: (2 << 32) | epoch,
+        ..NAMED
+    };
+    let store = seeded();
+    let stale = ShardRecord {
+        attempts: 3,
+        checkpoint: Some(earlier(2)),
+        ..record()
+    };
+    let version = crate::storage::store_tests::stored(&store).0;
+    let written = store.clone().write(
+        &key(),
+        &Write::Exact {
+            expect: version,
+            value: stale.encode(),
+        },
+    );
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let mut writer = client(&store);
+    let read = writer.read::<ShardRecord>(key()).unwrap();
+    assert_eq!(
+        (read.value().generation.get(), read.value().checkpoint),
+        (3, Some(earlier(2))),
+        "premise: a stored record of generation 3 that names a session of generation 2 decodes"
+    );
+    let requests = store.0.borrow().requests(&key());
+    let renamed = ShardRecord {
+        checkpoint: Some(earlier(4)),
+        ..*read.value()
+    };
+    assert_eq!(
+        writer.replace(&read, renamed).map(drop),
+        Err(StoreError::Successor(SuccessorRule::Checkpoint)),
+        "a later, activated name of generation 2, below the current session, is of another generation than the record's"
+    );
+    assert_eq!(store.0.borrow().requests(&key()), requests);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OddName {
     FirstAtAttemptsZero,

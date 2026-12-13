@@ -103,8 +103,8 @@ pub(crate) fn store(shard: ShardRecord, volume: VolumeRecord) -> Shared {
 
 /// `seed` adds `shard`, its coverage pages, and `volume` to `store`, preserving existing records.
 pub(crate) fn seed(store: &Shared, shard: ShardRecord, volume: VolumeRecord) {
+    crate::storage::store_tests::seed_shard(store, shard);
     let mut seed = client(store);
-    seed.create_shard(shard).unwrap();
     seed.create(Key::Volume(volume.volume), volume).unwrap();
 }
 

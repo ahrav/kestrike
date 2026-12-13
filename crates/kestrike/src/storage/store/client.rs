@@ -539,9 +539,13 @@ impl Tracked for ShardRecord {
     }
 
     /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
-    /// record.
+    /// record. A named checkpoint must identify an activated session of the record's generation at or below
+    /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
     fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
+        if !self.names_own_session() {
+            return Err(CodecError::Field);
+        }
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
@@ -752,11 +756,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        #[cfg(test)]
-        if self.single_reach_creates {
-            return value.encoded(key);
+        match value.creation(key) {
+            #[cfg(test)]
+            Err(CodecError::Version) if self.single_reach_creates => value.encoded(key),
+            created => created,
         }
-        value.creation(key)
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every

@@ -1127,6 +1127,27 @@ fn a_changed_name_over_a_named_shard_record_is_of_an_activated_session_of_its_ge
     ];
     assert_eq!(disagreements(&older, &table), Vec::<String>::new());
 
+    let foreign = ShardRecord {
+        checkpoint: Some(of_session(session_of(G - 1, 2))),
+        ..shard()
+    };
+    let table: [Row<ShardRecord>; 2] = [
+        (
+            "a name of the generation before carried unchanged",
+            foreign,
+            Ok(()),
+        ),
+        (
+            "a later activated name within the generation before, below the current session",
+            ShardRecord {
+                checkpoint: Some(of_session(session_of(G - 1, 4))),
+                ..foreign
+            },
+            Err(SuccessorRule::Checkpoint),
+        ),
+    ];
+    assert_eq!(disagreements(&foreign, &table), Vec::<String>::new());
+
     let odd = ShardRecord {
         checkpoint: Some(named(9, 3)),
         ..shard()
