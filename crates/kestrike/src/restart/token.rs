@@ -13,9 +13,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -25,7 +25,8 @@ pub(crate) const TOKEN: &str = "started-again";
 pub(crate) const DEEPEST: u32 = 8;
 
 /// Creates the token file in `place` and writes this process's id into it. A child of this process
-/// claims the start by removing the token.
+/// claims the start by removing the token. The token's mode is 0600 under every umask, so the
+/// child can read it.
 ///
 /// # Panics
 ///
@@ -42,7 +43,10 @@ pub(crate) fn expect_child(place: &Path) {
     bound_the_chain();
     let token = place.join(TOKEN);
     File::create_new(&token)
-        .and_then(|mut file| write!(file, "{}", std::process::id()))
+        .and_then(|mut file| {
+            file.set_permissions(Permissions::from_mode(0o600))?;
+            write!(file, "{}", std::process::id())
+        })
         .unwrap_or_else(|error| panic!("{}: {error}", token.display()));
 }
 

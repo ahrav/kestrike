@@ -63,10 +63,6 @@ impl Start {
         let made = Scratch::new("start");
         let own = Own::of(&made.0);
         expect_child(&made.0);
-        // A umask that clears the owner's read bit leaves a token the child cannot read.
-        let readable = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-        std::fs::set_permissions(made.0.join(token::TOKEN), readable)
-            .expect("the token's mode is set");
         Self {
             variable: variable.to_owned(),
             made,
@@ -185,6 +181,34 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         !replaced.taken(),
         "another directory at the path shows no claim"
     );
+}
+
+/// The child needs owner-read permission to read and claim the token. The thread sets the mask
+/// in a file system context of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_token_has_mode_0600_and_is_claimed_under_a_umask_that_clears_the_owner_s_read_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = Scratch::new("token-mode");
+    let claimed = std::thread::scope(|scope| {
+        let masked = || {
+            // SAFETY: `unshare(CLONE_FS)` takes no pointer; on success the calling thread holds
+            // its own umask.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FS) };
+            assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
+            // SAFETY: `umask` takes no pointer and sets the mask of this thread's context.
+            unsafe { libc::umask(0o400) };
+            expect_child(&place.0);
+            let token = std::fs::symlink_metadata(place.0.join(token::TOKEN));
+            let mode = token.expect("the token stands").permissions().mode();
+            assert_eq!(mode & 0o7777, 0o600, "the token's mode is {mode:o}");
+            token::claimed_by(place.0.clone().into_os_string(), std::process::id())
+        };
+        let ended = scope.spawn(masked).join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
+    assert_eq!(claimed, Some(place.0.clone()));
 }
 
 #[cfg(target_os = "linux")]
