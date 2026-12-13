@@ -1,9 +1,9 @@
 //! The SPDK rig of the cell commands: each driver start and stop step returns its refusal as a value.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
@@ -12,8 +12,9 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned, drawn_behind_zero,
-    state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
+    state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -199,12 +200,49 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
     Ok(taken(lock, drawn)?.session().get())
 }
 
-/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker.
+/// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker. `authorities` passes `drawable` ahead of its draws and `taken` ahead of its take, so [`condemned_at_draw`] removes a marker that names no standing directory before either makes a store. The read and the removal go through [`held_state`](super::binding::held_state): in the binding file's head form every name resolves in the directory `lock` holds, whatever the lock's state path names by then, and in its start form the names resolve by that path.
 fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
-    match condemned(lock.0.state_dir()) {
+    let held = super::binding::held_state(lock);
+    let read = match held == lock.0.state_dir() {
+        true => condemned_at_named_draw(&held),
+        false => condemned_at_draw(&held),
+    };
+    match read {
         Ok(false) => Ok(()),
         Ok(true) => {
-            noted("store", &"the retirement marker names the soak store");
+            noted("store", &MARKED);
+            Err(Refused::store(MARKED))
+        }
+        Err(cut) => {
+            noted("store", &cut.what);
+            Err(Refused::store(&cut.what))
+        }
+    }
+}
+
+/// The authority of `drawn`, taken under `lock`. A refused draw, and a take that refuses, read `store`.
+fn taken(lock: &OwnerLock, drawn: Result<Queued, Refused>) -> Result<ServingAuthority, Refused> {
+    let drawn = drawn.map_err(|_| Refused::new("store"))?;
+    Ok(tenancy(lock, drawn)?.authority)
+}
+
+/// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
+///
+/// `tenancy` returns `Refused::new("store")` before taking the session if `queued.of` differs from the latest draw ordinal for `lock`'s state directory or the lookup fails.
+fn tenancy(lock: &OwnerLock, queued: Queued) -> Result<super::binding::Tenancy, Refused> {
+    if latest(lock) != Some(queued.of) {
+        noted("store", &"a later draw ended the session's queue");
+        return Err(Refused::new("store"));
+    }
+    drawable(lock).map_err(|_| Refused::new("store"))?;
+    let taken = queued.take(lock).map_err(|error| {
+        noted("store", &error);
+        Refused::new("store")
+    })?;
+    match store_absent(&super::binding::held_state(lock)) {
+        Ok(false) => Ok(taken),
+        Ok(true) => {
+            noted("store", &"the session's store left the live name");
             Err(Refused::new("store"))
         }
         Err(cut) => {
@@ -212,20 +250,6 @@ fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
             Err(Refused::new("store"))
         }
     }
-}
-
-/// The authority of `drawn`, taken under `lock`. A refused draw, and a take that refuses, read `store`.
-fn taken(
-    lock: &OwnerLock,
-    drawn: Result<super::binding::Draw, Refused>,
-) -> Result<ServingAuthority, Refused> {
-    let drawn = drawn?;
-    drawable(lock)?;
-    let drawn = drawn.take(&lock.0).map_err(|error| {
-        noted("store", &error);
-        Refused::new("store")
-    })?;
-    Ok(drawn.authority)
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
@@ -322,19 +346,88 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
         .map_err(|_| "the environment stayed unfinished".to_owned())
 }
 
-pub(crate) fn authorities(
-    lock: &mut OwnerLock,
-    count: usize,
-) -> VecDeque<Result<super::binding::Draw, Refused>> {
-    let admitted = drawable(lock);
+/// Sessions from the same `authorities` call share the ordinal `of`.
+pub(crate) struct Queued {
+    drawn: super::binding::Draw,
+    of: u64,
+}
+
+impl Queued {
+    pub(crate) fn take(self, lock: &OwnerLock) -> Result<super::binding::Tenancy, String> {
+        self.drawn.take(&lock.0)
+    }
+}
+
+/// The count of this process's draws, and the ordinal of the latest draw under each state directory, keyed by the directory's device and inode.
+static DRAWS: Mutex<Draws> = Mutex::new(Draws {
+    count: 0,
+    latest: BTreeMap::new(),
+});
+
+struct Draws {
+    count: u64,
+    latest: BTreeMap<(u64, u64), u64>,
+}
+
+fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let state = std::fs::metadata(super::binding::held_state(lock))?;
+    Ok((state.dev(), state.ino()))
+}
+
+/// Once `begun` succeeds, `tenancy` refuses sessions queued by earlier draws for the same state directory, even if every subsequent `binding::draw` in the batch panics.
+fn begun(lock: &OwnerLock) -> Result<u64, Refused> {
+    let state = state_of(lock).map_err(|error| {
+        let read = format!("soak-store {:?}", error.kind());
+        noted("store", &read);
+        Refused::store(&read)
+    })?;
+    let mut draws = DRAWS.lock().unwrap_or_else(PoisonError::into_inner);
+    let of = draws
+        .count
+        .checked_add(1)
+        .ok_or_else(|| Refused::new("store"))?;
+    draws.count = of;
+    draws.latest.insert(state, of);
+    Ok(of)
+}
+
+fn latest(lock: &OwnerLock) -> Option<u64> {
+    let state = state_of(lock).ok()?;
+    let draws = DRAWS.lock().unwrap_or_else(PoisonError::into_inner);
+    draws.latest.get(&state).copied()
+}
+
+pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result<Queued, Refused>> {
+    if count == 0 {
+        return VecDeque::new();
+    }
+    let admitted = drawable(lock).and_then(|()| begun(lock));
     (0..count)
         .map(|_| {
-            admitted.clone()?;
+            let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
-                .map_err(|_| Refused::new("store"))
+                .map(|drawn| Queued { drawn, of })
+                .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
+}
+
+/// The store's opener panics with the text of its state-directory rule where the directory at the lock's state path fails that rule.
+const STATE_RULE: &str = "soak store: the state directory must be";
+
+/// The head form's `binding::records_refused` recognizes the soak's `RecordsRefused` payload by type. The start binding classifies every payload through the text and fallback branches.
+pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
+    if super::binding::records_refused(panic) {
+        return Refused::store(RECORDS_REFUSED);
+    }
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    match text {
+        Some(text) if text.contains(STATE_RULE) => Refused::store(STATE_REFUSED),
+        _ => Refused::new("store"),
+    }
 }
 
 pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
@@ -361,7 +454,7 @@ pub(crate) fn held_dir_with(
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
-    pub(crate) drawn: VecDeque<Result<super::binding::Draw, Refused>>,
+    pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
 impl<'b> Sessions<'b> {
@@ -377,13 +470,21 @@ impl<'b> Sessions<'b> {
         held_dir(self.lock, dir)
     }
 
-    /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
+    /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if every refusal of the first draw has reason [`MARKED`] or [`RECORDS_REFUSED`].
+    ///
+    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself. A first draw whose store opener refuses the state directory returns `Cut::new(STATE_REFUSED)` ahead of the removal, and a second draw so refused returns the same `Cut`.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;
         let lock = &mut *self.lock;
-        let dir = lock.0.state_dir().to_owned();
-        self.drawn = drawn_behind_zero(&dir, || authorities(lock, count))?;
+        super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
+        let held = super::binding::held_state(lock);
+        let named = held == lock.0.state_dir();
+        let draw = || authorities(lock, count);
+        self.drawn = match named {
+            true => drawn_behind_zero(&held, draw)?,
+            false => drawn_behind_held_zero(&held, draw)?,
+        };
         Ok(())
     }
 
@@ -496,7 +597,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) env: &'a Environment,
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
-    pub(crate) authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+    pub(crate) authorities: VecDeque<Result<Queued, Refused>>,
     /// The reservation pair the rig passes to `binding::attach`. Rigs whose `authorities` field holds sessions from `device::authorities` set `pair` to `gate_fixture::own()`. `try_attach` admits an authority whose `binding::authority_pair` equals `pair` and attaches under that value; a mismatch returns `Refused::new("pair")`.
     pub(crate) pair: Pair,
     pub(crate) records: Option<super::binding::Records>,
@@ -738,12 +839,9 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
-        let drawn = catch_unwind(AssertUnwindSafe(|| drawn.take(&self.lock.0)))
-            .map_err(|_| Refused::new("store"))?
-            .map_err(|error| {
-                noted("store", &error);
-                Refused::new("store")
-            })?;
+        let lock = self.lock;
+        let drawn = catch_unwind(AssertUnwindSafe(|| tenancy(lock, drawn)))
+            .map_err(|_| Refused::new("store"))??;
         self.records = drawn.records;
         self.closed = 0;
         Ok(drawn.authority)
