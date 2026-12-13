@@ -1424,3 +1424,28 @@ fn a_base_whose_checkout_refuses_leaves_the_tip_unreplayed() {
     assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
 }
+
+/// `hooked` gives the fixture's clone a `post-checkout` hook that appends the checked-out commit
+/// and the worktree's directory to the returned log, one line for each `git worktree add`, and
+/// then runs `then`, a shell text that reads `$log` and the hook's arguments.
+fn hooked(fx: &Fixture, then: &str) -> std::path::PathBuf {
+    let (hooks, log) = (fx.temp.join("hooks"), fx.temp.join("checkouts.log"));
+    fs::create_dir(&hooks).expect("the hooks' directory is made");
+    let script = format!(
+        "#!/bin/sh\nlog='{}'\nprintf '%s %s\\n' \"$2\" \"$PWD\" >> \"$log\"\n{then}",
+        log.display()
+    );
+    executable(&hooks.join("post-checkout"), &script);
+    let hooks = hooks.to_str().expect("the fixture's path is UTF-8");
+    fx.git(&["config", "core.hooksPath", hooks]);
+    log
+}
+
+/// `checkouts` lists the worktree directory of each checkout of `commit` that `log` holds.
+fn checkouts(log: &Path, commit: &str) -> Vec<String> {
+    let text = fs::read_to_string(log).expect("the hook wrote its log");
+    text.lines()
+        .filter_map(|line| line.strip_prefix(commit)?.strip_prefix(' '))
+        .map(str::to_owned)
+        .collect()
+}

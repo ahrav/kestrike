@@ -319,7 +319,7 @@ fn evidenced(path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// The directories above `name`, a path of plain names, from the top down.
-fn above(name: &str) -> impl Iterator<Item = &str> {
+pub(super) fn above(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('/').map(|(at, _)| &name[..at])
 }
 
@@ -340,17 +340,18 @@ pub(super) fn unread(held: &Held, names: &[String]) -> BTreeSet<String> {
 /// `sourced` compares `tree` at `names`, the paths of the judges' digest, with `held`: the
 /// entries of `commit` at and below them with each tree above one, and the entry at each
 /// directory of [`unread`]. The commit holds a directory or no entry at each directory above a
-/// name, and a file or no entry at the name. `tree` holds a directory or no entry where the
-/// commit holds a directory above a name, the commit's blob at a name, and no entry at a name
-/// the commit lacks.
+/// name, and a file or no entry at the name. `tree` holds a directory at each directory the
+/// commit holds above a name and no entry at the first one the commit lacks, the commit's blob
+/// at a name, and no entry at a name the commit lacks.
 ///
 /// # Errors
 ///
 /// An entry of `held` below one of `names`. Then for each name in turn: the refusal of
 /// [`unlinked`]; the first directory above it where `commit` holds a symbolic link or another
 /// entry than a directory, or holds a directory where `tree` holds another entry than one; a
-/// name `commit` holds as a directory; a name whose blob [`same`] refuses; and a name that
-/// `tree` holds and `commit` lacks.
+/// name `commit` holds as a directory; a name whose blob [`same`] refuses; a name that `tree`
+/// holds and `commit` lacks; and the first directory above the name that one of `commit` and
+/// `tree` holds and the other lacks.
 pub(super) fn sourced(
     tree: &Path,
     commit: &Text,
@@ -369,27 +370,44 @@ pub(super) fn sourced(
     }
     for name in names {
         unlinked(tree, name)?;
-        // Whether the checkout holds each directory above `name` read so far.
-        let mut present = true;
+        // The first directory above `name` that one of the commit and the checkout holds and
+        // the other lacks. It refuses behind the name's own entry, whose reasons name the file.
+        let mut differs = None;
         for directory in above(name) {
+            let found = match fs::symlink_metadata(tree.join(directory)) {
+                Ok(status) => Some(status),
+                Err(error) if ignored(&error) => None,
+                Err(error) => return Err(format!("{directory}: {error}")),
+            };
             match held.get(directory) {
-                None => break,
-                Some((mode, _)) if mode == TREE && !present => (),
-                Some((mode, _)) if mode == TREE => {
-                    match fs::symlink_metadata(tree.join(directory)) {
-                        Ok(status) if status.is_dir() => (),
-                        Err(error) if ignored(&error) => present = false,
-                        Err(error) => return Err(format!("{directory}: {error}")),
-                        Ok(_) => {
-                            return Err(format!(
-                                "the checkout holds another entry than a directory at \
-                                 {directory}, above {name}, and the commit {} holds a directory \
-                                 there",
-                                short(commit)
-                            ));
-                        }
+                None => {
+                    if found.is_some() && differs.is_none() {
+                        differs = Some(format!(
+                            "the checkout holds {directory}, above {name}, and the commit {} \
+                             holds no entry there",
+                            short(commit)
+                        ));
                     }
+                    break;
                 }
+                Some((mode, _)) if mode == TREE => match found {
+                    Some(status) if status.is_dir() => (),
+                    Some(_) => {
+                        return Err(format!(
+                            "the checkout holds another entry than a directory at {directory}, \
+                             above {name}, and the commit {} holds a directory there",
+                            short(commit)
+                        ));
+                    }
+                    None if differs.is_none() => {
+                        differs = Some(format!(
+                            "the checkout holds no directory at {directory}, above {name}, and \
+                             the commit {} holds one there",
+                            short(commit)
+                        ));
+                    }
+                    None => (),
+                },
                 Some((mode, _)) => {
                     return Err(format!(
                         "the commit {} holds {} at {directory}, above {name}, and the replay \
@@ -418,6 +436,9 @@ pub(super) fn sourced(
                 Ok(status) if status.is_symlink() => return Err(linked(name)),
                 Ok(_) => return Err(extra(commit, name)),
             },
+        }
+        if let Some(reason) = differs {
+            return Err(reason);
         }
     }
     Ok(())
