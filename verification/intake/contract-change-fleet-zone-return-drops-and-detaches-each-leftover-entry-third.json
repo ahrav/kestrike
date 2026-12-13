@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-zone-return-drops-and-detaches-each-leftover-entry-third",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of fleet-zone-return-drops-and-detaches-each-leftover-entry in verification/obligations.json, and the record's tests and controls. The invariant said that the witness ends-under-zone-hold requires one planned End tick of its shard and host for each committed end. The tick log now holds the ends the down zone's loop committed by a write of its own incarnation: Fleet::logged in fleet/reconcile.rs logs the tick where it logs the reclaim, and Fleet::actuate_turn no longer logs the End steps a survey planned. The clause now reads that the rule requires for each committed end one tick on which the loop's own write committed the end of its shard and host, and the hold on every tick, and that an end the loop planned and another writer committed has no tick. The transition names a third plant, whose write ends a leftover entry between the first survey of the open outage that plans its end and that survey's actuation (Plant::EndedElsewhere under Scenario::ZonePaused), and the record takes that plant's control, control_a_leftover_end_another_writer_committed_fails_the_held_ends_witness, in its tests and in its controls with the violation witness ends-under-zone-hold missing.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-zone-return-drops-and-detaches-each-leftover-entry",
+    "reason": "The record's invariant states the witness's rule as the oracle applies it from this change on: a run in which another writer ends a leftover entry that the loop's survey planned to end counts three committed ends and two ticks, and reads unrun by ends-under-zone-hold. Before the change the planned step kept its tick and the witness read as reached; on a tree that logs the planned steps the new control fails at its count of ticks, left 3, right 2. The control of an entry ended at the outage's opening stands as it was, and no other record states the tick."
+  }
+}

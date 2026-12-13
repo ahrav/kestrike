@@ -4270,7 +4270,7 @@
       {
        "source": {
         "kind": "ticket",
-        "owner": "#12",
+        "owner": "explore-bounded-suffix-trees",
         "draft": "d"
        },
        "problem": null
@@ -4379,7 +4379,7 @@
        "source": {
         "kind": "campaign",
         "computation": "c",
-        "owner": "#12"
+        "owner": "explore-bounded-suffix-trees"
        },
        "problem": "a campaign source names no computation or more than one anchor"
       },
@@ -4409,7 +4409,7 @@
       {
        "source": {
         "kind": "ticket",
-        "owner": "#12",
+        "owner": "explore-bounded-suffix-trees",
         "draft": ""
        },
        "problem": "a ticket source names no owner or no draft text"
@@ -4453,20 +4453,20 @@
         "owner": "12",
         "draft": "d"
        },
-       "problem": "a ticket source names other keys or an owner that is not a #number"
+       "problem": "a ticket source names other keys or an owner that is not a name"
       },
       {
        "source": {
         "kind": "ticket",
-        "owner": "#0",
+        "owner": "-0",
         "draft": "d"
        },
-       "problem": "a ticket source names other keys or an owner that is not a #number"
+       "problem": "a ticket source names other keys or an owner that is not a name"
       },
       {
        "source": {
         "kind": "ticket",
-        "owner": "#12",
+        "owner": "explore-bounded-suffix-trees",
         "draft": "d",
         "labels": {
          "state": [
@@ -4478,7 +4478,7 @@
          ]
         }
        },
-       "problem": "a ticket source names other keys or an owner that is not a #number"
+       "problem": "a ticket source names other keys or an owner that is not a name"
       },
       {
        "source": {
@@ -4758,12 +4758,12 @@
         "owner": "completion-plan U5",
         "draft": "d"
        },
-       "problem": "a ticket source names other keys or an owner that is not a #number"
+       "problem": "a ticket source names other keys or an owner that is not a name"
       },
       {
        "source": {
         "kind": "handoff",
-        "owner": "#12",
+        "owner": "explore-bounded-suffix-trees",
         "draft": "d",
         "labels": {
          "state": [

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-enrollment-actuation-fourth",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record zone-loop-enrollment-actuation and the HOST-SHARE rule of crates/kestrike/src/failover/zone_loop/plan.rs. While its shard holds a census entry, the named standby's own unenrolled entry is not stuck in Zone::choose, so a named standby whose last attach request aged past attach_stuck_us takes its entry back at the target of an owner bump, and a displaced named standby whose entry the sighting clock aged takes the entry of the failed entry host; a draining named standby takes that entry back too; a reclaim counts once toward each per-host limit; for a reservation that raises the sum of a host's entries and displaced designations, a designation whose census entry names another host and each unread shard count toward standbys_per_host_max, while a reclaim and a reservation of the host's own entry at a new target are held to its census entries alone (hardened-contract-stand-executable).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-enrollment-actuation",
+    "reason": "Its invariant states the reclaim rules and its tests list names the nine tests that pin them; the HOST-SHARE paragraph of the plan module states the count."
+  }
+}

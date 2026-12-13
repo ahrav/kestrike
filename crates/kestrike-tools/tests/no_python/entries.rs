@@ -215,8 +215,8 @@ fn hooked(repo: &Repo) {
     }
 }
 
-/// `hook` runs the copy of the hook `name` with `args` and `input` and returns its run and the
-/// tools the stand-in recorded behind `no-python`.
+/// `hook` runs the copy of the hook `name` with `args` and `input` and returns its run and each
+/// tool other than `no-python` that the stand-in recorded, in the order the hook started them.
 fn hook(repo: &Repo, name: &str, args: &[&str], input: &str) -> (Run, String) {
     let record = repo.repo.join("later.ran");
     let _ = fs::remove_file(&record);

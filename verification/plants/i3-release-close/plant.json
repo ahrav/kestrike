@@ -2,7 +2,6 @@
   "id": "i3-release-close",
   "row": 18,
   "fix": {
-    "pull_request": 1553,
     "commit": "734a6c9803050a206f82703b1aea298ace92215d"
   },
   "files": [

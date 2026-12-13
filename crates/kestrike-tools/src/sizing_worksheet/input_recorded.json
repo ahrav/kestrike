@@ -101,25 +101,6 @@
  "frame": {
   "record": "frame",
   "version": 4,
-  "parent": {
-   "digest": "the SHA-256 of the UTF-8 bytes of the issue's body field as the GitHub REST API returns it",
-   "specification": {
-    "issue": "#91",
-    "body_sha256": "e83c0becc0459e39bb6f81b2cf3e0f2ac4882bf02af4c4b91c0f28ea8b8e9865"
-   },
-   "ticket": {
-    "issue": "#92",
-    "body_sha256": "50ef1a7122be56a73315c251c33290cc0063e43e68361b79b27e390f5beb7039"
-   },
-   "contract": {
-    "issue": "#120",
-    "body_sha256": "2d87d3b8cf5dd187208efdca970e696e5a1356fde3b191ce280b81fa490dfdf9"
-   },
-   "comparison": {
-    "issue": "#139",
-    "body_sha256": "0bb2eab1d4f9ce1de148a39c1f33fecf95334b0b1c813252783a58fe382ed712"
-   }
-  },
   "evidence": {
    "model": "a finite-bound model check of a projection of the accepted protocol, with its bounds",
    "simulation": "seeded runs of the production simulation world: counts, work and ticks, never hardware latency",
@@ -432,7 +413,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#139",
+      "owner": "takeover-comparison",
       "draft": "A FILL-acknowledgment cell drives open-loop FILLs and records each from its intended send to the acknowledgment at insert, with the device write reported apart and no store call on the acknowledgment path."
      }
     }
@@ -447,7 +428,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#139",
+      "owner": "takeover-comparison",
       "draft": "Each hit and FILL cell reports the device read and write histograms apart from the client timing."
      }
     }
@@ -463,12 +444,12 @@
     "sources": {
      "store": {
       "kind": "ticket",
-      "owner": "#123",
+      "owner": "store-qualification",
       "draft": "The store client counts requests by kind (Confirm, Publish, fence, coverage add, flip, attempt-counter bump) and item, with C_page in these rows only."
      },
      "hardware": {
       "kind": "ticket",
-      "owner": "#123",
+      "owner": "store-qualification",
       "draft": "The host reports the store client's per-kind request counts after a driven scenario."
      }
     }
@@ -566,7 +547,7 @@
      },
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds lists the members of S the warm load installed and those it omitted, by cause."
      }
     }
@@ -624,7 +605,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds counts the S members that left S only through a recorded eviction, acknowledged invalidation, expiry or successful replacement, by cause."
      },
      "simulation": {
@@ -646,7 +627,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds lists each damaged physical unit with the entries and dependencies it affects."
      },
      "simulation": {
@@ -672,7 +653,7 @@
      },
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds counts the bytes of installed S members the client then hit."
      }
     }
@@ -703,7 +684,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds lists the ancestry an interrupted takeover chain leaves and the lineage the successor preempts."
      },
      "simulation": {
@@ -722,7 +703,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The client reports its FetchReport get_retries counter at the start and the end of each measured interval beside the interval's original request count."
      }
     }
@@ -751,7 +732,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#132",
+      "owner": "bulk-warm-activation",
       "draft": "The warm activation reports the time it spends validating candidates, apart from the reads and the install."
      }
     }
@@ -767,7 +748,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#123",
+      "owner": "store-qualification",
       "draft": "The host reports the store client's fence request count per activation after a driven scenario."
      },
      "simulation": {
@@ -934,7 +915,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#134",
+      "owner": "volume-loss-separation",
       "draft": "The reconciler's fresh-host path records the attach request and the controller-ready time of the designated host."
      }
     }
@@ -948,7 +929,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds stamps the acknowledged takeover CAS."
      }
     }
@@ -962,7 +943,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds stamps the fence of the last coverage page."
      }
     }
@@ -976,7 +957,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds stamps the start of the warm load's reads and the install commit of its last verified candidate on one clock."
      }
     }
@@ -990,7 +971,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds stamps the fence of the last coverage page and the first verified client hit on an installed S member on one clock."
      }
     }
@@ -1004,7 +985,7 @@
     "sources": {
      "hardware": {
       "kind": "ticket",
-      "owner": "#137",
+      "owner": "real-path-qualification",
       "draft": "The recovery record a credited receipt binds stamps the fence of the last coverage page, and the client names the first sample window at full offered load that meets the H ceilings, on one clock."
      }
     }
@@ -1212,7 +1193,7 @@
    },
    "columns": {
     "hardware": "Inconclusive: platform row unsupported",
-    "store": "Conditional: #123 records no ST1 to ST8 qualification"
+    "store": "Conditional: no ST1 to ST8 store qualification is recorded"
    },
    "verdicts": [
     "PASS",
@@ -1220,10 +1201,10 @@
     "INCONCLUSIVE"
    ],
    "requalification": [
-    "rerun the scheduled long-run rows of blotter issue 1193 with sustained-load tapes",
+    "rerun the scheduled long-run rows of warm-cycle-histories with sustained-load tapes",
     "rerun the leak, always-miss, retention and attribution controls",
-    "rerun the touched model cases of #136 and the components of #122",
-    "rerun the goldens of #125 when a history row field changes",
+    "rerun the touched model cases of history-evidence and the components of cross-model-invariants",
+    "rerun the goldens of tenure-order-checker when a history row field changes",
     "run python3 scripts/judge-verus.py reconcile with a Verus receipt when a Verus-included file changes",
     "run python3 scripts/test-classify-atomics.py for a changed shared atomic site"
    ],
@@ -1235,7 +1216,7 @@
     "the INVALIDATE serving gate"
    ],
    "sizing": {
-    "owner": "#141",
+    "owner": "shared-volume-sizing",
     "fields": [
      "store_requests",
      "checkpoint_units"
@@ -1321,22 +1302,22 @@
    "P-N-341": {
     "name": "evidence-columns-name-their-own-identity",
     "maps": [
-     "#120 P4",
-     "#120 P8"
+     "takeover P4",
+     "takeover P8"
     ],
     "falsifier": "a hardware cell passing from a simulator campaign"
    },
    "P-N-343": {
     "name": "frame-fixes-units-directions-floors-and-controls",
     "maps": [
-     "#120 P8"
+     "takeover P8"
     ],
     "falsifier": "a 4,000-request stratum reporting p99.9"
    },
    "P-N-344": {
     "name": "optimization-carries-one-measured-target",
     "maps": [
-     "#120 P8"
+     "takeover P8"
     ],
     "falsifier": "an INCONCLUSIVE bound verdict merged as a performance change"
    }
@@ -1441,7 +1422,7 @@
    "entry": {
     "kind": "handoff",
     "unit": "ops",
-    "owner": "#137",
+    "owner": "real-path-qualification",
     "draft": "a draft"
    }
   },

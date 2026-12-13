@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-lane-outputs-replace-only-regular-files",
+  "kind": "contract-change",
+  "changed": "The invariant of lane-outputs-replace-only-regular-files gains a refusal. scripts/hit-gate.py's write_receipt refused a destination whose directory is a symbolic link by reading the entry of the path's parent; a parent spelled with a `..` step after a link, link/sub/.., has no entry of its own, so link/sub/../report.json was written into the directory the link names while link/report.json was refused, and where such a path's fold by text and the kernel's walk name two directories the sibling file was created in one and renamed or removed in the other. write_receipt now refuses a destination whose path holds a `..` step before it creates anything, with or without a link in the path, so the directory is the last component the path names. rust-lane.sh, which anchors a relative EVIDENCE to its starting directory, now folds the leading `..` steps of such a value against that directory's physical path, so a lane started with EVIDENCE=../name keeps its outputs; a `..` step anywhere else in EVIDENCE, or in a tool's own --output or --evidence, is refused.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "lane-outputs-replace-only-regular-files",
+    "reason": "Its invariant states the refusal of a path with a `..` step, and its LIMITS state which EVIDENCE values the lane folds and which reach the writers and are refused."
+  }
+}

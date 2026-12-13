@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-standbys-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "One invariant, one test list and one reference of verification/obligations.json. The record standby-designation-names-one-enrolled-host states that Reconciler::reserve writes only at the (g, owner, E) its caller judged the candidate for and refuses Stale before any census write when the shard record holds another, and that serving takes page 0's fence as activation evidence only when it is a session Session::activate can return, so a fence of generation 2^32 - 1 shows no serving owner. Its tests take failover::zone_loop::tests::actuate::a_reserve_planned_before_an_owner_bump_writes_no_census_entry and failover::reconcile_tests::a_page_zero_fence_of_the_exhausted_generation_records_no_standby. The reference of standbys-trace-correspondence states that the replay passes each reservation the model's shard record at its shard read as the judged target, so reserve's Stale return is no branch the replay reaches.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "standby-designation-names-one-enrolled-host",
+    "reason": "Its invariant states the two new rules: a reservation takes the target the zone loop's survey judged and waits Moved when the shard record moved, and a standby's admission requires an owner fence of a generation below 2^32 - 1."
+  }
+}
