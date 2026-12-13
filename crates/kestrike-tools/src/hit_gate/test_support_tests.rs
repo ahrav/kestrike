@@ -103,12 +103,12 @@ const SPARSE_CASE: &str =
 
 /// `soften` sets this process's soft file-size limit to `bytes` and keeps its hard limit.
 fn soften(bytes: u64) {
-    let mut limit = libc::rlimit {
+    let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which refers to a live local.
+    let read = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) };
     assert_eq!(read, 0, "the file-size limits are read");
     assert!(
         limit.rlim_max >= bytes,
@@ -116,8 +116,8 @@ fn soften(bytes: u64) {
         limit.rlim_max
     );
     limit.rlim_cur = bytes;
-    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
-    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+    // SAFETY: `setrlimit64` reads one `rlimit64` through the pointer, which refers to a live local.
+    let set = unsafe { libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) };
     assert_eq!(set, 0, "the soft file-size limit is set");
 }
 
