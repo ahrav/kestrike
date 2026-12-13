@@ -276,8 +276,25 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 
 /// # Safety
 ///
-/// The caller must satisfy the argument requirements for system call
-/// `number`.
+/// The caller must supply each argument in the form `number` requires: a
+/// descriptor the caller holds open across the call, a descriptor number
+/// the call only queries, a value such as `AT_FDCWD`, 0 for a null pointer
+/// that `number` reads as absent, or an address. Each address the kernel
+/// reads or writes through, whether a word or an integer stored in memory
+/// the call reads, is a pointer's `expose_provenance`, cast to `Word` for a
+/// word. For each address, the caller must permit every read and write the
+/// call performs through the original pointer. That memory, and each range
+/// the kernel reaches through an address stored in it, stays valid for
+/// every access the call starts, including accesses after `raw` returns.
+/// Each byte the call writes, a partial write on an error included, leaves
+/// each live Rust value valid for its type. Where such a write changes a
+/// value that a safety invariant covers, such as a length that unsafe code
+/// trusts, the invariant holds again before any code relies on it.
+/// `number` names a call that either ends the process or returns at most
+/// once, to its caller on the calling thread. A handler, callback or later
+/// kernel action that the call registers must be safe at each time it runs.
+/// The call's effect must leave each descriptor, mapping and thread that
+/// Rust code owns as that code expects.
 unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call uses, and
@@ -298,7 +315,10 @@ fn openat2(
     how.mode = u64::from(mode);
     how.resolve = resolve;
     let vacant = zero_closed()?;
-    // SAFETY: `name` and `how` outlive the call, and the size is `how`'s.
+    // SAFETY: the kernel has read-only access to the NUL-terminated path
+    // `name` through the second word and to the `open_how` value `how`
+    // through the third; the fourth word gives `how`'s size in bytes. Both
+    // values outlive the call.
     let fd = unsafe {
         raw(
             libc::SYS_openat2,
@@ -546,7 +566,10 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
     // A reply that names a count and writes nothing then fails the
     // framing check on zeroed bytes.
     buffer.fill(0);
-    // SAFETY: `buffer` is writable for its whole length during the call.
+    // SAFETY: the kernel reads the descriptor, which `dir` keeps open for
+    // the call, and writes at most the third word's count of bytes through
+    // the second, the address of `buffer`, which is writable for that length
+    // during the call.
     let filled = unsafe {
         raw(
             libc::SYS_getdents64,

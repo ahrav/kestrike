@@ -713,12 +713,14 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// and each range the kernel reaches through an address stored in it, stays
 /// valid for every access the call starts, including accesses after `raw`
 /// returns. Each byte the call writes, a partial write on an error
-/// included, leaves each live Rust value valid for its type. `number` names
-/// a call that either ends the process or returns at most once, to its
-/// caller on the calling thread. A handler, callback or later kernel action
-/// that the call registers must be safe at each time it runs. The call's
-/// effect must leave each descriptor, mapping and thread that Rust code
-/// owns as that code expects.
+/// included, leaves each live Rust value valid for its type. Where such a
+/// write changes a value that a safety invariant covers, such as a length
+/// that unsafe code trusts, the invariant holds again before any code
+/// relies on it. `number` names a call that either ends the process or
+/// returns at most once, to its caller on the calling thread. A handler,
+/// callback or later kernel action that the call registers must be safe at
+/// each time it runs. The call's effect must leave each descriptor, mapping
+/// and thread that Rust code owns as that code expects.
 pub(crate) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the signature fixes one `c_long` for each of the six argument

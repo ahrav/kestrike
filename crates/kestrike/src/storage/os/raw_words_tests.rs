@@ -120,9 +120,10 @@ fn read_at_row() {
     assert_eq!(bytes, [0; 4], "the filter answered ahead of the handler");
     let address = bytes.as_mut_ptr().expose_provenance() as Word;
     assert_eq!(address, words[1], "the buffer's address");
-    // SAFETY: `file` stays open across the call, and the second word is the
-    // address just exposed from `bytes`, which is writable for the third
-    // word's count of bytes and lives across the call with no borrow.
+    // SAFETY: `words[0]` is the descriptor of `file`, open across the call,
+    // and `words[1]` points to `bytes`, a range writable for `words[2]`
+    // bytes. The kernel takes the offset by value and writes at most
+    // `words[2]` bytes through `words[1]`.
     unsafe { assert_unmatched(libc::SYS_pread64, words) };
 }
 

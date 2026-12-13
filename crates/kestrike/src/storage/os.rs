@@ -625,6 +625,9 @@ const MPOL_MF_STRICT: libc::c_long = 1 << 0;
 /// bits, so one more than the mask width covers every bit of the mask.
 const MAXNODE: libc::c_long = MAX_NODES as libc::c_long + 1;
 
+const _: () =
+    assert!(size_of::<NodeMask>() == (MAXNODE as usize - 1).div_ceil(64) * size_of::<u64>());
+
 /// Largest sysfs node list accepted; sysfs attributes never exceed one page.
 const NODE_LIST_BUFFER: usize = 4096;
 
