@@ -4116,12 +4116,15 @@ fn a_retired_replacement_owes_its_attachment_slot_while_its_listing_shows_the_ho
     let instance = super::directory::instance(owner.get());
     cell.fixture.world.detach(first, instance);
     cell.fixture.world.faults.volumes = true;
-    let unlisted = cell.survey();
-    assert_eq!(replace_hosts(&unlisted), [(1, Some(owner)), (3, None)]);
+    let settle_us = cell.bounds.config().detach_settle_us;
+    for _ in 0..2 * settle_us / (10 * S) + 3 {
+        cell.now_us += 10 * S;
+        let unlisted = cell.survey();
+        assert_eq!(replace_hosts(&unlisted), [(1, Some(owner)), (3, None)]);
+    }
     cell.fixture.world.faults.volumes = false;
     let once = cell.survey();
     assert_eq!(replace_hosts(&once), [(1, Some(owner)), (3, None)]);
-    let settle_us = cell.bounds.config().detach_settle_us;
     let rounds = surveys_until_free(&mut cell, owner) as u64;
     assert!(rounds * 10 * S >= settle_us, "{rounds} surveys");
 }
@@ -4229,7 +4232,7 @@ fn a_named_spare_whose_attachment_left_owes_no_slot_once_its_absence_settles() {
     );
     let settle_us = cell.bounds.config().detach_settle_us;
     let rounds = surveys_until_free(&mut cell, owner) as u64;
-    assert!(rounds * 10 * S >= settle_us, "{rounds} surveys");
+    assert!((rounds + 3) * 10 * S >= 2 * settle_us, "{rounds} surveys");
     assert_eq!(attach_requests(&cell, first), 1);
 }
 
