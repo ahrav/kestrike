@@ -47,33 +47,24 @@ fn named_store() -> Shared {
     store
 }
 
-fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>) {
+/// The owner's client over `store`, the record its bump committed there and the session that bump activated.
+fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>, Session) {
     let mut owner = client(store);
     let read = owner.read::<ShardRecord>(key()).unwrap();
-    let bumped = owner.bump(&read).unwrap();
+    let (committed, session) = activated_by(&mut owner, &read);
+    (owner, committed, session)
+}
+
+/// The record `owner`'s bump of `read` committed and the session that bump activated, so a case's drop runs under
+/// the tenure its own store holds.
+fn activated_by<L: crate::storage::store::WatermarkLog>(
+    owner: &mut Client<Shared, L>,
+    read: &Read<ShardRecord>,
+) -> (Read<ShardRecord>, Session) {
+    let bumped = owner.bump(read).unwrap();
     let committed = bumped.committed().clone();
-    (owner, committed)
-}
-
-fn activated(
-    target: Target,
-    named: &ShardRecord,
-) -> Result<Session, crate::storage::SessionRefusal> {
-    let store = seeded();
-    let below = ShardRecord {
-        generation: target.generation,
-        owner: target.owner,
-        attempts: target.attempts - 1,
-        ..*named
-    };
-    put(&store, below);
-    let mut client = client(&store);
-    let read = client.read::<ShardRecord>(key()).unwrap();
-    Session::activate(client.bump(&read).unwrap())
-}
-
-fn tenure(target: Target, named: &ShardRecord) -> Session {
-    activated(target, named).expect("the tenure's bump activates a session")
+    let session = Session::activate(bumped).expect("the tenure's bump activates a session");
+    (committed, session)
 }
 
 fn cleared_of(read: &ShardRecord) -> ShardRecord {
@@ -190,8 +181,7 @@ fn negative_control_a_drop_that_keeps_the_checkpoint_fails_the_cleared_record() 
 #[test]
 fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refuses() {
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let target = Target::of(committed.value());
+    let (mut owner, committed, session) = restarted(&store);
     let requests = store.0.borrow().requests(&key());
     assert_eq!(
         owner
@@ -203,11 +193,7 @@ fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refu
     );
     assert_eq!(
         owner
-            .drop_checkpoint(
-                &committed,
-                &tenure(target, committed.value()),
-                NamedCheckpoint { slot: 9, ..NAMED }
-            )
+            .drop_checkpoint(&committed, &session, NamedCheckpoint { slot: 9, ..NAMED })
             .map(drop),
         Err(StoreError::Stale(crate::failover::retire::Stale::Target))
     );
@@ -217,24 +203,18 @@ fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refu
         "each refusal comes before any request"
     );
     let commits = store.0.borrow().commit_count(&key());
-    let dropped = owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-        .unwrap();
+    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
     assert_eq!(dropped.version(), committed.version().next().unwrap());
     assert_eq!(stored(&store), cleared_of(committed.value()));
     assert_eq!(store.0.borrow().commit_count(&key()), commits + 1);
     assert_eq!(
-        owner
-            .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-            .map(drop),
+        owner.drop_checkpoint(&committed, &session, NAMED).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "the same read drops once"
     );
     assert_eq!(
-        owner
-            .drop_checkpoint(&dropped, &tenure(target, dropped.value()), NAMED)
-            .map(drop),
+        owner.drop_checkpoint(&dropped, &session, NAMED).map(drop),
         Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
         "a cleared record names nothing to drop"
     );
@@ -246,11 +226,8 @@ fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refu
 fn a_plain_replace_over_the_cleared_record_names_only_a_checkpoint_of_the_current_session() {
     use crate::failover::records::SuccessorRule;
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let target = Target::of(committed.value());
-    let dropped = owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-        .unwrap();
+    let (mut owner, committed, session) = restarted(&store);
+    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
     let cleared = *dropped.value();
     let naming = |checkpoint| ShardRecord {
         checkpoint: Some(checkpoint),
@@ -296,7 +273,7 @@ fn a_plain_replace_over_the_cleared_record_names_only_a_checkpoint_of_the_curren
 fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_one_version_commit_one()
  {
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
+    let (mut owner, committed, session) = restarted(&store);
     let target = Target::of(committed.value());
     let standby = Host::new(77).unwrap();
     let mut reconciler = client(&store);
@@ -305,9 +282,7 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
         .designate(&read, target, Host::new(78).unwrap())
         .unwrap();
     assert_eq!(
-        owner
-            .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-            .map(drop),
+        owner.drop_checkpoint(&committed, &session, NAMED).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "a designation moved the record"
     );
@@ -315,16 +290,14 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
 
     for drop_first in [true, false] {
         let store = named_store();
-        let (mut owner, committed) = restarted(&store);
+        let (mut owner, committed, session) = restarted(&store);
         let target = Target::of(committed.value());
         let mut successor = client(&store);
         let read = successor.read::<ShardRecord>(key()).unwrap();
         assert_eq!(read.version(), committed.version());
         let commits = store.0.borrow().commit_count(&key());
         let (dropped, taken) = if drop_first {
-            let dropped = owner
-                .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-                .map(drop);
+            let dropped = owner.drop_checkpoint(&committed, &session, NAMED).map(drop);
             (
                 dropped,
                 successor.take_over(&read, target, standby).map(drop),
@@ -332,9 +305,7 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
         } else {
             let taken = successor.take_over(&read, target, standby).map(drop);
             (
-                owner
-                    .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-                    .map(drop),
+                owner.drop_checkpoint(&committed, &session, NAMED).map(drop),
                 taken,
             )
         };
@@ -380,8 +351,7 @@ fn floor_holds() -> Result<(), String> {
     let owner_log = MemLog::default();
     let mut owner = Client::open(store.clone(), owner_log.clone()).unwrap();
     let read = owner.read::<ShardRecord>(key()).unwrap();
-    let committed = owner.bump(&read).unwrap().committed().clone();
-    let target = Target::of(committed.value());
+    let (committed, session) = activated_by(&mut owner, &read);
     let other = Key::Shard(crate::net::ownership::Shard::new(shard().get() + 1).unwrap());
     reconciler
         .create_shard(ShardRecord {
@@ -390,7 +360,7 @@ fn floor_holds() -> Result<(), String> {
         })
         .map_err(|error| format!("{error:?}"))?;
     owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
+        .drop_checkpoint(&committed, &session, NAMED)
         .map_err(|error| format!("the drop: {error:?}"))?;
     let reopened = Client::open(store.clone(), log).unwrap();
     let mut clients = [
@@ -457,8 +427,7 @@ fn floor_holds() -> Result<(), String> {
 #[test]
 fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() {
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let target = Target::of(committed.value());
+    let (mut owner, committed, session) = restarted(&store);
     let namespace = store.0.borrow().namespace;
     store.0.borrow_mut().namespace = crate::storage::store_tests::other_namespace();
     assert_eq!(
@@ -470,7 +439,7 @@ fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() 
     for refused in [NAMED, NamedCheckpoint { slot: 9, ..NAMED }] {
         assert_eq!(
             owner
-                .drop_checkpoint(&committed, &tenure(target, committed.value()), refused)
+                .drop_checkpoint(&committed, &session, refused)
                 .map(drop),
             Err(StoreError::Withdrawn),
             "{refused:?}"
@@ -480,11 +449,7 @@ fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() 
     assert_eq!(stored(&store), *committed.value());
     let mut fresh = client(&store);
     let read = fresh.read::<ShardRecord>(key()).unwrap();
-    assert!(
-        fresh
-            .drop_checkpoint(&read, &tenure(target, read.value()), NAMED)
-            .is_ok()
-    );
+    assert!(fresh.drop_checkpoint(&read, &session, NAMED).is_ok());
 }
 
 #[test]
@@ -693,15 +658,14 @@ fn a_checkpoint_of_an_epoch_no_session_holds_is_neither_dropped_nor_cleared_for_
         let log = MemLog::default();
         let mut owner = Client::open(store.clone(), log.clone()).unwrap();
         let read = owner.read::<ShardRecord>(key()).unwrap();
-        let committed = owner.bump(&read).unwrap().committed().clone();
-        let target = Target::of(committed.value());
+        let (committed, session) = activated_by(&mut owner, &read);
         assert_eq!(committed.value().attempts, 2, "epoch {epoch}");
         let unnamed = cleared_of(committed.value());
         assert!(!cleared(&impossible, &unnamed), "epoch {epoch}");
         let requests = store.0.borrow().requests(&key());
         assert_eq!(
             owner
-                .drop_checkpoint(&committed, &tenure(target, committed.value()), impossible)
+                .drop_checkpoint(&committed, &session, impossible)
                 .map(drop),
             Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
             "epoch {epoch}"
@@ -727,7 +691,7 @@ fn a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(
 ) -> Observed {
     use crate::storage::store::sim::Arm;
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
+    let (mut owner, committed, session) = restarted(&store);
     let target = Target::of(committed.value());
     let standby = Host::new(78).unwrap();
     let cleared = cleared_of(committed.value());
@@ -738,7 +702,7 @@ fn a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(
     store.schedule(Arm::LostWrite);
     let (acknowledged, other) = match clears_first {
         true => (
-            owner.drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED),
+            owner.drop_checkpoint(&committed, &session, NAMED),
             designated,
         ),
         false => (owner.designate(&committed, target, standby), cleared),
@@ -800,12 +764,9 @@ fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presen
     let log = Counted::default();
     let mut owner = Client::open(store.clone(), log.clone()).unwrap();
     let read = owner.read::<ShardRecord>(key()).unwrap();
-    let committed = owner.bump(&read).unwrap().committed().clone();
-    let target = Target::of(committed.value());
+    let (committed, session) = activated_by(&mut owner, &read);
     store.schedule(Arm::LostWrite);
-    let acknowledged = owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-        .unwrap();
+    let acknowledged = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
     let designated = ShardRecord {
         standby: Some(Host::new(78).unwrap()),
         ..*committed.value()
@@ -833,7 +794,7 @@ fn a_client_opened_behind_the_acknowledged_clear_takes_its_first_observed_presen
 
 fn a_clear_read_behind_a_newer_observed_checkpoint(attempts: u32) -> Observed {
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
+    let (mut owner, committed, _) = restarted(&store);
     let newer = NamedCheckpoint {
         session: (3 << 32) | 4,
         ..NAMED
@@ -885,7 +846,7 @@ fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
     let log = Counted::default();
     let mut owner = Client::open(store.clone(), log.clone()).unwrap();
     let read = owner.read::<ShardRecord>(key()).unwrap();
-    let committed = owner.bump(&read).unwrap().committed().clone();
+    let (committed, session) = activated_by(&mut owner, &read);
     let target = Target::of(committed.value());
     let standby = Host::new(78).unwrap();
     let cleared = cleared_of(committed.value());
@@ -896,7 +857,7 @@ fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
     store.schedule(Arm::LostWrite);
     let (acknowledged, first, second) = match clears_first {
         true => (
-            owner.drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED),
+            owner.drop_checkpoint(&committed, &session, NAMED),
             designated,
             cleared,
         ),
@@ -942,11 +903,8 @@ fn a_read_at_the_marked_version_records_the_presence_a_reopened_client_then_comp
 fn a_plain_replace_over_a_flipped_record_names_no_checkpoint_of_the_generation_before() {
     use crate::failover::records::SuccessorRule;
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let target = Target::of(committed.value());
-    let dropped = owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-        .unwrap();
+    let (mut owner, committed, session) = restarted(&store);
+    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
     owner.flip(&dropped).unwrap();
     let flipped = owner.read::<ShardRecord>(key()).unwrap();
     let fresh = *flipped.value();
@@ -1011,7 +969,8 @@ fn a_capture_at_generation(generation: u32) -> (Result<(), StoreError>, Cleared,
     let log = MemLog::default();
     let mut owner = Client::open(store.clone(), log.clone()).unwrap();
     let read = owner.read::<ShardRecord>(key()).unwrap();
-    let committed = owner.bump(&read).unwrap().committed().clone();
+    let bump = owner.bump(&read).unwrap();
+    let committed = bump.committed().clone();
     let target = Target::of(committed.value());
     assert_eq!(
         (committed.value().attempts, committed.value().checkpoint),
@@ -1020,7 +979,7 @@ fn a_capture_at_generation(generation: u32) -> (Result<(), StoreError>, Cleared,
     );
     let unnamed = cleared_of(committed.value());
     let requests = store.0.borrow().requests(&key());
-    let dropped = match activated(target, committed.value()) {
+    let dropped = match Session::activate(bump) {
         Ok(session) => owner.drop_checkpoint(&committed, &session, captured),
         Err(refusal) => {
             assert_eq!(refusal, crate::storage::SessionRefusal::GenerationExhausted);
@@ -1093,11 +1052,8 @@ fn a_plain_replace_over_the_cleared_record_refuses_a_checkpoint_of_a_later_sessi
  {
     use crate::failover::records::SuccessorRule;
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let target = Target::of(committed.value());
-    let dropped = owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-        .unwrap();
+    let (mut owner, committed, session) = restarted(&store);
+    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
     let cleared = *dropped.value();
     let (generation, epoch) = (cleared.generation.get(), 2 * u64::from(cleared.attempts));
     assert_eq!((generation, epoch), (3, 4));
@@ -1157,11 +1113,8 @@ fn a_read_two_versions_above_an_acknowledged_clear(
     candidate: impl Fn(ShardRecord) -> ShardRecord,
 ) -> Observed {
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let target = Target::of(committed.value());
-    let cleared = owner
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
-        .unwrap();
+    let (mut owner, committed, session) = restarted(&store);
+    let cleared = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
     assert_eq!(cleared.value().checkpoint, None, "the clear committed");
     let designated = ShardRecord {
         standby: Some(Host::new(78).unwrap()),
@@ -1244,7 +1197,7 @@ fn a_read_behind_an_observed_newer_checkpoint(
     then: impl FnOnce(&Shared, ShardRecord, crate::storage::store::sim::SimStore),
 ) -> Observed {
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
+    let (mut owner, committed, _) = restarted(&store);
     let before = store.0.borrow().clone();
     let renamed = ShardRecord {
         checkpoint: Some(NEWER),
@@ -1407,10 +1360,9 @@ struct History {
 impl History {
     fn behind_an_acknowledged_clear() -> Self {
         let store = named_store();
-        let (mut observer, committed) = restarted(&store);
-        let target = Target::of(committed.value());
+        let (mut observer, committed, session) = restarted(&store);
         let cleared = observer
-            .drop_checkpoint(&committed, &tenure(target, committed.value()), NAMED)
+            .drop_checkpoint(&committed, &session, NAMED)
             .unwrap();
         assert_eq!(cleared.value().checkpoint, None, "the clear committed");
         let writer = client(&store);
@@ -1424,7 +1376,7 @@ impl History {
 
     fn behind_an_observed_name() -> Self {
         let store = named_store();
-        let (observer, cleared) = restarted(&store);
+        let (observer, cleared, _) = restarted(&store);
         assert_eq!(cleared.value().checkpoint, Some(NAMED), "the name stands");
         assert_eq!(observer.alarm(), Alarm::Clear);
         let writer = client(&store);
@@ -1874,8 +1826,7 @@ fn a_drop_refuses_a_read_of_another_shard_or_another_active_volume_before_any_re
     };
 
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let session = tenure(Target::of(committed.value()), committed.value());
+    let (mut owner, committed, session) = restarted(&store);
     let foreign = ShardRecord {
         shard: other,
         ..*committed.value()
@@ -1933,8 +1884,7 @@ fn a_drop_refuses_a_read_of_another_shard_or_another_active_volume_before_any_re
     assert_eq!(stored(&store), moved, "the record keeps its checkpoint");
 
     let store = named_store();
-    let (mut owner, committed) = restarted(&store);
-    let session = tenure(Target::of(committed.value()), committed.value());
+    let (mut owner, committed, session) = restarted(&store);
     let dropped = owner.drop_checkpoint(&committed, &session, NAMED);
     assert_eq!(
         dropped.map(|read| *read.value()),
@@ -2053,10 +2003,9 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
         Some(current),
         "behind the bump the current session's capture commits over the older session's name"
     );
-    let committed = writer.bump(&published).unwrap().committed().clone();
-    let target = Target::of(committed.value());
+    let (committed, session) = activated_by(&mut writer, &published);
     let dropped = writer
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), current)
+        .drop_checkpoint(&committed, &session, current)
         .unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
 
@@ -2153,10 +2102,9 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
         ..*bumped.value()
     };
     let published = writer.replace(&bumped, renamed).unwrap();
-    let committed = writer.bump(&published).unwrap().committed().clone();
-    let target = Target::of(committed.value());
+    let (committed, session) = activated_by(&mut writer, &published);
     let dropped = writer
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), current)
+        .drop_checkpoint(&committed, &session, current)
         .unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
     let mut reopened = Client::open(store.clone(), log).unwrap();
@@ -2271,10 +2219,9 @@ fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(how: OddN
     let published = writer
         .replace(&twice, renamed)
         .expect("the current session's capture commits over the odd-epoch name");
-    let committed = writer.bump(&published).unwrap().committed().clone();
-    let target = Target::of(committed.value());
+    let (committed, session) = activated_by(&mut writer, &published);
     let dropped = writer
-        .drop_checkpoint(&committed, &tenure(target, committed.value()), current)
+        .drop_checkpoint(&committed, &session, current)
         .expect("the tenure drops the checkpoint its record names");
     assert!(
         cleared(&current, dropped.value()) && stored(&store) == *dropped.value(),
