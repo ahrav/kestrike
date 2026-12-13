@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::super::PATIENCE;
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
 use super::super::cell::exercise::{Scene, fill, judged_under};
 use super::super::cell::ledger::{Book, Header, Ledger};
@@ -839,7 +840,7 @@ fn readied(
     let held = std::fs::File::open(&setup.state);
     let started =
         super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
-    let finished = started.finished(Duration::from_secs(20));
+    let finished = started.finished();
     let name = super::super::cell::units::ready_name(2);
     let stands = state::read(&setup.state, &name).unwrap();
     (finished, stop.load(Ordering::Acquire), stands)
@@ -949,7 +950,7 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
         started.confirmed(),
         "the intake opens behind the confirmed record"
     );
-    assert_eq!(started.finished(Duration::from_secs(20)), Ok(Vec::new()));
+    assert_eq!(started.finished(), Ok(Vec::new()));
     assert!(!stop.load(Ordering::Acquire));
     let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
     assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
@@ -966,7 +967,7 @@ fn the_ready_record_s_writer_writes_in_the_directory_it_is_handed_and_a_failed_o
     let publish = Box::new(state::publish);
     let started =
         super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
-    assert_eq!(started.finished(Duration::from_secs(20)), Ok(Vec::new()));
+    assert_eq!(started.finished(), Ok(Vec::new()));
     assert!(!stop.load(Ordering::Acquire));
     let name = super::super::cell::units::ready_name(2);
     let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
@@ -991,8 +992,82 @@ fn the_ready_record_s_writer_writes_in_the_directory_it_is_handed_and_a_failed_o
         Arc::clone(&stop),
     );
     assert!(stop.load(Ordering::Acquire), "a failed open raises stop");
-    let notes = started.finished(Duration::from_secs(20)).unwrap_err();
+    let notes = started.finished().unwrap_err();
     assert_eq!(notes, ["the ready record: NotFound"]);
+}
+
+/// When `bytes` matches `held_line`, the publisher signals `entered` before writing. The write proceeds when `release` sends `()`, its last sender drops, or the 60-second wait expires.
+fn holding(
+    held_line: String,
+) -> (
+    super::commands::Publishing,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    let (held, enter) = (std::sync::Mutex::new(held), std::sync::Mutex::new(enter));
+    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        if bytes == held_line.as_bytes() {
+            let _ = enter.lock().unwrap().send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+        }
+        state::publish(dir, name, bytes)
+    });
+    (publish, entered, release)
+}
+
+#[test]
+fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(confirmed.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&setup.state);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    let hold = PATIENCE + Duration::from_millis(500);
+    let begun = std::time::Instant::now();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(hold);
+        drop(release);
+    });
+    let finished = started.finished();
+    assert!(begun.elapsed() >= hold, "finished waits for the writer");
+    releaser.join().unwrap();
+    assert_eq!(
+        finished,
+        Ok(Vec::new()),
+        "a publication begun ahead of the withdrawal completes"
+    );
+    let name = super::super::cell::units::ready_name(2);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+    assert!(!stop.load(Ordering::Acquire));
+
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&setup.state);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    drop(release);
+    let notes = started
+        .finished()
+        .expect_err("a withdrawn writer confirms no record");
+    assert!(stop.load(Ordering::Acquire), "{notes:?}");
+    assert_eq!(
+        state::read(&setup.state, &name).unwrap(),
+        Some(pending),
+        "{notes:?}"
+    );
 }
 
 #[test]

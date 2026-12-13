@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use super::super::AbortOnUnwind;
-use super::super::PATIENCE;
 use super::super::cell::binding::{
     Binder, HeldLog, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
@@ -404,6 +403,9 @@ fn tenure(
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
     let tenured = super::owner::tenure(&mut rig, &mut direct, gated);
+    if let Some(readying) = readying.borrow().as_ref() {
+        readying.withdraw();
+    }
     reported(&mut rig.started);
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
@@ -421,7 +423,7 @@ fn tenure(
             }
         }
     };
-    let readied = (readying.into_inner()).map(|readying| readying.finished(PATIENCE));
+    let readied = (readying.into_inner()).map(Readying::finished);
     let accepted = ended_clean(&tenured);
     let served = accepted && stopped == Stopped::Clean && matches!(readied, Some(Ok(_)));
     let until = hand.until(&parting);
@@ -520,22 +522,23 @@ impl Readying {
         self.confirmed.load(Ordering::Acquire)
     }
 
-    pub(crate) fn finished(self, wait: std::time::Duration) -> Result<Vec<String>, Vec<String>> {
+    /// `withdraw` requests cancellation and returns immediately.
+    pub(crate) fn withdraw(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// `finished` returns `unstarted` notes immediately as an error. Otherwise, it waits until the writer
+    /// answers or the channel disconnects.
+    pub(crate) fn finished(self) -> Result<Vec<String>, Vec<String>> {
         if let Some(notes) = self.unstarted {
             return Err(notes);
         }
-        match self.done.recv_timeout(wait) {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.cancelled.store(true, Ordering::Release);
-                Err(vec![format!(
-                    "the ready record's writer gave no answer within {wait:?}"
-                )])
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(vec![
+        let lost = |_| {
+            Err(vec![
                 "the ready record's writer ended with no answer".to_owned(),
-            ]),
-        }
+            ])
+        };
+        self.done.recv().unwrap_or_else(lost)
     }
 }
 

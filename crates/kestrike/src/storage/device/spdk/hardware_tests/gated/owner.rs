@@ -233,7 +233,9 @@ pub(crate) struct Gated<'g> {
     /// The command's limit in seconds, which sets the drain window and the checkpoint deadline.
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
+    /// The serving turn calls `opened` when the open record's writer reports success and the socket listens.
     pub(crate) opened: &'g dyn Fn(),
+    /// The serving turn takes requests from the socket only while `intake` returns true.
     pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
