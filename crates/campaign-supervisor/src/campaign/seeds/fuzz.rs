@@ -386,50 +386,74 @@ fn seconds_now() -> u64 {
 /// `PENDING` names the file under a fuzz root that holds a [`Swap`].
 const PENDING: &str = "corpus.swap";
 
-/// `merged` and `original` hold the directory inodes recorded in
-/// [`PENDING`].
+/// The record [`PENDING`] holds, by the inodes of the directories it
+/// names. `Earlier` is the record of an earlier build, which names the
+/// merged directory and leaves the replaced corpus unrecorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Swap {
-    merged: Option<u64>,
-    original: Option<u64>,
+enum Swap {
+    Full { merged: u64, original: u64 },
+    Merged(u64),
+    Original(u64),
+    Earlier(u64),
 }
 
 impl Swap {
     fn text(self) -> String {
-        let line = |label: &str, inode: Option<u64>| {
-            inode.map_or_else(String::new, |inode| format!("{label} {inode}\n"))
-        };
-        line("merged", self.merged) + &line("original", self.original)
+        match self {
+            Self::Full { merged, original } => format!("merged {merged}\noriginal {original}\n"),
+            Self::Merged(merged) => format!("merged {merged}\n"),
+            Self::Original(original) => format!("original {original}\n"),
+            Self::Earlier(merged) => format!("{merged}\n"),
+        }
     }
 
     /// `parsed` reads the lines `merged <inode>` and `original <inode>`,
     /// either line alone, `<inode>` alone and `<device> <inode>`, each
-    /// line ended by one newline. The last two forms name the merged
-    /// directory. Each number must match its parsed `u64`'s
-    /// `to_string()` output.
+    /// line ended by one newline. The last two forms give `Earlier`.
+    /// Each number must match its parsed `u64`'s `to_string()` output.
     fn parsed(text: &str) -> Option<Self> {
         let number = |field: &str| {
             let number = field.parse::<u64>().ok()?;
             (number.to_string() == field).then_some(number)
         };
         let lines: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
-        let (merged, original) = match lines.as_slice() {
-            [merged, original] => (
-                Some(number(merged.strip_prefix("merged ")?)?),
-                Some(number(original.strip_prefix("original ")?)?),
-            ),
+        Some(match lines.as_slice() {
+            [merged, original] => Self::Full {
+                merged: number(merged.strip_prefix("merged ")?)?,
+                original: number(original.strip_prefix("original ")?)?,
+            },
             [line] => match line.split_once(' ') {
-                Some(("merged", merged)) => (Some(number(merged)?), None),
-                Some(("original", original)) => (None, Some(number(original)?)),
+                Some(("merged", merged)) => Self::Merged(number(merged)?),
+                Some(("original", original)) => Self::Original(number(original)?),
                 Some((device, inode)) => {
                     number(device)?;
-                    (Some(number(inode)?), None)
+                    Self::Earlier(number(inode)?)
                 }
-                None => (Some(number(line)?), None),
+                None => Self::Earlier(number(line)?),
             },
             _ => return None,
-        };
-        Some(Self { merged, original })
+        })
+    }
+
+    /// Whether the record names the directories of inode `here` at
+    /// `corpus` and `there` at `corpus.old`. Beside the merged corpus,
+    /// `Earlier` alone admits a directory at `corpus.old` that the
+    /// record leaves unnamed.
+    fn names(self, here: Option<u64>, there: Option<u64>) -> bool {
+        match (self, here, there) {
+            (Self::Full { merged, original }, Some(here), Some(there)) => {
+                merged == here && original == there
+            }
+            (Self::Full { merged, original }, Some(here), None) => {
+                merged == here || original == here
+            }
+            (Self::Full { original, .. } | Self::Original(original), None, Some(there)) => {
+                original == there
+            }
+            (Self::Merged(named) | Self::Original(named), Some(here), None) => named == here,
+            (Self::Earlier(merged), Some(here), _) => merged == here,
+            _ => false,
+        }
     }
 }
 
@@ -515,20 +539,10 @@ fn recovered(root: &Path) -> io::Result<()> {
         let reason = "corpus and corpus.old name one directory: both names are kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
-    if let Some(swap) = recorded {
-        let known = match (here, there) {
-            (Some(_), Some(_)) => {
-                swap.merged == here && (swap.original == there || swap.original.is_none())
-            }
-            (Some(_), None) => swap.merged == here || swap.original == here,
-            (None, Some(_)) => swap.original == there,
-            (None, None) => return Err(unresolved("the root holds no corpus")),
-        };
-        if !known {
-            return Err(unresolved(
-                "the corpus directories are other directories than the recorded ones",
-            ));
-        }
+    if recorded.is_some_and(|swap| !swap.names(here, there)) {
+        return Err(unresolved(
+            "the corpus directories are other directories than the recorded ones",
+        ));
     }
     let kept = current.as_ref().or(backup.as_ref());
     if let Some(kept) = kept {
@@ -536,11 +550,8 @@ fn recovered(root: &Path) -> io::Result<()> {
     }
     let restored = current.is_none() && backup.is_some();
     if restored {
-        if recorded.is_none() {
-            let restore = Swap {
-                merged: None,
-                original: there,
-            };
+        if let (None, Some(original)) = (recorded, there) {
+            let restore = Swap::Original(original);
             held.replace(&entry(PENDING), restore.text().as_bytes())?;
             unmoved(&held, &old, named(&backup))?;
         }
@@ -581,9 +592,12 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         return Err(foreign("corpus.new"));
     }
     let original = held.directory(&current)?;
-    let record = Swap {
-        merged: Some(merged.identity().1),
-        original: original.as_ref().map(|original| original.identity().1),
+    let record = match &original {
+        Some(original) => Swap::Full {
+            merged: merged.identity().1,
+            original: original.identity().1,
+        },
+        None => Swap::Merged(merged.identity().1),
     };
     held.replace(&entry(PENDING), record.text().as_bytes())?;
     let Some(original) = original else {

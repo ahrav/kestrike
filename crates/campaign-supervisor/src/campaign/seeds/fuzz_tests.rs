@@ -463,9 +463,9 @@ fn a_swap_and_a_recovery_replace_no_directory_that_took_a_name_they_rename_to() 
     std::fs::create_dir(root.join("corpus.old")).unwrap();
     std::fs::write(root.join("corpus.old/theirs"), "theirs").unwrap();
     let mut before = snapshot(&root);
-    let record = Swap {
-        merged: Some(merged.identity().1),
-        original: Some(std::fs::metadata(root.join("corpus")).unwrap().ino()),
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
     };
     before.insert("corpus.swap".into(), Some(record.text().into_bytes()));
     let refused = swapped(&root, &merged).expect_err("the swap replaces `corpus.old`");
@@ -2470,7 +2470,7 @@ fn a_recovery_settles_a_record_of_an_earlier_form_that_names_the_directory_at_co
         std::fs::remove_dir_all(&root).ok();
         let merged = filled(&root, "corpus", "merged");
         filled(&root, "corpus.old", "old");
-        let device = std::fs::metadata(&root).unwrap().dev();
+        let device = std::fs::metadata(&root).unwrap().dev().wrapping_add(1);
         let record = match two_fields {
             true => format!("{device} {merged}\n"),
             false => format!("{merged}\n"),
@@ -2510,9 +2510,9 @@ fn a_recovery_keeps_a_root_whose_one_corpus_directory_is_no_recorded_one() {
             std::fs::remove_dir_all(&root).ok();
             filled(&root, stranger, "theirs");
             let merged = filled(&root, "corpus.new", "merged");
-            let record = Swap {
-                merged: Some(merged),
-                original,
+            let record = match original {
+                Some(original) => Swap::Full { merged, original },
+                None => Swap::Earlier(merged),
             };
             std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
             let before = snapshot(&root);
@@ -2727,10 +2727,7 @@ fn a_recovery_syncs_the_root_ahead_of_each_removal_of_its_record() {
     let root = case.root.join("fuzz");
     let original = filled(&root, "corpus", "old");
     let merged = filled(&root, "corpus.new", "merged");
-    let record = Swap {
-        merged: Some(merged),
-        original: Some(original),
-    };
+    let record = Swap::Full { merged, original };
     std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
     let (recovery, reached) = scripted(None, || recovered(&root));
     recovery
@@ -2743,4 +2740,74 @@ fn a_recovery_syncs_the_root_ahead_of_each_removal_of_its_record() {
     );
     assert_eq!(names(&root), ["corpus"]);
     assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+}
+
+#[test]
+fn a_record_of_the_merged_directory_alone_admits_no_directory_at_the_backup_s_name() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    std::fs::rename(root.join("corpus"), root.join("corpus.old")).unwrap();
+    let failed = swapped(&root, &merged).expect_err("premise: the swap finds no corpus");
+    assert_eq!(failed.kind(), io::ErrorKind::NotFound, "{failed}");
+    let record = format!("merged {}\n", merged.identity().1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("corpus.swap")).ok(),
+        Some(record.clone()),
+        "the record of a swap that found no corpus"
+    );
+    std::fs::rename(root.join("corpus.new"), root.join("corpus")).unwrap();
+    let before = snapshot(&root);
+    let held = recovered(&root).expect_err("a directory the record leaves unnamed is removed");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    assert_eq!(snapshot(&root), before, "the start changed the root");
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"));
+    std::fs::rename(root.join("corpus.old"), root.join("aside")).unwrap();
+    recovered(&root).expect("the recorded merged directory alone at `corpus` settles");
+    assert_eq!(names(&root), ["aside", "corpus"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+}
+
+#[test]
+fn a_record_parses_to_the_form_it_was_written_in() {
+    let forms = [
+        (
+            "merged 7\noriginal 9\n",
+            Swap::Full {
+                merged: 7,
+                original: 9,
+            },
+        ),
+        ("merged 7\n", Swap::Merged(7)),
+        ("original 9\n", Swap::Original(9)),
+        ("7\n", Swap::Earlier(7)),
+        ("3 7\n", Swap::Earlier(7)),
+    ];
+    for (text, form) in forms {
+        assert_eq!(Swap::parsed(text), Some(form), "{text:?}");
+        assert_eq!(Swap::parsed(&form.text()), Some(form), "{form:?}");
+    }
+    for refused in [
+        "",
+        "7",
+        "7\n\n",
+        "07\n",
+        " 7\n",
+        "x\n",
+        "3 07\n",
+        "3  7\n",
+        "3 7 9\n",
+        "-7\n",
+        "+7\n",
+        "merged 7\noriginal 9",
+        "merged 7\nmerged 9\n",
+        "original 9\nmerged 7\n",
+        "merged 7\noriginal 9\n\n",
+        "merged 07\n",
+        "original  9\n",
+        "merged\n",
+        "kept\n",
+    ] {
+        assert_eq!(Swap::parsed(refused), None, "{refused:?}");
+    }
 }
