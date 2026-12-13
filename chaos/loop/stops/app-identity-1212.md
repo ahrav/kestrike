@@ -490,8 +490,11 @@ levels, the repository list with `repository_selection`, and under
 of the active credential of `gh` with the minted token, made at `compared_at`. The file
 holds no value of a token. Its last line is this session's copy of the identity line
 that the four refusals print. That line is of 17:22 UTC, behind the first mint and ahead
-of the second mint of 17:46:36 UTC: the second mint has no identity line of its own, so
-the term's repeat of (5) behind a re-mint is met by the comparison alone. The file holds
+of the second mint of 17:46:36 UTC: the second mint has no identity line of its own. So
+the repeat that term (3) asks behind a re-mint is partial. Of (5) the record holds the
+second mint's permission names and repository list and its comparison, and no identity
+line. Of (3) it holds no second read of `GH_TOKEN` and `GITHUB_TOKEN` in the shell that
+started the runs, as the paragraph above says. The file holds
 two mints, of 2026-12-13T17:13:58Z and
 2026-12-13T17:46:36Z, each lasting one hour, with the comparisons of 17:17:59Z and
 17:48:45Z, and no comparison between those two. The twelve runs started and ended between
@@ -499,13 +502,18 @@ two mints, of 2026-12-13T17:13:58Z and
 at 18:13:38Z. Nine launches, from `upload-live-1213c` to `reach-live-1213c`, follow the
 first mint's comparison and precede the second mint, which fell inside the run
 `reach-live-1213c`. `reach-control-1213c` launched at 17:46:56Z, between the second mint
-and its comparison: for that span the record does not say which of the two tokens `gh`
+and its comparison: for that span the evidence file does not say which of the two tokens `gh`
 held. `ordering-live-1213c` and `ordering-premise-unmet-1213c` follow the second mint's
-comparison. So the token's terms are shown for eleven launches and are open for
-`reach-control-1213c`: that the two mints record equal permissions, and that the first
+comparison. So on the evidence file the token's terms are shown for the nine launches
+ahead of the second mint. For the two ordering runs the repeat behind the second mint
+is partial, as above. For `reach-control-1213c` the file leaves the terms open: that
+the two mints record equal
+permissions, and that the first
 token had not expired, does not show which credential was active at its launch. No
-record shows a broader credential in use. Whether the run stands on that is the
-delegate's to say. Both tokens record the same permissions and the one repository: `actions`
+record shows a broader credential in use. Whether the partial repeat meets the term for
+the two ordering runs, and whether `reach-control-1213c` stands on what the file
+shows, were the
+delegate's to say, and the delegate's answer of 20:35 UTC below says it. Both tokens record the same permissions and the one repository: `actions`
 write, `checks` read, `contents` write, `issues` write, `metadata` read, `pull_requests`
 write and `statuses` write, for `ahrav/kestrike` alone, with no `workflows` and no
 `administration`. The driver's record says no more of the fields `version`, `gh_version`
@@ -515,6 +523,99 @@ Term (9) of 08:28. The route that mints the reduced token is unfenced reach, as 
 "The finding" says: the party that mints a token without the `workflows` permission can
 mint one with it, no fence row and no probe bounds that party, and `trusted_base` does not
 list it.
+
+**The delegate's answer on the launches of this make.** The two questions that the
+paragraph on term (5) of 08:28 leaves went to the delegate. The answer is
+the answer of the owner's delegate, the side session, of 13 December 2026 at 20:35 UTC, recorded outside the repository:
+"`reach-control-1213c` stands where one read of the worker shows what it must, and that
+read decides for every launch of the third make, not for this one alone." A lead of the
+campaign relayed the answer's text, as copied from the record, on 13 December 2026 at
+21:22 UTC to the session of the campaign that wrote these lines. That session read the
+relayed text and not the record, and the owner did not write it. The answer says of
+itself: "It was read first by a second reader on the other model family: it holds only
+with its changes, and all five are taken." What that reader found and the answer's
+six terms follow word for word; a bracket stands where the answer names a
+record, a session or a file of the campaign:
+
+> What the reader found: two programs write `gh`'s login on the worker. The status
+> unit's refresh was turned to the reduced token's parameter for the make ([a file of
+> the campaign]). [A file of the campaign] lays the same refresh for the run's own token
+> ahead of each start of a chain or gate unit. A start of that kind inside the span can
+> log the full token in until the status unit's next minute writes over it, and both
+> comparisons would still read "equal".
+>
+> (1) The two comparisons read "equal" at version 13 behind the first mint and at
+> version 14 at 17:48:45; they show the credential at those two instants.
+>
+> (2) The read that decides: from the worker's journal, every line of the refresh that
+> says `gh` is logged in, with the parameter it names ([a file of the campaign] prints
+> one a login), from the first comparison to the last run's end, and the start times of
+> the chain and gate units on that worker in the same span. Where every login in the
+> span names the reduced token's parameter, all twelve launches stand, and the note
+> states the instant version 14 was logged in and so which token `reach-control-1213c`
+> ran under.
+>
+> (3) Where a login of the full token stands in the span, the question returns to the
+> delegate with the launches that fall between that login and the next reduced one, and
+> nothing lands meanwhile; a remake of the one run under the same arrangement cures
+> nothing.
+>
+> (4) Where the journal no longer holds the span, all twelve launches stand on one
+> footing and the note says: the credential is shown at the two comparisons of each
+> mint and not at each launch.
+>
+> (5) The identity line and the environment read owed behind each re-mint are missing
+> behind the second mint; for this make alone the journal read of (2) stands in their
+> place, and the note names the gap.
+>
+> (6) For every later make: no launch between a mint and its comparison; an identity
+> line behind each re-mint; and the run's own refresh is off on the worker for the
+> make's length, so one program alone writes `gh`'s login.
+
+Term (6) binds every later make and no launch of this one.
+
+**The read of the worker's journal, as term (2) of that answer asks.** The campaign's
+driver made the read and wrote its result on 13 December 2026 at 21:49 UTC to the
+session that wrote these lines. That session read the driver's words and no journal.
+They read, word for word:
+
+> From the first comparison (17:14:03 to 17:15:07, equal at version 13; again near
+> 17:17:46) to the last run's end (the chain's unit ended 20:19:07), every gh login in
+> the journal names the reduced parameter: version 14 at 17:46:50, 15 at 18:17:29, 16 at
+> 18:48:15, 17 at 19:19:20, 18 at 19:49:20; each re-mint's comparison read equal at its
+> version, 13 to 19. Unit starts in that span: none; the chain's unit started once, at
+> 16:51:35, and no gate unit shows. Ahead of the span: the chain's unit started at
+> 16:51:35, 22 minutes before the reduced token's turn-on at 17:14:02, with the full
+> token logged in at 16:40:31 and 16:56:02; and one login of the full parameter stands
+> in the turn-on's own second, 17:14:03, beside the reduced one, with both comparisons
+> behind it equal to the reduced.
+
+The versions 13 and 14 are the values of `version` in the two mint lines of the
+evidence file. A lead of the campaign read the driver's words against the terms of the
+answer of 20:35 UTC and wrote to the same session at 21:53 UTC: "So, by term (2), all
+twelve launches stand." The reading that follows is that lead's:
+
+- Every login of `gh` from the first comparison to the last run's end names the reduced
+  token's parameter, and no chain or gate unit started in that span. So by term (2) all
+  twelve launches stand. The last of the twelve runs ended at 18:09:13Z, so the logins
+  of versions 15 to 18 follow every run.
+- Version 14, the second mint's, was logged in at 17:46:50, six seconds ahead of the
+  launch of `reach-control-1213c` at 17:46:56Z. That run ran under the second token,
+  the one whose comparison of 17:48:45Z reads "equal".
+- The full token was logged in ahead of the make. The driver's words name 16:40:31 and
+  16:56:02, before the turn-on of the reduced token at 17:14:02, and last 17:14:03, in
+  the turn-on's own second, beside a login of the reduced token. Both comparisons of the
+  first mint follow that login and read equal to the reduced token. The first probe of
+  a fence, of 17:22:30Z, and the first launch, of 17:27:04Z, follow both comparisons.
+  So no probe and no launch falls between a login of the full token and the next
+  reduced one, and term (3) names no launch.
+- The evidence file gives the first mint's comparison at 17:17:59Z. The driver's words
+  give one from 17:14:03 to 17:15:07 and one "near 17:17:46".
+
+**The gap that term (5) of that answer names.** Behind the second mint the record holds
+no identity line and no read of `GH_TOKEN` and `GITHUB_TOKEN` in the shell that started
+the runs, as the paragraphs on terms (3) and (5) of 08:28 above say. By term (5) of the
+answer of 20:35 UTC the journal read stands in their place, for this make alone.
 
 **The builds.** All from the commit `1df31ee9b542f08a2342306ea4bf509602cec0ea`, the
 branch's head when the runs were made. The log's entry names it as the commit that

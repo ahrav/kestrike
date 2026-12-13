@@ -12,7 +12,7 @@ use crate::fis_support::absent;
 use crate::fis_support::entry_rejections::root;
 use crate::planted_support::{WORD, note, url};
 use crate::pre_push_checks::push::{Run, directory, signal, top, waited, which};
-use crate::restart::executable;
+use crate::restart::{executable, shell_word};
 use crate::rust_lane::tool::{host, peak_binary};
 use crate::rust_lane::{LIMIT, Lane, lock::LOCK_REASON};
 
@@ -45,6 +45,7 @@ const EARLIER: [&str; 8] = [
 
 const BASH: &str = r#"#!/bin/bash
 case "$1 $2" in
+  *"/scripts/tool.sh lane-supervise") shift; exec @SUPERVISOR@ . "$@" ;;
   "scripts/tool.sh lane-read" | "scripts/tool.sh json-field" | "scripts/tool.sh cargo-config")
     shift; exec "$STUB_TOOLS" . "$@" ;;
 esac
@@ -311,10 +312,6 @@ fn missed(lane: &Lane, command: &mut Command, function: &str) {
         .env("STUB_PASSED", lane.path("passed"));
 }
 
-/// When `deadline` detects that the command or timer has exited, the lane waits for that PID. The
-/// fetch here
-/// fails a second after its start, and a `wait -n` that began ahead of that end would return with
-/// the timer: the lane ends with the fetch's failure inside [`PASSED_OVER`].
 #[test]
 fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() {
     let lane = Lane::new();
@@ -332,10 +329,6 @@ fn a_fetch_whose_end_the_wait_passes_over_ends_the_lane_ahead_of_its_deadline() 
     );
 }
 
-/// A stop sends the runner's group `SIGTERM` and waits for the runner under a grace of 30 seconds.
-/// The runner here ends a second after the signal, and a `wait -n` that began ahead of that end
-/// would return with the grace timer. When `stop_group` detects that the runner has exited, it
-/// waits for that PID: the lane ends at 143 inside [`PASSED_OVER`] of the signal and removes its build.
 #[test]
 fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_grace() {
     let lane = Lane::new();
@@ -344,7 +337,7 @@ fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_gra
     command
         .env("STUB_HELD", lane.path("held"))
         .env("STUB_SLOW", "1");
-    missed(&lane, &mut command, "stop_group");
+    missed(&lane, &mut command, "on_signal");
     let running = lane.start(command);
     assert!(
         waited(|| lane.path("held").exists()),
@@ -353,7 +346,7 @@ fn a_stop_whose_wait_passes_over_the_runner_s_end_ends_the_lane_ahead_of_the_gra
     let (directory, _) = built(&lane, &root);
     signal(running.pid(), libc::SIGTERM);
     let (status, stdout, stderr) = running.wait(PASSED_OVER);
-    assert_eq!(lane.read("passed"), "stop_group\n", "{stdout}{stderr}");
+    assert_eq!(lane.read("passed"), "on_signal\n", "{stdout}{stderr}");
     assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
     assert!(absent(&directory), "the stopped lane removes its build");
 }
@@ -390,7 +383,11 @@ fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
     fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock file");
     fs::write(lane.path("gitconfig"), "").expect("the scratch configuration");
     git(lane, &root, &["init", "--quiet", "--template="]);
-    executable(&lane.bin().join("bash"), BASH);
+    let supervisor = shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")));
+    executable(
+        &lane.bin().join("bash"),
+        &BASH.replace("@SUPERVISOR@", &supervisor),
+    );
     executable(&lane.bin().join("curl"), CURL);
     directory(&lane.path("evidence"), 0o700);
     if installed {

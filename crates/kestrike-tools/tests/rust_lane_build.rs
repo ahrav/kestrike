@@ -208,7 +208,6 @@ fn features_program(lines: &str) -> String {
     let cut = cut(
         &lane_script(),
         &[
-            "stop_group",
             "on_signal",
             "deadline",
             "fail",
@@ -218,7 +217,7 @@ fn features_program(lines: &str) -> String {
         ],
     );
     format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\nCHILD= TIMER= STARTING=\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          {cut}trap on_signal TERM INT\n{lines}"
     )
 }
@@ -752,7 +751,6 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
     let cut = cut(
         &script,
         &[
-            "stop_group",
             "on_signal",
             "deadline",
             "fail",
@@ -779,7 +777,7 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
     });
     let bound = first(r"(?m)^COMPILER_PEAK_MIB=\d+$", &script)[0].to_owned();
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{bound}\nCHILD= TIMER= STARTING=\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{bound}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
          trap 'echo \"$SECONDS\" > \"$EVIDENCE/../seconds\"' EXIT\n{cut}trap on_signal TERM INT\n{scaled}\
          printf \"%s\" \"$record\" > \"$EVIDENCE/given.txt\"\n"
     );

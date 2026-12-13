@@ -538,6 +538,50 @@ fn the_comparison_lane_records_both_arms_and_hands_them_to_the_judge() {
 }
 
 #[test]
+fn a_comparison_arm_that_exits_125_starts_no_second_arm() {
+    let lane = Lane::new();
+    let toolchain = kani_toolchain(&lane);
+    let run = run_file(&lane, "compared\n");
+    let declared = parsed(&checkout("verification/kani/expected.json"));
+    let harness = string(&items(member(&declared, "compared"))[0]);
+    let evidence = lane.path("evidence");
+    let mut env = borrowed(&toolchain);
+    env.extend([
+        ("RUNNER_TEMP", lane.dir().as_os_str()),
+        ("STUB_RUN", run.as_os_str()),
+        ("STUB_RUN_EXIT", OsStr::new("125")),
+    ]);
+    let root = tools_in(private_top(&lane));
+    let words = ["kani-compare", harness.as_str()];
+    let step = kani_lane(
+        &lane,
+        &root,
+        &words,
+        &env,
+        &["CARGO_BUILD_JOBS", "KANI_JOBS"],
+    );
+    assert_eq!(step.code, Some(1), "{}", step.stderr);
+    assert_eq!(
+        (
+            read_file(&evidence.join("compare-without.txt")),
+            read_file(&evidence.join("compare-without.exit"))
+        ),
+        ("compared\n".to_owned(), "125\n".to_owned())
+    );
+    assert_eq!(
+        names(&evidence, "compare-with.", ""),
+        Vec::<String>::new(),
+        "the lane started the second arm"
+    );
+    let failure = read_file(&evidence.join("failure.txt"));
+    assert!(
+        failure.contains("the comparison refused: ")
+            && failure.contains("the run without the cbmc arguments exited 125"),
+        "{failure}"
+    );
+}
+
+#[test]
 fn the_kani_lane_clears_every_target_scoped_cargo_override() {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
