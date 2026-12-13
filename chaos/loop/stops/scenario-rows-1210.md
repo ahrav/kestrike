@@ -763,9 +763,20 @@ read from an answer the tree does not hold.
 Term (4) attaches a report to that closing: the head lead says in one line whether the
 push hook still refuses on the lines that remain at #2499's landing. #2499, the pull
 request of the remake, merged into `main` on 13 December 2026 at 07:12 UTC as
-`e52c9838623d`. This tree holds no such line. The report stays owed by the head lead,
-unless the delegate, whose answer it is, says that the closing of #2542 is not the
-closing term (4) names.
+`e52c9838623d`. The head lead's report of 13 December 2026 at 09:16 UTC, recorded
+outside the repository, gives it. A lead of the campaign relayed its text to the
+session of #1613 that wrote these lines, and that session read the relayed text and
+not the record. Its words:
+
+> at #2499's landing the push hook refuses on none of the lines that remain. Main's
+> contract check prints 8 lines, which a range compares as base lines, and its receipt
+> replay prints none. The first plain push under chaos/ after the landing,
+> 53602db04c70 at 08:28, passed the hook, and so did fd590f9bbf2d at about 09:08.
+> #2542 closed under the maintainers' ruling at 07:02, so no second remake is owed on
+> its account.
+
+Its times are UTC, and the two commits it names are commits of the change that holds
+these lines.
 
 The delegate's answers of 13 December 2026 stand
 where the other two readings and two provisional rulings of the maintainers stood. The
