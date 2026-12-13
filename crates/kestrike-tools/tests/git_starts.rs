@@ -63,6 +63,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/plants/child.rs", "logged"),
     ("src/red_green/legs.rs", "run_leg"),
     ("src/test_run/supervise.rs", "start_session"),
+    ("src/tools/lane_quarantine/host.rs", "defaulted"),
     ("src/tools/mutants_diff/process.rs", "supervise"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
@@ -73,6 +74,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/weaken_orderings/runner.rs", "new"),
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
+    (
+        "src/heap.rs",
+        "a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood",
+    ),
     (
         "src/hit_gate/replay_support.rs",
         "every_recorded_seam_row_is_used",

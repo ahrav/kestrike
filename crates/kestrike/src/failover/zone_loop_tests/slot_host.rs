@@ -33,7 +33,7 @@ use super::observe::{S, ZONE};
 use super::world::World;
 
 pub(super) fn restore_protected(survey: &mut Survey) {
-    let Ok(view) = &survey.observation.zone else {
+    let Ok(view) = &survey.observation().zone else {
         return;
     };
     let Ok(census) = &view.census else {
@@ -57,7 +57,7 @@ pub(super) fn restore_protected(survey: &mut Survey) {
             (named && other).then_some(record.shard)
         })
         .collect();
-    let plan = &mut survey.plan;
+    let plan = survey.edit().plan;
     let enrolls = |step: &Step| {
         matches!(
             step,
@@ -166,14 +166,14 @@ fn restored(survey: &Survey) -> Survey {
 }
 
 fn verdict_of(survey: &Survey, named: Host) -> Option<HostEvidence> {
-    let view = survey.observation.zone.as_ref().ok()?;
+    let view = survey.observation().zone.as_ref().ok()?;
     let found = view.hosts.iter().find(|held| held.entry.host == named);
     found.map(|held| held.verdict)
 }
 
 fn state(survey: &Survey) -> ShardState {
     let found = survey
-        .plan
+        .plan()
         .shards
         .iter()
         .find(|held| held.shard == shard(1));
@@ -181,7 +181,7 @@ fn state(survey: &Survey) -> ShardState {
 }
 
 fn short_of_protected(survey: &Survey, next: Host) -> bool {
-    let view = survey.observation.zone.as_ref().unwrap();
+    let view = survey.observation().zone.as_ref().unwrap();
     let held = view.shards.iter().find(|held| held.shard == shard(1));
     let records = held.and_then(|held| held.records.as_ref().ok()?.as_ref());
     let named = records.and_then(|records| records.record.standby);
@@ -189,7 +189,7 @@ fn short_of_protected(survey: &Survey, next: Host) -> bool {
 }
 
 fn steps(survey: &Survey) -> Vec<Step> {
-    let planned = survey.plan.steps.iter().copied();
+    let planned = survey.plan().steps.iter().copied();
     planned.filter(|step| step.shard() == shard(1)).collect()
 }
 
@@ -232,7 +232,7 @@ fn moved_inside_the_designation(cell: &mut Cell) -> (Host, Host) {
     let designating = |step: &Step| matches!(step, Step::Designate { .. });
     let survey = cell.planned(designating);
     let Some(&Step::Designate { host: first, .. }) =
-        survey.plan.steps.iter().find(|s| designating(s))
+        survey.plan().steps.iter().find(|s| designating(s))
     else {
         unreachable!()
     };
@@ -406,7 +406,7 @@ fn a_second_loop_holding_the_standby_lost_moves_its_slot_inside_the_designation_
     let roles = [before.owner, first, next];
     let bystander = (1..=6).map(host).find(|h| !roles.contains(h)).unwrap();
     let mut planted = cell.survey();
-    planted.plan.steps = vec![Step::Reserve {
+    planted.edit().plan.steps = vec![Step::Reserve {
         shard: shard(1),
         host: bystander,
         target: Target::of(&before),
@@ -564,7 +564,7 @@ fn a_failed_slot_host_yields_its_slot_to_the_named_standby_only_on_its_loss() {
     let before = cell.shard(1);
     let writes = census_commits(&cell);
     let mut planted = cell.survey();
-    planted.plan.steps = vec![Step::Reserve {
+    planted.edit().plan.steps = vec![Step::Reserve {
         shard: shard(1),
         host: first,
         target: Target::of(&before),
@@ -797,7 +797,7 @@ pub(super) fn publishing_tick(
 
 /// The state, blocker, exposure and overdue reading of shard 1's status row.
 fn row(tick: &Tick) -> ((ShardState, Option<Blocker>), (Option<u64>, bool)) {
-    let mut rows = tick.survey.status.shards.iter();
+    let mut rows = tick.survey.status().shards.iter();
     let row = rows.find(|row| row.shard == shard(1)).unwrap();
     ((row.state, row.blocker), (row.exposure_us, row.overdue))
 }
@@ -944,7 +944,7 @@ fn a_recorded_slot_host_entry_that_choose_refuses_is_ended_at_the_stuck_bound_an
                 break;
             }
             let held = survey
-                .plan
+                .plan()
                 .shards
                 .iter()
                 .find(|held| held.shard == shard(1));
@@ -953,7 +953,7 @@ fn a_recorded_slot_host_entry_that_choose_refuses_is_ended_at_the_stuck_bound_an
                 (held.state, held.blocker),
                 (refused, Some(Blocker::Headroom))
             );
-            assert_eq!(survey.plan.inflight, 1);
+            assert_eq!(survey.plan().inflight, 1);
             assert!(steps(&survey).is_empty(), "{:?}", steps(&survey));
             assert_eq!(
                 (slot_host(&cell), tenure(&cell.shard(1))),
@@ -996,7 +996,7 @@ fn a_recorded_slot_host_entry_under_the_operator_hold_is_ended_at_the_stuck_boun
     while cell.now_us - sighted_us <= stuck_us {
         let at = cell.now_us;
         let (survey, outcomes) = cell.tick();
-        assert!(survey.plan.holds.operator);
+        assert!(survey.plan().holds.operator);
         if ended(&outcomes, next) {
             ended_us = Some(at);
             break;
@@ -1088,7 +1088,7 @@ fn a_survey_that_cannot_read_the_census_keeps_the_displaced_clock() {
         if (at - sighted_us) / (10 * S) % 30 == 15 {
             cell.store().schedule(Arm::Unavailable);
             let survey = cell.survey();
-            let view = survey.observation.zone.as_ref().unwrap();
+            let view = survey.observation().zone.as_ref().unwrap();
             assert!(view.census.is_err() && view.shards.iter().all(|held| held.records.is_err()));
             unread += 1;
             cell.now_us += 10 * S;

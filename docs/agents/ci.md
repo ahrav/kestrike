@@ -58,29 +58,58 @@ Pull requests and pushes to `main` run, in dependency order:
    that stands there. The files
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
-   `select-tests` among them. A held process mounts nothing, not in a
-   user namespace of its own either, so the one case of the kernel
-   crate's suite that
-   mounts, `MOUNT_CASE` in `scripts/rust-lane.sh`, passes held without
-   its body. The six cases of
+   `select-tests` among them. A held process cannot mount, even in its
+   own user namespace, so the five cases of the kernel crate's suite
+   that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
+   `not run` path held and pass without their bodies. The six cases of
    `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
    PID namespace with a `/proc` of its own print `not run` under the
    hold and pass without their bodies too; no step runs them outside it.
+   The same holds for seven cases of
+   `crates/kept-threads/src/descriptor_tests.rs`,
+   `a_thread_names_itself_under_a_read_only_proc`,
+   `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
+   `a_record_on_another_mount_is_refused`,
+   `a_refused_root_or_record_leaves_no_descriptor_open`,
+   `a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount`,
+   `a_checked_root_opens_its_child_behind_a_mount_over_proc` and
+   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`, and for
+   the namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
+   `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
+   `unshare --user --map-root-user --mount`, prints `not run` under the
+   hold and passes without its body, and no step runs it outside the
+   hold. So does
+   `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
+   of `crates/campaign-supervisor/src/store/publish_tests.rs`; the case
+   `a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace`
+   of that file starts it in a process of its own, which takes the same
+   `not run` path held. The case
+   `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
+   of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
+   prints `skipped:` and passes the same way. These are the cases this
+   guide names; a further case that mounts passes held without its body
+   as well. Where the suite runs held, the lane therefore does not show
+   what these bodies assert, among it that a record or a root behind a
+   mount is refused and that a tree removal stops at a mount.
    The test harness keeps the output of a passing case, so `run.txt`
-   shows each of the six as `ok` with no `not run` line.
+   shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
    `crates/kestrike-tools/tests/rust_lane_held.rs` and
    `crates/kestrike-tools/tests/rust_lane_suite.rs` that start a held
    suite print `skipped:` and pass without their bodies as well.
-   The lane therefore runs `MOUNT_CASE` outside the hold in every
-   run, held or not, ahead of the suite and so ahead of the suite's
-   evidence, fails where that run changed, removed or replaced a file
-   that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
-   step's output and the listings among them, and requires the case's
-   passing line in
-   `unheld.txt`; the workspace receipt requires that file of every
-   completed lane, and `verify-receipts credit` reads the
-   line again. Where the probe does not exit 0 in that time, the suite
+   Before the suite, whether it will run held or not, the workspace lane
+   runs every mount case listed in `scripts/rust-lane.sh` outside the
+   hold and fails unless each runs its body and passes. The run sets
+   `KESTRIKE_REQUIRE_BODY`, under which a case's `not run` path fails,
+   and writes a new `unheld.txt`, in which the lane requires, once for
+   each listed case, the case's passing line and its `body ran` line,
+   and no further line of either kind.
+   The lane also fails where that run changed, removed or replaced a
+   file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
+   step's output and the listings among them. A completed workspace
+   receipt binds `unheld.txt`, and credit requires one exact passing
+   line there for each listed case and no line of another case. Where the probe does not exit 0 in that time, the suite
    runs unheld and the reason goes to the lane's standard error. A
    runner offers the hold with Linux 6.2 or later and `landlock` in
    `/sys/kernel/security/lsm`, and an `EVIDENCE` named by its physical
@@ -142,8 +171,10 @@ Pull requests and pushes to `main` run, in dependency order:
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
-   library test executable's close-on-exec marking and Linux 6.9 for its
-   watcher's group signal: on an older kernel the cases of
+   library test executable's close-on-exec marking, Linux 6.9 for its
+   watcher's group signal, and a user namespace that its user can make for
+   one run of the in-flight case and for the quarantine tool's case of a node
+   named `unknown`: on an older kernel the cases of
    `restart::watcher::tests` that end a role and require its stand-ins' end
    fail ([the tools guide](tools.md#adding-a-tool) states the arrangement).
    Each build
@@ -313,7 +344,7 @@ Pull requests and pushes to `main` run, in dependency order:
    in the tools' own binary, which its cases start on fixtures, so its
    time is that binary's work and its cases' waits and no build. The lane's
    deadlines, the
-   60 seconds of the unheld case's step, the 30 seconds of the probe
+   60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
    `same_features` among them, sum to 298 minutes, and the
    workflow's step for the lane, 303 minutes, holds them with the five
@@ -483,9 +514,12 @@ workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
 alone, so the `rust-format` entry is the one cover of the Rust sources outside
 them. The peak bound is stated for four test threads, the workflow's
 `RUST_TEST_THREADS`, so a suite run on more threads is no input for
-it. The gate's suite runs outside the lane's hold, so
-its own run of `MOUNT_CASE` stands for the lane's run of that case outside
-the hold, and the selection entry requires the case's `ok`. A gate command's
+it. The gate's suite runs outside the lane's hold, and
+its output shows the `ok` line of each case of `MOUNT_CASE`, which the
+selection entry requires. The gate sets no `KESTRIKE_REQUIRE_BODY`, so a case
+that takes its `not run` path passes there too, and only the lane's
+`unheld.txt` shows that each case's body ran. A
+gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
 
@@ -851,8 +885,11 @@ when the step's test selection or the nightly pin changes.
   declaration and the installed files on the lane's host, makes `DIR` with
   its parents, writes `identity.json` and `pins.txt` there, prints
   `{"identity": "DIR/identity.json"}` and exits 0. `config --evidence DIR`
-  reads `DIR/cargo-config.json` and refuses a `build` key, an `env` name or a
-  table that shapes the build; a `target` table that equals the repository's
+  reads `DIR/cargo-config.json`, the projection of Cargo's merged
+  configuration that `cargo-config record` writes
+  ([The tool cargo-config](tools.md#the-tool-cargo-config)), and refuses a
+  `build` key, an `env` name or a
+  table that shapes the build, `paths` among them; a `target` table that equals the repository's
   aarch64 table of `-C target-feature=+lse` flags is admitted. It exits 0
   with both streams empty where it admits the file.
   `derive --profile PROFILE --evidence DIR --revision SHA` judges the case
@@ -1489,7 +1526,12 @@ added to `docs/DECISIONS.md` in the pull request that brings the stand-in.
 `agent-checks` run completes and runs at that revision only when its
 comment-policy, preflight and workspace succeeded. The workspace job runs
 the hardware lane's cases with the tools crate, so live devices run only a revision whose
-fault matrix passed. All three jobs are outside the gate. The hardware job runs
+fault matrix passed. All three jobs are outside the gate. The workflow's `gate` job checks out the
+default branch and asks `bash scripts/tool.sh hardware-gate admission jobs.json` whether the completed
+run admits each device job, and each device job starts `bash ../gate/scripts/tool.sh hardware-gate revision`
+from its checkout of the revision in `revision`,
+the launcher of a second checkout of the default branch, in `gate` beside it, with its own name for the pins of the revision it checked out;
+[the tools guide](tools.md#the-hardware-workflows-steps) states both words. The hardware job runs
 `bash scripts/tool.sh hardware-lane sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
 `bash scripts/tool.sh fis-controller campaign` over the profiles
@@ -3530,7 +3572,8 @@ require:
   (`CLOSE_RANGE_CLOEXEC`, Linux 5.11). Once that call has succeeded, the
   process holds the lock's descriptor itself and a program its cases start
   holds no copy of it. When the kernel or a policy refuses the call, such a
-  program inherits the descriptor and holds a copy of the lock while it runs. After
+  program inherits a copy of the descriptor, and the lock stays held until
+  that copy closes too or a holder unlocks. After
   the abrupt end of a test process, a watcher ends the stand-ins that the
   process forked and, with `PIDFD_SIGNAL_PROCESS_GROUP` (Linux 6.9), the
   process groups they lead; on an older kernel it ends each stand-in alone.
@@ -3538,7 +3581,10 @@ require:
   `restart::watcher::tests::the_process_that_runs_the_chaos_cases_is_arranged_before_main`,
   which fails the row when the marking, the fork handlers or the watcher's
   start failed in the process that runs the row's cases; it does not read
-  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`).
+  the group signal (`crates/kestrike-tools/src/restart/watcher.rs`). In a
+  run that includes the case, such as the workspace suite, the case also
+  fails when no filter of the row's command selects it; the row itself
+  runs without the case once its filter stops selecting it.
   Before `cargo` starts the row requires that the file it holds is the
   entry `pre-push.lock` of the resolved build directory, by device and
   inode, and fails with
@@ -4692,6 +4738,9 @@ pull request that cites a mutation report, follow
   other than the ones a relative value starts with, and a tool's own
   `--output` or `--evidence` none. The TLC lane checks its evidence directory
   and the types of its old records before cleaning up or writing evidence.
+  `rust-lane.sh kani` and `rust-lane.sh genmc` end with exit 2 and one line
+  on standard error, ahead of their cleanup and of every write, at an
+  `EVIDENCE` that is a symbolic link or holds a `..` step.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
   holds a `..` step or a line feed in its name, is the checkout's top, holds

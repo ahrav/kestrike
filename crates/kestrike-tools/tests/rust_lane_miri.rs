@@ -201,9 +201,11 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
         ("CARGO_BUILD_JOBS", "4"),
         ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock"),
         ("STUB_RUN_EXIT", "101"),
     ]);
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
+    command.env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"));
     configure_corpus(&lane, &mut command, &corpus, false, &run);
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
@@ -227,6 +229,13 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         miri.iter().all(|line| line.starts_with("encoded=[] ")),
         "{calls}"
     );
+    let dump = lane.read("cargo-env-dump.txt");
+    assert!(dump.lines().any(|line| line == lines[1]), "{dump}");
+    let lock: Vec<_> = dump
+        .lines()
+        .filter(|line| line.starts_with("CARGO_RESOLVER_LOCKFILE_PATH="))
+        .collect();
+    assert_eq!(lock, Vec::<&str>::new(), "{dump}");
     assert!(lane.read("evidence/failure.txt").contains("failed"));
     let recorded = lane.read("evidence/run.txt");
     assert!(
@@ -255,6 +264,17 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     );
     let selected = format!("{prefix}{EXACT} {failing} --test-threads=1");
     assert!(lines.contains(&selected.as_str()), "{replay}");
+}
+
+/// `refusal` is the opening of the lane's failure line for the control `id` at the exit `exit`.
+/// The lane reads 125, the code `deadline` returns for a command whose exit it could not read, as
+/// an unread exit.
+fn refusal(id: &str, exit: &str) -> String {
+    if exit == "125" {
+        format!("the exit of the Miri control {id} was not read (125)")
+    } else {
+        format!("the Miri control {id} exited {exit}")
+    }
 }
 
 #[test]
@@ -314,6 +334,7 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
         (other, "1", Some(1)),
         (last, "1", Some(count - 1)),
         (vec![timed_out.as_str(); count], "124", Some(0)),
+        (vec![all.as_str(); count], "125", Some(0)),
     ] {
         let mut command = scoped(&lane, "miri");
         configure_corpus(&lane, &mut command, &corpus, true, &run);
@@ -351,14 +372,15 @@ fn a_miri_control_credits_only_its_declared_diagnostic_on_a_failing_exit() {
         assert_eq!(lane.read("evidence/controls.txt"), rows);
         if let Some(index) = refused_at {
             let failure = lane.read("evidence/failure.txt");
-            assert!(
-                failure.contains(&format!("the Miri control {} exited {exit}", ran[index].0)),
-                "{failure}"
-            );
+            assert!(failure.contains(&refusal(&ran[index].0, exit)), "{failure}");
         }
         assert_eq!(
             lane.read("evidence/exit.txt").trim(),
-            if exit == "124" { "124" } else { "0" }
+            if exit == "124" || exit == "125" {
+                exit
+            } else {
+                "0"
+            }
         );
         let replay = lane.read("evidence/replay.txt");
         let last = &ran.last().expect("a control ran").0;

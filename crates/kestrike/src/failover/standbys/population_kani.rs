@@ -820,7 +820,7 @@ mod verification {
 
         /// The count `Census::pending` returns for `candidate` under the case's census, record shard and evidence.
         fn count(&self, candidate: &HostReport) -> u64 {
-            (self.census).pending(self.shard, candidate, |held| self.lookup(held))
+            (self.census).pending(Some(self.shard), candidate, |held| self.lookup(held))
         }
 
         /// Whether the report lists `held` in the standby role, for `standby`, or in another role or none.
@@ -893,7 +893,7 @@ mod verification {
                 named += 1;
             }
         }
-        let unknown = (case.census).pending(case.shard, &case.candidate, |_| None);
+        let unknown = (case.census).pending(Some(case.shard), &case.candidate, |_| None);
         assert_eq!(unknown, named);
         let mut matching = false;
         let mut wrong = false;
@@ -968,7 +968,7 @@ mod verification {
             }
             found
         };
-        let planted = (case.census).pending(case.shard, &case.candidate, forged);
+        let planted = (case.census).pending(Some(case.shard), &case.candidate, forged);
         kani::cover!(planted < reference);
     }
 

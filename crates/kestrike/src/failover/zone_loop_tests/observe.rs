@@ -215,6 +215,12 @@ impl Fixture {
         self.world.reports.insert(host(number), bytes);
     }
 
+    /// Host `number` seals its next reports under a new boot nonce, with sequences from 1.
+    pub(crate) fn reboot(&mut self, number: u64) {
+        let writer = Writer::new(host(number), &host_key(number), period()).unwrap();
+        self.writers.insert(number, writer);
+    }
+
     fn tick(
         &mut self,
         directory: Result<Directory<ReconcilerProjection>, Unreachable>,

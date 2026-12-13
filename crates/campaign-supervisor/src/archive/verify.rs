@@ -151,7 +151,11 @@ impl Archive {
     }
 
     fn load_checked(path: &Path, expected: Option<(u64, u64)>) -> Result<Self, Invalid> {
-        let view = View::open(path).map_err(|error| match error {
+        let opened = match expected {
+            Some(_) => View::open_no_symlinks(path),
+            None => View::open(path),
+        };
+        let view = opened.map_err(|error| match error {
             store::Error::Unreadable(why) => Invalid::Unreadable(path.display().to_string(), why),
             error => Invalid::store(error),
         })?;

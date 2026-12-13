@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -163,7 +163,8 @@
   the new host can take a role. In a decommission with no replacement, step 3 is skipped and `{approver}` records
   the capacity decision in its place. In both cases
   [the capacity proof](#the-capacity-proof-of-step-4) holds for each standby role the old host leaves, over the
-  zone's remaining hosts, the replacement among them. A role with no host that passes it keeps the retirement
+  zone's remaining hosts, the replacement among them, and for a shard with an incumbent over that host alone. A
+  role with no host that passes it, or whose incumbent does not pass it, keeps the retirement
   blocked, in a replacement as in a decommission. No handoff targets the old host: the
   deploy gate holds no unreleased handoff whose target is the old host (the readback of the gate's actions:
   `TBD - BLOCKS EXECUTION`), none that was abandoned lacks its accounts
@@ -225,7 +226,8 @@ its own order and gives each shard the first host of its own ranking, finds a ho
 
 Step 4 retires the old host only when, for each standby role the old host leaves, a remaining host passes every
 filter the planner applies to a standby candidate (`Zone::choose` in `failover/zone_loop/plan.rs`), in the
-planner's order. While the old host stands by, the planner needs nothing for the shard and designates no host, so
+planner's order. For a shard with an incumbent that host is its incumbent and no other, as stated ahead of the
+list. While the old host stands by, the planner needs nothing for the shard and designates no host, so
 only this list shows a bound before the edit; the enrollment that proves it afterwards reads
 `TBD - BLOCKS EXECUTION` on this tree, behind `StandbyGate`. The zone's counts (`cap`, `census` and the shard rows
 of `status.json`) do not show it alone, and neither does a report that was only read. Read the list on a document
@@ -243,6 +245,22 @@ while the proof is read, and a reservation it gives a named host since then is c
 that last read and the edit, nothing on this tree holds that capacity for the retiring host's shards; a
 reservation that lands in that gap leaves the shard `NoCandidate` after the retirement, and
 [RB-blocker](RB-blocker.md) names its blocker.
+
+Find the shard's incumbent before the list. The planner gives a shard that has an incumbent to that host alone
+(`Zone::incumbent` in `failover/zone_loop/plan.rs`): prove that host by the list and count no other host for the
+shard. A role whose incumbent fails an item is not proven, whatever other host passes: a device-failure hold on
+the incumbent, a verdict of it that reads `Unknown` or `Conflict`, or a doubt whether the plan ends its attach
+gives the role to no other host. Read the incumbent as the planner reads it after the retirement, with the old
+host lost. It is the host of the shard's census entry, unless that host is the shard's owner or has failed for
+the slot: it reads lost, its own entries close its attach of the active volume (`OwnEntry` of item 7), it yields
+the slot as a draining or retired host does (step 1), or the plan ends its live attach of the active volume
+(`Zone::slot_failed` and `Zone::ends`). Where you cannot show that the entry's host has failed, it is the
+incumbent. Behind an entry of the owner or of a failed host, and with no census entry, the incumbent is the
+standby the shard record names, where that host holds a live attach of the active volume and does not read lost.
+Three items read otherwise for an incumbent (`Zone::choose`). Item 4 does not apply to it: the planner tries the
+incumbent in any partition and color. And for an incumbent that the shard record names standby, item 3 does not
+apply (`Zone::stuck`) and item 1 also passes where the directory reads the host `draining`. A shard with no
+incumbent takes any host that passes items 1 to 9 as written.
 
 For the shard of each role, the named host:
 
@@ -288,7 +306,8 @@ For the shard of each role, the named host:
    counts `attach_stuck_us` from the first survey of that displacement (`ZoneLoop::stuck` in
    `failover/zone_loop/actuate.rs`). `{config}` can set both times, and these are the defaults. No status field
    shows that set: do not count a host whose attach of the volume is live and unenrolled;
-4. sits in another partition and another color than the owner in `{directory_file}`;
+4. sits in another partition and another color than the owner in `{directory_file}`, unless it is the shard's
+   incumbent;
 5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
@@ -299,17 +318,35 @@ For the shard of each role, the named host:
    pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
-   census entry that names it, or a record that names it standby while the shard's census entry names another
-   host and it holds a live attach of that shard's active volume (read the volume record as
+   census entry that names it, or a record that names it standby while the shard's census entry names another host
+   and it holds a live attach of that shard's active volume (read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does). A record that names it standby over an ended, detached,
    gone or absent entry of its own is no standby role: the host takes that shard's census entry only as any host
    takes a new one (`Zone::new` and `Zone::reclaims` in `failover/zone_loop/plan.rs`). It also has fewer roles in
-   all than
-   the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry that
-   names it, one for each shard record that names it owner, one for each record that names it standby while the
-   shard has no census entry or its entry names another host, and one for each pending replacement whose created
-   volume's first attach event names it (read the zone's replacement receipts and the replacement or spare volume
-   record each names);
+   all than the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry
+   that names it, one for each shard record that names it owner, one for each record that names it standby while
+   the shard has no census entry or its entry names another host, and one for each pending replacement whose
+   created volume's first attach event names it, unless it owns that replacement's shard or that volume's record
+   reads `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record
+   each names). Two rules of the planner complete both counts (`Zone::roles` and `Zone::fits`, same file). The
+   first is for the shard under proof. The host's own census entry of the shard under proof takes no further role:
+   where that shard's census entry names the host, leave the entry out of both counts, and for a later shard of
+   this list count it as the census entry it is, with no role of this list beside it. The planner leaves that
+   entry with its host, reserves it for that host again where it stands at an earlier target than the shard
+   record's, and charges the host nothing (`Zone::admit`). A record of the shard under proof that names the host
+   standby is left out of both counts the same way: the reservation turns that designation into the census entry,
+   and for a later shard the role this list gave the host stands in the designation's place. A host that stands at
+   `host_roles_max` with that entry or that designation counted is one role below the limit without it. Where the
+   entry names the host, or the designation is a standby role as this item defines one, the standby limit counts
+   the host's other census entries and the roles this list gave it alone: the reservation adds no standby role.
+   The second is for a record you could not read. A volume record or a replacement receipt that you could not read
+   leaves its shard unread and names no host for the role it may hold; a lookup that reads and finds no receipt
+   is a read. Where the unread record is the shard under proof's own, stop and read again: this list proves no
+   role on a shard it could not read. Count each other such shard once, as the planner counts a shard its tick
+   left unread: as one role on every host you prove by this list, a role in all and, except for a host the first
+   rule holds to its other census entries and the roles this list gave it alone, a standby role. That role stands
+   on top of every role the records you did read give a host, the unread shard's own record among them: its owner
+   and the standby it names keep their roles. Or stop and read again;
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
    `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every
@@ -343,5 +380,27 @@ For the shard of each role, the named host:
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
-   (`Census::pending`; read the census record `standbys#<zone number>`). A host with room for one more attach
-   takes one role of the list.
+   (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each attachment
+   debt the loop holds against it (ATTACH-DEBT in `failover/zone_loop/plan.rs`). Count the debts from the
+   records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
+   shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
+   generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Count one
+   debt against the host where that record's first event is an attach that names the host. The loop starts the
+   debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
+   alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
+   of two reports of the host from one boot, the second of a later sequence, each with a known
+   `headroom.attachments` gauge and an entry of the volume; the second of two volume listings
+   `detach_settle_us` or more apart that both omit the host's instance on the volume; a survey that reads the
+   shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. A
+   sighting of the instance between the two listings, in a listing or in the replacement step's own read of the
+   volume's attachments, starts that pair again, and so does an attach request of that step that the control
+   plane does not refuse, whether it accepts it, answers it as already listed or leaves its outcome unknown; a
+   failed listing counts as no listing. The loop keeps its
+   debts in memory and no record or status field shows one. For a shard that every survey of the last
+   `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
+   leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
+   the directory omits, or one that a survey of that time left unread, the loop holds a debt up to
+   `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
+   not bound what it charges. For each such shard, count one debt against the host of each attach record of the
+   shard's replacement volumes seen within the last `debt_max_us`, whatever its receipt reads now, or stop and
+   hold the pass for `debt_max_us`. A host with room for one more attach takes one role of the list.

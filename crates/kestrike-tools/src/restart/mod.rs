@@ -35,6 +35,13 @@ pub(crate) use traced::{trace_me, try_trace_me};
 #[cfg(all(target_os = "linux", not(miri)))]
 pub(crate) use watcher::exempt;
 
+/// Linux builds outside Miri use `watcher::exempt` to exempt the calling thread from the fork
+/// handler for the duration of `start`.
+#[cfg(all(target_os = "linux", miri))]
+pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
+    start()
+}
+
 use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
 use crate::red_green::expected::{QUOTE, QUOTED};
@@ -95,6 +102,15 @@ impl Start {
 
 fn claimed_line(variable: &str) -> String {
     format!("the child claimed the start that {variable} names")
+}
+
+/// `case_id` returns the ID the test executable lists for `module`'s test `name`. `module` is a
+/// value of `module_path!()`, and the ID starts with the module path following the crate name.
+pub(crate) fn case_id(module: &str, name: &str) -> String {
+    let (_, path) = module
+        .split_once("::")
+        .expect("a test module lies under the crate");
+    format!("{path}::{name}")
 }
 
 #[test]
@@ -162,6 +178,10 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
 #[cfg(target_os = "linux")]
 const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 
+pub(crate) fn words(test: &str) -> [&str; 3] {
+    ["--exact", "--test-threads=1", test]
+}
+
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
 /// names a new [`Start`] to it in the variable `start`, and waits under [`bounded`] with a limit
 /// of [`RERUN`]. `launcher` ends in the test executable's path.
@@ -171,14 +191,8 @@ const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 /// `rerun` panics unless the run succeeds, passes one test and takes the start's token. The
 /// message for a failed run holds the blocks of [`reported`].
 #[cfg(target_os = "linux")]
-pub(crate) fn rerun(mut launcher: Command, module: &str, name: &str, start: &str) {
-    let test = guard::case_id(module, name);
-    launcher
-        .args(["--exact", "--test-threads=1"])
-        .arg(&test)
-        .stdin(std::process::Stdio::null());
-    let start = Start::of(&mut launcher, start);
-    let output = bounded(launcher, RERUN);
+pub(crate) fn rerun(launcher: Command, module: &str, name: &str, start: &str) {
+    let (test, output, start) = reran(launcher, module, name, start);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
@@ -186,17 +200,66 @@ pub(crate) fn rerun(mut launcher: Command, module: &str, name: &str, start: &str
         reported(&test, &stdout, &String::from_utf8_lossy(&output.stderr))
     );
     assert!(
-        stdout.contains("test result: ok. 1 passed"),
+        stdout.contains("test result: ok. 1 passed; 0 failed;"),
         "the child ran its one case:\n{}",
         quoted(QUOTED[0], &test, &stdout)
     );
     start.expect_taken();
 }
 
+/// `rerun_failed` starts the case as [`rerun`] does and returns the child's standard output,
+/// its standard error and the blocks of [`reported`] for both.
+///
+/// # Panics
+///
+/// `rerun_failed` panics unless the child exits with status 101, reports its one case as
+/// failed and takes the start's token. Signal termination fails the status check. [`bounded`]
+/// enforces the [`RERUN`] time limit.
+#[cfg(target_os = "linux")]
+pub(crate) fn rerun_failed(
+    launcher: Command,
+    module: &str,
+    name: &str,
+    start: &str,
+) -> (String, String, String) {
+    let (test, output, start) = reran(launcher, module, name, start);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let report = reported(&test, &stdout, &stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(101),
+        "the child's case fails by libtest's status:\n{report}"
+    );
+    assert!(
+        stdout.contains("test result: FAILED. 0 passed; 1 failed;"),
+        "the child ran its one case:\n{}",
+        quoted(QUOTED[0], &test, &stdout)
+    );
+    start.expect_taken();
+    (stdout, stderr, report)
+}
+
+#[cfg(target_os = "linux")]
+fn reran(
+    mut launcher: Command,
+    module: &str,
+    name: &str,
+    start: &str,
+) -> (String, std::process::Output, Start) {
+    let test = case_id(module, name);
+    launcher
+        .args(words(&test))
+        .stdin(std::process::Stdio::null());
+    let start = Start::of(&mut launcher, start);
+    let output = bounded(launcher, RERUN);
+    (test, output, start)
+}
+
 /// The report of the test `test`: its standard output and its standard error, each a block of
 /// [`quoted`].
 #[cfg(target_os = "linux")]
-fn reported(test: &str, stdout: &str, stderr: &str) -> String {
+pub(crate) fn reported(test: &str, stdout: &str, stderr: &str) -> String {
     [stdout, stderr]
         .iter()
         .zip(QUOTED)

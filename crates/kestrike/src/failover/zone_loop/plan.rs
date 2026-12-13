@@ -167,8 +167,50 @@
 //!   that receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
-//!   the plan's reservations and earlier replacement hosts charged to the same tally. A host a pending replacement's
-//!   attach event names holds a role until the flip names it owner.
+//!   one role and one attachment charged to the same tally for each earlier `Reserve` of the plan and for each
+//!   host the plan chose for an earlier shard's replacement that holds no attach event. A replacement with no attach
+//!   event whose shard record names another spare keeps its host and charges that tally nothing: its step raises
+//!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). The host named in a pending
+//!   replacement's attach event owes one attachment slot (ATTACH-DEBT) and holds a role until the flip makes that
+//!   host the owner.
+//!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
+//!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
+//!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
+//!   each count a replacement only while its record reads short of retired.
+//! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
+//!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
+//!   for a volume.
+//!   Start: a debt starts when this loop writes an attach record, at the write of `ZoneLoop::record_replacement`
+//!   that returns `Ok`, and when a survey reads a pending receipt whose created volume's record
+//!   `reconcile::unused` admits under the host of its one attach event (`Debts::observe`). Nothing else starts
+//!   one. One attach record starts one debt: an ended debt's entry stays in the memory while a survey reads the
+//!   record so, or leaves the shard's records unread.
+//!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
+//!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
+//!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
+//!   End, by evidence: a debt ends when the host's report counts the attachment, on the second of two reports of
+//!   the host from one boot, the second of a later sequence, each with a known attachment gauge and an entry of
+//!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and
+//!   takes the gauge of each seal after the boot's previous seal (`report::headroom`), so the second report's
+//!   gauge counts the attachment the first one listed. A report of another boot starts the pair again. A debt
+//!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: a row
+//!   of the volume without the instance, or a whole listing with no row of the volume. A listing that shows the
+//!   instance, the step's read of the attachments that shows it, or an attach request answered `Accepted`,
+//!   `AlreadyListed` or `Unknown` starts that pair again, and a failed listing counts for neither. A debt ends
+//!   when a survey reads
+//!   the shard's records and the pending receipt no longer names the volume as created.
+//!   End, by bound: every debt ends at the latest `debt_max_us` after it started. A debt past its bound charges
+//!   nothing, whatever the loop has read of its attachment. Where the plan then gives the slot to another attach
+//!   and both attachments land, the later request is refused `AttachRefused(Limit)` and its step repeats it, as
+//!   for an attachment that holds no debt.
+//!   Omission: a debt whose shard the directory omits, or whose shard's records the survey left unread, stands
+//!   until its evidence or its bound ends it, and the loop reads no record by key for it. A new loop holds no
+//!   debt until a survey reads the records that start one.
+//!   Every shard's plan counts every debt. `Census::pending` excludes one shard's census entry when its caller
+//!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
+//!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
+//!   uses a different volume, so its attachment on the shard's census host costs a slot in addition to the active
+//!   volume's reservation.
 //! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard with no retirement request and no receipt of a later
 //!   generation (ONE-STATE in `zone_loop::status` orders those first), `Zone::assess` passes a lost active volume to
 //!   `loss::decide` only once the loss is decided, and reads `LossUnconfirmed` before. A loss beside another
@@ -196,10 +238,10 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
+use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable, unused};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
-    VolumeId, VolumeRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -209,7 +251,7 @@ use crate::failover::retire::Target;
 use crate::failover::serving::State as ServingState;
 use crate::failover::standbys::{self, Attach, Census, Closed, Need, lists_standby, room};
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::config::ZoneBounds;
+use crate::failover::zone_loop::config::{ZoneBounds, ZoneConfig};
 use crate::failover::zone_loop::directory::{
     Directory, DirectoryState, ReconcilerProjection, ShardEntry,
 };
@@ -371,6 +413,8 @@ pub struct Context<'a> {
     /// The shards an unreleased transfer of the deploy phase holds at its admitted tenure.
     pub withheld: &'a BTreeSet<Shard>,
     pub unissued: &'a Unissued,
+    /// The loop's attachment debts behind this survey's observation (ATTACH-DEBT). `Debts::default()` holds none.
+    pub debts: &'a Debts,
     /// The hosts under a move outside the deploy gate (MOVE-EXCLUDED).
     pub moving: &'a Moves,
 }
@@ -700,6 +744,7 @@ struct Zone<'a> {
     /// The displaced designations among `designations`, which `Roles::displaced` counts by host.
     displaced: BTreeSet<(Shard, Host)>,
     unread: usize,
+    owing: BTreeMap<Host, u64>,
     stuck: &'a BTreeSet<(VolumeId, u32)>,
     overdue: &'a BTreeSet<(VolumeId, u32)>,
     units: &'a [(Shard, Host, Target)],
@@ -747,7 +792,8 @@ impl<'a> Zone<'a> {
                     displaced.insert((record.shard, standby));
                 }
             }
-            if let Some(host) = attacher(records).filter(|&host| host != record.owner) {
+            let future = attacher(records).filter(|_| !retired(records));
+            if let Some(host) = future.filter(|&host| host != record.owner) {
                 roles.entry(host).or_default().designated += 1;
             }
         }
@@ -764,6 +810,7 @@ impl<'a> Zone<'a> {
             designations,
             displaced,
             unread,
+            owing: (context.debts).by_host(context.now_us, context.bounds.config().debt_max_us),
             stuck: context.stuck,
             overdue: context.overdue,
             units: context.units,
@@ -772,6 +819,10 @@ impl<'a> Zone<'a> {
             moving: context.moving,
             refused: Vec::new(),
         }
+    }
+
+    fn owing(&self, host: Host) -> u64 {
+        self.owing.get(&host).copied().unwrap_or_default()
     }
 
     fn verdict(&self, host: Host) -> HostEvidence {
@@ -843,11 +894,13 @@ impl<'a> Zone<'a> {
             return false;
         };
         let headroom = report.host.headroom;
+        let host = view.entry.host;
         let owed = || {
             (self
                 .census
-                .pending(shard, report, |held| active_in(self.ordered, held)))
-            .saturating_add(tally.owed(view.entry.host))
+                .pending(Some(shard), report, |held| active_in(self.ordered, held)))
+            .saturating_add(self.owing(host))
+            .saturating_add(tally.owed(host))
         };
         let attaches = || room(headroom.attachments, 0) && room(headroom.attachments, owed());
         room(headroom.recovery, 0) && (attach == Attach::Live || attaches())
@@ -1700,7 +1753,11 @@ impl<'a> Zone<'a> {
     /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
     /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
     /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
-    /// hosts of its reservations; a chosen host that has no attach event yet joins it.
+    /// hosts of its reservations; a chosen host that has no attach event yet joins it, unless the shard record names
+    /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
+    /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
+    /// attachment and no role of the host from a later shard of this plan.
+    /// A retired replacement record makes the chosen host `inert`.
     fn replacement_host(
         &self,
         records: &ShardRecords,
@@ -1718,7 +1775,7 @@ impl<'a> Zone<'a> {
                 && !self.moving.holds(view.entry.host)
                 && era.is_some_and(|era| era >= MIN_ERA)
                 && !self.holds_device(view.entry.host, records)
-                && self.attachable(view, record.shard, extra(view.entry.host))
+                && self.attachable(view, extra(view.entry.host))
         };
         let owner = (self.hosts.get(&record.owner).copied()).filter(eligible);
         let roles = |host: Host| {
@@ -1732,7 +1789,9 @@ impl<'a> Zone<'a> {
                 .min_by_key(|view| (roles(view.entry.host), view.entry.host))
                 .map(|view| view.entry.host)
         })?;
-        *picked.entry(chosen).or_default() += 1;
+        if !inert(records, chosen) {
+            *picked.entry(chosen).or_default() += 1;
+        }
         Some(chosen)
     }
 
@@ -1744,16 +1803,18 @@ impl<'a> Zone<'a> {
         roles.named + roles.owned + roles.designated + self.unread + extra < roles_max
     }
 
-    /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations of other
-    /// shards its report does not list yet (HEADROOM) and the `extra` attachments this plan gave it.
-    fn attachable(&self, view: &HostView, shard: Shard, extra: usize) -> bool {
+    /// Whether `view`'s report shows a recovery slot and an attachment slot beyond the census reservations awaiting
+    /// a standby entry in its report (HEADROOM), the host's debts (ATTACH-DEBT) and the `extra` attachments this
+    /// plan gave it.
+    fn attachable(&self, view: &HostView, extra: usize) -> bool {
         let Some(report) = view.report.as_ref() else {
             return false;
         };
         let headroom = report.host.headroom;
         let owed = (self
             .census
-            .pending(shard, report, |held| active_in(self.ordered, held)))
+            .pending(None, report, |held| active_in(self.ordered, held)))
+        .saturating_add(self.owing(view.entry.host))
         .saturating_add(extra as u64);
         room(headroom.recovery, 0)
             && room(headroom.attachments, 0)
@@ -2080,20 +2141,231 @@ pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
-/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role.
+/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
+/// while that record reads short of retired (`retired`).
 fn attacher(records: &ShardRecords) -> Option<Host> {
-    let made = pending(records).and_then(|receipt| receipt.phase.volume())?;
-    let held = [records.replacement.as_ref(), records.spare.as_ref()]
-        .into_iter()
-        .flatten()
-        .find(|volume| volume.volume == made)?;
-    held.events.first().map(|event| event.host)
+    let volume = created(records, made(records)?)?;
+    volume.events.first().map(|event| event.host)
+}
+
+fn made(records: &ShardRecords) -> Option<VolumeId> {
+    pending(records).and_then(|receipt| receipt.phase.volume())
+}
+
+/// The record the survey read of `made`, the volume a shard's pending receipt records as created.
+pub(crate) fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
+    let read = [held.replacement.as_ref(), held.spare.as_ref()];
+    let mut read = read.into_iter().flatten();
+    read.find(|volume| volume.volume == made)
+}
+
+/// The plan excludes the attach host from future role holders when the volume identified by `made(records)` has
+/// state `VolumeState::Retired` or higher. `SuccessorRule::State` refuses a write that moves a volume's state
+/// backward. `retired` returns `false` when the survey lacks a matching volume record.
+pub(crate) fn retired(records: &ShardRecords) -> bool {
+    let volume = made(records).and_then(|made| created(records, made));
+    volume.is_some_and(|volume| volume.state >= VolumeState::Retired)
+}
+
+/// Whether another spare or a retired record stops the created replacement's `Replace` step ahead of every effect
+/// on `host`.
+pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
+    let named = |made| names_other_spare(&records.record, made, host);
+    made(records).is_some_and(named) || retired(records)
+}
+
+/// The created volume and the attaching host of a shard whose surveyed records start a debt (ATTACH-DEBT): the
+/// pending receipt names the volume as created and `reconcile::unused` admits its record under the host of its
+/// one attach event.
+fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
+    let read = held.records.as_ref().ok()?.as_ref()?;
+    let made = created(read, made(read)?)?;
+    let host = made.events.first()?.host;
+    unused(made, host).then_some((made.volume, host))
+}
+
+/// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold. A whole
+/// listing with no row of the volume, and rows of the volume that `ZoneView::listing` reads as one set of
+/// instance identifiers without the instance, show it absent. `None` for a failed listing, and for rows without
+/// the instance that disagree or hold an unreadable identifier.
+fn lists_attached(view: &ZoneView, volume: VolumeId, instance: InstanceId) -> Option<bool> {
+    let rows = view.volumes.as_ref().ok()?;
+    let mut held = rows.iter().filter(|row| row.volume == volume).peekable();
+    if held.peek().is_none() {
+        return Some(false);
+    }
+    if held.any(|row| row.attachments.iter().any(|id| id == instance.as_str())) {
+        return Some(true);
+    }
+    view.listing(volume).map(|_| false)
+}
+
+/// One replacement volume's attachment debt (ATTACH-DEBT): the shard its receipt serves, the host its attach
+/// event names and the time it started, with the evidence the loop holds of the attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Debt {
+    shard: Shard,
+    host: Host,
+    /// The loop's time at the attach record write or at the survey that started the debt.
+    started_us: u64,
+    /// The boot and sequence of the first report of the host's latest boot that listed the volume under a known
+    /// attachment gauge.
+    listed: Option<([u8; 16], u64)>,
+    /// The time of the first listing that omitted the host's instance.
+    absent_us: Option<u64>,
+    /// The evidence ended the debt. The entry stays in the memory while the attach record that started it can
+    /// start it again, so one attach record starts one debt.
+    ended: bool,
+}
+
+impl Debt {
+    fn new(shard: Shard, host: Host, started_us: u64) -> Self {
+        Self {
+            shard,
+            host,
+            started_us,
+            listed: None,
+            absent_us: None,
+            ended: false,
+        }
+    }
+
+    /// The debt charges its host at `now_us` while the evidence leaves it standing and it is younger than
+    /// `max_us`, the configuration's `debt_max_us`.
+    fn charges(&self, now_us: u64, max_us: u64) -> bool {
+        !self.ended && now_us.saturating_sub(self.started_us) < max_us
+    }
+
+    /// True at the second of two reports that count the attachment: reports of the debt's host from one boot,
+    /// the second of a later sequence, each with a known attachment gauge and an entry of `volume`. A report of
+    /// another boot starts the pair again.
+    fn counted(&mut self, view: &ZoneView, volume: VolumeId) -> bool {
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
+        let listing = |report: &&Arc<HostReport>| {
+            let known = matches!(report.host.headroom.attachments, Gauge::Known { .. });
+            known && report.entries.iter().any(|entry| entry.volume == volume)
+        };
+        let Some(report) = seen.and_then(|seen| seen.report.as_ref().filter(listing)) else {
+            return false;
+        };
+        let sealed = (report.writer.boot, report.sequence);
+        match self.listed {
+            Some((boot, sequence)) if boot == sealed.0 => sealed.1 > sequence,
+            _ => {
+                self.listed = Some(sealed);
+                false
+            }
+        }
+    }
+
+    /// True at the second of two listings that omit the host's instance on `volume`, `settle_us` or more after
+    /// the first. A listing that shows the instance starts the pair again.
+    fn absent(&mut self, view: &ZoneView, volume: VolumeId, now_us: u64, settle_us: u64) -> bool {
+        let seen = view.hosts.iter().find(|seen| seen.entry.host == self.host);
+        let attached = seen.and_then(|seen| lists_attached(view, volume, seen.entry.instance));
+        match (attached, self.absent_us) {
+            (Some(true), _) => self.absent_us = None,
+            (Some(false), None) => self.absent_us = Some(now_us),
+            (Some(false), Some(first_us)) => return now_us.saturating_sub(first_us) >= settle_us,
+            (None, _) => {}
+        }
+        false
+    }
+
+    /// One survey's reading of the debt of `volume` at `now_us`; the return value keeps the entry in the memory.
+    /// A survey that reads the shard's records with no pending receipt naming the volume as created drops the
+    /// entry. A debt that charges takes the survey's report and listing as evidence. An entry that charges
+    /// nothing stays while its shard's records are unread, or while they still start a debt of the volume on its
+    /// host (`recorded`).
+    fn observe(
+        &mut self,
+        view: &ZoneView,
+        volume: VolumeId,
+        now_us: u64,
+        config: &ZoneConfig,
+    ) -> bool {
+        let held = view.shards.iter().find(|held| held.shard == self.shard);
+        let pends = match held.map(|held| &held.records) {
+            Some(Ok(Some(read))) => Some(made(read) == Some(volume)),
+            _ => None,
+        };
+        if pends == Some(false) {
+            return false;
+        }
+        if self.charges(now_us, config.debt_max_us) {
+            let counted = self.counted(view, volume);
+            let absent = self.absent(view, volume, now_us, config.detach_settle_us);
+            self.ended = counted || absent;
+        }
+        self.charges(now_us, config.debt_max_us)
+            || pends.is_none()
+            || held.and_then(recorded) == Some((volume, self.host))
+    }
+}
+
+/// The loop's memory of ATTACH-DEBT: one [`Debt`] per replacement volume, so a host is charged once for a
+/// volume. The default value holds no debt.
+#[derive(Debug, Clone, Default)]
+pub struct Debts(BTreeMap<VolumeId, Debt>);
+
+impl Debts {
+    /// Starts at `now_us` the debt of the attach record this loop wrote for `volume` of `shard` on `host`. An entry
+    /// the volume holds under that host stays as it is, ended or standing, so a second write of the record starts
+    /// no second debt.
+    pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), now_us: u64) {
+        if (self.0.get(&volume)).is_none_or(|debt| debt.host != host) {
+            self.0.insert(volume, Debt::new(shard, host, now_us));
+        }
+    }
+
+    pub(super) fn sighted(&mut self, volume: VolumeId) {
+        if let Some(debt) = self.0.get_mut(&volume) {
+            debt.absent_us = None;
+        }
+    }
+
+    /// One survey's reading of the debts at `now_us`. It starts the debt of each shard `view` read whose records
+    /// start one (`recorded`) and whose volume the memory holds under no entry of that host, then gives each
+    /// entry the survey's evidence and keeps the entries `Debt::observe` keeps.
+    pub(super) fn observe(&mut self, view: &ZoneView, now_us: u64, config: &ZoneConfig) {
+        for held in &view.shards {
+            let Some((volume, host)) = recorded(held) else {
+                continue;
+            };
+            if (self.0.get(&volume)).is_none_or(|debt| debt.host != host) {
+                self.0.insert(volume, Debt::new(held.shard, host, now_us));
+            }
+        }
+        self.0
+            .retain(|&volume, debt| debt.observe(view, volume, now_us, config));
+    }
+
+    /// The count of debts that charge each host at `now_us` under the bound `max_us`.
+    pub(super) fn by_host(&self, now_us: u64, max_us: u64) -> BTreeMap<Host, u64> {
+        let mut owed: BTreeMap<Host, u64> = BTreeMap::new();
+        for debt in self.0.values().filter(|debt| debt.charges(now_us, max_us)) {
+            let count = owed.entry(debt.host).or_default();
+            *count = count.saturating_add(1);
+        }
+        owed
+    }
+}
+
+/// Whether `record` names a spare other than `volume` under its attaching `host`. The plan and the `Replace` step
+/// read a created replacement by this one rule: the step refuses the replacement's attach record and attach request
+/// with `Spare` (ATTACH-ENTRY in `zone_loop::replace`), and the plan charges its host nothing for it.
+pub(crate) fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Host) -> bool {
+    record.spare.is_some_and(|spare| spare != (volume, host))
 }
 
 /// LOSS-NEEDS-EVIDENCE for a replacement's start and for each of its effects: `judged` reads the active volume lost on
 /// a complete view whose run of complete views is at least `needed` (`loss_run`).
 pub(crate) fn complete_loss(judged: &VolumeJudgement, needed: u32) -> bool {
     judged.health == Some(Health::Lost) && judged.complete && judged.streak >= needed
+}
+
+pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
+    Some(receipt.request.generation.get()) == record.generation.get().checked_add(1)
 }
 
 pub(crate) fn hold_due(records: &ShardRecords) -> bool {
@@ -2400,7 +2672,8 @@ pub(crate) struct Memory {
     started_us: Option<u64>,
     last_us: Option<u64>,
     tick: u64,
-    pub(super) issued: Option<Arc<()>>,
+    /// The identity the loop issued its last survey under, until [`Memory::revoke`] withdraws it.
+    issued: Option<Arc<()>>,
     /// The sources warm-up has seen whole on some call: `reports`, `instances` and `volumes` from the flag of
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
@@ -2410,21 +2683,123 @@ pub(crate) struct Memory {
     /// counted, and those `ZoneLoop::actuate` reserved since (UNITS). A survey with no zone or no census leaves
     /// the list as it stands, and a new loop starts with none.
     pub(super) units: Vec<(Shard, Host, Target)>,
+    /// ATTACH-DEBT: written by each survey and by `ZoneLoop::replace` at an attach record it writes, and read as
+    /// [`Context::debts`].
+    pub(super) debts: Debts,
 }
 
+/// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
+/// reading of the moves the plan was made under and the identity the loop issued the survey under.
+///
+/// ISSUED-WHOLE: a survey's parts are private to this module and [`ZoneLoop::survey`] is their one writer, so the
+/// plan a caller hands to `ZoneLoop::actuate` is the plan the loop made over that observation. A clone shares the
+/// identity and holds equal parts. `Survey::edit`, the one way to change a part, is compiled into test builds
+/// alone.
+///
+/// A caller outside the crate reads each part through its accessor:
+///
+/// ```
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn steps(survey: &Survey) -> usize {
+///     let _ = (survey.observation(), survey.status());
+///     survey.plan().steps.len()
+/// }
+/// ```
+///
+/// It borrows no part as a field, and it finds no editor:
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.plan;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.observation;
+/// }
+/// ```
+///
+/// ```compile_fail,E0616
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = &mut survey.status;
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// # use kestrike::failover::zone_loop::plan::Survey;
+/// fn part(survey: &mut Survey) {
+///     let _ = survey.edit();
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct Survey {
-    pub observation: Observation,
-    pub plan: Plan,
-    pub status: ZoneStatus,
-    pub(super) moves: Moves,
-    pub(super) issued: Arc<()>,
+    observation: Observation,
+    plan: Plan,
+    status: ZoneStatus,
+    moves: Moves,
+    issued: Arc<()>,
+}
+
+impl Survey {
+    pub fn observation(&self) -> &Observation {
+        &self.observation
+    }
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub fn status(&self) -> &ZoneStatus {
+        &self.status
+    }
+
+    /// The reading of the moves outside the gate the plan was made under (SERVED in `zone_loop::deploy`).
+    pub(super) fn moves(&self) -> &Moves {
+        &self.moves
+    }
+
+    /// The survey's parts for a case to change before it actuates. The survey keeps its identity and its reading
+    /// of the moves, so `ZoneLoop::actuate` admits it as it admits the survey the loop issued. The method is public
+    /// under `cfg(test)`, so the doctest of [`Survey`] that calls it compiles only where a build outside the
+    /// crate's tests holds it.
+    #[cfg(test)]
+    pub fn edit(&mut self) -> Edit<'_> {
+        Edit {
+            observation: &mut self.observation,
+            plan: &mut self.plan,
+            status: &mut self.status,
+        }
+    }
+}
+
+/// The parts of a [`Survey`] that a case changes through [`Survey::edit`].
+#[cfg(test)]
+pub struct Edit<'a> {
+    pub(crate) observation: &'a mut Observation,
+    pub(crate) plan: &'a mut Plan,
+    pub(crate) status: &'a mut ZoneStatus,
 }
 
 impl Memory {
     pub(crate) fn times(&self) -> Option<(u64, u64, u64)> {
         let (started_us, last_us) = self.started_us.zip(self.last_us)?;
         Some((self.tick, started_us, last_us))
+    }
+
+    /// Whether `survey` carries the identity the loop issued its last survey under and no
+    /// [`Memory::revoke`] followed that survey (TICK-ORDER in `zone_loop::actuate`).
+    pub(super) fn issued(&self, survey: &Survey) -> bool {
+        (self.issued.as_ref()).is_some_and(|issued| Arc::ptr_eq(issued, &survey.issued))
+    }
+
+    /// Withdraws the identity of the loop's last survey, as the loop's next survey does, so
+    /// `ZoneLoop::actuate` refuses that survey `Superseded`.
+    pub(super) fn revoke(&mut self) {
+        self.issued = None;
     }
 
     /// Keeps the exposure clocks of the shards `directory` lists and drops every other clock.
@@ -2491,6 +2866,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         memory
             .starts
             .retain(|_, at| now_us.saturating_sub(*at) < window);
+        if let Ok(view) = &observation.zone {
+            memory.debts.observe(view, now_us, config);
+        }
         let context = Context {
             bounds: &self.bounds,
             now_us,
@@ -2503,6 +2881,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             units: &memory.units,
             withheld: &withheld,
             unissued: &self.unissued,
+            debts: &memory.debts,
             moving: &moving,
         };
         let mut plan = plan(&observation, &context);
@@ -2570,6 +2949,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             tick: memory.tick,
             started_us,
         };
+        if let Ok(view) = &observation.zone {
+            self.turns(view, &plan.steps, now_us);
+        }
         Survey {
             observation,
             plan,

@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use crate::failover::loss::{CreateError, Decision, Phase, Provider, Receipt, SettleError};
+use crate::failover::loss::{CreateError, Decision, Health, Phase, Provider, Receipt, SettleError};
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    EventKind, Layout, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, Layout, Record, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::VolumeEntry;
 use crate::failover::report::alarm_tests::controls::slot as at;
@@ -13,6 +13,7 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict, records};
 use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
 use crate::failover::zone_loop::plan::{Step, Survey, hold_due};
 use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::sources::AttachReply;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
@@ -31,7 +32,7 @@ pub(super) fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
     item.map(|item| Receipt::decode(&item.value).unwrap())
 }
 
-fn record_of(cell: &Cell, volume: VolumeId) -> VolumeRecord {
+pub(super) fn record_of(cell: &Cell, volume: VolumeId) -> VolumeRecord {
     stored(cell.store(), Key::Volume(volume))
 }
 
@@ -79,6 +80,12 @@ fn flipped(cell: &Cell, lost: &ShardRecord) -> bool {
 /// The provider calls of the loop's world.
 fn calls(cell: &Cell) -> usize {
     cell.fixture.world.provider.calls
+}
+
+/// The attach requests the world received for `volume`, whatever the reply.
+fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
+    let calls = cell.attach_calls();
+    calls.iter().filter(|(sent, _)| *sent == volume).count()
 }
 
 /// The CREATE-AFTER-ISSUE and FLIP-ENTRY oracle over the store: the provider made one volume, under the receipt's
@@ -307,7 +314,7 @@ fn a_correlated_loss_holds_until_the_operator_releases_it() {
         let (survey, _) = cell.tick();
         let held_state = (ShardState::ReplacementHeld, Some(Blocker::CorrelatedHold));
         let plan = survey
-            .plan
+            .plan()
             .shards
             .iter()
             .find(|plan| plan.shard == shard(1))
@@ -349,11 +356,15 @@ fn a_correlated_loss_holds_until_the_operator_releases_it() {
 
 /// Names a provisioned volume shard 1's spare, attached by host 3, as a spare its receipt did not create.
 fn own_spare_of(cell: &Cell) -> VolumeId {
+    own_spare_on(cell, crate::failover::sim::host(3))
+}
+
+/// Names a provisioned volume shard 1's spare, attached by `host`, as a spare its receipt did not create.
+fn own_spare_on(cell: &Cell, host: Host) -> VolumeId {
     let spare = VolumeId::new("vol-0f").unwrap();
     let mut reconciler = Reconciler::new(reconciler_client(cell.store()));
     let layout = crate::failover::sim::layout();
     reconciler.provision_for(shard(1), spare, layout).unwrap();
-    let host = crate::failover::sim::host(3);
     let attached = reconciler.record_attach(spare, host, crate::failover::records::ERA);
     let target = crate::failover::retire::Target::of(&cell.shard(1));
     reconciler
@@ -373,7 +384,7 @@ fn a_lost_owner_host_starts_no_replacement() {
     for _ in 0..30 {
         let (survey, _) = cell.tick();
         let replaces = |step: &Step| matches!(step, Step::Replace { .. });
-        assert!(!survey.plan.steps.iter().any(replaces));
+        assert!(!survey.plan().steps.iter().any(replaces));
     }
     assert!(receipt(&cell, 1).is_none());
     assert_eq!(calls(&cell), 0);
@@ -407,7 +418,7 @@ fn creates_repeat_their_token_and_back_off_within_the_attempt_bound() {
     assert_eq!(
         verdicts,
         [Verdict::Wait(Reason::Unknown), Verdict::Advance],
-        "an unknown create stops the shard's later steps of its tick"
+        "the create reads unknown once and then advances under the same token"
     );
     let events = &cell.zone.telemetry.events;
     assert_eq!(events.creates[at(CREATES, Create::Unknown)], 1);
@@ -475,6 +486,202 @@ fn created(cell: &mut Cell) -> VolumeId {
         }
     }
     panic!("no create within 40 ticks");
+}
+
+/// What a call that makes no store or provider request leaves equal: the stored shard and active-volume records,
+/// the census, the length of the world's event log, and the provider's creates and settling reads.
+fn requests_made(cell: &Cell) -> impl PartialEq + std::fmt::Debug + use<> {
+    let now = cell.snapshot();
+    let world = &cell.fixture.world;
+    let provider = (world.provider.calls, world.provider.reads);
+    (now.shards, now.census, world.events().len(), provider)
+}
+
+/// TICK-ORDER: `observe` revokes the survey on entry, so `actuate` skips the due provider create.
+#[test]
+fn actuate_makes_no_provider_call_on_a_refused_survey_whose_create_is_due() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let (mut first, _) = lost_zone();
+    let mut ticks = 0;
+    while calls(&first) == 0 {
+        assert!(ticks < 80, "no create within 80 ticks");
+        first.tick();
+        ticks += 1;
+    }
+    assert_eq!(calls(&first), 1);
+
+    let (mut cell, _) = lost_zone();
+    for _ in 1..ticks {
+        cell.tick();
+    }
+    let due = cell.survey();
+    let replacing = |step: &Step| matches!(step, Step::Replace { .. });
+    assert!(due.plan().steps.iter().any(replacing));
+    let directory = Ok(cell.fixture.directory());
+    let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+    assert!(observed.zone.is_ok());
+    let before = requests_made(&cell);
+    assert_eq!(calls(&cell), 0);
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &due, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!(requests_made(&cell), before);
+}
+
+/// Sets the status and the layout tag of `volume`'s row of the zone listing.
+fn relist(cell: &mut Cell, volume: VolumeId, status: VolumeStatus, tag: Option<Layout>) {
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.find(|row| row.volume == volume).unwrap();
+    (row.condition.status, row.layout) = (status, tag);
+}
+
+/// TICK-ORDER beside LAYOUT-LISTED, ahead of each of the four effects that check gates: the attach record, the
+/// attach request, the naming and the flip. The step reads the replacement's health from the loop's volume memory
+/// and its capacity and layout tag from the survey's listing. A loop whose replacement lists `Ok` under the tag of
+/// its layout makes the row's effect on its survey. A survey lists the replacement `Warning` under that tag, and
+/// an `observe` at the same time, over the same directory and reports, lists it `Ok` with no tag. Neither listing
+/// admits the effect: a twin loop that takes its own survey of the same history and actuates it with no later
+/// `observe` waits `Unhealthy`, and the loop's next survey raises the `Layout` alarm of a row with no tag. The
+/// later `observe` revokes the first survey, so its actuation is refused with no store or provider request and
+/// leaves the replacement's record, the attach requests and the shard record as they stood.
+#[test]
+fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_s_layout() {
+    use crate::failover::records::LayoutRefusal;
+    use crate::failover::zone_loop::actuate::Discard;
+    use crate::failover::zone_loop::observe::Observation;
+    use crate::failover::zone_loop::sources::AttachReply;
+    type Reach = fn(&mut Cell) -> VolumeId;
+    let gate = StandbyGate::qualified();
+    let accepted = Replaced::Requested(AttachReply::Accepted);
+    let stages: [(&str, Reach, Replaced); 4] = [
+        ("attach record", created, Replaced::Recorded),
+        ("attach request", recorded, accepted),
+        ("naming", attached, Replaced::Named),
+        ("flip", named, Replaced::Flipped),
+    ];
+    for (stage, reach, effect) in stages {
+        let staged = |status: VolumeStatus| {
+            let (mut cell, lost) = lost_zone();
+            let replacement = reach(&mut cell);
+            let held = cell.bounds.config().replacement;
+            relist(&mut cell, replacement, status, Some(held));
+            let survey = cell.survey();
+            (cell, lost, replacement, survey)
+        };
+        let listed = |observation: &Observation, volume: VolumeId| {
+            let view = observation.zone.as_ref().unwrap();
+            let mut rows = view.volumes.as_ref().unwrap().iter();
+            let row = rows.find(|row| row.volume == volume).unwrap();
+            (row.condition.status, row.units, row.layout)
+        };
+        let stands = |cell: &Cell, volume: VolumeId| {
+            let requested = cell.attach_calls().len();
+            (record_of(cell, volume), cell.shard(1), requested)
+        };
+        let replaced = |outcomes: &[Outcome]| {
+            let replaces = |outcome: &&Outcome| matches!(outcome.step, Step::Replace { .. });
+            let step = outcomes.iter().find(replaces);
+            step.map(|outcome| (outcome.verdict, outcome.replaced))
+        };
+
+        let (mut control, _, _, survey) = staged(VolumeStatus::Ok);
+        let outcomes = control.actuate(&survey);
+        let made = Some((Verdict::Advance, Some(effect)));
+        assert_eq!(replaced(&outcomes), made, "{stage}");
+
+        let (mut twin, _, replacement, survey) = staged(VolumeStatus::Warning);
+        let before = stands(&twin, replacement);
+        let outcomes = twin.actuate(&survey);
+        let unhealthy = Some((Verdict::Wait(Reason::Unhealthy), None));
+        assert_eq!(replaced(&outcomes), unhealthy, "{stage}");
+        assert_eq!(stands(&twin, replacement), before, "{stage}");
+
+        let (mut cell, lost, replacement, survey) = staged(VolumeStatus::Warning);
+        let held = cell.bounds.config().replacement;
+        let warning = (VolumeStatus::Warning, UNITS, Some(held));
+        assert_eq!(
+            listed(survey.observation(), replacement),
+            warning,
+            "{stage}"
+        );
+        let health = cell.zone.volumes.health(replacement, cell.zone.ticks);
+        assert_eq!(health, Some(Health::Impaired), "{stage}");
+        let replaces = |step: &Step| matches!(step, Step::Replace { .. });
+        assert!(survey.plan().steps.iter().any(replaces), "{stage}");
+        relist(&mut cell, replacement, VolumeStatus::Ok, None);
+        let directory = Ok(cell.fixture.directory());
+        let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+        let tagless = (VolumeStatus::Ok, UNITS, None);
+        assert_eq!(listed(&observed, replacement), tagless, "{stage}");
+        let health = cell.zone.volumes.health(replacement, cell.zone.ticks);
+        assert_eq!(health, Some(Health::Available), "{stage}");
+        let before = (requests_made(&cell), stands(&cell, replacement));
+        let world = &mut cell.fixture.world;
+        let refused = cell.zone.actuate(&gate, &survey, cell.now_us, world);
+        assert_eq!(refused.err(), Some(Discard::Superseded), "{stage}");
+        let after = (requests_made(&cell), stands(&cell, replacement));
+        assert_eq!(after, before, "{stage}");
+
+        let (next, outcomes) = cell.tick();
+        assert_eq!(listed(next.observation(), replacement), tagless, "{stage}");
+        let clause = LayoutRefusal::Tag { listed: None };
+        let alarm = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
+        assert_eq!(replaced(&outcomes), Some((alarm, None)), "{stage}");
+        assert_eq!(stands(&cell, replacement), before.1, "{stage}");
+        assert_eq!(cell.shard(1).generation, lost.generation, "{stage}");
+    }
+}
+
+/// TICK-ORDER beside ABANDON-ENTRY: the abandon of a created replacement reads the replacement's loss from the
+/// loop's volume memory and the run of complete views from the survey. A survey lists the replacement in `error`
+/// for the first time, which reads impaired, so a twin loop that takes its own survey of the same history and
+/// actuates it with no later `observe` waits `Unhealthy`. An `observe` half a tick later lists the replacement in `error` again, which reads lost. That
+/// `observe` revokes the survey, so its actuation is refused with no store or provider request and keeps the
+/// replacement unretired and the receipt at its first attempt.
+#[test]
+fn a_created_replacement_s_abandon_reads_no_later_listing_s_loss() {
+    use crate::failover::zone_loop::actuate::Discard;
+    let staged = || {
+        let (mut cell, _) = lost_zone();
+        let replacement = created(&mut cell);
+        cell.fixture.world.volume(replacement, error());
+        let survey = cell.survey();
+        (cell, replacement, survey)
+    };
+    let stands = |cell: &Cell, volume: VolumeId| (record_of(cell, volume), receipt(cell, 1));
+
+    let (mut twin, replacement, survey) = staged();
+    let before = stands(&twin, replacement);
+    let outcomes = twin.actuate(&survey);
+    let unhealthy = Some(Verdict::Wait(Reason::Unhealthy));
+    assert_eq!(replace_verdict(&outcomes), unhealthy);
+    assert_eq!(stands(&twin, replacement), before);
+
+    let (mut cell, replacement, survey) = staged();
+    let health = |cell: &Cell| cell.zone.volumes.health(replacement, cell.zone.ticks);
+    assert_eq!(health(&cell), Some(Health::Impaired));
+    cell.now_us += cell.bounds.config().tick_us.div_ceil(2);
+    let directory = Ok(cell.fixture.directory());
+    let observed = (cell.zone).observe(directory, &mut cell.fixture.world, cell.now_us);
+    assert!(observed.zone.is_ok());
+    assert_eq!(health(&cell), Some(Health::Lost));
+    let before = (requests_made(&cell), stands(&cell, replacement));
+    assert!(before.1.0.state < VolumeState::Retired);
+    let gate = StandbyGate::qualified();
+    let world = &mut cell.fixture.world;
+    let refused = cell.zone.actuate(&gate, &survey, cell.now_us, world);
+    assert_eq!(refused.err(), Some(Discard::Superseded));
+    assert_eq!((requests_made(&cell), stands(&cell, replacement)), before);
+
+    let outcomes = cell.run_until(4, |cell| {
+        record_of(cell, replacement).state == VolumeState::Retired
+    });
+    let abandoned = |outcome: &Outcome| outcome.replaced == Some(Replaced::Abandoned);
+    assert_eq!(
+        outcomes.iter().filter(|outcome| abandoned(outcome)).count(),
+        1
+    );
 }
 
 /// FLIP-ENTRY oracle: the shard advanced its generation to a volume other than the one its receipt records as
@@ -768,7 +975,7 @@ fn each_phase_of_the_tick_feeds_the_status_events() {
 }
 
 /// A reconciler over the cell's store beside the loop's own, as a second loop or the operator.
-fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
+pub(super) fn peer(cell: &Cell) -> Reconciler<AsReconciler<Shared>, MemLog> {
     Reconciler::new(reconciler_client(cell.store()))
 }
 
@@ -801,7 +1008,7 @@ fn attached(cell: &mut Cell) -> VolumeId {
         }
         let survey = cell.survey();
         let advances = survey
-            .plan
+            .plan()
             .steps
             .iter()
             .any(|step| matches!(step, Step::Replace { .. }));
@@ -885,11 +1092,16 @@ fn a_create_on_a_stale_survey_sends_no_attempt_past_the_bound() {
     assert_eq!((now.attempt, now.phase), (max + 1, Phase::Open));
 }
 
-fn open_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+pub(super) fn open_with(
+    cell: &mut Cell,
+    lost: &ShardRecord,
+    layout: Layout,
+    released: bool,
+) -> Receipt {
     open_at(cell, lost, (layout, 1), released)
 }
 
-fn open_at(
+pub(super) fn open_at(
     cell: &mut Cell,
     lost: &ShardRecord,
     (layout, attempt): (Layout, u32),
@@ -967,7 +1179,12 @@ fn issued_with(cell: &mut Cell, lost: &ShardRecord, layout: Layout) -> Receipt {
 
 /// Stores the receipt of `lost`'s shard for the loss of `lost`, issued at attempt 1 for `layout` and `released`
 /// as given, through an open receipt and the issue write over it.
-fn issued_at(cell: &mut Cell, lost: &ShardRecord, layout: Layout, released: bool) -> Receipt {
+pub(super) fn issued_at(
+    cell: &mut Cell,
+    lost: &ShardRecord,
+    layout: Layout,
+    released: bool,
+) -> Receipt {
     let open = open_with(cell, lost, layout, released);
     let issued = Receipt {
         phase: Phase::Issued,
@@ -1754,7 +1971,7 @@ fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unreco
     let mut unconfirmed = 0;
     for _ in 0..120 {
         let (survey, outcomes) = cell.tick();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         for outcome in &outcomes {
             let Some(Replaced::Settled(answer)) = outcome.replaced else {
                 continue;
@@ -1791,7 +2008,7 @@ fn two_issued_receipts_of_a_refused_layout_each_settle_beside_the_other_s_unreco
 
 /// LOSS-NEEDS-EVIDENCE for a step admitted for its settling read alone: shard 1's issued receipt stands over an
 /// active volume that reads in use again, so no survey admits its loss, and the provider refuses the layout to the
-/// replace step and then admits it to the create step. The create step's create reaches no provider: the step
+/// kept-call read (`ZoneLoop::calls`) and to the replace step and then admits it to the create step. The create step's create reaches no provider: the step
 /// waits `Unknown`, the provider counts zero creates and zero settling reads, and the receipt stays issued.
 #[test]
 fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
@@ -1801,7 +2018,7 @@ fn a_step_admitted_for_its_settling_read_sends_no_create_without_the_loss() {
     cell.fixture.world.volume(lost.active, in_use());
     let mut waited = 0;
     for _ in 0..20 {
-        cell.fixture.world.provider.refuse_next.set(1);
+        cell.fixture.world.provider.refuse_next.set(2);
         let (_, outcomes) = cell.tick();
         let verdict = replace_verdict(&outcomes);
         waited += usize::from(verdict == Some(Verdict::Wait(Reason::Unknown)));
@@ -1837,7 +2054,7 @@ fn a_settling_read_over_a_recovered_volume_latches_no_hold_beside_an_impaired_pe
     world.volume(lost.other.active, warning());
     for _ in 0..40 {
         let (survey, _) = cell.tick();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         let judged = records(view, shard(1)).unwrap().judgement;
         assert_eq!(judged.others, 1, "the peer reads impaired");
         let now = receipt(&cell, 1).unwrap();
@@ -1887,7 +2104,7 @@ fn an_admitted_step_leaves_the_provider_s_refusal_to_the_create_step() {
     let mut admitted = false;
     for _ in 0..40 {
         let survey = cell.survey();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         let judged = records(view, shard(1)).unwrap().judgement;
         admitted = crate::failover::zone_loop::plan::complete_loss(&judged, needed);
         cell.fixture
@@ -1999,14 +2216,7 @@ fn between_two_issued_tokens(unanswered: bool) -> ([usize; 3], usize) {
     let replacement = receipt(&cell, 2).and_then(|held| held.phase.volume());
     let replacement = replacement.expect("shard 2's created volume");
     assert_eq!(record_of(&cell, replacement).events.len(), 1);
-    let own = |cell: &Cell| {
-        let calls = cell.attach_calls();
-        calls
-            .iter()
-            .filter(|(volume, _)| *volume == replacement)
-            .count()
-    };
-    assert_eq!(own(&cell), 0);
+    assert_eq!(attach_requests(&cell, replacement), 0);
     let wide = Layout {
         units: held.units + 1,
         ..held
@@ -2038,7 +2248,7 @@ fn between_two_issued_tokens(unanswered: bool) -> ([usize; 3], usize) {
             }
         }
     }
-    assert_eq!(own(&cell), requested);
+    assert_eq!(attach_requests(&cell, replacement), requested);
     assert_eq!(reads[1], 0);
     (reads, requested)
 }
@@ -2150,19 +2360,18 @@ fn a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates() {
 /// names no host and the plan designates nothing, while the step still raises the `Layout` alarm.
 #[test]
 fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothing() {
-    use crate::failover::zone_loop::deploy::designating;
     let (mut cell, _) = lost_zone();
     let replacement = recorded(&mut cell);
     let attacher = record_of(&cell, replacement).events[0].host;
     let host_of = |survey: &Survey| {
-        survey.plan.steps.iter().find_map(|step| match *step {
+        survey.plan().steps.iter().find_map(|step| match *step {
             Step::Replace { host, .. } => Some(host),
             _ => None,
         })
     };
     let survey = cell.survey();
     assert_eq!(host_of(&survey), Some(Some(attacher)));
-    assert!(designating(&survey));
+    assert!(cell.zone.designates(&survey));
     cell.actuate(&survey);
     cell.after_actuate();
     let held = cell.bounds.config().replacement;
@@ -2176,7 +2385,7 @@ fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothi
     for _ in 0..10 {
         let survey = cell.survey();
         assert_eq!(host_of(&survey), Some(None));
-        assert!(!designating(&survey));
+        assert!(!cell.zone.designates(&survey));
         let outcomes = cell.actuate(&survey);
         alarmed += usize::from(replace_verdict(&outcomes) == Some(alarm));
         cell.after_actuate();
@@ -2276,7 +2485,7 @@ fn a_refused_layout_raises_its_alarm_on_a_tick_whose_budgets_are_spent() {
         cell.zone
             .tried
             .iter()
-            .all(|(step, _)| step.shard() != shard(2))
+            .all(|(step, ..)| step.shard() != shard(2))
     );
     assert_eq!(receipt(&cell, 2), Some(refused));
 }
@@ -2356,7 +2565,7 @@ fn a_step_that_only_raises_an_alarm_is_no_tried_step() {
             .count();
         let tried = &cell.zone.tried;
         assert!(
-            tried.iter().all(|(step, _)| step.shard() != shard(1)),
+            tried.iter().all(|(step, ..)| step.shard() != shard(1)),
             "{tried:?} after {alarmed} alarms"
         );
         if receipt(&cell, 2).is_some_and(|second| second.phase != Phase::Open) {
@@ -2391,7 +2600,7 @@ fn a_latch_on_a_stale_survey_never_reaches_the_provider() {
         .unwrap();
     let released = operator.release_hold(&OperatorRelease::diagnosed(), open.request);
     assert!(released.unwrap().value().released);
-    let records = survey.observation.zone.as_ref().unwrap().shards[0]
+    let records = survey.observation().zone.as_ref().unwrap().shards[0]
         .records
         .as_ref()
         .unwrap()
@@ -3188,14 +3397,9 @@ fn a_flip_after_the_survey_records_and_requests_no_replacement_attach() {
             true => recorded(&mut cell),
             false => created(&mut cell),
         };
-        let requests = |cell: &Cell| {
-            let events = cell.fixture.world.events();
-            let sent = |event: &&super::world::Event| matches!(event, super::world::Event::Attach(volume, _) if *volume == replacement);
-            events.iter().filter(sent).count()
-        };
         let before = record_of(&cell, replacement);
         assert_eq!(before.events.len(), usize::from(recorded_before));
-        assert_eq!(requests(&cell), 0);
+        assert_eq!(attach_requests(&cell, replacement), 0);
         let survey = cell.survey();
         let held = receipt(&cell, 1).unwrap();
         own_spare_of(&cell);
@@ -3211,7 +3415,7 @@ fn a_flip_after_the_survey_records_and_requests_no_replacement_attach() {
             "{case}"
         );
         assert_eq!(record_of(&cell, replacement), before, "{case}");
-        assert_eq!(requests(&cell), 0, "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
     }
 }
 
@@ -3220,6 +3424,1415 @@ fn replace_verdict(outcomes: &[Outcome]) -> Option<Verdict> {
     (outcomes.iter())
         .find(|outcome| matches!(outcome.step, Step::Replace { .. }))
         .map(|outcome| outcome.verdict)
+}
+
+/// The replacement effect of each outcome among `outcomes` that holds one, whatever its verdict.
+fn replaced(outcomes: &[Outcome]) -> Vec<Replaced> {
+    outcomes
+        .iter()
+        .filter_map(|outcome| outcome.replaced)
+        .collect()
+}
+
+/// ATTACH-ENTRY with a spare named after the survey: the loop surveys a shard record with no spare and a created
+/// replacement before its attach record, or one whose record holds its attach event and whose listing lacks the
+/// instance, another reconciler names a volume the receipt did not create spare, and the actuation of that survey
+/// reads `Moved`, writes no attach event and sends no attach request. The naming leaves the receipt, the target,
+/// the active volume and the reach as the survey read them, so the spare slot alone tells the step's shard read
+/// from the survey's. With no naming, the same actuation writes the attach event or sends the attach request, so
+/// the survey of each case holds the effect the naming stops.
+#[test]
+fn a_spare_named_after_the_survey_records_and_requests_no_replacement_attach() {
+    for (recorded_before, named_after) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let case = format!("recorded before {recorded_before}, named after {named_after}");
+        let (mut cell, _lost) = lost_zone();
+        let replacement = match recorded_before {
+            true => recorded(&mut cell),
+            false => created(&mut cell),
+        };
+        let before = record_of(&cell, replacement);
+        assert_eq!(before.events.len(), usize::from(recorded_before), "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        let survey = cell.survey();
+        let surveyed = cell.shard(1);
+        assert_eq!(surveyed.spare, None, "{case}: the survey reads no spare");
+        let held = receipt(&cell, 1).unwrap();
+        if !named_after {
+            let outcomes = cell.actuate(&survey);
+            let effect = match recorded_before {
+                true => Replaced::Requested(AttachReply::Accepted),
+                false => Replaced::Recorded,
+            };
+            assert_eq!(effects(&outcomes), [effect], "{case}");
+            let events = record_of(&cell, replacement).events.len();
+            assert_eq!(events, 1, "{case}");
+            let requests = attach_requests(&cell, replacement);
+            assert_eq!(requests, usize::from(recorded_before), "{case}");
+            continue;
+        }
+        let other = own_spare_of(&cell);
+        let now = cell.shard(1);
+        assert_eq!(now.spare.map(|(spare, _)| spare), Some(other), "{case}");
+        let named = ShardRecord {
+            spare: now.spare,
+            ..surveyed
+        };
+        assert_eq!(
+            now, named,
+            "{case}: the naming changes the spare slot alone"
+        );
+        assert_eq!(receipt(&cell, 1), Some(held), "{case}: the receipt");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(
+            replace_verdict(&outcomes),
+            Some(Verdict::Wait(Reason::Moved)),
+            "{case}"
+        );
+        assert_eq!(replaced(&outcomes), [], "{case}");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        assert_eq!(cell.shard(1), now, "{case}: the shard record");
+    }
+}
+
+/// The host of shard 1's `Replace` step among `outcomes`.
+fn replace_host(outcomes: &[Outcome]) -> Option<Host> {
+    outcomes.iter().find_map(|outcome| match outcome.step {
+        Step::Replace {
+            shard: at, host, ..
+        } if at == shard(1) => host,
+        _ => None,
+    })
+}
+
+/// ATTACH-ENTRY on the survey's own read: a shard record that names another volume spare under the replacement's
+/// own attaching host, read by the survey of a created replacement before its attach record, or of one whose
+/// record holds its attach event and whose listing lacks the instance, raises `Spare` on each tick, and the
+/// replacement takes no attach event and no attach request. The spare's host is the step's host, so the volume
+/// alone tells the spare from the replacement.
+#[test]
+fn a_surveyed_other_spare_stops_the_replacement_ahead_of_its_attach_record_and_request() {
+    for recorded_before in [false, true] {
+        let case = format!("recorded before {recorded_before}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = match recorded_before {
+            true => recorded(&mut cell),
+            false => created(&mut cell),
+        };
+        let before = record_of(&cell, replacement);
+        assert_eq!(before.events.len(), usize::from(recorded_before), "{case}");
+        let planned = cell.survey();
+        let attacher = planned.plan().steps.iter().find_map(|step| match *step {
+            Step::Replace { host, .. } => host,
+            _ => None,
+        });
+        let attacher = attacher.expect("the replacement's planned host");
+        let other = own_spare_on(&cell, attacher);
+        assert_ne!(other, replacement, "{case}");
+        cell.fixture.world.volume(other, in_use());
+        let named = cell.shard(1);
+        assert_eq!(named.spare, Some((other, attacher)), "{case}");
+        for tick in 0..3 {
+            let (_, outcomes) = cell.tick();
+            assert_eq!(
+                replace_host(&outcomes),
+                Some(attacher),
+                "{case}, tick {tick}"
+            );
+            assert_eq!(
+                replace_verdict(&outcomes),
+                Some(Verdict::Alarm(Reason::Spare)),
+                "{case}, tick {tick}"
+            );
+            assert_eq!(replaced(&outcomes), [], "{case}, tick {tick}");
+        }
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        assert_eq!(cell.shard(1), named, "{case}: the shard record");
+        assert_eq!(named.generation, lost.generation, "{case}");
+    }
+}
+
+/// ATTACH-ENTRY compares the whole spare slot: the loop surveys a shard record with no spare and a replacement
+/// whose record holds its attach event and whose listing lacks the instance, another reconciler names that same
+/// replacement spare under its recorded host, and the actuation of that survey reads `Moved` and sends no attach
+/// request. A step read that refused only another volume would send it.
+#[test]
+fn the_replacement_named_spare_after_the_survey_takes_no_attach_request() {
+    let (mut cell, lost) = lost_zone();
+    let replacement = recorded(&mut cell);
+    let before = record_of(&cell, replacement);
+    let attacher = before.events[0].host;
+    let survey = cell.survey();
+    assert_eq!(cell.shard(1).spare, None, "the survey reads no spare");
+    let held = receipt(&cell, 1).unwrap();
+    let mut peer = peer(&cell);
+    let attached = peer.record_attach(replacement, attacher, before.events[0].era);
+    let target = crate::failover::retire::Target::of(&lost.record);
+    let named = peer.add_spare(shard(1), target, &attached.unwrap());
+    assert!(named.is_ok(), "{named:?}");
+    let now = cell.shard(1);
+    assert_eq!(now.spare, Some((replacement, attacher)));
+    assert_eq!(
+        receipt(&cell, 1),
+        Some(held),
+        "the naming leaves the receipt"
+    );
+    let recorded = record_of(&cell, replacement);
+    let outcomes = cell.actuate(&survey);
+    assert_eq!(
+        replace_verdict(&outcomes),
+        Some(Verdict::Wait(Reason::Moved))
+    );
+    assert_eq!(replaced(&outcomes), []);
+    assert_eq!(attach_requests(&cell, replacement), 0);
+    assert_eq!(record_of(&cell, replacement), recorded);
+    assert_eq!(cell.shard(1), now, "the peer's spare stays");
+}
+
+/// Shards 1 and 3 share an owner. Each has a created replacement ahead of its attach record. When `superseded` is
+/// true, `other` identifies an in-use spare on the shared owner. The zone's other host drains, so the owner alone
+/// can attach the replacements. The owner reports 63 of 64 attachment slots used and the census owes its standby
+/// entry one more, so the plan gives neither replacement a host.
+struct OneSlot {
+    cell: Cell,
+    owner: Host,
+    first: VolumeId,
+    second: VolumeId,
+    other: Option<VolumeId>,
+}
+
+fn gauge(used: u64) -> crate::failover::report::Gauge {
+    crate::failover::report::Gauge::known(used, 64)
+}
+
+/// Each `Replace` step of `survey`'s plan, as its shard number and host.
+fn replace_hosts(survey: &Survey) -> Vec<(u32, Option<Host>)> {
+    let replace = |step: &Step| match *step {
+        Step::Replace { shard, host, .. } => Some((shard.get(), host)),
+        _ => None,
+    };
+    survey.plan().steps.iter().filter_map(replace).collect()
+}
+
+/// The host, verdict and effect of shard `number`'s `Replace` step among `outcomes`.
+fn replace_step(outcomes: &[Outcome], number: u32) -> (Option<Host>, Verdict, Option<Replaced>) {
+    let found = outcomes.iter().find(
+        |outcome| matches!(outcome.step, Step::Replace { shard: at, .. } if at == shard(number)),
+    );
+    let outcome = found.unwrap_or_else(|| panic!("no step of shard {number}: {outcomes:?}"));
+    let Step::Replace { host, .. } = outcome.step else {
+        unreachable!("the step found is a `Replace`");
+    };
+    (host, outcome.verdict, outcome.replaced)
+}
+
+fn one_slot(superseded: bool) -> OneSlot {
+    let mut config = super::config::config_of(8);
+    config.replacements_inflight_max = 2;
+    let mut cell = Cell::with(2, 3, true, config.validate().unwrap());
+    cell.run_until(200, Cell::designated);
+    let before = [cell.shard(1), cell.shard(3)];
+    let owner = before[0].owner;
+    assert_eq!(before[1].owner, owner);
+    let layout = cell.bounds.config().replacement;
+    for lost in &before {
+        open_with(&mut cell, lost, layout, true);
+        cell.fixture.world.volume(lost.active, error());
+    }
+    cell.fixture.headroom.attachments = gauge(63);
+    let first = created(&mut cell);
+    let other = superseded.then(|| {
+        let other = own_spare_on(&cell, owner);
+        cell.fixture.world.volume(other, in_use());
+        other
+    });
+    let made = |cell: &Cell| receipt(cell, 3).and_then(|held| held.phase.volume());
+    for _ in 0..40 {
+        if made(&cell).is_some() {
+            break;
+        }
+        cell.tick();
+    }
+    let second = made(&cell).expect("shard 3's created volume");
+    for volume in [first, second] {
+        assert!(record_of(&cell, volume).events.is_empty(), "{volume:?}");
+    }
+    let peer_host = (1..=cell.fixture.hosts)
+        .map(crate::failover::sim::host)
+        .find(|host| *host != owner);
+    cell.drain(peer_host.unwrap());
+    let full = cell.survey();
+    assert_eq!(
+        replace_hosts(&full),
+        [(1, None), (3, None)],
+        "the census owes the owner's one free slot"
+    );
+    OneSlot {
+        cell,
+        owner,
+        first,
+        second,
+        other,
+    }
+}
+
+/// The hosts of `volume`'s recorded attach events, in order.
+fn attachers(cell: &Cell, volume: VolumeId) -> Vec<Host> {
+    let events = record_of(cell, volume).events;
+    events.iter().map(|event| event.host).collect()
+}
+
+/// Another reconciler retires shard 1's named spare `other`, which leaves the shard record with no spare.
+fn clear_spare(cell: &Cell, other: VolumeId) {
+    use crate::failover::retire::{Retirement, Role, Target, Trigger};
+    let target = Target::of(&cell.shard(1));
+    let request = Retirement::new(other, Role::Spare, target, Trigger::VolumeState).unwrap();
+    let cleared = peer(cell).retire_spare(shard(1), &request);
+    assert!(cleared.is_ok(), "{cleared:?}");
+    assert_eq!(cell.shard(1).spare, None);
+}
+
+/// REPLACE beside ATTACH-ENTRY: with one attachment slot free on the owner, shard 1's step raises `Spare` with no
+/// attach record, and shard 3's step names the owner and writes its attach record there: the replacement that
+/// takes no attach leaves the slot. A plan that charged shard 1's choice would give shard 3 no host.
+#[test]
+fn a_replacement_another_spare_supersedes_leaves_its_host_s_attachment_slot_to_the_next_shard() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        ..
+    } = one_slot(true);
+    cell.fixture.headroom.attachments = gauge(62);
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&survey), [(1, Some(owner)), (3, Some(owner))]);
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (Some(owner), Verdict::Alarm(Reason::Spare), None),
+        "shard 1"
+    );
+    assert_eq!(
+        replace_step(&outcomes, 3),
+        (Some(owner), Verdict::Advance, Some(Replaced::Recorded)),
+        "shard 3"
+    );
+    assert!(record_of(&cell, first).events.is_empty());
+    assert_eq!(attachers(&cell, second), [owner]);
+    assert_eq!(attach_requests(&cell, first), 0);
+}
+
+/// ATTACH-ENTRY on the survey's read, with the surveyed spare cleared ahead of the actuation: the survey reads
+/// shard 1's other spare, and another reconciler retires that spare before the actuation or leaves it. Either way
+/// shard 1's step raises `Spare` and writes no attach event, and shard 3's step writes the one attach record on
+/// the owner.
+#[test]
+fn a_surveyed_spare_cleared_ahead_of_the_actuation_raises_spare_and_writes_no_attach_event() {
+    for cleared in [false, true] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            second,
+            other,
+        } = one_slot(true);
+        cell.fixture.headroom.attachments = gauge(62);
+        let survey = cell.survey();
+        assert_eq!(
+            replace_hosts(&survey),
+            [(1, Some(owner)), (3, Some(owner))],
+            "cleared {cleared}"
+        );
+        if cleared {
+            clear_spare(&cell, other.unwrap());
+        }
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(owner), Verdict::Alarm(Reason::Spare), None),
+            "cleared {cleared}: shard 1"
+        );
+        assert_eq!(
+            replace_step(&outcomes, 3),
+            (Some(owner), Verdict::Advance, Some(Replaced::Recorded)),
+            "cleared {cleared}: shard 3"
+        );
+        assert!(record_of(&cell, first).events.is_empty(), "{cleared}");
+        assert_eq!(attach_requests(&cell, first), 0, "cleared {cleared}");
+        assert_eq!(attachers(&cell, second), [owner], "cleared {cleared}");
+    }
+}
+
+/// `replace_host_of` panics when `survey`'s plan holds no `Replace` step of shard `number`.
+fn replace_host_of(survey: &Survey, number: u32) -> Option<Host> {
+    let hosts = replace_hosts(survey);
+    let found = hosts.iter().find(|(shard, _)| *shard == number);
+    found
+        .unwrap_or_else(|| panic!("no step of shard {number}: {hosts:?}"))
+        .1
+}
+
+fn survey_listing(
+    cell: &mut Cell,
+    host: Host,
+    (number, volume): (u32, VolumeId),
+    role: crate::failover::report::RecordedRole,
+) -> Survey {
+    let listed = VolumeEntry {
+        shard: shard(number),
+        ..crate::failover::report::tests::bare(volume.as_str(), role)
+    };
+    cell.survey_of(|at| match crate::failover::sim::host(at) == host {
+        true => vec![listed],
+        false => Vec::new(),
+    })
+}
+
+fn one_slot_recorded() -> OneSlot {
+    let mut zone = one_slot(false);
+    zone.cell.fixture.headroom.attachments = gauge(62);
+    let (survey, outcomes) = zone.cell.tick();
+    let owner = Some(zone.owner);
+    assert_eq!(replace_hosts(&survey), [(1, owner), (3, None)]);
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (owner, Verdict::Advance, Some(Replaced::Recorded))
+    );
+    assert_eq!(attach_requests(&zone.cell, zone.first), 0);
+    zone
+}
+
+#[test]
+fn a_recorded_replacement_owes_its_host_one_attachment_slot_on_the_next_tick() {
+    let OneSlot {
+        mut cell,
+        owner,
+        second,
+        ..
+    } = one_slot_recorded();
+    let (survey, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&survey), [(1, Some(owner)), (3, None)]);
+    let requested = Replaced::Requested(AttachReply::Accepted);
+    assert_eq!(
+        replace_step(&outcomes, 1),
+        (Some(owner), Verdict::Advance, Some(requested))
+    );
+    assert_eq!(
+        replace_step(&outcomes, 3),
+        (None, Verdict::Wait(Reason::NoCandidate), None)
+    );
+    assert!(record_of(&cell, second).events.is_empty());
+    assert_eq!(attach_requests(&cell, second), 0);
+    cell.fixture.headroom.attachments = gauge(61);
+    let roomier = cell.survey();
+    assert_eq!(
+        replace_hosts(&roomier),
+        [(1, Some(owner)), (3, Some(owner))],
+        "the debt takes one slot"
+    );
+}
+
+#[test]
+fn a_recorded_replacement_s_attachment_slot_goes_to_no_standby_reservation() {
+    let mut cell = Cell::new(4, 3);
+    cell.run_until(200, Cell::designated);
+    let (lost, exposed) = (cell.shard(3), cell.shard(2));
+    let attacher = lost.owner;
+    let standby = exposed.standby.unwrap();
+    assert!(standby != attacher && exposed.owner != attacher);
+    cell.fixture.world.volume(lost.active, error());
+    let mut replacement = None;
+    for _ in 0..60 {
+        let (_, outcomes) = cell.tick();
+        if effects(&outcomes).contains(&Replaced::Recorded) {
+            replacement = receipt(&cell, 3).and_then(|held| held.phase.volume());
+            break;
+        }
+    }
+    let replacement = replacement.expect("shard 3's attach record");
+    assert_eq!(attachers(&cell, replacement), [attacher]);
+    assert_eq!(attach_requests(&cell, replacement), 0);
+    cell.lose(standby.get());
+    cell.fixture.headroom.attachments = gauge(63);
+    let reserved = |survey: &Survey| -> Vec<u32> {
+        let on_attacher = |step: &Step| match *step {
+            Step::Reserve { shard, host, .. } if host == attacher => Some(shard.get()),
+            _ => None,
+        };
+        survey.plan().steps.iter().filter_map(on_attacher).collect()
+    };
+    let exposed_row = |survey: &Survey| {
+        let rows = survey.plan().shards.iter();
+        let row = rows.clone().find(|row| row.shard == shard(2)).unwrap();
+        (row.state, row.blocker)
+    };
+    let mut full = cell.survey();
+    for _ in 0..20 {
+        if exposed_row(&full).1 != Some(Blocker::LossUnconfirmed) {
+            break;
+        }
+        cell.now_us += 10 * S;
+        full = cell.survey();
+    }
+    assert_eq!(
+        exposed_row(&full),
+        (ShardState::NoCandidate, Some(Blocker::Headroom))
+    );
+    assert_eq!(reserved(&full), [0; 0]);
+    cell.fixture.headroom.attachments = gauge(62);
+    let roomier = cell.survey();
+    assert_eq!(reserved(&roomier), [2], "the debt takes one slot");
+}
+
+fn detach_event(cell: &Cell, volume: VolumeId, host: Host) {
+    let mut client = reconciler_client(cell.store());
+    let read = client.read::<VolumeRecord>(Key::Volume(volume)).unwrap();
+    let mut detached = read.value().clone();
+    let era = detached.events[0].era;
+    detached.push(EventKind::Detach, host, era).unwrap();
+    client.replace(&read, detached).unwrap();
+    assert!(record_of(cell, volume).state < VolumeState::Retired);
+}
+
+fn listed_twice(
+    cell: &mut Cell,
+    host: Host,
+    entry: (u32, VolumeId),
+    role: crate::failover::report::RecordedRole,
+) -> [Survey; 2] {
+    let first = survey_listing(cell, host, entry, role);
+    [first, survey_listing(cell, host, entry, role)]
+}
+
+const TICK: u64 = 10 * S;
+
+fn surveys_until_free(cell: &mut Cell, owner: Host) -> u64 {
+    for round in 1..=80 {
+        cell.now_us += TICK;
+        if replace_host_of(&cell.survey(), 3) == Some(owner) {
+            return round;
+        }
+    }
+    panic!("shard 3 takes no host within 80 surveys");
+}
+
+fn requested(cell: &mut Cell) {
+    let (_, outcomes) = cell.tick();
+    let requested = Replaced::Requested(AttachReply::Accepted);
+    assert_eq!(replace_step(&outcomes, 1).2, Some(requested));
+}
+
+/// The step of shard 1 alone, actuated from a survey at the cell's time.
+fn step_of_shard_1(cell: &mut Cell) -> (Option<Host>, Verdict, Option<Replaced>) {
+    let mut survey = cell.survey();
+    let plan = &mut survey.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(1));
+    replace_step(&cell.actuate(&survey), 1)
+}
+
+fn attachments_of(cell: &mut Cell, volume: VolumeId) -> &mut Vec<String> {
+    let rows = cell.fixture.world.volumes.iter_mut();
+    let row = rows.into_iter().find(|row| row.volume == volume);
+    &mut row.expect("the volume's row").attachments
+}
+
+#[test]
+fn a_second_write_of_an_attach_record_keeps_its_debt_s_start() {
+    use crate::failover::sim::host;
+    use crate::failover::zone_loop::plan::Debts;
+    let volume = VolumeId::new("vol-0a").unwrap();
+    let (first, second) = (host(1), host(2));
+    let owed = |debts: &Debts, now_us: u64| {
+        let by_host = debts.by_host(now_us, 100);
+        [first, second].map(|host| by_host.get(&host).copied().unwrap_or_default())
+    };
+    let mut debts = Debts::default();
+    debts.owe(volume, (shard(1), first), 5);
+    debts.owe(volume, (shard(1), first), 50);
+    assert_eq!(owed(&debts, 104), [1, 0]);
+    assert_eq!(
+        owed(&debts, 105),
+        [0, 0],
+        "the bound counts from the first write"
+    );
+    debts.owe(volume, (shard(1), first), 110);
+    assert_eq!(owed(&debts, 110), [0, 0], "a write behind the bound");
+    debts.owe(volume, (shard(1), second), 120);
+    assert_eq!(owed(&debts, 219), [0, 1], "another host's record");
+    assert_eq!(owed(&debts, 220), [0, 0]);
+}
+
+#[test]
+fn an_attach_record_this_loop_wrote_owes_the_slot_while_a_survey_leaves_its_shard_unread() {
+    let OneSlot {
+        mut cell, owner, ..
+    } = one_slot_recorded();
+    list_shard_1(&mut cell, false);
+    assert_eq!(replace_hosts(&cell.survey()), [(3, None)], "omitted");
+    cell.fixture.headroom.attachments = gauge(61);
+    assert_eq!(replace_hosts(&cell.survey()), [(3, Some(owner))]);
+    cell.fixture.headroom.attachments = gauge(62);
+    list_shard_1(&mut cell, true);
+    cell.faults.borrow_mut().unread = Some(Key::Shard(shard(1)));
+    let unread = cell.survey();
+    assert_eq!(replace_host_of(&unread, 3), None, "a failed read");
+    cell.fixture.headroom.attachments = gauge(61);
+    let roomier = cell.survey();
+    cell.faults.borrow_mut().unread = None;
+    assert_eq!(replace_host_of(&roomier, 3), Some(owner));
+}
+
+#[test]
+fn an_attach_record_write_that_returns_an_error_starts_no_debt() {
+    for commit in [false, true] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        cell.fixture.headroom.attachments = gauge(62);
+        cell.fault_next(Arm::Timeout { commit });
+        let (_, outcomes) = cell.tick();
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(replace_step(&outcomes, 1), (Some(owner), unknown, None));
+        assert_eq!(attachers(&cell, first).len(), usize::from(commit));
+        list_shard_1(&mut cell, false);
+        let omitted = cell.survey();
+        assert_eq!(replace_hosts(&omitted), [(3, Some(owner))], "{commit}");
+        if commit {
+            list_shard_1(&mut cell, true);
+            let read = cell.survey();
+            assert_eq!(replace_hosts(&read), [(1, Some(owner)), (3, None)]);
+            list_shard_1(&mut cell, false);
+            assert_eq!(replace_hosts(&cell.survey()), [(3, None)]);
+        }
+    }
+}
+
+#[test]
+fn an_attach_record_another_reconciler_wrote_owes_the_slot_from_the_survey_that_reads_it() {
+    let era = crate::failover::records::ERA;
+    for unused in [true, false] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot(false);
+        cell.fixture.headroom.attachments = gauge(62);
+        peer(&cell).record_attach(first, owner, era).unwrap();
+        if !unused {
+            detach_event(&cell, first, owner);
+        }
+        let third = if unused { None } else { Some(owner) };
+        let surveyed = cell.survey();
+        assert_eq!(replace_hosts(&surveyed), [(1, Some(owner)), (3, third)]);
+        list_shard_1(&mut cell, false);
+        assert_eq!(replace_hosts(&cell.survey()), [(3, third)], "{unused}");
+        cell.fixture.headroom.attachments = gauge(61);
+        assert_eq!(replace_hosts(&cell.survey()), [(3, Some(owner))]);
+    }
+}
+
+#[test]
+fn a_debt_stands_on_the_first_listing_behind_a_detach_event_of_its_record() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    detach_event(&cell, first, owner);
+    cell.now_us += TICK;
+    assert_eq!(replace_host_of(&cell.survey(), 3), None);
+}
+
+#[test]
+fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_known_gauge() {
+    use crate::failover::report::{Gauge, RecordedRole};
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let held = [(1, Some(owner)), (3, None)];
+    let free = [(1, Some(owner)), (3, Some(owner))];
+    let role = RecordedRole::Unrecorded;
+    cell.fixture.headroom.attachments = Gauge::Unavailable;
+    listed_twice(&mut cell, owner, (1, first), role);
+    cell.fixture.headroom.attachments = gauge(62);
+    assert_eq!(replace_hosts(&cell.survey()), held, "an unavailable gauge");
+    let active = cell.shard(1).active;
+    for wrong in listed_twice(&mut cell, owner, (1, active), role) {
+        assert_eq!(replace_hosts(&wrong), held, "another volume of the shard");
+    }
+    let peer_host = (1..=cell.fixture.hosts)
+        .map(crate::failover::sim::host)
+        .find(|host| *host != owner)
+        .unwrap();
+    for wrong in listed_twice(&mut cell, peer_host, (1, first), role) {
+        assert_eq!(replace_hosts(&wrong), held, "another host's report");
+    }
+    let once = survey_listing(&mut cell, owner, (1, first), role);
+    assert_eq!(replace_hosts(&once), held, "the first report");
+    cell.silent.push(owner.get());
+    let reread = cell.survey();
+    cell.silent.pop();
+    assert_eq!(replace_hosts(&reread), held, "the same report read again");
+    cell.fixture.reboot(owner.get());
+    let rebooted = survey_listing(&mut cell, owner, (1, first), role);
+    assert_eq!(replace_hosts(&rebooted), held, "a report of another boot");
+    assert_eq!(replace_hosts(&cell.survey()), held, "no entry");
+    let twice = survey_listing(&mut cell, owner, (1, first), role);
+    assert_eq!(replace_hosts(&twice), free, "the boot's second report");
+    let instance = super::directory::instance(owner.get());
+    cell.fixture.world.detach(first, instance);
+    for round in 0..3 {
+        cell.now_us += TICK;
+        let later = cell.survey();
+        assert_eq!(
+            replace_hosts(&later),
+            free,
+            "survey {round} behind the count"
+        );
+    }
+}
+
+#[test]
+fn a_named_spare_its_host_reports_owes_no_slot_on_the_surveys_behind_the_count() {
+    use crate::failover::report::RecordedRole;
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let (_, outcomes) = cell.tick();
+    assert_eq!(replace_step(&outcomes, 1).2, Some(Replaced::Named));
+    assert_eq!(cell.shard(1).spare, Some((first, owner)));
+    let held = [(1, Some(owner)), (3, None)];
+    let free = [(1, Some(owner)), (3, Some(owner))];
+    let role = RecordedRole::Unrecorded;
+    let [once, twice] = listed_twice(&mut cell, owner, (1, first), role);
+    assert_eq!(replace_hosts(&once), held);
+    assert_eq!(replace_hosts(&twice), free);
+    for round in 0..4 {
+        let later = match round % 2 {
+            0 => cell.survey(),
+            _ => survey_listing(&mut cell, owner, (1, first), role),
+        };
+        assert_eq!(replace_hosts(&later), free, "survey {round}");
+    }
+    list_shard_1(&mut cell, false);
+    assert_eq!(replace_hosts(&cell.survey()), [(3, Some(owner))]);
+    list_shard_1(&mut cell, true);
+    assert_eq!(replace_hosts(&cell.survey()), free, "listed again");
+    assert_eq!(cell.shard(1).spare, Some((first, owner)));
+}
+
+#[test]
+fn a_debt_ends_when_its_receipt_is_no_longer_pending() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    for _ in 0..12 {
+        let (survey, outcomes) = cell.tick();
+        assert_eq!(replace_host_of(&survey, 3), None);
+        if effects(&outcomes).contains(&Replaced::Flipped) {
+            break;
+        }
+    }
+    let flipped = cell.shard(1);
+    assert_eq!((flipped.owner, flipped.active), (owner, first));
+    assert_eq!(replace_hosts(&cell.survey()), [(3, Some(owner))]);
+}
+
+#[test]
+fn a_debt_ends_on_the_second_of_two_listings_a_settle_time_apart_that_omit_the_host_s_instance() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let held = [(1, Some(owner)), (3, None)];
+    let free = [(1, Some(owner)), (3, Some(owner))];
+    let settle_us = cell.bounds.config().detach_settle_us;
+    assert_eq!(replace_hosts(&cell.survey()), held, "attached");
+    let instance = super::directory::instance(owner.get());
+    cell.fixture.world.detach(first, instance);
+    cell.fixture.world.faults.volumes = true;
+    for round in 0..settle_us / TICK + 2 {
+        cell.now_us += TICK;
+        assert_eq!(
+            replace_hosts(&cell.survey()),
+            held,
+            "failed listing {round}"
+        );
+    }
+    cell.fixture.world.faults.volumes = false;
+    cell.now_us += TICK;
+    let first_us = cell.now_us;
+    assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
+    while cell.now_us + TICK < first_us + settle_us {
+        cell.now_us += TICK;
+        assert_eq!(
+            replace_hosts(&cell.survey()),
+            held,
+            "inside the settle time"
+        );
+    }
+    cell.now_us = first_us + settle_us;
+    cell.fixture.world.faults.volumes = true;
+    assert_eq!(
+        replace_hosts(&cell.survey()),
+        held,
+        "a failed second listing"
+    );
+    cell.fixture.world.faults.volumes = false;
+    assert_eq!(replace_hosts(&cell.survey()), free, "the second listing");
+}
+
+#[test]
+fn a_listing_that_shows_the_instance_between_two_that_omit_it_starts_the_pair_again() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    requested(&mut cell);
+    let held = [(1, Some(owner)), (3, None)];
+    let free = [(1, Some(owner)), (3, Some(owner))];
+    let settle_us = cell.bounds.config().detach_settle_us;
+    let instance = super::directory::instance(owner.get());
+    let absent_until = |cell: &mut Cell, end_us: u64| {
+        while cell.now_us + TICK < end_us {
+            cell.now_us += TICK;
+            assert_eq!(replace_hosts(&cell.survey()), held, "{}", cell.now_us);
+        }
+    };
+    assert_eq!(replace_hosts(&cell.survey()), held, "attached");
+    cell.fixture.world.detach(first, instance);
+    cell.now_us += TICK;
+    let first_us = cell.now_us;
+    assert_eq!(replace_hosts(&cell.survey()), held, "the first listing");
+    absent_until(&mut cell, first_us + settle_us);
+    cell.now_us = first_us + settle_us;
+    let unreadable = String::new();
+    *attachments_of(&mut cell, first) = vec![unreadable.clone(), instance.as_str().to_owned()];
+    let sighted = cell.survey();
+    assert_eq!(
+        replace_hosts(&sighted),
+        held,
+        "beside an unreadable identifier"
+    );
+    *attachments_of(&mut cell, first) = vec![unreadable];
+    assert_eq!(replace_hosts(&cell.survey()), held, "an unreadable row");
+    attachments_of(&mut cell, first).clear();
+    cell.now_us += TICK;
+    let second_us = cell.now_us;
+    assert_eq!(replace_hosts(&cell.survey()), held, "the pair starts again");
+    absent_until(&mut cell, second_us + settle_us);
+    cell.now_us = second_us + settle_us;
+    assert_eq!(replace_hosts(&cell.survey()), free);
+}
+
+#[test]
+fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_again() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    let settle_us = cell.bounds.config().detach_settle_us;
+    let instance = super::directory::instance(owner.get());
+    cell.now_us += TICK;
+    let first_us = cell.now_us;
+    let omitted = cell.survey();
+    assert_eq!(replace_host_of(&omitted, 3), None, "the first listing");
+    cell.fixture.world.attach(first, instance);
+    let step = replace_step(&cell.actuate(&omitted), 1);
+    assert_eq!(step.2, Some(Replaced::Named), "the step read the instance");
+    cell.fixture.world.detach(first, instance);
+    cell.now_us = first_us + settle_us;
+    let second = cell.survey();
+    assert_eq!(replace_host_of(&second, 3), None, "a settle time later");
+}
+
+#[test]
+fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() {
+    use crate::failover::zone_loop::sources::AttachRefusal;
+    let unknown = AttachFault::Unknown { attached: true };
+    let refused = AttachReply::Refused(AttachRefusal::Other);
+    for (fault, reply, stands) in [
+        (None, AttachReply::Accepted, true),
+        (Some(AttachFault::Listed), AttachReply::AlreadyListed, true),
+        (Some(unknown), AttachReply::Unknown, true),
+        (Some(AttachFault::Refuse), refused, false),
+    ] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let settle_us = cell.bounds.config().detach_settle_us;
+        cell.now_us += TICK;
+        let first_us = cell.now_us;
+        let listed = replace_host_of(&cell.survey(), 3);
+        assert_eq!(listed, None, "{reply:?}: the first listing");
+        while cell.now_us + 2 * TICK < first_us + settle_us {
+            cell.now_us += TICK;
+            assert_eq!(replace_host_of(&cell.survey(), 3), None, "{reply:?}");
+        }
+        cell.now_us = first_us + settle_us - TICK;
+        cell.fixture.world.faults.attach.extend(fault);
+        let (_, outcomes) = cell.tick();
+        let requested = Some(Replaced::Requested(reply));
+        assert_eq!(replace_step(&outcomes, 1).2, requested, "{reply:?}");
+        attachments_of(&mut cell, first).clear();
+        assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
+        let host = if stands { None } else { Some(owner) };
+        let behind = replace_host_of(&cell.survey(), 3);
+        assert_eq!(behind, host, "{reply:?}: one tick behind the request");
+    }
+}
+
+#[test]
+fn no_debt_charges_its_host_past_debt_max_us_whatever_the_loop_reads() {
+    use crate::failover::report::RecordedRole;
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    let started_us = cell.now_us - TICK;
+    let max_us = cell.bounds.config().debt_max_us;
+    let other = own_spare_on(&cell, owner);
+    cell.fixture.world.volume(other, in_use());
+    let instance = super::directory::instance(owner.get());
+    cell.fixture.world.attach(first, instance);
+    let third = |cell: &mut Cell, round: u64| {
+        list_shard_1(cell, round % 4 != 1);
+        cell.fixture.world.faults.volumes = round % 4 == 2;
+        let unread = (round % 4 == 3).then_some(Key::Shard(shard(1)));
+        cell.faults.borrow_mut().unread = unread;
+        cell.fixture.reboot(owner.get());
+        let role = RecordedRole::Unrecorded;
+        let survey = survey_listing(cell, owner, (1, first), role);
+        cell.faults.borrow_mut().unread = None;
+        replace_host_of(&survey, 3)
+    };
+    let mut round = 0;
+    while cell.now_us < started_us + max_us {
+        assert_eq!(third(&mut cell, round), None, "survey {round}");
+        if round % 4 == 0 {
+            let (host, _, effect) = step_of_shard_1(&mut cell);
+            assert_eq!((host, effect), (Some(owner), None), "survey {round}");
+        }
+        cell.now_us += TICK;
+        round += 1;
+    }
+    assert_eq!(cell.now_us, started_us + max_us);
+    assert!(round > 80, "{round} surveys");
+    for _ in 0..2 * max_us / TICK {
+        assert_eq!(third(&mut cell, round), Some(owner), "survey {round}");
+        cell.now_us += TICK;
+        round += 1;
+    }
+    assert_eq!(attach_requests(&cell, first), 0);
+}
+
+#[test]
+fn an_attach_record_whose_debt_ended_on_absent_listings_starts_no_second_debt() {
+    for history in ["unrequested", "superseded", "named"] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let stopped = match history {
+            "named" => Verdict::Alarm(Reason::Foreign),
+            _ => Verdict::Alarm(Reason::Spare),
+        };
+        if history != "unrequested" {
+            requested(&mut cell);
+        }
+        let other = (history != "named").then(|| {
+            let other = own_spare_on(&cell, owner);
+            cell.fixture.world.volume(other, in_use());
+            other
+        });
+        let (_, outcomes) = cell.tick();
+        match history {
+            "named" => assert_eq!(replace_step(&outcomes, 1).2, Some(Replaced::Named)),
+            _ => assert_eq!(replace_step(&outcomes, 1), (Some(owner), stopped, None)),
+        }
+        let instance = super::directory::instance(owner.get());
+        cell.fixture.world.detach(first, instance);
+        let held = [(1, Some(owner)), (3, None)];
+        let free = [(1, Some(owner)), (3, Some(owner))];
+        assert_eq!(replace_hosts(&cell.survey()), held, "{history}");
+        let settle = cell.bounds.config().detach_settle_us / TICK;
+        let rounds = surveys_until_free(&mut cell, owner);
+        assert!(
+            (settle - 1..=settle).contains(&rounds),
+            "{history}: {rounds}"
+        );
+        let requests = attach_requests(&cell, first);
+        for round in 0..3 {
+            assert_eq!(step_of_shard_1(&mut cell), (Some(owner), stopped, None));
+            cell.now_us += TICK;
+            let later = cell.survey();
+            assert_eq!(replace_hosts(&later), free, "{history}: survey {round}");
+        }
+        assert_eq!(attach_requests(&cell, first), requests, "{history}");
+        let Some(other) = other else {
+            continue;
+        };
+        clear_spare(&cell, other);
+        assert_eq!(replace_hosts(&cell.survey()), free, "{history}: due again");
+        let sent = Replaced::Requested(AttachReply::Accepted);
+        assert_eq!(step_of_shard_1(&mut cell).2, Some(sent), "{history}");
+        assert_eq!(attach_requests(&cell, first), requests + 1, "{history}");
+        cell.now_us += TICK;
+        assert_eq!(replace_hosts(&cell.survey()), free, "{history}: requested");
+    }
+}
+
+#[test]
+fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses() {
+    use crate::failover::rollout::{Bounds, MoveId};
+    for case in ["lost", "draining", "moving"] {
+        let (mut cell, lost) = lost_zone();
+        let replacement = created(&mut cell);
+        cell.fault_next(Arm::Timeout { commit: false });
+        let (survey, outcomes) = cell.tick();
+        let first = replace_host_of(&survey, 1).expect("the plan chose a host");
+        assert_eq!(first, lost.owner);
+        let unknown = Verdict::Wait(Reason::Unknown);
+        assert_eq!(replace_step(&outcomes, 1), (Some(first), unknown, None));
+        match case {
+            "lost" => cell.lose(first.get()),
+            "draining" => cell.drain(first),
+            _ => {
+                let gate = StandbyGate::qualified();
+                let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+                let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+                assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
+                let moves = vec![(first, MoveId::new([7; 16]))];
+                let restored = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+                assert_eq!(restored, Some(Ok(())));
+            }
+        }
+        let mut moved = None;
+        for _ in 0..20 {
+            let (survey, outcomes) = cell.tick();
+            let host = replace_hosts(&survey).first().and_then(|step| step.1);
+            if host.is_some_and(|host| host != first) {
+                moved = Some((host, replace_step(&outcomes, 1)));
+                break;
+            }
+            assert!(record_of(&cell, replacement).events.is_empty(), "{case}");
+        }
+        let (host, step) = moved.unwrap_or_else(|| panic!("{case}: the plan names no other host"));
+        let recorded = (host, Verdict::Advance, Some(Replaced::Recorded));
+        assert_eq!(step, recorded, "{case}");
+        assert_eq!(attachers(&cell, replacement), [host.unwrap()], "{case}");
+    }
+}
+
+#[test]
+fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation() {
+    let mut cell = Cell::with(2, 3, true, super::config::config_of(8).validate().unwrap());
+    cell.run_until(200, Cell::designated);
+    let lost = cell.shard(1);
+    let standby = lost.standby.unwrap();
+    let census = super::actuate::census_of(cell.store()).unwrap();
+    let named: Vec<u32> = (1..=3)
+        .filter(|&number| census.slot(shard(number)).map(|slot| slot.host) == Some(standby))
+        .collect();
+    assert_eq!(named, [1, 3], "the census names the standby for two shards");
+    let layout = cell.bounds.config().replacement;
+    open_with(&mut cell, &lost, layout, true);
+    cell.fixture.world.volume(lost.active, error());
+    cell.drain(lost.owner);
+    cell.fixture.headroom.attachments = gauge(63);
+    let replacement = created(&mut cell);
+    assert!(record_of(&cell, replacement).events.is_empty());
+    cell.fixture.headroom.attachments = gauge(62);
+    let one_free = cell.survey();
+    assert_eq!(replace_hosts(&one_free), [(1, None)]);
+    cell.fixture.headroom.attachments = gauge(61);
+    let two_free = cell.survey();
+    assert_eq!(replace_hosts(&two_free), [(1, Some(standby))]);
+}
+
+/// The handoff targets shard 2 to isolate the gate's response to shard 1's replacement. The deploy phase of the
+/// next actuation determines whether the gate holds shard 2's handoff.
+fn queue_handoff(cell: &mut Cell) {
+    use crate::failover::report::ExitOperation;
+    use crate::failover::rollout::{Bounds, Command};
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    let opened = cell.zone.open_served(&gate, bounds, deadline, 100);
+    assert_eq!(opened, Ok(()));
+    let rebuilt = cell
+        .zone
+        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let unrelated = cell.shard(2);
+    let handoff = Command::Handoff {
+        id: ExitOperation::new([7; 16]).unwrap(),
+        shard: unrelated.shard,
+        generation: unrelated.generation,
+        attempts: unrelated.attempts,
+    };
+    cell.zone.command(handoff).unwrap();
+}
+
+/// REPLACE and the deploy phase: shard 1 holds a created replacement with no attach event, and the gate takes a
+/// handoff of shard 2 on the tick whose plan names that replacement's host. With no other spare the step writes
+/// the replacement's attach record, the deploy phase reads it as a designation and the gate refuses the handoff
+/// `Enrolling`. With another spare named under that host the step keeps its host and raises `Spare`, the deploy
+/// phase reads no designation and the gate admits the handoff.
+#[test]
+fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    for superseded in [false, true] {
+        let case = format!("superseded {superseded}");
+        let (mut cell, _lost) = lost_zone();
+        let replacement = created(&mut cell);
+        queue_handoff(&mut cell);
+        let planned = cell.survey();
+        let attacher = replace_hosts(&planned)[0]
+            .1
+            .expect("the replacement's host");
+        if superseded {
+            let other = own_spare_on(&cell, attacher);
+            cell.fixture.world.volume(other, in_use());
+        }
+        let survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(replace_host(&outcomes), Some(attacher), "{case}");
+        assert_eq!(cell.zone.designates(&survey), !superseded, "{case}");
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        if superseded {
+            assert_eq!(
+                replace_verdict(&outcomes),
+                Some(Verdict::Alarm(Reason::Spare)),
+                "{case}"
+            );
+            assert!(
+                matches!(decisions[..], [Decision::Admitted(_)]),
+                "{case}: {decisions:?}"
+            );
+            assert!(record_of(&cell, replacement).events.is_empty(), "{case}");
+        } else {
+            assert_eq!(effects(&outcomes), [Replaced::Recorded], "{case}");
+            assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
+        }
+    }
+}
+
+/// PLANNED-HOST: actuation uses the surveyed host; the next survey incorporates a peer's later attach event.
+/// The gate bases handoff admission on the survey's designation.
+#[test]
+fn an_attach_event_written_after_the_survey_acts_on_the_planned_host_alone() {
+    use crate::failover::records::ERA;
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Row {
+        Requests,
+        Names,
+        Differs,
+        DiffersNames,
+        Same,
+    }
+    let rows = [
+        Row::Requests,
+        Row::Names,
+        Row::Differs,
+        Row::DiffersNames,
+        Row::Same,
+    ];
+    for row in rows {
+        let case = format!("{row:?}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = created(&mut cell);
+        queue_handoff(&mut cell);
+        let owner = lost.owner;
+        let another = (1..=cell.fixture.hosts)
+            .map(crate::failover::sim::host)
+            .find(|host| *host != owner);
+        let (planned, recorded) = match row {
+            Row::Requests | Row::Names => (None, owner),
+            Row::Differs | Row::DiffersNames => (Some(owner), another.unwrap()),
+            Row::Same => (Some(owner), owner),
+        };
+        let listed = super::directory::instance(recorded.get());
+        if planned.is_none() {
+            cell.fixture.headroom.attachments = gauge(64);
+        }
+        if row == Row::Names {
+            cell.fixture.world.attach(replacement, listed);
+        }
+        let survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        assert_eq!(replace_hosts(&survey), [(1, planned)], "{case}");
+        assert_eq!(cell.zone.designates(&survey), planned.is_some(), "{case}");
+        let written = peer(&cell).record_attach(replacement, recorded, ERA);
+        assert!(written.is_ok(), "{case}: {written:?}");
+        if row == Row::DiffersNames {
+            cell.fixture.world.attach(replacement, listed);
+        }
+        let before = record_of(&cell, replacement);
+        assert_eq!(attachers(&cell, replacement), [recorded], "{case}");
+        let sent = |cell: &Cell| {
+            let calls = cell.attach_calls().into_iter();
+            let ours = calls.filter(|(volume, _)| *volume == replacement);
+            ours.map(|(_, instance)| instance).collect::<Vec<_>>()
+        };
+        let outcomes = cell.actuate(&survey);
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        match planned {
+            None => assert!(
+                matches!(decisions[..], [Decision::Admitted(_)]),
+                "{case}: {decisions:?}"
+            ),
+            Some(_) => assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}"),
+        }
+        let requested = Some(Replaced::Requested(AttachReply::Accepted));
+        if row == Row::Same {
+            let acted = (planned, Verdict::Advance, requested);
+            assert_eq!(replace_step(&outcomes, 1), acted, "{case}");
+            assert_eq!(sent(&cell), [listed], "{case}");
+            continue;
+        }
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (planned, Verdict::Wait(Reason::Moved), None),
+            "{case}"
+        );
+        assert_eq!(sent(&cell), [], "{case}");
+        assert_eq!(cell.shard(1).spare, None, "{case}");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        cell.after_actuate();
+        let next = super::deploy::surveyed_as(&mut cell, |_| {});
+        assert_eq!(replace_hosts(&next), [(1, Some(recorded))], "{case}");
+        assert!(cell.zone.designates(&next), "{case}");
+        let outcomes = cell.actuate(&next);
+        let names = matches!(row, Row::Names | Row::DiffersNames);
+        let effect = match names {
+            true => Some(Replaced::Named),
+            false => requested,
+        };
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(recorded), Verdict::Advance, effect),
+            "{case}"
+        );
+        match names {
+            true => assert_eq!(cell.shard(1).spare, Some((replacement, recorded)), "{case}"),
+            false => assert_eq!(sent(&cell), [listed], "{case}"),
+        }
+    }
+}
+
+/// A retired replacement keeps its step, its host and its `Foreign` alarm, and the gate admits shard 2's handoff.
+/// When the survey lacks the replacement record, the gate counts the step as a designation.
+#[test]
+fn a_retired_replacement_holds_no_handoff_of_another_shard() {
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    for retired in [false, true] {
+        let case = format!("retired {retired}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = attached(&mut cell);
+        let attacher = record_of(&cell, replacement).events[0].host;
+        if retired {
+            cell.fixture.world.attach(replacement, foreign);
+            let (_, outcomes) = cell.tick();
+            let rejected = (
+                Some(attacher),
+                Verdict::Alarm(Reason::Foreign),
+                Some(Replaced::Rejected),
+            );
+            assert_eq!(replace_step(&outcomes, 1), rejected, "{case}");
+            cell.fixture.world.detach(replacement, foreign);
+        }
+        let state = record_of(&cell, replacement).state;
+        assert_eq!(state == VolumeState::Retired, retired, "{case}: {state:?}");
+        queue_handoff(&mut cell);
+        let survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        assert_eq!(replace_hosts(&survey), [(1, Some(attacher))], "{case}");
+        assert_eq!(cell.zone.designates(&survey), !retired, "{case}");
+        let mut unread = survey.clone();
+        let view = unread.edit().observation.zone.as_mut().unwrap();
+        let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
+        let Ok(Some(records)) = &mut seen.unwrap().records else {
+            panic!("{case}: the survey read shard 1");
+        };
+        assert_eq!(
+            records.replacement.take().map(|held| held.volume),
+            Some(replacement),
+            "{case}"
+        );
+        assert!(cell.zone.designates(&unread), "{case}: a missing record");
+        let mut named = survey.clone();
+        let view = named.edit().observation.zone.as_mut().unwrap();
+        let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
+        let Ok(Some(records)) = &mut seen.unwrap().records else {
+            panic!("{case}: the survey read shard 1");
+        };
+        records.spare = records.replacement.take();
+        records.record.spare = Some((replacement, attacher));
+        assert_eq!(
+            cell.zone.designates(&named),
+            !retired,
+            "{case}: named spare"
+        );
+        let outcomes = cell.actuate(&survey);
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        if !retired {
+            assert_eq!(effects(&outcomes), [Replaced::Named], "{case}");
+            assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
+            continue;
+        }
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(attacher), Verdict::Alarm(Reason::Foreign), None),
+            "{case}"
+        );
+        assert!(
+            matches!(decisions[..], [Decision::Admitted(_)]),
+            "{case}: {decisions:?}"
+        );
+        let now = cell.shard(1);
+        assert_eq!(
+            (now.generation, now.spare),
+            (lost.generation, None),
+            "{case}"
+        );
+        assert_eq!(
+            receipt(&cell, 1).and_then(|held| held.phase.volume()),
+            Some(replacement),
+            "{case}: the receipt keeps the retired volume as created"
+        );
+    }
+}
+
+/// The gate admits shard 2's handoff when one condition of the survey blocks shard 1's hosted replacement step: a
+/// receipt past the next generation, a loss short of its run of complete views, or an attaching host the view
+/// refuses.
+#[test]
+fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
+    use crate::failover::zone_loop::plan::{complete_loss, next_generation};
+    use crate::failover::zone_loop::replace::admits;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Row {
+        Acts,
+        Ahead,
+        Unconfirmed,
+        Attacher,
+    }
+    for row in [Row::Acts, Row::Ahead, Row::Unconfirmed, Row::Attacher] {
+        let case = format!("{row:?}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = created(&mut cell);
+        let before = record_of(&cell, replacement);
+        if row == Row::Unconfirmed {
+            let unknown = condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData);
+            cell.fixture.world.volume(volume(2), unknown);
+            let (_, outcomes) = cell.tick();
+            let waited = replace_verdict(&outcomes);
+            assert_eq!(waited, Some(Verdict::Wait(Reason::Unconfirmed)), "{case}");
+            cell.fixture.world.volume(volume(2), in_use());
+        }
+        queue_handoff(&mut cell);
+        let mut survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        if row == Row::Ahead {
+            let view = survey.edit().observation.zone.as_mut().unwrap();
+            let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
+            let Ok(Some(records)) = &mut seen.unwrap().records else {
+                panic!("{case}: the survey read shard 1");
+            };
+            let ahead = lost.generation.get() + 2;
+            records.receipt.as_mut().unwrap().request.generation =
+                crate::net::ownership::ShardGeneration::new(ahead).unwrap();
+        }
+        if row == Row::Attacher {
+            let view = survey.edit().observation.zone.as_mut().unwrap();
+            let owner = view
+                .hosts
+                .iter_mut()
+                .find(|seen| seen.entry.host == lost.owner);
+            owner.unwrap().verdict = HostEvidence::Lost;
+        }
+        assert_eq!(replace_hosts(&survey), [(1, Some(lost.owner))], "{case}");
+        let view = survey.observation().zone.as_ref().unwrap();
+        let held = records(view, shard(1)).unwrap();
+        let needed = loss_run(cell.bounds.config().loss_ticks);
+        let stops = (
+            !next_generation(&held.record, held.receipt.as_ref().unwrap()),
+            !complete_loss(&held.judgement, needed),
+            admits(view, &held.record, lost.owner).is_some(),
+        );
+        let expected = (
+            row == Row::Ahead,
+            row == Row::Unconfirmed,
+            row == Row::Attacher,
+        );
+        assert_eq!(stops, expected, "{case}: one stop a row");
+        assert_eq!(cell.zone.designates(&survey), row == Row::Acts, "{case}");
+        let outcomes = cell.actuate(&survey);
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        let verdict = match row {
+            Row::Acts => {
+                assert_eq!(effects(&outcomes), [Replaced::Recorded], "{case}");
+                assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
+                continue;
+            }
+            Row::Ahead => Verdict::Alarm(Reason::Step(ReconcileError::Conflict)),
+            Row::Unconfirmed => Verdict::Wait(Reason::Unconfirmed),
+            Row::Attacher => Verdict::Alarm(Reason::Attacher),
+        };
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(lost.owner), verdict, None),
+            "{case}"
+        );
+        assert!(
+            matches!(decisions[..], [Decision::Admitted(_)]),
+            "{case}: {decisions:?}"
+        );
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        let now = cell.shard(1);
+        assert_eq!(
+            (now.generation, now.spare),
+            (lost.generation, None),
+            "{case}"
+        );
+    }
 }
 
 /// CORRELATED-HOLD with a hold that latches after the survey, for each effect on a created replacement: the attach
@@ -3454,7 +5067,7 @@ fn a_flip_another_reconciler_committed_is_not_reported_as_this_step_s() {
     let survey = cell.survey();
     assert!(
         survey
-            .plan
+            .plan()
             .steps
             .iter()
             .any(|step| matches!(step, Step::Replace { .. })),
@@ -3756,7 +5369,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
         crate::failover::report::status::health_at(Some(crate::failover::loss::Health::Lost));
     let others_of = |cell: &mut Cell, number: u32| {
         let survey = cell.survey();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         let found = view.shards.iter().find(|held| held.shard == shard(number));
         let records = found.unwrap().records.as_ref().unwrap().as_ref().unwrap();
         records.judgement.others
@@ -3827,7 +5440,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
     assert_eq!(unnamed, controls::volume_unnamed(), "volume-unnamed");
     assert_eq!(record_of(&cell, lost.active).state, VolumeState::Active);
     let (survey, _) = cell.tick();
-    let plan = (survey.plan.shards.iter()).find(|plan| plan.shard == shard(2));
+    let plan = (survey.plan().shards.iter()).find(|plan| plan.shard == shard(2));
     let plan = plan.unwrap();
     assert_eq!(
         (plan.state, plan.blocker),
@@ -3877,7 +5490,7 @@ fn a_crash_between_the_flip_and_the_retirement_strands_the_displaced_volume() {
 fn a_planted_step_starts_no_receipt_on_an_incomplete_view() {
     let (mut cell, _lost) = lost_zone();
     let judged = |survey: &crate::failover::zone_loop::plan::Survey| {
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         view.shards[0]
             .records
             .as_ref()
@@ -3902,8 +5515,8 @@ fn a_planted_step_starts_no_receipt_on_an_incomplete_view() {
     let now = judged(&survey);
     assert!(now.confirmed && !now.complete && now.others == 0, "{now:?}");
     let replaces = |step: &Step| matches!(step, Step::Replace { .. });
-    assert!(!survey.plan.steps.iter().any(replaces));
-    survey.plan.steps.push(Step::Replace {
+    assert!(!survey.plan().steps.iter().any(replaces));
+    survey.edit().plan.steps.push(Step::Replace {
         shard: shard(1),
         target: crate::failover::retire::Target::of(&cell.shard(1)),
         host: None,
@@ -4046,16 +5659,16 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
                     assert!(released.unwrap().value().released);
                 }
             }
-            if !moved(&cell, 2) {
-                let first = Some(Key::Shard(shard(2)));
-                fail_next_write_to(&cell, Key::Volume(before[1].active), first);
+            if !moved(&cell, 1) {
+                let first = Some(Key::Shard(shard(1)));
+                fail_next_write_to(&cell, Key::Volume(before[0].active), first);
             } else {
                 *cell.hook.borrow_mut() = None;
                 *cell.after.borrow_mut() = None;
                 cell.faults.borrow_mut().at = None;
             }
             let pending =
-                moved(&cell, 2) && record_of(&cell, before[1].active).state != VolumeState::Retired;
+                moved(&cell, 1) && record_of(&cell, before[0].active).state != VolumeState::Retired;
             let calls_before = calls(&cell) + cell.attach_calls().len();
             let (_, outcomes) = cell.tick();
             let sent = calls(&cell) + cell.attach_calls().len() - calls_before;
@@ -4084,7 +5697,7 @@ fn replacement_steps_share_the_tick_s_write_and_call_budgets() {
             over_budget += (outcomes.iter())
                 .filter(|outcome| outcome.verdict == Verdict::Wait(Reason::Budget))
                 .count();
-            let retired = record_of(&cell, before[1].active).state == VolumeState::Retired;
+            let retired = record_of(&cell, before[0].active).state == VolumeState::Retired;
             if pending && wrote == 1 {
                 waited += 1;
                 retried_beside_a_write += usize::from(retired);
@@ -4141,7 +5754,7 @@ fn a_correlated_hold_is_written_on_a_tick_whose_budget_is_spent() {
         panic!("no receipt of shard {number} within 40 ticks");
     };
     let correlated = |survey: &Survey, number: u32| {
-        let shards = &survey.observation.zone.as_ref().unwrap().shards;
+        let shards = &survey.observation().zone.as_ref().unwrap().shards;
         let view = shards.iter().find(|view| view.shard == shard(number));
         let records = view.and_then(|view| view.records.as_ref().ok()?.as_ref());
         records.is_some_and(|records| records.judgement.others > 0 && records.judgement.confirmed)
@@ -4248,12 +5861,12 @@ fn a_replacement_host_below_the_era_floor_records_no_attach() {
     let (mut cell, _lost) = lost_zone();
     let replacement = created(&mut cell);
     let mut survey = cell.survey();
-    let planned = survey.plan.steps.iter().find_map(|step| match *step {
+    let planned = survey.plan().steps.iter().find_map(|step| match *step {
         Step::Replace { host, .. } => host,
         _ => None,
     });
     let planned = planned.expect("the plan chose the replacement's host");
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let held = (view.hosts.iter_mut()).find(|held| held.entry.host == planned);
     let report = held.unwrap().report.as_mut().unwrap();
     std::sync::Arc::make_mut(report).host.build.era = crate::failover::records::MIN_ERA - 1;
@@ -4276,12 +5889,12 @@ fn a_replacement_host_the_view_reads_lost_records_no_attach() {
     let (mut cell, _lost) = lost_zone();
     let replacement = created(&mut cell);
     let mut survey = cell.survey();
-    let planned = survey.plan.steps.iter().find_map(|step| match *step {
+    let planned = survey.plan().steps.iter().find_map(|step| match *step {
         Step::Replace { host, .. } => host,
         _ => None,
     });
     let planned = planned.expect("the plan chose the replacement's host");
-    let view = survey.observation.zone.as_mut().unwrap();
+    let view = survey.edit().observation.zone.as_mut().unwrap();
     let held = (view.hosts.iter_mut()).find(|held| held.entry.host == planned);
     held.unwrap().verdict = crate::failover::zone_loop::evidence::HostEvidence::Lost;
     let outcomes = cell.actuate(&survey);
@@ -4403,7 +6016,8 @@ fn the_create_waits_for_the_configured_run_of_complete_views() {
         cell.fixture.world.volume(volume(1), error());
         for _ in 0..20 {
             let survey = cell.survey();
-            let open = (survey.plan.steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
+            let open =
+                (survey.plan().steps.iter()).any(|step| matches!(step, Step::Replace { .. }));
             if open {
                 let outcomes = cell.actuate(&survey);
                 assert_eq!(effects(&outcomes).len(), 1, "the receipt's start");
@@ -4458,11 +6072,13 @@ fn a_hold_latched_after_the_survey_stops_the_create() {
     assert_eq!((now.attempt, now.phase, now.held), (1, Phase::Open, true));
 }
 
-/// The call budget leaves a call to a replacement: `ZoneConfig::validate` admits `calls_per_tick` only above
-/// `enroll_inflight_max`. Two enrollments are in flight and each sends its attach request on every tick, since the
-/// control plane answers unknown and `attach_settle_us` is one tick; shard 3's active volume then reads lost. At
-/// the first admitted budget, three calls, the replacement's create is sent on a tick on which both enrollments
-/// request. At two calls, the budget validation refuses, the create waits on the budget on every such tick.
+/// `ZoneConfig::validate` requires `calls_per_tick > enroll_inflight_max`, so the call the `Replace` steps keep
+/// (CALL-ROTATION) leaves every enrollment in flight its attach request. Two enrollments are in flight and each
+/// sends its attach request on every tick, since the control plane answers unknown and `attach_settle_us` is one
+/// tick; shard 3's active volume then reads lost. At the first admitted budget, three calls, the replacement's
+/// create is sent on a tick on which both enrollments request, and no attach step waits on the budget. At two
+/// calls, the budget validation refuses, the create is sent beside one enrollment's request, and the other
+/// enrollment's attach step waits on the budget.
 #[test]
 fn a_replacement_s_create_is_sent_on_a_tick_on_which_every_enrollment_requests() {
     for budget in [3, 2] {
@@ -4487,28 +6103,33 @@ fn a_replacement_s_create_is_sent_on_a_tick_on_which_every_enrollment_requests()
             }
         }
         cell.fixture.world.volume(volume(3), error());
-        let (mut created, mut waits) = (None, 0);
+        let (mut created, mut waits, mut withheld) = (None, 0, 0);
         for _ in 0..40 {
             let (requests, outcomes) = ticked(&mut cell);
+            let attach_waits = |outcome: &&Outcome| {
+                matches!(outcome.step, Step::Attach { .. })
+                    && outcome.verdict == Verdict::Wait(Reason::Budget)
+            };
+            let waiting = outcomes.iter().filter(attach_waits).count();
+            withheld += waiting;
             assert_eq!(
-                requests, 2,
-                "each enrollment in flight requests on every tick"
+                requests + waiting,
+                2,
+                "each enrollment in flight requests or waits on the budget"
             );
             let replace = |outcome: &&Outcome| matches!(outcome.step, Step::Replace { .. });
             let step = outcomes.iter().find(replace);
             if step.is_some_and(|outcome| outcome.replaced == Some(Replaced::Created(Ok(())))) {
-                created = Some(requests);
+                created = Some((requests, waiting));
                 break;
             }
             let budgeted = Some(Verdict::Wait(Reason::Budget));
             waits += usize::from(step.map(|outcome| outcome.verdict) == budgeted);
         }
+        assert_eq!((calls(&cell), waits), (1, 0), "{budget} calls");
         match budget {
-            3 => assert_eq!((created, calls(&cell), waits), (Some(2), 1, 0)),
-            _ => {
-                assert_eq!((created, calls(&cell)), (None, 0));
-                assert!(waits >= 30, "{waits} ticks waited on the budget");
-            }
+            3 => assert_eq!((created, withheld), (Some((2, 0)), 0)),
+            _ => assert_eq!(created, Some((1, 1))),
         }
     }
 }
@@ -4598,13 +6219,13 @@ fn impaired_over_a_created_receipt(requested: bool) -> Impaired {
             cell.fixture.world.volume(volume(2), in_use());
         }
         let (survey, _) = tick_withdrawn(&mut cell, requested);
-        let plan = (survey.plan.shards.iter())
+        let plan = (survey.plan().shards.iter())
             .find(|plan| plan.shard == shard(1))
             .unwrap();
-        let view = survey.observation.zone.as_ref().unwrap();
+        let view = survey.observation().zone.as_ref().unwrap();
         ticks.push(Seen {
             row: (plan.state, plan.blocker),
-            replace: (survey.plan.steps.iter())
+            replace: (survey.plan().steps.iter())
                 .any(|step| matches!(step, Step::Replace { shard: at, .. } if *at == shard(1))),
             due: hold_due(records(view, shard(1)).unwrap()),
         });

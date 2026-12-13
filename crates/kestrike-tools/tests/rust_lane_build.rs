@@ -1171,7 +1171,7 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     assert_eq!(
         lane_text.matches("unheld_case").count(),
         1,
-        "the case runs outside the hold once, ahead of the suite"
+        "the cases that mount run outside the hold once, ahead of the suite"
     );
     let hold = body(&script, "suite_hold");
     let limit: u64 = first(
@@ -1194,14 +1194,14 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     );
     let again = body(&script, "unheld_case");
     let second: u64 = first(
-        r#"\n  step unheld deadline (\d+)s "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact "\$MOUNT_CASE"\n"#,
+        r#"\n  deadline (\d+)s env KESTRIKE_REQUIRE_BODY=1 "\$\{STABLE_CARGO\[@\]\}" test --locked --workspace --lib -- --exact \\\n    "\$\{MOUNT_CASE\[@\]\}" --show-output > "\$EVIDENCE/unheld\.txt" 2>&1 \|\| code=\$\?\n"#,
         again,
     )[1]
         .parse()
         .expect("a count");
     assert!(
         !again.contains("HELD"),
-        "the lane runs the case in every run, held or not"
+        "the lane runs the cases in every run, held or not"
     );
     assert!(
         limit + second <= 90,

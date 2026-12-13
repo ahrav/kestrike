@@ -3,7 +3,10 @@
 //! or the batch pool ends with a failure, its batch workers exit too. The
 //! script measures on an aarch64 host, from a checkout with no untracked
 //! file, and merges a batch only when each of its roots completed a run of
-//! the scheduled profile.
+//! the scheduled profile. The script reads the build's messages and judges
+//! the batches through the tool `reach-measure` of `crates/kestrike-tools`,
+//! which the fixture's launcher starts through the launcher of this checkout,
+//! so the tests need the pinned toolchain that launcher builds with.
 //!
 //! A test signals a process in one of two ways. `Child::kill` goes to a
 //! child that the test started, and it signals only a child the test has
@@ -136,8 +139,19 @@ impl Host {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                 .expect("an executable script");
         }
+        // The script starts the repository's tools through the launcher of its checkout, which
+        // here is the fixture's repository: its launcher starts the launcher of this crate's
+        // checkout, and it is committed, since the script measures no tree with an untracked file.
+        let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/tool.sh");
+        let launcher = launcher.canonicalize().expect("the checkout's launcher");
+        let stand_in = host.root.join("repo/scripts/tool.sh");
+        std::fs::create_dir(stand_in.parent().expect("a parent")).expect("a new directory");
+        let text = format!("#!/bin/sh\nexec bash '{}' \"$@\"\n", launcher.display());
+        assert!(!launcher.display().to_string().contains('\''), "{text}");
+        std::fs::write(&stand_in, text).expect("a launcher");
         host.git(&["init", "--quiet"]);
-        host.git(&["commit", "--quiet", "--allow-empty", "--message", "fixture"]);
+        host.git(&["add", "scripts/tool.sh"]);
+        host.git(&["commit", "--quiet", "--message", "fixture"]);
         host
     }
 
@@ -189,6 +203,7 @@ impl Host {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("BATCH_SECONDS")
+            .env_remove("TOOL_SECONDS")
             .env_remove("BATCH_WORKERS");
         if let Some(workers) = workers {
             command.env("BATCH_WORKERS", workers);
@@ -253,6 +268,14 @@ fn running(pid: &str) -> bool {
     Path::new("/proc").join(pid).exists()
 }
 
+/// Whether `number` names an open descriptor of this process. A seccomp
+/// filter or tracer can substitute an open call's return value, and
+/// `F_GETFD` reports `EBADF` for an invalid descriptor number.
+fn stands(number: i32) -> bool {
+    // SAFETY: `F_GETFD` takes the number by value and reads its flags.
+    unsafe { libc::fcntl(number, libc::F_GETFD) != -1 }
+}
+
 /// One process, held by a PID file descriptor. The descriptor names the
 /// process that had the ID `pid` when `open` ran, also after that process
 /// has ended and the kernel has given the ID to another one. `pidfd_open`
@@ -266,20 +289,31 @@ impl Process {
     /// Opens the process that has the ID `pid` now. `None` for an ID below
     /// 2, since the first process of a PID namespace has the ID 1, and for
     /// an ID that `pidfd_open` refuses, as one that names no process.
-    /// `open` returns `None` when `pidfd_open` returns 0: a seccomp filter's
-    /// error answer can return 0, the number of the process's standard
-    /// input.
+    ///
+    /// A seccomp filter or a tracer can return any number from
+    /// `pidfd_open`, so `open` owns the returned number only where
+    /// [`stands`] finds an open descriptor at that number. It owns a
+    /// returned 0 only where descriptor 0 was closed ahead of the call,
+    /// when the kernel can give that number to the new descriptor. A
+    /// filter's error answer can return 0 while descriptor 0 is the
+    /// process's standard input. If descriptor 0 was already open, `open`
+    /// returns `None` for a returned 0 and leaves descriptor 0 open.
     fn open(pid: u32) -> Option<Self> {
         if pid < 2 {
             return None;
         }
         let id = libc::pid_t::try_from(pid).ok()?;
+        let free = !stands(0);
         // SAFETY: `pidfd_open` takes a PID and flags by value and touches no
         // memory.
         let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-        let descriptor = i32::try_from(descriptor).ok().filter(|&fd| fd > 0)?;
+        let descriptor = i32::try_from(descriptor).ok();
+        let descriptor = descriptor.filter(|&fd| (fd > 0 || (fd == 0 && free)) && stands(fd))?;
         // SAFETY: `descriptor` is the open descriptor `pidfd_open` just
-        // returned, which nothing else owns.
+        // returned, which this value alone owns where the kernel answered
+        // the call. Where another party answered with a number the process
+        // already holds, `stands` confirms only that the descriptor is
+        // open, and the drop of this value closes it.
         let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
         Some(Self { pid, descriptor })
     }
@@ -474,37 +508,155 @@ fn a_signal_names_one_process_above_the_first_and_a_child_names_its_parent() {
     );
 }
 
-const FILTERED: &str = "REACH_MEASURE_FILTERED";
+/// A case holds its `sleep 300` child in a `Sleeper`, so a panic that
+/// unwinds past the guard terminates the child.
+struct Sleeper(Child);
 
-/// A seccomp filter answers `pidfd_open` with 0 on the case's thread, so
-/// the case runs in a process of its own. `Process::open` returns `None`
-/// there, and descriptor 0 stays the file it was.
-#[test]
-fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
-    use std::os::unix::fs::MetadataExt;
-    const ID: &str = "an_open_owns_no_descriptor_zero_from_pidfd_open";
-    if std::env::var_os(FILTERED).is_none() {
-        let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
-            .args(["--exact", ID, "--nocapture", "--test-threads=1"])
-            .env(FILTERED, "1")
-            .stdin(Stdio::null())
-            .output()
-            .expect("premise: the test executable starts");
-        assert!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
-            "{output:?}"
-        );
-        return;
+impl Sleeper {
+    fn start() -> Self {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("300").stdin(Stdio::null());
+        sleep.stdout(Stdio::null()).stderr(Stdio::null());
+        Self(sleep.spawn().expect("premise: a child starts"))
     }
-    let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
-    let before = zero().expect("premise: descriptor 0 is open");
-    let mut child = Command::new("sleep")
-        .arg("300")
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Reaping the sleeper makes its ID available for reuse. After a panic
+/// unwinds past the guard, the case expects `send_to_child` to report a
+/// missing child. The case assumes `send_to_child` checks the ID before
+/// the kernel reuses it for another child of this process.
+#[test]
+fn a_panic_that_unwinds_past_a_sleeper_ends_its_child() {
+    let unwound = std::panic::catch_unwind(|| {
+        let sleeper = Sleeper::start();
+        let id = sleeper.0.id();
+        std::panic::panic_any((id, send_to_child(0, std::process::id(), id)));
+    });
+    let payload = unwound.expect_err("premise: the panic unwinds");
+    let payload = payload.downcast::<(u32, bool)>();
+    let (id, reached) = *payload.expect("premise: the sleeper's ID and the probe's answer");
+    assert!(
+        reached,
+        "premise: the probe reaches the running sleeper {id}"
+    );
+    let left = send_to_child(0, std::process::id(), id);
+    assert!(!left, "the sleeper {id} outlives its guard");
+}
+
+/// Marks a process of the test executable that runs one case alone.
+const ALONE: &str = "REACH_MEASURE_ALONE";
+
+/// `alone` returns `true` where [`runs_alone`] accepts the process's
+/// [`ALONE`] value and its arguments for the case `id`. In every other
+/// process it runs the case `id` in a child of the test executable whose
+/// [`ALONE`] value is `id`, requires that the case passes there, and
+/// returns `false`.
+/// A filter that the case installs stays the child's.
+fn alone(id: &str) -> bool {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let marker = std::env::var(ALONE).ok();
+    if runs_alone(id, marker.as_deref(), &arguments) {
+        return true;
+    }
+    let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
+        .args(["--exact", id, "--nocapture", "--test-threads=1"])
+        .env(ALONE, id)
         .stdin(Stdio::null())
-        .spawn()
-        .expect("premise: a child starts");
-    let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
+        .output()
+        .expect("premise: the test executable starts");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+        "{output:?}"
+    );
+    false
+}
+
+fn runs_alone(id: &str, marker: Option<&str>, arguments: &[String]) -> bool {
+    let count = |word: &str| {
+        arguments
+            .iter()
+            .filter(|argument| *argument == word)
+            .count()
+    };
+    let known = ["--exact", "--test-threads=1", "--nocapture"];
+    marker == Some(id)
+        && count(id) == 1
+        && count("--exact") > 0
+        && count("--test-threads=1") > 0
+        && arguments
+            .iter()
+            .all(|argument| argument == id || known.contains(&argument.as_str()))
+}
+
+#[test]
+fn a_case_runs_alone_only_under_its_own_marker_and_its_exact_arguments() {
+    let arguments = |list: &[&str]| list.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
+    let own = arguments(&["--exact", "case", "--nocapture", "--test-threads=1"]);
+    assert!(runs_alone("case", Some("case"), &own));
+    let legs = [
+        (
+            "an inherited marker of another value",
+            Some("1"),
+            own.clone(),
+        ),
+        ("another case's marker", Some("other"), own.clone()),
+        ("no marker", None, own.clone()),
+        (
+            "a run of every case that matches",
+            Some("case"),
+            arguments(&["case", "--test-threads=1"]),
+        ),
+        (
+            "two named cases",
+            Some("case"),
+            arguments(&["--exact", "case", "other", "--test-threads=1"]),
+        ),
+        (
+            "cases on several threads",
+            Some("case"),
+            arguments(&["--exact", "case"]),
+        ),
+        (
+            "a skip whose value is the case's name, over every case",
+            Some("case"),
+            arguments(&["--exact", "--test-threads=1", "--skip", "case"]),
+        ),
+        (
+            "a log file whose name is the case's name, over every case",
+            Some("case"),
+            arguments(&["--logfile", "case", "--exact", "--test-threads=1"]),
+        ),
+        (
+            "the two options as the values of others, beside the case",
+            Some("case"),
+            arguments(&["--skip", "--exact", "--logfile", "--test-threads=1", "case"]),
+        ),
+        (
+            "the case named twice",
+            Some("case"),
+            arguments(&["--exact", "case", "case", "--test-threads=1"]),
+        ),
+    ];
+    let admitted: Vec<&str> = legs
+        .iter()
+        .filter(|(_, marker, arguments)| runs_alone("case", *marker, arguments))
+        .map(|(leg, _, _)| *leg)
+        .collect();
+    assert!(admitted.is_empty(), "{admitted:#?}");
+}
+
+/// On the calling thread, `filtered` installs a seccomp filter that
+/// applies the action `action` to `pidfd_open` and allows every other
+/// system call. It returns the result of `seccomp` called with `flags`.
+fn filtered(action: u32, flags: libc::c_long) -> libc::c_long {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,
@@ -516,7 +668,7 @@ fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
         statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
         statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
+        statement(libc::BPF_RET, 0, action),
     ];
     let program = libc::sock_fprog {
         len: u16::try_from(filter.len()).expect("the filter's length fits"),
@@ -527,19 +679,73 @@ fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
     let unprivileged =
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
     assert_eq!(unprivileged, 0, "{}", std::io::Error::last_os_error());
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    let (read, none) = ((&raw const program) as usize as libc::c_long, flags);
+    let (mode, none): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+    let read = (&raw const program) as usize as libc::c_long;
     // SAFETY: `seccomp` reads `program` and the statements of `filter`,
     // which both live through the call.
-    let installed =
-        unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, read, none, none, none) };
+    unsafe { libc::syscall(libc::SYS_seccomp, mode, flags, read, none, none, none) }
+}
+
+/// On the calling thread, `answering` installs a filter that reports each
+/// `pidfd_open` to a listener. A thread answers the first reported call
+/// with the return value `number` and then sends whether the kernel took
+/// that answer.
+fn answering(number: i32) -> std::sync::mpsc::Receiver<bool> {
+    let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
+    let listener = filtered(libc::SECCOMP_RET_USER_NOTIF, flags);
+    let listener = i32::try_from(listener).ok().filter(|&fd| fd > 2);
+    let listener = listener.unwrap_or_else(|| {
+        let error = std::io::Error::last_os_error();
+        panic!("premise: the installation returns a listener: {error}")
+    });
+    // SAFETY: `seccomp` returned `listener` for
+    // `SECCOMP_FILTER_FLAG_NEW_LISTENER`, a new descriptor that this value
+    // alone owns.
+    let listener = unsafe { OwnedFd::from_raw_fd(listener) };
+    let (told, answers) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (receive, send) = (
+            libc::SECCOMP_IOCTL_NOTIF_RECV,
+            libc::SECCOMP_IOCTL_NOTIF_SEND,
+        );
+        // SAFETY: every field of `seccomp_notif`, including the nested
+        // `seccomp_data`, admits an all-zero bit pattern.
+        let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+        // SAFETY: the `ioctl` writes `notice`, storage for one `seccomp_notif`.
+        let reported = unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) };
+        let mut response = libc::seccomp_notif_resp {
+            id: notice.id,
+            val: number.into(),
+            error: 0,
+            flags: 0,
+        };
+        // SAFETY: the `ioctl` reads `response`, which lives through the call.
+        let sent = unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) };
+        let _ = told.send(reported == 0 && sent == 0);
+    });
+    answers
+}
+
+/// A seccomp filter answers `pidfd_open` with 0 on the case's thread, so
+/// the case runs in a process of its own. `Process::open` returns `None`
+/// there, and descriptor 0 stays the file it was.
+#[test]
+fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
+    use std::os::unix::fs::MetadataExt;
+    const ID: &str = "an_open_owns_no_descriptor_zero_from_pidfd_open";
+    if !alone(ID) {
+        return;
+    }
+    let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+    let before = zero().expect("premise: descriptor 0 is open");
+    let child = Sleeper::start();
+    let id = libc::pid_t::try_from(child.0.id()).expect("a process id fits");
+    let installed = filtered(libc::SECCOMP_RET_ERRNO, 0);
     assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
     // SAFETY: `pidfd_open` takes a PID and flags by value.
     let answered = unsafe { libc::syscall(libc::SYS_pidfd_open, id, 0) };
-    let opened = Process::open(child.id()).is_some();
+    let opened = Process::open(child.0.id()).is_some();
     let after = zero().ok();
-    child.kill().expect("the child is signalled");
-    child.wait().expect("the child ends");
     assert_eq!(
         answered, 0,
         "premise: the filter answers `pidfd_open` with 0"
@@ -549,6 +755,86 @@ fn an_open_owns_no_descriptor_zero_from_pidfd_open() {
         after,
         Some(before),
         "the refused open closed or replaced descriptor 0"
+    );
+}
+
+/// A listener answers `pidfd_open` on the case's thread with the closed
+/// descriptor number `dead`, so the case runs in a process of its own.
+/// `Process::open` returns `None` there: an owner of `dead` would close
+/// the replacement descriptor if the process reused `dead` before the
+/// owner dropped.
+#[test]
+fn an_open_adopts_no_number_that_names_no_descriptor() {
+    const ID: &str = "an_open_adopts_no_number_that_names_no_descriptor";
+    if !alone(ID) {
+        return;
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least number
+    // by value.
+    let dead = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 1000) };
+    assert!(dead >= 1000, "premise: a duplicate at a high number");
+    // SAFETY: `dead` is the descriptor the duplication just returned,
+    // which this case alone holds.
+    let shut = unsafe { libc::close(dead) };
+    assert!(shut == 0 && !stands(dead), "premise: {dead} is closed");
+    let answers = answering(dead);
+    let opened = Process::open(std::process::id()).is_some();
+    let answered = answers.recv_timeout(Duration::from_secs(10));
+    assert_eq!(answered, Ok(true), "premise: the listener answers {dead}");
+    assert!(!opened, "an open owns {dead}, which names no descriptor");
+    assert!(
+        !stands(dead),
+        "the refused open left a descriptor at {dead}"
+    );
+}
+
+#[test]
+fn an_open_owns_no_zero_that_a_filter_answers_while_descriptor_zero_is_closed() {
+    const ID: &str = "an_open_owns_no_zero_that_a_filter_answers_while_descriptor_zero_is_closed";
+    if !alone(ID) {
+        return;
+    }
+    let closed =
+        || !stands(0) && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+    let child = Sleeper::start();
+    // SAFETY: the case runs alone in its process and is the one user of
+    // descriptor 0 there.
+    let shut = unsafe { libc::close(0) };
+    assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
+    let installed = filtered(libc::SECCOMP_RET_ERRNO, 0);
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
+    let opened = Process::open(child.0.id()).is_some();
+    assert_eq!(
+        (opened, closed()),
+        (false, true),
+        "an owner of the answered 0, and descriptor 0 still closed"
+    );
+}
+
+/// When descriptor 0 is free, a successful `pidfd_open` returns 0.
+/// Dropping the `Process` returned by `Process::open` closes descriptor
+/// 0.
+#[test]
+fn an_open_owns_the_descriptor_zero_that_the_kernel_opens() {
+    const ID: &str = "an_open_owns_the_descriptor_zero_that_the_kernel_opens";
+    if !alone(ID) {
+        return;
+    }
+    let closed =
+        || !stands(0) && std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF);
+    let child = Sleeper::start();
+    // SAFETY: the case runs alone in its process and is the one user of
+    // descriptor 0 there.
+    let shut = unsafe { libc::close(0) };
+    assert!(shut == 0 && closed(), "premise: descriptor 0 is closed");
+    let process = Process::open(child.0.id());
+    let number = process.as_ref().map(|open| open.descriptor.as_raw_fd());
+    let sent = process.as_ref().is_some_and(|open| open.send(0));
+    drop(process);
+    assert_eq!(
+        (number, sent, closed()),
+        (Some(0), true, true),
+        "the owned number, a signal 0 through it, descriptor 0 closed by the drop"
     );
 }
 
@@ -742,4 +1028,97 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
     .expect("a run record");
     assert_eq!(run["counts"]["recovery-fixture"], "restarts=20");
     assert_eq!(run["roots"], "1-50");
+}
+
+/// A launcher that does not return ends the script at the bound of
+/// `TOOL_SECONDS`, ahead of the first directory the script makes.
+#[test]
+fn a_launcher_that_does_not_return_ends_the_script_at_its_bound() {
+    let host = Host::new("launcher-bound");
+    let stalled = "#!/bin/sh\nbuilt=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null)\n";
+    std::fs::write(host.root.join("repo/scripts/tool.sh"), stalled).expect("a launcher");
+    host.git(&[
+        "commit",
+        "--quiet",
+        "--all",
+        "--message",
+        "a stalled launcher",
+    ]);
+    let began = std::time::Instant::now();
+    let output = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "3")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(124), "{stderr}");
+    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
+    assert!(!host.root.join("state").exists());
+    let held = host.held();
+    assert_eq!(held.len(), 1, "the launcher's children: {held:?}");
+    assert!(
+        until(10, || !running(&held[0])),
+        "the launcher's child outlives the script"
+    );
+    let refused = host
+        .measure("count", None)
+        .env("TOOL_SECONDS", "0")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("TOOL_SECONDS must be a positive integer"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_signal_during_the_start_of_the_batches_ends_the_script_behind_that_start() {
+    for (name, signal, code) in [("TERM", libc::SIGTERM, 143), ("INT", libc::SIGINT, 130)] {
+        let mut host = Host::new(&format!("start-{name}"));
+        let launcher = host.root.join("repo/scripts/tool.sh");
+        let forward = std::fs::read_to_string(&launcher).expect("the launcher");
+        let forward = forward
+            .strip_prefix("#!/bin/sh\n")
+            .expect("a shell launcher");
+        let stalled = format!(
+            "#!/bin/sh\nif [ \"$2\" = batches ]; then\n  built=$(sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 5' 2> /dev/null)\nfi\n{forward}"
+        );
+        std::fs::write(&launcher, stalled).expect("a launcher");
+        host.git(&[
+            "commit",
+            "--quiet",
+            "--all",
+            "--message",
+            "a launcher that stalls at the batches",
+        ]);
+        let script = host
+            .measure("count", None)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the script starts");
+        let pid = script.id();
+        host.script = Some(script);
+        assert!(
+            until(120, || host.held().len() == 1),
+            "{name}: no start of the batches"
+        );
+        let held = host.held();
+        assert!(running(&held[0]), "{name}: the start's child has ended");
+        assert!(send_to_child(signal, std::process::id(), pid), "{name}");
+        let status = host
+            .script
+            .take()
+            .expect("the script")
+            .wait()
+            .expect("the script ends");
+        assert_eq!(status.code(), Some(code), "{name}");
+        assert!(
+            !running(&held[0]),
+            "{name}: the start's child outlives the script"
+        );
+        assert!(!host.root.join("scratch/export.json").exists(), "{name}");
+    }
 }
