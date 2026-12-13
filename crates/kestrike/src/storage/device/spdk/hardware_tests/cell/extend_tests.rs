@@ -513,8 +513,8 @@ fn a_case_that_fails_over_its_owner_tells_what_the_owner_wrote_to_its_error_stre
     let said = scratch.path().join("stderr");
     let mut child = super::tools_tests::launcher(NAME, &said);
     child.env(ENDED, scratch.path());
-    let mut clock = clock_us;
-    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let mut clock = super::units_tests::child_clock();
+    let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
     let ran = super::units::ran(NAME, child, true, (&mut clock, limit));
     let said = super::tools_tests::error_stream(&said);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));

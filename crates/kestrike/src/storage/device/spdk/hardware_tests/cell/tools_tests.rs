@@ -271,9 +271,9 @@ fn selected(scratch: &Path, flag: Option<&str>) -> (String, String) {
     let mut harness = fresh(&said);
     harness.args(TELLING).arg("--test-threads=4").args(flag);
     harness.env_remove("RUST_TEST_NOCAPTURE");
-    let mut clock = super::measure::clock_us;
+    let mut clock = super::units_tests::child_clock();
     let cases = u64::try_from(TELLING.len()).unwrap();
-    let limit = clock().unwrap() + (cases * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
+    let limit = (cases * super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
     let ran = super::units::ran("the selection", harness, true, (&mut clock, limit));
     let said = error_stream(&said);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
@@ -315,8 +315,8 @@ fn a_command_entry_started_by_a_filter_alone_writes_its_usage_to_its_own_error_s
                 command.env_remove(name);
             }
         }
-        let mut clock = super::measure::clock_us;
-        let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+        let mut clock = super::units_tests::child_clock();
+        let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
         let ran = super::units::ran(&case, command, true, (&mut clock, limit));
         let said = error_stream(&said);
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
@@ -365,8 +365,8 @@ fn a_line_of_a_thread_outside_libtest_s_capture_continues_where_the_error_stream
         .env_remove("EXACT_CHILD")
         .env_remove("KESTRIKE_EXACT_CHILD");
     harness.stderr(super::commands_tests::full_device());
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let mut clock = super::units_tests::child_clock();
+    let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
     let ran = super::units::ran(case, harness, true, (&mut clock, limit));
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
@@ -508,9 +508,8 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         }
         let scratch = Scratch::new();
         let said = scratch.path().join("stderr");
-        let mut clock = super::measure::clock_us;
-        let limit = clock().unwrap() + limit_us;
-        let ran = launched_alone(id, &said, None, (&mut clock, limit));
+        let mut clock = super::units_tests::child_clock();
+        let ran = launched_alone(id, &said, None, (&mut clock, limit_us));
         let said = error_stream(&said);
         let (status, printed) =
             ran.unwrap_or_else(|ran| panic!("{id}: {}\n{said}", String::from(ran)));
@@ -532,10 +531,9 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         assert_eq!(children_awaited(), Ok(()));
         let scratch = Scratch::new();
         let said = scratch.path().join("stderr");
-        let mut clock = super::measure::clock_us;
+        let mut clock = super::units_tests::child_clock();
         let limit_us = (super::commands_tests::CHILD_LIMIT_S + 30) * 1_000_000;
-        let limit = clock().unwrap() + limit_us;
-        let ran = launched_alone(OUTLIVED, &said, Some(MARKED), (&mut clock, limit));
+        let ran = launched_alone(OUTLIVED, &said, Some(MARKED), (&mut clock, limit_us));
         let said = error_stream(&said);
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
@@ -564,8 +562,8 @@ fn a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status
         let mut outliving = Command::new("/bin/sh");
         outliving.args(["-c", "sleep 2; exit 3"]);
         outliving.stderr(Stdio::null());
-        let mut clock = super::measure::clock_us;
-        let limit = clock().unwrap() + 30_000_000;
+        let mut clock = super::units_tests::child_clock();
+        let limit = 30_000_000;
         let ran = super::units::ran("the outliving child", outliving, false, (&mut clock, limit));
         ran.map_err(String::from)
     });
@@ -782,11 +780,8 @@ fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
     );
     crate::exact_child::report(&crate::exact_child::entered(CASE));
     let said = scratch.path().join("stderr");
-    let mut clock = super::measure::clock_us;
-    let limit = clock()
-        .unwrap()
-        .checked_add((LIMIT_S - 5) * 1_000_000)
-        .unwrap();
+    let mut clock = super::units_tests::child_clock();
+    let limit = (LIMIT_S - 5) * 1_000_000;
     let ran = launched_alone(STALLED_MISMATCH, &said, None, (&mut clock, limit));
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
@@ -819,11 +814,8 @@ fn a_digest_case_refuses_a_stale_child_marker_before_reporting_a_result() {
                 .args(["--exact", id, "--test-threads=1"])
                 .env(DIGEST_LAUNCH, marker)
                 .stderr(Stdio::null());
-            let mut clock = super::measure::clock_us;
-            let limit = clock()
-                .unwrap()
-                .checked_add(CHILD_LIMIT_S * 1_000_000)
-                .unwrap();
+            let mut clock = super::units_tests::child_clock();
+            let limit = CHILD_LIMIT_S * 1_000_000;
             let (status, out) = super::units::ran(id, child, true, (&mut clock, limit)).unwrap();
             assert!(!status.success(), "{id} accepted {marker:?}:\n{out}");
             assert!(out.contains(&format!("{DIGEST_LAUNCH}: {reason}")), "{out}");
@@ -895,8 +887,8 @@ fn a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_
     assert_eq!(own_child(child), Ok(None), "{child}");
 
     let said = scratch.path().join("whole");
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + super::commands_tests::CHILD_LIMIT_S * 1_000_000;
+    let mut clock = super::units_tests::child_clock();
+    let limit = super::commands_tests::CHILD_LIMIT_S * 1_000_000;
     let ran = launched_alone(LINGERING, &said, None, (&mut clock, limit));
     let text = error_stream(&said);
     let (status, printed) =

@@ -2110,6 +2110,51 @@ fn within(millis: u64) -> u64 {
     clock_us().unwrap() + millis * 1_000
 }
 
+/// A clock for one call of `ran` that reads the microseconds since the child's start. `ran` reads its clock once
+/// ahead of its wait for the process's spawn guard and next behind the spawn. The returned clock reads 0 at both
+/// and `base`'s time since the second from then on, so the guard's wait takes nothing of the limit handed with
+/// it. A lock-holding case of another thread holds that guard for its own length.
+pub(crate) fn since_the_spawn(
+    mut base: impl FnMut() -> Option<u64>,
+) -> impl FnMut() -> Option<u64> {
+    let (mut ahead, mut spawned) = (true, None);
+    move || {
+        let now = base()?;
+        if std::mem::take(&mut ahead) {
+            return Some(0);
+        }
+        now.checked_sub(*spawned.get_or_insert(now))
+    }
+}
+
+/// [`since_the_spawn`] on the monotonic clock.
+pub(crate) fn child_clock() -> impl FnMut() -> Option<u64> {
+    since_the_spawn(clock_us)
+}
+
+#[test]
+fn a_child_s_clock_reads_zero_through_its_second_reading_and_the_time_since_it_from_then_on() {
+    let script = [
+        Some(700),
+        None,
+        Some(61_000_700),
+        Some(61_000_705),
+        None,
+        Some(121_000_700),
+    ];
+    let mut base = script.into_iter();
+    let mut clock = since_the_spawn(|| base.next().unwrap());
+    let read: Vec<Option<u64>> = (0..script.len()).map(|_| clock()).collect();
+    let since = [Some(0), None, Some(0), Some(5), None, Some(60_000_000)];
+    assert_eq!(
+        read, since,
+        "an unread clock stays unread and moves no reading"
+    );
+    let mut backwards = [Some(9), Some(9), Some(8)].into_iter();
+    let mut clock = since_the_spawn(|| backwards.next().unwrap());
+    assert_eq!([clock(), clock(), clock()], [Some(0), Some(0), None]);
+}
+
 fn outlasting(live: &Path) -> String {
     let live = live.display();
     format!("n=0; while [ -e '{live}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done")
@@ -2186,14 +2231,10 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
     let script = format!("yes & {}", marked(&live, &ended));
-    let (mut readings, mut begun, mut last) = (0, None::<Instant>, 0);
+    let (mut since, mut last) = (child_clock(), None);
     let mut clock = || {
-        readings += 1;
-        if readings == 2 {
-            begun = Some(Instant::now());
-        }
-        last = begun.map_or(0, |begun| begun.elapsed().as_micros() as u64);
-        Some(last)
+        last = since();
+        last
     };
     let limit = 10_000_000;
     let ran = ran("sh", shell(&script), true, (&mut clock, limit));
@@ -2201,14 +2242,15 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
         matches!(&ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")),
         "{ran:?}"
     );
-    assert!(last < limit, "the call ran to its limit: {last}");
+    let inside = last.is_some_and(|last| last < limit);
+    assert!(inside, "the call ran to its limit: {last:?}");
     unended(&live, &ended);
 }
 
 #[test]
 fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     let env = system_tool("env").unwrap();
-    let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
+    let (status, text) = ran("env", env, true, (&mut child_clock(), 10_000_000)).unwrap();
     assert!(status.success());
     assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
     let absent = system_tool("no-such-systemd-tool").unwrap_err();
@@ -2217,28 +2259,34 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
 
 #[test]
 fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
-    let limit = || within(10_000);
+    let limit = 10_000_000;
     let (status, text) = ran(
         "sh",
         shell("echo listed; exit 3"),
         true,
-        (&mut clock_us, limit()),
+        (&mut child_clock(), limit),
     )
     .unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
-    let (status, text) = ran("sh", shell("echo listed"), false, (&mut clock_us, limit())).unwrap();
+    let (status, text) = ran(
+        "sh",
+        shell("echo listed"),
+        false,
+        (&mut child_clock(), limit),
+    )
+    .unwrap();
     assert_eq!((status.code(), text.as_str()), (Some(0), ""));
     let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
-    let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
+    let over = ran("sh", shell(&over), true, (&mut child_clock(), limit));
     assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
     let exact = format!("head -c {LISTING_BYTES} /dev/zero");
-    let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
+    let (_, text) = ran("sh", shell(&exact), true, (&mut child_clock(), limit)).unwrap();
     assert_eq!(text.len(), LISTING_BYTES);
     let invalid = ran(
         "sh",
         shell("printf '\\377'"),
         true,
-        (&mut clock_us, limit()),
+        (&mut child_clock(), limit),
     );
     assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
 
@@ -2281,7 +2329,7 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
         "systemd-run",
         missing,
         false,
-        (&mut clock_us, within(10_000)),
+        (&mut child_clock(), 10_000_000),
     );
     assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
     assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
@@ -2289,7 +2337,7 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
         "sh",
         shell("exit 1"),
         false,
-        (&mut clock_us, within(10_000)),
+        (&mut child_clock(), 10_000_000),
     );
     let status = ExitStatus::from_raw(256);
     assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
@@ -2301,14 +2349,14 @@ fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown
         "sh",
         shell("exec sleep 4"),
         false,
-        (&mut clock_us, within(200)),
+        (&mut child_clock(), 200_000),
     );
     assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
     let started = ran(
         "sh",
         shell("exit 0"),
         false,
-        (&mut clock_us, within(10_000)),
+        (&mut child_clock(), 10_000_000),
     );
     assert_eq!(launched(started), Ok(()));
 }

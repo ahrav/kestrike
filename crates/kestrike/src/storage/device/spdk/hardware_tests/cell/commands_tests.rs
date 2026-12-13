@@ -5329,6 +5329,22 @@ pub(crate) fn full_device() -> std::fs::File {
 
 pub(crate) const CHILD_LIMIT_S: u64 = 60;
 
+/// Runs `child` through `units::ran` with `CHILD_LIMIT_S` seconds of `base` that count from the child's start.
+fn ran_as_a_child(
+    name: &str,
+    child: std::process::Command,
+    listing: bool,
+    base: impl FnMut() -> Option<u64>,
+) -> Result<(std::process::ExitStatus, String), super::units::Ran> {
+    let mut clock = super::units_tests::since_the_spawn(base);
+    super::units::ran(
+        name,
+        child,
+        listing,
+        (&mut clock, CHILD_LIMIT_S * 1_000_000),
+    )
+}
+
 pub(crate) fn child_of(
     case: &str,
     set: impl FnOnce(&mut std::process::Command),
@@ -5344,10 +5360,55 @@ fn child_read(
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", case, "--nocapture", "--test-threads=1"]);
     set(&mut child);
-    let mut clock = super::measure::clock_us;
-    let limit = clock().unwrap() + CHILD_LIMIT_S * 1_000_000;
-    let ran = super::units::ran(case, child, listing, (&mut clock, limit));
+    let ran = ran_as_a_child(case, child, listing, super::measure::clock_us);
     ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)))
+}
+
+const GUARD_HELD: &str = "KESTRIKE_CELL_CASE_GUARD_HELD";
+
+#[test]
+fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it() {
+    use std::sync::atomic::AtomicU64;
+    use std::time::{Duration, Instant};
+    if std::env::var_os(GUARD_HELD).is_some() {
+        return;
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guard_past_it",
+    );
+    let (readings, ahead) = (AtomicU64::new(0), AtomicU64::new(0));
+    let base = || {
+        readings.fetch_add(1, Ordering::SeqCst);
+        super::measure::clock_us()?.checked_add(ahead.load(Ordering::SeqCst))
+    };
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(["--exact", case, "--test-threads=1"]);
+    child
+        .env(GUARD_HELD, "1")
+        .stderr(std::process::Stdio::null());
+    let guard = super::binding::spawn_quiet();
+    let ended = std::thread::scope(|scope| {
+        let launch = scope.spawn(|| ran_as_a_child(case, child, false, base));
+        let began = Instant::now();
+        while readings.load(Ordering::SeqCst) == 0 {
+            let waiting =
+                !launch.is_finished() && began.elapsed() < Duration::from_secs(CHILD_LIMIT_S);
+            assert!(waiting, "the launch read no clock ahead of the guard");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        ahead.store((CHILD_LIMIT_S + 1) * 1_000_000, Ordering::SeqCst);
+        drop(guard);
+        launch.join().unwrap()
+    });
+    let (status, _) = ended.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
+    assert!(status.success(), "{case}: {status}");
+    let behind = readings.load(Ordering::SeqCst);
+    assert!(
+        behind >= 2,
+        "the launch read its clock behind the guard: {behind}"
+    );
 }
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -5788,9 +5849,7 @@ fn a_refused_input_exits_2_where_the_error_stream_is_a_full_device() {
                     command.env_remove(name);
                 }
             }
-            let mut clock = super::measure::clock_us;
-            let limit = clock().unwrap() + 60_000_000;
-            let ran = super::units::ran(case, command, false, (&mut clock, limit));
+            let ran = ran_as_a_child(case, command, false, super::measure::clock_us);
             let (ended, _) = ran.unwrap_or_else(|ran| panic!("{case}: {}", String::from(ran)));
             assert_eq!(
                 ended.code(),
