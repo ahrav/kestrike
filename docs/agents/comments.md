@@ -62,13 +62,30 @@ the head's tree, and `--staged` reads each file that the index changes against
 file and line, and exits 2 where Git fails. The pre-commit hook runs the
 staged form and the `tracker-references` workflow the other. A file that
 already holds a reference therefore fails the hook on its next change, until
-the reference is gone. The tool's help, `-h`, lists the forms it reports and
-the uses of `#` before a number that it passes: an AArch64 immediate in an
-instruction, a numbered protocol message such as `Report #1`, a stack frame or
-fuzzer log line, a standard's name, a numeric character reference, a colour
-value of an SVG file and the recorded disassembly of the tag-compare scan.
-`Report` and its number may stand on two adjacent lines. The rule stands in
+the reference is gone.
+
+The tool's help, `-h`, lists the forms it reports and the uses of `#` before a
+number that it passes. The rule stands in
 `crates/kestrike-tools/src/tools/tracker_references/rule.rs` with its cases.
+It reads text and cannot tell every count from every citation, so it holds to
+these readings:
+
+- A number behind a tracker word is a reference, also behind the word's
+  plural and also where the number starts the next line. Reword a count that
+  follows such a word.
+- A member named `issue` or `pull_request` whose value starts with a number
+  is a reference. Name the member otherwise where it holds text.
+- An AArch64 immediate passes in the instruction forms the rule names: a
+  memory operand, a shift or an extend, a trap mnemonic or `msr` where an
+  instruction may start, and the operand list of a mnemonic of its list. The
+  list covers the instructions the tree uses; add a mnemonic to it with a
+  case when an instruction needs one.
+- The number of a protocol Report passes with one or two digits, and
+  `Report` and its number may stand on two adjacent lines. A barrier's option
+  and a checker's count pass with one or two digits as well.
+- A frame of a Rust backtrace, a sanitizer's or a debugger's frame and a line
+  of the fuzzer's log pass by their form. A quoted frame of one symbol passes;
+  the same words outside quotes are reported.
 
 The check passes two sets of files, which stand as they are until the chaos
 contract changes with its owner:

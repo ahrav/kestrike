@@ -1,6 +1,7 @@
 //! Cases of the rule. Each reference is built here from its pieces, so this file holds none.
 
 use super::{exempt, found, known, listing};
+use crate::text::Text;
 
 /// A `#` in front of `number`.
 fn hash(number: u32) -> String {
@@ -57,6 +58,31 @@ fn each_form_of_a_reference_is_reported() {
         format!("belongs to\\n{} and no case", hash(123)),
         format!("{} some words follow", hash(12)),
         format!("Report {}", hash(1193)),
+        format!("Report {}", hash(123)),
+        format!("\"decode\": \"DMB {}\"", hash(123)),
+        format!("PASS {}: a checker", hash(123)),
+        format!("a label {}c of the work", hash(144)),
+        format!("{};then rebuild", hash(1193)),
+        format!("merged with {review}: 12"),
+        format!("the log\\n{review} 12 follows"),
+        format!("the log\\n{issue} 1193 follows"),
+        format!("{review} 1446c lists it"),
+        format!("owner/repository{}c build", hash(1446)),
+        format!("kestrike{} holds it", hash(2652)),
+        format!("as {} 2117 lists", word("merge req", "uest")),
+        format!("the {issue}s 12 and 13"),
+        format!("blotter {request} of the earlier tracker"),
+        format!("blotter {review} of the earlier tracker"),
+        format!("fixed in v5 and v6, {}", hash(31)),
+        format!("H1 and H2, {}", hash(31)),
+        format!("see [the note, {}] for details", hash(31)),
+        format!("after svc {}.", hash(31)),
+        format!("the hint {} holds", hash(31)),
+        format!("{} fix_network", hash(31)),
+        format!("{{{}}} in prose", hash(12)),
+        format!("see [the plan]({}) for it", hash(1193)),
+        format!("a heading {}-install in prose", hash(2)),
+        format!("{} main /src/main.rs:5:10", hash(123)),
     ];
     for row in rows {
         assert!(reported(&row), "{row}");
@@ -77,6 +103,25 @@ fn a_number_sign_that_names_no_tracker_item_passes() {
         "    \"hlt #0\",".to_owned(),
         "    \"msr daifset, #2\",".to_owned(),
         "    \"LSL X0, X1, #3\",".to_owned(),
+        "    \"cmeq v0.16b, v1.16b, #0\",".to_owned(),
+        "    \"ld2 {v0.16b, v1.16b}, [x0], #32\",".to_owned(),
+        "    \"add x0, x1, w2, uxtw #2\",".to_owned(),
+        "    \"ubfm x0, x1, #8, #15\",".to_owned(),
+        "    \"urshr v0.4s, v1.4s, #7\",".to_owned(),
+        "    \"prfm #0, [x0]\",".to_owned(),
+        "    \"hint #34\",".to_owned(),
+        "    \"dmb #11\",".to_owned(),
+        " 111a314:\tsub\tsp, sp, #32".to_owned(),
+        "[ \"${#1}\" -gt 0 ] && echo \"${#12}\"".to_owned(),
+        "[x](#2-install) and [y](agents/ci.md#3-results)".to_owned(),
+        "[x](../ci.md#1-lanes) and [y](docs/DECISIONS.md#2026-12-10)".to_owned(),
+        " #2 main /src/main.rs:5:10".to_owned(),
+        " #1 pthread_mutex_lock <null> (libtsan.so.2+0x4f2ba)".to_owned(),
+        " #3 start_thread nptl/pthread_create.c:447".to_owned(),
+        "#1 main () at x.c:3".to_owned(),
+        "Report #12 and PASS #12: both of two digits".to_owned(),
+        "\"pr\": 7, \"pr\": 39".to_owned(),
+        "Found an issue\\n6 states generated".to_owned(),
         "takes Report #1 and bumps; Reports #1 and #2 repeat the check".to_owned(),
         "the holder at Report #2;".to_owned(),
         "    \"#0 std::sync::poison::mutex::Mutex::lock\"".to_owned(),
@@ -93,6 +138,7 @@ fn a_number_sign_that_names_no_tracker_item_passes() {
         "| page | x | [#91;x |".to_owned(),
         "    \"#10.0.1.5/24\",".to_owned(),
         "path+file:///work/other#0.1.0".to_owned(),
+        "path+file:///work/crates/kestrike#0.1.0".to_owned(),
         "the 12 issues below own the work, and 3 tickets wait".to_owned(),
         "let issues = 0;".to_owned(),
         "format!(\"{:#010x} {value:#06x}\")".to_owned(),
@@ -113,6 +159,15 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         format!("// see {issue}\n// 1193 for the cause"),
         format!("  \"{}\":\n    2327,", word("pull_req", "uest")),
         format!("  \"{issue}\":\n    142,"),
+        format!("  \"{}\"\n    : 2327,", word("pull_req", "uest")),
+        format!("// see {issue}\n// 1193. The cause"),
+        format!("(see {issue}\n1193) for the cause"),
+        format!("the {ticket}\n2117)"),
+        format!("the body of pull\nrequest 31."),
+        format!("> see {issue}\n> 1193 for the cause"),
+        format!("\\* see {issue}\n\\* 1193 holds"),
+        format!("Reports {}\n{} repeat", hash(1), hash(2)),
+        format!("whose Report\n{} admits", hash(123)),
     ];
     for text in split {
         assert_eq!(lines("src/a.rs", &text), [2], "{text}");
@@ -126,6 +181,12 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         format!("  \"{issue}\":\n    \"store-qualification\","),
         format!("whose Report\n{} admits the holder", hash(1)),
         format!("/// rows at Report #1 and Report\n/// {}, refuses", hash(2)),
+        format!("Reports {} and\n{} repeat", hash(1), hash(2)),
+        format!("Reports {}\nand {} repeat", hash(1), hash(2)),
+        format!("> whose Report\n> {} admits", hash(1)),
+        format!("# whose Report\n# {} admits", hash(1)),
+        format!("the {issue}\nrequests 2 approvals"),
+        format!("  \"{issue}\"\n    : \"store-qualification\","),
     ];
     for text in whole {
         assert!(lines("src/a.rs", &text).is_empty(), "{text}");
@@ -136,17 +197,31 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
 
 #[test]
 fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
-    let frozen = [b"tools/frozen/".to_vec(), b"tools/pinned.rs".to_vec()];
+    let frozen = [
+        "tools/frozen/",
+        "tools/pinned.rs",
+        "tools/bare",
+        "tools/slashes///",
+        "/",
+    ]
+    .map(Text::from);
     for path in [
         "chaos/loop/log.md",
         "crates/kestrike-tools/tests/chaos_recorded/ledger.json",
         "crates/kestrike-tools/tests/chaos_contract_streams/a.rs",
         "tools/frozen/run.rs",
         "tools/pinned.rs",
+        "tools/bare/run.rs",
+        "tools/slashes/run.rs",
     ] {
         assert!(exempt(path.as_bytes(), &frozen), "{path}");
     }
-    for path in ["tools/other.rs", "tools/pinned.rs.bak", "notes/chaos/a.md"] {
+    for path in [
+        "tools/other.rs",
+        "tools/pinned.rs.bak",
+        "notes/chaos/a.md",
+        "tools/bare-old/run.rs",
+    ] {
         assert!(!exempt(path.as_bytes(), &frozen), "{path}");
     }
 
@@ -171,11 +246,18 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
 #[test]
 fn a_colour_of_an_svg_file_passes_and_the_same_token_in_its_prose_fails() {
     let (long, short) = (hash(514_243).replace('_', ""), hash(123));
-    let colours =
-        format!("<rect fill=\"{long}\" stroke='{short}' style=\"fill:{short}; stroke: {short}\"/>");
+    let colours = format!(
+        "<rect fill=\"{long}\" stroke='{short}' style=\"fill:{short}; stop-color: {short}\"/>"
+    );
     assert!(lines("docs/assets/logo.svg", &colours).is_empty());
-    let prose = format!("<!-- see {long} -->");
-    assert_eq!(lines("docs/assets/logo.svg", &prose), [1]);
+    for prose in [
+        format!("<!-- see {long} -->"),
+        format!("<!-- see: {long} -->"),
+        format!("<text aria-label=\"{short}\"/>"),
+        format!("<rect fill=\"{}\"/>", hash(12345)),
+    ] {
+        assert_eq!(lines("docs/assets/logo.svg", &prose), [1], "{prose}");
+    }
     assert_eq!(lines("docs/assets/logo.md", &colours), [1]);
 }
 

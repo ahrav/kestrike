@@ -511,14 +511,32 @@ fn the_staged_scan_reads_the_changed_files_of_the_index() {
     let repo = Repo::new("tracker-index");
     let staged = |repo: &Repo| run(repo.tracker_scan().arg("--staged"));
     let reference = reference(12);
-    repo.stage("old.txt", &format!("see {reference}\n"));
+    let old = format!("see {reference}\none\ntwo\nthree\nfour\n");
+    repo.stage("old.txt", &old);
     repo.stage("text.txt", "one\ntwo\nthe body of pull\n");
+    repo.stage("joined.txt", "the body of pull\n\nrequest 31, which\n");
     repo.commit();
     repo.stage("other.txt", "clean\n");
     let done = staged(&repo);
     assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
     let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
     assert_eq!(done.stdout, format!("old.txt:1: {reference}\n"), "{done}");
+    // A clean line appended four lines behind the committed reference: the file is read whole.
+    repo.stage("old.txt", &format!("{old}five\n"));
+    let done = staged(&repo);
+    assert_eq!(done.code, Some(1), "{done}");
+    assert_eq!(done.stdout, format!("old.txt:1: {reference}\n"), "{done}");
+    repo.stage("old.txt", &old);
+    // The staged deletion of the line between two committed halves joins them.
+    let split = ["joined.txt:2: pull req", "uest 31\n"].concat();
+    repo.stage("joined.txt", "the body of pull\nrequest 31, which\n");
+    let done = staged(&repo);
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), split.as_str()),
+        "{done}"
+    );
+    repo.stage("joined.txt", "the body of pull\n\nrequest 31, which\n");
 
     let split = ["text.txt:4: pull req", "uest 31\n"].concat();
     repo.stage(
@@ -598,6 +616,16 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
         }
         let done = scan(&repo);
         assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        if staged {
+            // With the project file committed and unchanged, the frozen files alone differ from
+            // `HEAD`, and the list still comes from the index.
+            repo.commit();
+            for name in ["tools/frozen/run.rs", "tools/pinned.rs"] {
+                repo.stage(name, &format!("{line}{line}"));
+            }
+            let done = scan(&repo);
+            assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+        }
         // The work tree's project file freezes one path more and one path less than the index's.
         let worktree = "frozen_paths:\n  - tools/other.rs\n";
         fs::write(repo.path.join("chaos/project.yaml"), worktree).expect("the file is written");
@@ -641,17 +669,91 @@ fn the_tracker_scan_reads_text_whatever_its_attributes() {
 }
 
 /// A path with a line feed in it is read under its whole name, so a name that ends as an unread
-/// path does is still read.
+/// path does is still read, and it prints otherwise than the path that holds a backslash and `n`
+/// in the line feed's place. The staged scan reads both names from a diff against a commit.
 #[test]
 fn the_tracker_scan_judges_a_path_by_its_whole_name() {
     let repo = Repo::new("tracker-path");
     let line = format!("set at {}\n", reference(297));
-    fs::create_dir_all(repo.path.join("notes\nchaos")).expect("the directory is made");
-    repo.stage("notes\nchaos/log.md", &line);
+    repo.stage("base.txt", "clean\n");
+    repo.commit();
+    for name in ["notes\nchaos", "notes\\nchaos"] {
+        fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
+        repo.stage(&format!("{name}/log.md"), &line);
+    }
+    let found = format!(
+        "notes\\nchaos/log.md:1: {0}\nnotes\\\\nchaos/log.md:1: {0}\n",
+        reference(297)
+    );
     let done = run(repo.tracker_scan().arg("--staged"));
-    assert_eq!(done.code, Some(1), "{done}");
-    let found = format!("notes\\nchaos/log.md:1: {}\n", reference(297));
-    assert_eq!(done.stdout, found, "{done}");
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), found.as_str()),
+        "{done}"
+    );
+    repo.commit();
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert_eq!(
+        (done.code, done.stdout.as_str()),
+        (Some(1), found.as_str()),
+        "{done}"
+    );
+}
+
+/// The staged scan reads the whole index from a directory below the top, also where
+/// `diff.relative` is set: both findings carry their paths from the top.
+#[test]
+fn the_staged_scan_reads_the_whole_index_from_a_directory_below_the_top() {
+    let repo = Repo::new("tracker-relative");
+    let line = format!("set at {}\n", reference(297));
+    let nested = repo.path.join("nested");
+    fs::create_dir(&nested).expect("the directory is made");
+    repo.stage("base.txt", "clean\n");
+    repo.commit();
+    repo.git(&["config", "diff.relative", "true"]);
+    repo.stage("nested/in.txt", &line);
+    repo.stage("out.txt", &line);
+    let found = format!("nested/in.txt:1: {0}\nout.txt:1: {0}\n", reference(297));
+    for directory in [&nested, &repo.path] {
+        let done = run(repo.tracker_scan().arg("--staged").current_dir(directory));
+        assert_eq!(
+            (done.code, done.stdout.as_str()),
+            (Some(1), found.as_str()),
+            "{done}"
+        );
+    }
+}
+
+/// The workflow `tracker-references` installs the stable toolchain that `agent-checks.yml` pins
+/// and then starts the tool on the head's tree.
+#[test]
+fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
+    let read = |name: &str| {
+        fs::read_to_string(top().join(".github/workflows").join(name)).expect("the workflow reads")
+    };
+    let pins = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| line.trim_start().strip_prefix("STABLE: \""))
+            .filter_map(|rest| rest.strip_suffix('"'))
+            .map(str::to_owned)
+            .collect()
+    };
+    let pinned = pins(&read("agent-checks.yml"));
+    assert_eq!(
+        pinned.len(),
+        1,
+        "agent-checks.yml pins one stable toolchain"
+    );
+    let workflow = read("tracker-references.yml");
+    assert_eq!(pins(&workflow), pinned);
+    let install = workflow
+        .find("rustup toolchain install \"$STABLE\" --profile minimal")
+        .expect("the workflow installs the pin");
+    let scan = workflow
+        .find("run: bash scripts/tool.sh tracker-references --commit HEAD\n")
+        .expect("the workflow starts the tool on the head");
+    assert!(install < scan, "the install precedes the scan");
+    assert!(workflow[..scan].contains("RUSTUP_TOOLCHAIN: ${{ env.STABLE }}"));
 }
 
 /// A failure of Git is no verdict: a missing repository, an index Git cannot read and a commit
@@ -691,6 +793,33 @@ fn a_git_failure_of_the_tracker_scan_does_not_pass() {
     refused(done, "an index Git cannot read");
     let done = run(&mut repo.tracker_scan());
     assert_eq!(done.code, Some(2), "no mode: {done}");
+
+    // Behind a commit, the staged scan gets past the read of `HEAD` and fails in its diff.
+    repo.commit();
+    repo.stage("b.txt", "clean\n");
+    let done = run(repo
+        .tracker_scan()
+        .arg("--staged")
+        .env("GIT_INDEX_FILE", &index));
+    assert!(done.stderr.contains("git diff"), "{done}");
+    refused(done, "an index the diff cannot read");
+    // An object the scan selects is gone: the listing passes and the batch answers `missing`.
+    let removed = |name: &str| {
+        let id = run(repo.command("git").args(["rev-parse", &format!(":{name}")]));
+        let id = id.stdout.trim_end();
+        let object = repo.path.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        fs::remove_file(&object).expect("the object is removed");
+    };
+    repo.commit();
+    repo.stage("c.txt", "clean too\n");
+    removed("c.txt");
+    let done = run(repo.tracker_scan().arg("--staged"));
+    assert!(done.stderr.contains("git cat-file --batch"), "{done}");
+    refused(done, "a missing object, staged");
+    removed("b.txt");
+    let done = run(repo.tracker_scan().args(["--commit", "HEAD"]));
+    assert!(done.stderr.contains("git cat-file --batch"), "{done}");
+    refused(done, "a missing object, a commit");
 }
 
 /// The branch `other` stands on the commit before the first snapshot, so the switch to it adds no ref.

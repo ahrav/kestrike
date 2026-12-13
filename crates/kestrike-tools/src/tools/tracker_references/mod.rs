@@ -18,7 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Stdio;
 
-pub use rule::{exempt, found, known, listing};
+pub use rule::{binary, exempt, found, known, listing};
 pub use tree::{Mode, entries, frozen, texts};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
@@ -26,7 +26,7 @@ use crate::git::{caller_environ, git_spawned};
 #[cfg(target_os = "linux")]
 use crate::process::refuse_ignored_sigchld;
 use crate::stream::{catch_file_size_signal, emit};
-use crate::text::escaped;
+use crate::text::{Text, escaped, push_repr};
 use crate::tools::no_python::{SETS, STORED, Start, is_object_id, output};
 
 const USAGE: &str = "usage: tracker-references [-h] (--staged | --commit COMMIT)";
@@ -57,16 +57,25 @@ fn help() -> String {
     format!(
         "{USAGE}\n\n\
          Fail a tree that names a tracker item or a code review. A line fails for a number\n\
-         behind the character number sign, for a number behind the word issue, ticket, pull\n\
-         request, PR or merge request, for the word blotter in front of one of those words, for\n\
-         a repository's name joined to a number by a number sign, for a link to an issue or a\n\
-         pull request, and for a member named issue or pull_request that holds a number. A\n\
-         reference split over two adjacent lines fails at its second line.\n\n\
-         A number behind a number sign passes as an AArch64 immediate in an instruction, as\n\
-         the number of a protocol Report, behind PKCS, element, DMB, DSB, ISB, PASS and FAIL,\n\
-         in front of SMP, in a stack frame or a fuzzer log line, in a numeric character\n\
-         reference, in a version or an address, as a colour value of an SVG file, and in the\n\
-         recorded disassembly of the tag-compare scan.\n\n\
+         behind a number sign; for a number behind the word issue, ticket, pull request, PR or\n\
+         merge request, with white space, a number sign or, for every word but issue, a colon\n\
+         between them; for the word blotter in front of issue, pull request or PR; for\n\
+         owner/name joined to a number by a number sign, and for kestrike or blotter joined to\n\
+         one; for a link to an issue or a pull request; and for a member named issue or\n\
+         pull_request whose value starts with a number. One lowercase letter behind a number\n\
+         of three digits or more belongs to the number. A reference split over two adjacent\n\
+         lines fails at its second line; a number of one or two digits that opens a list item\n\
+         there passes.\n\n\
+         A number behind a number sign passes in these places: as an AArch64 immediate in a\n\
+         memory operand, behind a shift or an extend, behind a trap mnemonic or msr where an\n\
+         instruction may start, and in the operand list of a mnemonic the rule names; as the\n\
+         number of a protocol Report, also wrapped, and behind DMB, DSB, ISB, PASS and FAIL,\n\
+         each of one or two digits; behind PKCS and element; in front of SMP; in a frame of a\n\
+         Rust backtrace, in a sanitizer's or a debugger's frame of one or two digits, and in a\n\
+         line of the fuzzer's log; in a numeric character reference; in a version or an\n\
+         address; as the length of a positional parameter; in a Markdown link to a numbered\n\
+         heading; as a colour value of a paint attribute in an SVG file; and in the recorded\n\
+         disassembly of the tag-compare scan.\n\n\
          The tool leaves these paths unread: chaos/, each path the tree's\n\
          chaos/project.yaml lists under frozen_paths, and the chaos tools' recorded cases\n\
          under crates/kestrike-tools/tests/. In the campaign supervisor's known-findings rows\n\
@@ -75,10 +84,11 @@ fn help() -> String {
          for each failing line, as path, line number and the fragments found, and one line on\n\
          standard error. Exit 2 with one line on standard error where Git fails, where a\n\
          reply of Git has another form than the tool reads and where COMMIT names no single\n\
-         commit.\n\n\
+         commit, and with the usage line and the refusal where the command line is refused.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
-         --staged         read each file of the index that differs from HEAD\n  \
+         --staged         read each file of the index that differs from HEAD, whole; with no\n                   \
+         commit yet, every file of the index\n  \
          --commit COMMIT  read every file of one commit's tree\n"
     )
 }
@@ -99,8 +109,19 @@ fn commit(start: Start<'_>, rev: &OsStr) -> Result<String, String> {
     }
 }
 
+/// `shown` writes a path for a finding's line: each printable character as it is, a backslash
+/// doubled, and each other character and each byte outside UTF-8 as an escape, so two paths print
+/// alike only where their bytes are alike.
+fn shown(path: &[u8]) -> String {
+    let mut out = String::with_capacity(path.len());
+    for code in Text::from_os(OsStr::from_bytes(path)).code_points() {
+        push_repr(code, &mut out);
+    }
+    out
+}
+
 /// `judged` returns one line for each failing line of the tree `mode` names, in the listing's
-/// order.
+/// order. It holds the bytes of one file at a time.
 fn judged(start: Start<'_>, mode: &Mode) -> Result<Vec<String>, String> {
     let listed = entries(start, mode)?;
     let frozen = frozen(start, &listed)?;
@@ -110,24 +131,25 @@ fn judged(start: Start<'_>, mode: &Mode) -> Result<Vec<String>, String> {
         .collect();
     let ids: Vec<&str> = read.iter().map(|entry| entry.id.as_str()).collect();
     let mut lines = Vec::new();
-    for (entry, bytes) in read.iter().zip(texts(start, &ids)?) {
-        let path = String::from_utf8_lossy(&entry.path);
-        for (line, fragments) in found(&entry.path, &bytes) {
+    texts(start, &ids, &mut |at, bytes| {
+        let path = &read[at].path;
+        for (line, fragments) in found(path, bytes) {
             lines.push(format!(
                 "{}:{line}: {}\n",
-                escaped(&path),
+                shown(path),
                 fragments.join(", ")
             ));
         }
-    }
+    })?;
     Ok(lines)
 }
 
 /// `run` reads the tree its arguments name in this process's environment and working directory.
 /// It returns 0 with no output where the tree passes, 1 with one line on standard output for each
 /// failing line and [`FOUND`] on standard error, and 2 with one line on standard error where the
-/// tree has no verdict or the command line is refused. The help goes to standard output with exit
-/// 0. It returns 120 where a write to a stream fails.
+/// tree has no verdict, or with the usage line and the refusal there where the command line is
+/// refused. The help goes to standard output with exit 0. It returns 120 where a write to a
+/// stream fails.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let fail = |text: &str, code: u8| emit(stderr.as_fd(), text).map_or(120, |()| code);
@@ -189,9 +211,4 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         Ok(()) => fail(&format!("{FOUND}\n"), 1),
         Err(error) => fail(&format!("{NAME}: standard output: {error}\n"), 120),
     }
-}
-
-/// `bytes_of` is the path of `name` as Git lists it.
-pub(crate) fn bytes_of(name: &OsStr) -> &[u8] {
-    name.as_bytes()
 }

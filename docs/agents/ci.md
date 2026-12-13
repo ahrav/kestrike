@@ -4809,12 +4809,14 @@ pull request that cites a mutation report, follow
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. A flaky ignore needs a reviewed tracker ticket, an
   expiry at most 90 days from the row's date, the reproducer recipe, and the
-  first-failure reference. The recipe opens with
+  first-failure reference. The row's `ticket` member names the work that owns
+  the flaky test by what it delivers, in lowercase words joined by hyphens,
+  and holds no tracker number or link; the pull request names the ticket. The recipe opens with
   `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
   quarantine lane's three words
   `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   with `<STABLE>` the pin of `.github/workflows/agent-checks.yml`; renewal is
-  a reviewed registry edit citing the
+  a reviewed registry edit whose pull request cites the
   still-open ticket. The validator reports a row lacking these, or expired, as
   a `policy gap`, and checks of the recipe only that its text is nonempty;
   report a gap without blocking the pull request. The quarantine lane checks

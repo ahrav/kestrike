@@ -181,7 +181,7 @@ impl Judge<'_> {
             gaps.push(text!(
                 "fix holds ",
                 RETIRED_FIX_MEMBER,
-                ", a member no fix carries: the state alone says that the fix merged"
+                ", a member no fix carries: the state alone says whether the fix merged"
             ));
         }
         let Some(regression) = fix.get("regression") else {

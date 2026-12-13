@@ -1,22 +1,29 @@
 //! The rule of the tool `tracker-references`: which text names a tracker item or a code review.
 //!
 //! [`found`] reads one file's bytes line by line and returns each line that holds a reference with
-//! the fragments that make it one. A reference is `#` before a number, a number behind a tracker
-//! word, the word `blotter` before a tracker word, `owner/repository#N`, a link to an issue or a
-//! pull request, and a member named `issue` or `pull_request` that holds a number. A reference
-//! split over two adjacent lines is reported at its second line.
+//! the fragments that make it one. A reference is `#` before a number; a number behind the word
+//! issue, ticket, pull request, PR or merge request, with white space, `#` or, for every word but
+//! issue, a colon between them; the word `blotter` before issue, pull request or PR;
+//! `owner/name#N`, and the project's own repositories by their bare names; a link to an issue or a
+//! pull request; and a member named `issue` or `pull_request` whose value starts with a number. A
+//! reference split over two adjacent lines is reported at its second line.
 //!
 //! [`passes`] lists the uses of `#` before a number that are no reference. [`exempt`] names the
 //! paths the rule leaves unread, [`known`] the paths whose `issue` member passes, and [`listing`]
 //! the recorded disassembly whose `#` tokens pass.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::chaos_contract::values::under;
+use crate::text::Text;
+
 /// Git reads a file as binary where a NUL byte stands in its first 8,000 bytes; [`found`] skips
 /// such a file.
-const SNIFFED: usize = 8000;
+pub const SNIFFED: usize = 8000;
 
 /// The bytes of a line that [`passes`] reads on either side of a token.
 const NEAR: usize = 120;
@@ -39,16 +46,32 @@ const KNOWN: [&str; 5] = [
     "crates/campaign-supervisor/README.md",
 ];
 
-/// The AArch64 mnemonics whose operand list may hold an immediate.
-const MNEMONICS: &str = "adds?|subs?|cmp|cmn|ccmp|ccmn|ands?|orr|orn|eor|eon|bics?|tst|movk?|movz|movn|mvn|\
+/// AArch64 mnemonics that are also English words. An immediate passes behind two operands of
+/// one, as in `add x0, x1, #4`.
+const WORDY: &str = "adds?|subs?|ands?";
+
+/// The other AArch64 mnemonics whose operand list may hold an immediate. The list names the
+/// instructions the tree uses and their families; an instruction outside it is written in a listing
+/// file or reworded.
+const MNEMONICS: &str = "cmp|cmn|ccmp|ccmn|orr|orn|eor|eon|bics?|tst|movk?|movz|movn|mvn|\
     lsl|lsr|asr|ror|ldr[bh]?|ldrs[bhw]|ldur[bh]?|ldp|str[bh]?|stur[bh]?|stp|ext|shl|ushr|sshr|usra|ssra|\
-    sli|sri|ushll2?|sshll2?|shrn2?|rshrn2?|uxtl2?|ubfx|sbfx|ubfiz|sbfiz|bfi|bfxil|extr|tbz|tbnz|prfm|\
-    dup|ins|umov|smov|movi|mvni|sqshl|uqshl|sqshrn2?|uqshrn2?|csel|csinc|cset|fmov|scvtf|ucvtf|\
-    fcvtzs|fcvtzu|adrp?|rev|sha1c|sha1p|sha1m|xar|ld1r?|st1";
+    urshr|srshr|ursra|srsra|sli|sri|ushll2?|sshll2?|shrn2?|rshrn2?|uxtl2?|ubfx|sbfx|ubfiz|sbfiz|ubfm|\
+    sbfm|bfm|bfi|bfxil|extr|tbz|tbnz|prfm|dup|ins|umov|smov|movi|mvni|sqshlu?|uqshl|sqshrn2?|uqshrn2?|\
+    sqrshrn2?|uqrshrn2?|sqshrun2?|sqrshrun2?|csel|csinc|cset|fmov|scvtf|ucvtf|fcvtzs|fcvtzu|adrp?|rev|\
+    sha1c|sha1p|sha1m|xar|ld[1-4]r?|st[1-4]|cm(?:eq|ge|gt|le|lt|hi|hs|tst)|fcm(?:eq|ge|gt|le|lt)|fcmp";
 
 /// A register, a template operand or a register list in braces, an immediate or a bracketed
 /// memory operand.
 const OPERAND: &str = r"(?:[xwvqdsbh][0-9]{1,2}(?:\.[0-9]{0,2}[bhsdq](?:\[[0-9]+\])?)?|sp|wsp|xzr|wzr|lr|\{+[^{}]*\}+(?:\.[0-9]{0,2}[bhsdq])?|#-?(?:0x)?[0-9a-f]+|\[[^\]]*\]!?)";
+
+/// Where an instruction may start: at the line's start behind comment leaders, behind a quote, a
+/// backquote or a semicolon, behind an escaped tab or line feed, and behind the address column of a
+/// disassembly.
+const STARTS: &str = r#"(?:^[\s/!*>]*|["'`;]\s*|\\[nt]\s*|[0-9a-f]{2,}:(?:\s|\\t)*)"#;
+
+/// A number, or a number of three digits or more with one lowercase letter behind it, which the
+/// tracker's labels of one work's parts take.
+const NUMBER: &str = "(?:[1-9][0-9]{2,}[a-z]|[0-9]+)";
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"))
@@ -62,67 +85,103 @@ static CANDIDATE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
 });
 static BARE: LazyLock<Regex> = LazyLock::new(|| regex("#[0-9]+"));
 static WORDED: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\b(?:issues?|pull[ -]?requests?|prs?|tickets?|merge requests?)(?:\s*#|\s+)[0-9]+\b")
+    regex(&format!(
+        r"(?i)(?:\b|\\[nt])((?:issues?|pull[ -]?requests?|prs?|tickets?|merge requests?)(?:\s*#|\s+){NUMBER})\b"
+    ))
+});
+/// A tracker word other than `issue`, a colon and a number. `issue:` is a member, which [`MEMBER`]
+/// reads.
+static COLONED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r"(?i)(?:\b|\\[nt])((?:pull[ -]?requests?|prs?|tickets?|merge requests?)\s*:\s*#?{NUMBER})\b"
+    ))
 });
 static BLOTTER: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)\bblotter\s+(?:issues?|pull[ -]?requests?|prs?)\b"));
+    LazyLock::new(|| regex(r"(?i)(?:\b|\\[nt])(blotter\s+(?:issues?|pull[ -]?requests?|prs?))\b"));
 static REPOSITORY: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+\b"));
+    LazyLock::new(|| regex(&format!(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#{NUMBER}\b")));
+/// The project's repositories by their bare names, joined to a number.
+static PROJECT: LazyLock<Regex> =
+    LazyLock::new(|| regex(&format!(r"(?i)\b(?:kestrike|blotter)#{NUMBER}\b")));
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?i)github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pulls?)/[0-9]+")
 });
-static MEMBER: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"(?i)\b(issue|pull_request)\\*"?\s*[:=]\s*\\*"?#?[0-9]+"#));
+static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r#"(?i)(?:\b|\\[nt])((issue|pull_request)\\*"?\s*[:=]\s*\\*"?#?[0-9]+)"#)
+});
 
 static WORD_TAIL: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\b(issues?|pull[ -]?requests?|pull|prs?|tickets?|merge requests?)[\s\\]*$")
+    regex(
+        r"(?i)(?:\b|\\[nt])(issues?|pull[ -]?requests?|pull|prs?|tickets?|merge requests?)[\s\\]*$",
+    )
 });
 static MEMBER_TAIL: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"(?i)\b(issue|pull_request)\\*"?\s*[:=]\s*$"#));
-static REPORT_TAIL: LazyLock<Regex> = LazyLock::new(|| regex(r"\bReports?\s*$"));
-static WORD_HEAD: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?i)^[\s/!*#]*((requests?\s+)?#?([0-9]+))\b"));
-static MEMBER_HEAD: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\s*\\*"?(#?[0-9]+)"#));
-static LEADERS: LazyLock<Regex> = LazyLock::new(|| regex(r"^[\s/!*]*$"));
+    LazyLock::new(|| regex(r#"(?i)\b(issue|pull_request)\\*"?\s*([:=]?)\s*$"#));
+static WORD_HEAD: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r"(?i)^[\s/!*#>\\]*((requests?\s+)?#?({NUMBER}))\b"
+    ))
+});
+static MEMBER_HEAD: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\s*([:=]?)\s*\\*"?(#?[0-9]+)"#));
 static DATE: LazyLock<Regex> = LazyLock::new(|| regex(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\b"));
 
 static REPORT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\bReports?\s+(?:#[0-9]{1,2}\s+(?:and|or)\s+)?$"));
+static REPORT_WORD: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\bReports?(?:\s+#[0-9]{1,2}\s+(?:and|or))?\s*$"));
+static REPORT_NUMBER: LazyLock<Regex> = LazyLock::new(|| regex(r"\bReports?\s+#[0-9]{1,2}\s*$"));
+/// What may stand in front of a token at a line's start: white space, comment and quote leaders,
+/// and a `#` of a comment behind a space.
+static LEADERS: LazyLock<Regex> = LazyLock::new(|| regex(r"^[\s/!*>]*(?:#\s+)?$"));
+static JOINED: LazyLock<Regex> = LazyLock::new(|| regex(r"^[\s/!*>]*(?:#\s+)?(?:and|or)\s+$"));
 static NAMED: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:PKCS|element)\s+$"));
-static COUNTED: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"(?:\\[nt]|\b)(?:DMB|DSB|ISB|PASS|FAIL)\s+$"));
+static BARRIER: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?:\\[nt]|\b)(?:(?i:dmb|dsb|isb)|PASS|FAIL)\s+$"));
 static BUILD: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s+SMP\b"));
 static FRAME_START: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?:^|["'`]|\\[nt])\s*$"#));
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| regex(r#"["'`]\s*$"#));
+/// The rest of a frame of a Rust backtrace, or of a line of the fuzzer's log.
 static FRAME: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r#"^\s+(?:0x[0-9a-f]+\s+in\s+|\{closure|<|[A-Za-z_][A-Za-z0-9_]*::|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*\s*(?:$|\\?["'`(]|\\n)|(?:NEW|REDUCE|INITED|pulse|DONE)\b)"#,
+        r"^\s+(?:0x[0-9a-f]+\s+in\s+|\{closure|<[A-Za-z_][A-Za-z0-9_:]*(?:::|\s+as\s)|[A-Za-z_][A-Za-z0-9_]*::|(?:NEW|REDUCE|INITED|pulse|DONE|RELOAD)\s+cov:)",
     )
 });
-static MEMORY: LazyLock<Regex> = LazyLock::new(|| regex(r"\[[^\[\]]*,\s*$"));
+/// The rest of a sanitizer's or a debugger's frame: a symbol and where it stands.
+static LOCATED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"^\s+[A-Za-z_][A-Za-z0-9_:~]*\s+(?:<null>|\(\)\s+at\s|[^\s:]*[/.][^\s:]*:[0-9])")
+});
+/// The rest of a frame that is one symbol in snake case, closed by the quote that opened it.
+static SYMBOL: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"^\s+[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*\\?["'`]"#));
+static MEMORY: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)\[\s*(?:[xw][0-9]{1,2}|sp|\{[a-z_0-9:]+\})\s*,\s*$"));
 static MEMORY_END: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*\]"));
-static SHIFT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i),\s*(?:lsl|lsr|asr|ror|msl)\s+$"));
-static TRAP: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"(?i)(?:^|[\s"'`;(]|\\[nt])(?:svc|brk|hlt|udf|hvc|smc)\s+$"#));
-static STATE: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"(?i)(?:^|[\s"'`;(]|\\[nt])msr\s+[a-z][a-z0-9_]*\s*,\s*$"#));
-static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+static SHIFT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i),\s*(?:lsl|lsr|asr|ror|msl|[us]xt[bhwx])\s+$"));
+static TRAP: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r#"(?i)(?:^|[\s"'`;(]|\\[nt])(?:{MNEMONICS})\s+(?:{OPERAND}\s*,\s*)+$"#
+        r"(?i){STARTS}(?:(?:svc|brk|hlt|udf|hvc|smc|hint|prfm)(?:\s|\\t)+|msr(?:\s|\\t)+[a-z][a-z0-9_]*\s*,\s*)$"
     ))
 });
-static COLOUR: LazyLock<Regex> = LazyLock::new(|| regex(r#"["':=]\s*$"#));
+static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)(?:^|[\s"'`;(]|\\[nt])(?:(?:{WORDY})(?:\s|\\t)+(?:{OPERAND}\s*,\s*){{2,}}|(?:{MNEMONICS})(?:\s|\\t)+(?:{OPERAND}\s*,\s*)+)$"#
+    ))
+});
+static COLOUR: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r#"(?i)(?:fill|stroke|stop-color|flood-color|lighting-color|color)\s*[=:]\s*["']?\s*$"#)
+});
+static DESTINATION: LazyLock<Regex> = LazyLock::new(|| regex(r"\]\([^()\s]*$"));
 static LISTING: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"^crates/kestrike-tools/(?:src|tests)/scan_tag_compare/[A-Za-z0-9_]+_recorded\.json$")
 });
 
-/// `exempt` holds for a path under one of [`HELD`], for an entry of `frozen` that names the path,
-/// and for a path under an entry of `frozen` that ends in `/`.
-pub fn exempt(path: &[u8], frozen: &[Vec<u8>]) -> bool {
+/// `exempt` holds for a path under one of [`HELD`] and for a path that an entry of `frozen`
+/// covers as [`under`] reads it: the entry without its trailing slashes names the path or a
+/// directory above it.
+pub fn exempt(path: &[u8], frozen: &[Text]) -> bool {
     HELD.iter().any(|held| path.starts_with(held.as_bytes()))
-        || frozen.iter().any(|entry| match entry.last() {
-            Some(b'/') => path.starts_with(entry),
-            _ => path == entry.as_slice(),
-        })
+        || under(&Text::from_os(OsStr::from_bytes(path)), frozen)
 }
 
 /// `known` holds for a path whose `issue` member passes.
@@ -158,35 +217,94 @@ fn head(text: &str) -> &str {
     &text[..at]
 }
 
-/// `passes` holds where the `#` and `digits` between `before` and `after` are no reference: a
-/// protocol message (`Report #1`, also behind a line that ends in `Report`), a standard's name
-/// (`PKCS #8`), a sequence element, a kernel build count (`#1 SMP`), a barrier option or a
-/// checker's count (`DMB #0`, `PASS #0`), a stack frame or fuzzer log line, and an AArch64
-/// immediate in a memory operand, behind a shift, behind a trap mnemonic, behind `msr` and its
-/// field, or in the operand list of one of [`MNEMONICS`].
-fn passes(before: &str, after: &str, digits: &str, wrapped_report: bool) -> bool {
+/// What the end of one line holds for the start of the next.
+#[derive(Default)]
+struct Tail {
+    /// A tracker word that ends the line.
+    word: Option<String>,
+    /// A member name of [`MEMBER`] that ends the line, and whether its separator follows it there.
+    member: Option<(String, bool)>,
+    /// `Report` ends the line, alone or behind a number and `and` or `or`.
+    report: bool,
+    /// `Report` and its number end the line.
+    numbered: bool,
+}
+
+impl Tail {
+    fn carries(&self) -> bool {
+        self.word.is_some() || self.member.is_some() || self.report || self.numbered
+    }
+}
+
+fn ending(line: &str) -> Tail {
+    let cut = tail(line);
+    Tail {
+        word: WORD_TAIL.captures(cut).map(|found| found[1].to_owned()),
+        member: MEMBER_TAIL
+            .captures(cut)
+            .map(|found| (found[1].to_ascii_lowercase(), !found[2].is_empty())),
+        report: REPORT_WORD.is_match(cut),
+        numbered: REPORT_NUMBER.is_match(cut),
+    }
+}
+
+/// `passes` holds where the `#` and `digits` between `before` and `after` are no reference:
+///
+/// - the number of a protocol Report, of one or two digits, alone or joined to a first by `and`
+///   or `or`, also where the phrase wraps onto this line from `last`;
+/// - a number behind `PKCS` or `element`, and one in front of `SMP`;
+/// - a barrier's option or a checker's count of one or two digits (`DMB #0`, `PASS #0`);
+/// - the number of a frame of a Rust backtrace or of a line of the fuzzer's log, of a sanitizer's
+///   or a debugger's frame of one or two digits, and of a quoted frame of one symbol;
+/// - an AArch64 immediate: in a memory operand that opens with a register, behind a shift or an
+///   extend, behind a trap mnemonic or `msr` and its field where an instruction may start, and in
+///   the operand list of one of [`MNEMONICS`] or, behind two operands, of [`WORDY`].
+fn passes(before: &str, after: &str, digits: &str, last: &Tail) -> bool {
     let (before, after) = (tail(before), head(after));
     let short = digits.len() <= 2;
     (short && REPORT.is_match(before))
-        || (short && wrapped_report && LEADERS.is_match(before))
+        || (short && last.report && LEADERS.is_match(before))
+        || (short && last.numbered && JOINED.is_match(before))
         || NAMED.is_match(before)
         || BUILD.is_match(after)
-        || (short && COUNTED.is_match(before))
-        || (FRAME_START.is_match(before) && FRAME.is_match(after))
+        || (short && BARRIER.is_match(before))
+        || (FRAME_START.is_match(before)
+            && (FRAME.is_match(after) || (short && LOCATED.is_match(after))))
+        || (QUOTED.is_match(before) && SYMBOL.is_match(after))
         || (MEMORY.is_match(before) && MEMORY_END.is_match(after))
         || SHIFT.is_match(before)
         || TRAP.is_match(before)
-        || STATE.is_match(before)
         || INSTRUCTION.is_match(before)
+}
+
+/// `colour` holds where the `#` at `at` opens a colour value of an SVG file: a paint attribute or
+/// declaration stands in front of it, and 3, 4, 6 or 8 hexadecimal digits follow it and end there.
+fn colour(line: &str, at: usize) -> bool {
+    let run = line[at + 1..]
+        .bytes()
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    let ends = !line[at + 1 + run..].chars().next().is_some_and(is_word);
+    matches!(run, 3 | 4 | 6 | 8) && ends && COLOUR.is_match(tail(&line[..at]))
+}
+
+/// `anchored` holds where the number sign at the end of `before` opens the fragment of a Markdown
+/// link's destination and `after`, the text behind the number, continues a heading's slug.
+fn anchored(before: &str, after: &str) -> bool {
+    let mut next = after.chars();
+    DESTINATION.is_match(tail(before))
+        && next.next() == Some('-')
+        && next.next().is_some_and(is_word)
 }
 
 /// `bare` appends each `#N` of `line` that is a reference. A token starts behind a character that
 /// is no word character and none of `&`, `$`, `#` and `/`, or behind an escaped tab or line feed;
 /// `&amp;` in front of it makes it a character reference. It ends in front of a character that is
 /// no word character, and a single lowercase letter behind three digits or more counts as part of
-/// it. A version or an address (`#10.0.1.5`) and the tail of a character reference in front of
-/// text (`#91;x`) are no token.
-fn bare(path: &[u8], line: &str, wrapped_report: bool, found: &mut Vec<String>) {
+/// it. These are no token: a version or an address (`#10.0.1.5`), the tail of a character
+/// reference inside a word (`[#91;x`), the length of a positional parameter (`${#1}`), the
+/// fragment of a Markdown link to a numbered heading, and a colour value of an SVG file.
+fn bare(path: &[u8], line: &str, last: &Tail, found: &mut Vec<String>) {
     if listing(path) {
         return;
     }
@@ -201,7 +319,10 @@ fn bare(path: &[u8], line: &str, wrapped_report: bool, found: &mut Vec<String>) 
         {
             continue;
         }
-        if svg && COLOUR.is_match(before) {
+        if (svg && colour(line, token.start()))
+            || (before.ends_with("${") && after.starts_with('}'))
+            || anchored(before, after)
+        {
             continue;
         }
         let digits = &token.as_str()[1..];
@@ -210,7 +331,11 @@ fn bare(path: &[u8], line: &str, wrapped_report: bool, found: &mut Vec<String>) 
         let mut text = token.as_str().to_owned();
         match first {
             Some('.') if second.is_some_and(|c| c.is_ascii_digit()) => continue,
-            Some(';') if second.is_some_and(is_word) => continue,
+            Some(';')
+                if second.is_some_and(is_word) && previous.is_some_and(|c| !c.is_whitespace()) =>
+            {
+                continue;
+            }
             Some(letter) if is_word(letter) => {
                 let labelled = letter.is_ascii_lowercase()
                     && !second.is_some_and(is_word)
@@ -225,56 +350,42 @@ fn bare(path: &[u8], line: &str, wrapped_report: bool, found: &mut Vec<String>) 
             }
             _ => {}
         }
-        if !passes(before, after, digits, wrapped_report) {
+        if !passes(before, after, digits, last) {
             found.push(text);
         }
     }
 }
 
-/// What the end of one line holds for the start of the next.
-#[derive(Default)]
-struct Tail {
-    /// A tracker word that ends the line.
-    word: Option<String>,
-    /// A member name of [`MEMBER`] and its separator that end the line.
-    member: Option<String>,
-    /// `Report` or `Reports` ends the line.
-    report: bool,
-}
-
-fn ending(line: &str) -> Tail {
-    let cut = tail(line);
-    Tail {
-        word: WORD_TAIL.captures(cut).map(|found| found[1].to_owned()),
-        member: MEMBER_TAIL
-            .captures(cut)
-            .map(|found| found[1].to_ascii_lowercase()),
-        report: REPORT_TAIL.is_match(cut),
-    }
-}
-
 /// `split` appends the reference that `last`'s end and the start of `line` make: a tracker word
-/// and a number, or a member name and a number. A bare `pull` takes `request` at the line's
-/// start, and a number that opens a list item (`2.`, `2)`) or a date makes no reference.
+/// and a number, or a member name, one separator and a number. A bare `pull` takes `request` at
+/// the line's start, and `request` completes no other word. A date makes no reference, and neither
+/// does a number of one or two digits that opens a list item: `.` or `)` behind it, then white
+/// space and text. A sentence that wraps in front of such a number reads the same and passes.
 fn split(path: &[u8], last: &Tail, line: &str, found: &mut Vec<String>) {
     if let Some(word) = &last.word
         && let Some(start) = WORD_HEAD.captures(line)
     {
         let whole = start.get(0).map_or(line.len(), |m| m.end());
         let rest = &line[whole..];
+        let number = start.get(3).map_or("", |m| m.as_str());
         let number_at = start.get(3).map_or(0, |m| m.start());
-        let marker = (rest.starts_with('.') || rest.starts_with(')'))
-            && rest[1..].chars().next().is_none_or(char::is_whitespace);
-        let lone_pull = word.eq_ignore_ascii_case("pull") && start.get(2).is_none();
-        if !marker && !lone_pull && !DATE.is_match(&line[number_at..]) {
+        let requested = start.get(2).is_some();
+        let pull = word.eq_ignore_ascii_case("pull");
+        let marker = !requested
+            && number.len() <= 2
+            && (rest.starts_with('.') || rest.starts_with(')'))
+            && rest[1..].starts_with(char::is_whitespace)
+            && !rest[1..].trim().is_empty();
+        if pull == requested && !marker && !DATE.is_match(&line[number_at..]) {
             found.push(format!("{word} {}", &start[1]));
         }
     }
-    if let Some(member) = &last.member
+    if let Some((member, separated)) = &last.member
         && !(member == "issue" && known(path))
         && let Some(start) = MEMBER_HEAD.captures(line)
+        && *separated == start[1].is_empty()
     {
-        found.push(format!("{member}: {}", &start[1]));
+        found.push(format!("{member}: {}", &start[2]));
     }
 }
 
@@ -282,21 +393,37 @@ fn split(path: &[u8], last: &Tail, line: &str, found: &mut Vec<String>) {
 /// line in front of it in the same file.
 fn references(path: &[u8], last: &Tail, line: &str) -> Vec<String> {
     let mut found = Vec::new();
-    bare(path, line, last.report, &mut found);
-    found.extend(WORDED.find_iter(line).map(|m| m.as_str().to_owned()));
-    found.extend(BLOTTER.find_iter(line).map(|m| m.as_str().to_owned()));
+    bare(path, line, last, &mut found);
+    for pattern in [&WORDED, &COLONED, &BLOTTER] {
+        found.extend(pattern.captures_iter(line).map(|m| m[1].to_owned()));
+    }
+    // A package id ends in a version: `path#0.1.0` is no reference.
+    let versioned = |after: &str| {
+        let mut next = after.chars();
+        next.next() == Some('.') && next.next().is_some_and(|c| c.is_ascii_digit())
+    };
     for token in REPOSITORY.find_iter(line) {
+        let (before, after) = (&line[..token.start()], &line[token.end()..]);
+        let previous = before.chars().next_back();
+        let sign = token.as_str().rfind('#').unwrap_or(0);
+        let fragment = anchored(&line[..token.start() + sign], after);
+        if !previous.is_some_and(|c| is_word(c) || "/.-".contains(c))
+            && !versioned(after)
+            && !fragment
+        {
+            found.push(token.as_str().to_owned());
+        }
+    }
+    for token in PROJECT.find_iter(line) {
         let previous = line[..token.start()].chars().next_back();
-        let mut next = line[token.end()..].chars();
-        let version = next.next() == Some('.') && next.next().is_some_and(|c| c.is_ascii_digit());
-        if !previous.is_some_and(|c| is_word(c) || "/.-".contains(c)) && !version {
+        if previous != Some('/') && !versioned(&line[token.end()..]) {
             found.push(token.as_str().to_owned());
         }
     }
     found.extend(LINK.find_iter(line).map(|m| m.as_str().to_owned()));
     for member in MEMBER.captures_iter(line) {
-        if !(member[1].eq_ignore_ascii_case("issue") && known(path)) {
-            found.push(member[0].to_owned());
+        if !(member[2].eq_ignore_ascii_case("issue") && known(path)) {
+            found.push(member[1].to_owned());
         }
     }
     split(path, last, line, &mut found);
@@ -306,17 +433,16 @@ fn references(path: &[u8], last: &Tail, line: &str) -> Vec<String> {
 /// `found` returns, for each line of `bytes` that holds a reference, its number from 1 and its
 /// fragments. A file with a NUL byte in its first 8,000 bytes has none. A line is read as UTF-8
 /// with each other byte as U+FFFD, and a carriage return in front of the line's end is no part of
-/// it.
+/// it. A reference split over two lines is read where the lines are adjacent.
 pub fn found(path: &[u8], bytes: &[u8]) -> Vec<(usize, Vec<String>)> {
-    if bytes[..bytes.len().min(SNIFFED)].contains(&0) {
+    if binary(bytes) {
         return Vec::new();
     }
     let mut lines = Vec::new();
     let mut last = Tail::default();
     for (at, raw) in bytes.split(|&byte| byte == b'\n').enumerate() {
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        let carried = last.word.is_some() || last.member.is_some() || last.report;
-        if !carried && !CANDIDATE.is_match(raw) {
+        if !last.carries() && !CANDIDATE.is_match(raw) {
             last = Tail::default();
             continue;
         }
@@ -328,6 +454,12 @@ pub fn found(path: &[u8], bytes: &[u8]) -> Vec<(usize, Vec<String>)> {
         last = ending(&line);
     }
     lines
+}
+
+/// `binary` holds for bytes with a NUL among their first [`SNIFFED`], the rule by which Git reads
+/// a file as binary.
+pub fn binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(SNIFFED)].contains(&0)
 }
 
 #[cfg(test)]

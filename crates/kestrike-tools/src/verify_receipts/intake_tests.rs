@@ -363,7 +363,7 @@ fn a_fix_s_regression_names_a_target_and_each_test_once() {
         ["fix needs a state among merged, not-delivered"]
     );
     let retired =
-        "fix holds pull_request, a member no fix carries: the state alone says that the fix merged";
+        "fix holds pull_request, a member no fix carries: the state alone says whether the fix merged";
     for state in FIX_STATES {
         let plain = gaps(&format!(r#"{{"state": "{state}"}}"#));
         assert!(!plain.iter().any(|gap| gap == retired), "{state}");

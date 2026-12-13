@@ -2046,7 +2046,7 @@
       "job": "workspace",
       "tests": ["net::serve_tests::a_cancel_ahead_of_its_get_admits_no_read", "net::serve_tests::a_get_refused_for_its_grant_is_never_admitted_under_the_same_request_id"],
       "controls": [],
-      "reference": "ServeCore turns over one session, read through the request census and each GET's outcome; the grant-refusal clause is finding 127 of the fix-defects-net-dst change"
+      "reference": "ServeCore turns over one session, read through the request census and each GET's outcome; the grant-refusal clause covers a GET that is refused for its grant, which settles its identity"
     },
     {
       "id": "a-frame-of-an-ended-session-goes-unsent",
@@ -2056,7 +2056,7 @@
       "job": "workspace",
       "tests": ["net::client_tests::a_cancel_queued_under_a_lost_session_is_not_sent_under_a_restarted_owner_s_same_epoch", "net::client_tests::a_cancel_queued_under_a_lost_session_with_another_epoch_is_dropped_unsent"],
       "controls": [],
-      "reference": "client polls against a scripted owner that restarts, read through PollReport's sent and dropped counts at the activating poll and compared with the same history without the CANCEL; the property is the bounded-client-get-api change's accepted disposition, and its same-epoch case is finding 1375 of the fix-defects-net-dst change"
+      "reference": "client polls against a scripted owner that restarts, read through PollReport's sent and dropped counts at the activating poll and compared with the same history without the CANCEL; the property is the bounded-client-get-api change's accepted disposition, and its same-epoch case is a restarted owner whose new session takes the lost session's epoch"
     },
     {
       "id": "refusal-row-and-retire-touch-only-theirs",
