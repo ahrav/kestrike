@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::worktree::{Mapping, Reading, Root, host_reading, mapping};
 use super::{
-    Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, sentence, unlisted,
+    Facts, Fault, Kind, Place, Seen, Stand, allowed, directory, entry, screened, sentence, unlisted,
 };
 use crate::ownership::{SHARED, real_uid};
 use crate::paths::tests::Scratch;
@@ -763,6 +763,25 @@ fn the_sentence_names_each_path_with_its_fault_and_its_remedy() {
              top lacks from each named path"
         ),
         "{both}"
+    );
+}
+
+#[test]
+fn a_path_passes_the_list_check_only_where_the_read_found_no_list() {
+    assert_eq!(screened(Some(false)), None);
+    assert_eq!(screened(Some(true)), Some(Fault::Listed));
+    assert_eq!(screened(None), Some(Fault::Listed));
+    let named = sentence(
+        Path::new("/work"),
+        &[(PathBuf::from("/work/.cargo/config.toml"), Fault::Listed)],
+    );
+    assert_eq!(
+        named.as_deref(),
+        Some(
+            "an access control list stands on /work/.cargo/config.toml, or its read failed, and \
+             a list can give another user write access that the mode does not show; remove the \
+             list from each named path with chmod -N"
+        )
     );
 }
 

@@ -42,6 +42,8 @@ pub(super) enum Fault {
     /// A directory below the top or a Cargo or rustup entry has the group write bit, and
     /// [`Reading::indistinct_group`] holds for the top's group id.
     Unmapped,
+    /// On macOS, a judged path has an ACL, or an ACL check reports an error other than `ENOENT`.
+    Listed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,9 +183,59 @@ pub(super) fn unlisted(posix: Probe, nfs4: Probe) -> Option<bool> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn listed(_path: &Path) -> Option<bool> {
     None
+}
+
+#[cfg(target_os = "macos")]
+fn listed(path: &Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    type Get = unsafe extern "C" fn(*const libc::c_char, libc::c_int) -> *mut libc::c_void;
+    unsafe extern "C" {
+        fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_get_file(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+        fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+    }
+    /// `ACL_TYPE_EXTENDED` of `<sys/acl.h>`.
+    const EXTENDED: libc::c_int = 0x100;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut held = false;
+    for get in [acl_get_link_np as Get, acl_get_file as Get] {
+        // SAFETY: `path` is a NUL-terminated string that outlives the call, which returns a
+        // list it allocated or null.
+        let list = unsafe { get(path.as_ptr(), EXTENDED) };
+        if list.is_null() {
+            if io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+                return None;
+            }
+        } else {
+            // SAFETY: `list` is the list the call above allocated, and this is its one free.
+            unsafe { acl_free(list) };
+            held = true;
+        }
+    }
+    Some(held)
+}
+
+#[cfg(target_os = "macos")]
+fn beyond_mode(path: &Path) -> Option<bool> {
+    listed(path)
+}
+
+/// On Linux the mask of a POSIX access list stands in the group's mode bits, which
+/// [`directory`] and [`entry`] judge.
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the macOS form reads a list and can fail"
+)]
+fn beyond_mode(_path: &Path) -> Option<bool> {
+    Some(false)
+}
+
+pub(super) fn screened(beyond_mode: Option<bool>) -> Option<Fault> {
+    (beyond_mode != Some(false)).then_some(Fault::Listed)
 }
 
 pub(super) fn allowed(top: Seen, way: &[Seen], user: u32) -> bool {
@@ -284,7 +336,8 @@ impl Place {
         }
         let mut found = Vec::new();
         for at in directories {
-            if let Some(fault) = self.judged(&at, top, user, reading)? {
+            let judged = self.judged(&at, top, user, reading)?;
+            if let Some(fault) = judged.or_else(|| screened(beyond_mode(&at))) {
                 found.push((at, fault));
             }
         }
@@ -320,7 +373,7 @@ impl Place {
                         fault => fault,
                     }
                 };
-                if let Some(fault) = fault {
+                if let Some(fault) = fault.or_else(|| screened(beyond_mode(&entry))) {
                     found.push((entry, fault));
                 }
             }
@@ -380,7 +433,7 @@ impl Place {
                 Err(error) if absent(&error) => None,
                 Err(error) => return Err(PathError::new(&at, error)),
             };
-            if outside.is_some() {
+            if outside.or_else(|| screened(beyond_mode(&at))).is_some() {
                 return Ok(Some(Fault::Foreign));
             }
         }
@@ -460,6 +513,11 @@ fn clause(kind: Fault, paths: &Text, top: &Text) -> String {
              /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the \
              host; clear the group write bit of each named path. Where that file can be read, \
              a checkout whose group id differs from the id in it passes too"
+        ),
+        Fault::Listed => format!(
+            "an access control list stands on {paths}, or its read failed, and a list can give \
+             another user write access that the mode does not show; remove the list from each \
+             named path with chmod -N"
         ),
     }
 }
