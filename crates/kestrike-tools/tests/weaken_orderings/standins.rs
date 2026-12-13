@@ -291,6 +291,9 @@ fn cargo(args: &[String], plan: &Path, out: &mut File) -> i32 {
         };
         writeln!(out, "{}", var(name).unwrap_or_else(|| "{}".to_owned())).expect("written");
         eprintln!("{}", var("STUB_CONFIG_ERR").unwrap_or_default());
+        if var("STUB_CONFIG_HOLD").is_some() {
+            leave_holder(plan, out);
+        }
         return code_of("STUB_CONFIG_EXIT");
     }
     let at = args
@@ -298,6 +301,25 @@ fn cargo(args: &[String], plan: &Path, out: &mut File) -> i32 {
         .position(|arg| arg == "--release")
         .expect("a --release");
     loom_test(&args[at + 1], plan, out)
+}
+
+fn leave_holder(plan: &Path, out: &File) {
+    let marker = suffixed(plan, ".holding");
+    write(&marker, &std::process::id().to_string());
+    let kept = out.try_clone().expect("the descriptor is duplicated");
+    let started = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "n=0; while [ -e \"$1\" ] && [ \"$n\" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done &",
+            "sh",
+        ])
+        .arg(&marker)
+        .stdin(std::process::Stdio::null())
+        .stdout(kept)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("the shell starts");
+    assert!(started.success(), "{started:?}");
 }
 
 static STOPPED: OnceLock<CString> = OnceLock::new();
