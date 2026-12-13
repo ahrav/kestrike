@@ -871,26 +871,49 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
     assert_eq!(read.targets_sha256(), Some(sha256_of(b"{}").as_str()));
-    let uncopied = on_low_cpus(|| {
-        super::tools_tests::refuse_calls(&[libc::SYS_memfd_create]);
-        let mut baseline = whole.clone();
-        drop(baseline.remove("KESTRIKE_CELL_TARGETS"));
-        baseline.insert("KESTRIKE_CELL_CLASS".to_owned(), "baseline".to_owned());
-        let unsealed = checked(&|name| baseline.get(name).cloned().map(Into::into));
-        let unsealed = unsealed.map(|read| read.tools.is_err());
-        (
-            unsealed,
-            checked(&|name| whole.get(name).cloned().map(Into::into)).err(),
-        )
-    });
-    let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
-    assert_eq!(uncopied, (Ok(true), refused));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
     let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert!(!state.exists());
+}
+
+/// A targets copy whose memory file the kernel refuses ends the preflight with `KESTRIKE_CELL_TARGETS`, as an unreadable targets file does. When the filter denies `memfd_create`, the baseline passes the preflight beside its refused tools image, so the candidate's refusal comes from the creation of the targets copy.
+#[test]
+fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file() {
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut baseline = super::measure_tests::variables(&state);
+    let (workload, targets) = (
+        scratch.path().join("workload.json"),
+        scratch.path().join("t"),
+    );
+    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    std::fs::write(&targets, "{}").unwrap();
+    let path = |path: &Path| path.to_str().unwrap().to_owned();
+    baseline.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path(&workload));
+    let mut candidate = baseline.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), path(&targets));
+    let read = |given: &std::collections::HashMap<String, String>| {
+        checked(&|name| given.get(name).cloned().map(Into::into))
+    };
+    let copied = on_low_cpus(|| read(&candidate).map(|checked| checked.tools.is_ok()));
+    assert_eq!(copied, Ok(true), "premise: the copy is made with no filter");
+    let filtered = on_low_cpus(|| {
+        super::tools_tests::refuse_calls(&[libc::SYS_memfd_create]);
+        let tools_refused = read(&baseline).map(|checked| checked.tools.is_err());
+        (tools_refused, read(&candidate).err())
+    });
+    let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
+    assert_eq!(filtered, (Ok(true), refused));
     assert!(!state.exists());
 }
 
@@ -3114,6 +3137,8 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
+        "let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);",
+        "    drop(tools);\n    drop(targets);\n    exit",
     ];
     let mut rest = &opened[head.len()..];
     for step in order {
@@ -3131,6 +3156,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("tenures(", 1),
         ("limit_reached =", 1),
         ("checked(var)", 1),
+        ("drop(targets)", 1),
         ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");

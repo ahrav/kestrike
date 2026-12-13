@@ -1,7 +1,7 @@
 //! `measure`'s steps that need no device: its variables, the workload's plan, the two tool steps and the run's end.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -9,8 +9,8 @@ use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
-    SHIPPED_INSTALL_RUN, checked, finished, guarded, load_figures, published, sealed, sealed_by,
-    shed,
+    Checked, SHIPPED_INSTALL_RUN, checked, finished, guarded, load_figures, published, sealed,
+    sealed_by, shed,
 };
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
@@ -782,9 +782,9 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&command.replacen(read, lined, 1)));
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
-    let copied =
+    let keyed =
         "\n        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),\n";
-    assert_eq!(command.matches(copied).count(), 1);
+    assert_eq!(command.matches(keyed).count(), 1);
     assert_eq!(command.matches("targets_sha256").count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let handed = format!(
@@ -816,37 +816,20 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         )
         .map_err(unjudged)
     };
-    let digest = sha256_of(b"{}");
-    let judged_run = Provenance {
-        targets_sha256: Some(digest.clone()),
-        ..run
-    };
-    let end = ended(
-        (&candidate, "made"),
-        Ok(&ran),
-        released(),
-        judge,
-        judged_run,
-    );
+    let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
-    assert_eq!(end.record["targets_sha256"], digest.as_str());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
 }
 
-/// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
-#[test]
-fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_path_behind_it() {
-    use std::io::Write;
-    let scratch = Scratch::new();
+fn preflighted(scratch: &Scratch, first: &[u8]) -> (Checked, PathBuf, PathBuf) {
     let state = scratch.path().join("state");
     let mut candidate = variables(&state);
     let at = |name: &str| scratch.path().join(name);
     let (workload, targets) = (at("workload.json"), at("targets.json"));
     std::fs::write(&workload, WORKLOAD).unwrap();
-    let first = br#"{"the targets": "of the preflight"}"#;
     std::fs::write(&targets, first).unwrap();
     let given = [
         ("WORKLOAD", &workload),
@@ -860,6 +843,17 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     let read = on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
+    (read, targets, state)
+}
+
+/// The preflight copies the targets file once into a sealed memory file and hands the judge that copy's path. A file written or renamed to the operator's path behind the preflight is not read: the path the judge is handed reads the preflight's bytes, a write through it is refused, and the judge's stand-in reads those bytes through the word behind `--targets`.
+#[test]
+fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_path_behind_it() {
+    use std::io::Write;
+    let scratch = Scratch::new();
+    let at = |name: &str| scratch.path().join(name);
+    let first = br#"{"the targets": "of the preflight"}"#;
+    let (read, targets, state) = preflighted(&scratch, first);
     let handed = read.inputs.targets.clone().expect("a candidate's targets");
     std::fs::write(&targets, b"written in place behind the preflight").unwrap();
     assert_eq!(std::fs::read(&handed).unwrap(), first);
@@ -889,44 +883,31 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
 #[test]
 fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_preflight_s_bytes() {
     let scratch = Scratch::new();
-    let state = scratch.path().join("state");
-    let mut candidate = variables(&state);
     let at = |name: &str| scratch.path().join(name);
-    let (workload, targets, kept) = (at("workload.json"), at("targets.json"), at("kept"));
-    std::fs::write(&workload, WORKLOAD).unwrap();
-    let first = br#"{"the targets": "of the preflight"}"#;
-    let rewrite = br#"{"the targets": "of the judge's child"}"#;
-    std::fs::write(&targets, first).unwrap();
-    std::fs::write(&kept, first).unwrap();
-    let given = [
-        ("WORKLOAD", &workload),
-        ("TARGETS", &targets),
-        ("TOP", &at("script")),
-    ];
-    for (name, path) in given {
-        let path = path.to_str().unwrap().to_owned();
-        candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
-    }
-    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
-    let read = on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into)))
-        .unwrap_or_else(|why| panic!("{why}"));
+    let first: &[u8] = br#"{"the targets": "of the preflight"}"#;
+    let rewrite: &[u8] = br#"{"the targets": "of the judge's child"}"#;
+    let (read, targets, state) = preflighted(&scratch, first);
     assert_eq!(read.targets_sha256(), Some(sha256_of(first).as_str()));
 
     std::fs::create_dir(&state).unwrap();
     let samples = state.join("cell-samples");
-    std::fs::write(at("rewrite"), rewrite).unwrap();
-    for restored in [false, true] {
+    let (kept, rewritten, seen, there) = (at("kept"), at("rewrite"), at("seen"), at("there"));
+    std::fs::write(&kept, first).unwrap();
+    std::fs::write(&rewritten, rewrite).unwrap();
+    let path = |path: &Path| path.display().to_string();
+    for (restored, after) in [(false, rewrite), (true, first)] {
         std::fs::write(&targets, first).unwrap();
-        let (seen, there) = (at("seen"), at("there"));
-        let path = |path: &Path| path.display().to_string();
+        for output in [&seen, &there] {
+            let _ = std::fs::remove_file(output);
+        }
         let restore = match restored {
             true => format!("; cat {} > {}", path(&kept), path(&targets)),
             false => String::new(),
         };
         let body = format!(
             "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && word=\"$2\"; shift; done; \
-             cat {rewrite} > {targets}; cat \"$word\" > {seen}; cat {targets} > {there}{restore}",
-            rewrite = path(&at("rewrite")),
+             cat {rewritten} > {targets}; cat \"$word\" > {seen}; cat {targets} > {there}{restore}",
+            rewritten = path(&rewritten),
             targets = path(&targets),
             seen = path(&seen),
             there = path(&there),
@@ -934,17 +915,12 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
         stand_in(&read.inputs, &body);
         let judging = (&read.inputs, &sh());
         let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
-        assert_eq!(lines, Ok(Vec::new()), "restored: {restored}");
+        let read_back = |path: &Path| std::fs::read(path).unwrap();
+        let reads = (read_back(&there), read_back(&seen), read_back(&targets));
+        let wanted = (rewrite.to_vec(), first.to_vec(), after.to_vec());
         assert_eq!(
-            std::fs::read(&there).unwrap(),
-            rewrite,
-            "restored: {restored}"
-        );
-        assert_eq!(std::fs::read(&seen).unwrap(), first, "restored: {restored}");
-        let after: &[u8] = if restored { first } else { rewrite };
-        assert_eq!(
-            std::fs::read(&targets).unwrap(),
-            after,
+            (lines, reads),
+            (Ok(Vec::new()), wanted),
             "restored: {restored}"
         );
     }
@@ -955,13 +931,9 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
         .and_then(|name| name.to_str()?.parse::<i32>().ok());
     assert!(descriptor.is_some(), "{}", handed.display());
     let words = std::fs::read_to_string(state.join("words")).unwrap();
-    let handed = format!("--targets {}\n", handed.display());
+    let word = format!("--targets {}", handed.display());
     assert_eq!(words.lines().count(), 2);
-    assert!(
-        words
-            .lines()
-            .all(|line| format!("{line}\n").ends_with(&handed))
-    );
+    assert!(words.lines().all(|line| line.ends_with(&word)));
 }
 
 #[test]

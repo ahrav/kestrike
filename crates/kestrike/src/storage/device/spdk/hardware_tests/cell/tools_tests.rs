@@ -453,7 +453,7 @@ fn probed<T: Send + 'static>(
 }
 
 /// `filter_premise` returns `Ok` when the probe reports within `limit` that both `socketpair` and `socket` succeeded under the filter for an empty call list.
-fn filter_premise(limit: Duration) -> Result<(), String> {
+pub(crate) fn filter_premise(limit: Duration) -> Result<(), String> {
     use std::os::unix::net::{UnixDatagram, UnixStream};
     let admitted = probed(limit, || {
         refuse_calls(&[]);

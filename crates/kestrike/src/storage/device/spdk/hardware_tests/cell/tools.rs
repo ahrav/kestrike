@@ -217,17 +217,17 @@ pub(crate) struct Pinned {
 }
 
 impl Pinned {
-    /// `of` propagates each I/O error of the copy and returns `UnexpectedEof` where the sealed copy's length differs from `bytes.len()`.
+    /// On success, `sha256` is the SHA-256 digest of both `bytes` and the sealed contents of `copy`. `of` returns `InvalidData` if their digests differ.
     pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
         let mut copy = memory_file(anonymous)?;
         copy.write_all(bytes)?;
         sealed(&copy)?;
-        if copy.metadata()?.len() != bytes.len() as u64 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
         let sha256 = copy
             .seek(SeekFrom::Start(0))
             .and_then(|_| sha256_through(&copy))?;
+        if sha256 != sha256_of(bytes) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(Self { copy, sha256 })
     }
 
