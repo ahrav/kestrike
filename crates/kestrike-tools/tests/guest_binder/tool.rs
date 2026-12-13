@@ -79,14 +79,14 @@ fn help_into(out: File, err: &Path, limit: Option<u64>) -> (ExitStatus, Vec<u8>)
 /// the test process's limit the binary exits 0 and appends the help.
 #[test]
 fn help_past_the_file_size_limit_exits_120_and_without_a_limit_exits_0() {
-    let mut bounds = libc::rlimit {
+    let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    // SAFETY: `getrlimit64` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "{}", io::Error::last_os_error());
-    assert!(bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= FILLED + (1 << 16));
+    assert!(bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= FILLED + (1 << 16));
     let scratch = Scratch::new("binder-help");
     let limited = scratch.path().join("limited");
     let (status, err) = help_into(

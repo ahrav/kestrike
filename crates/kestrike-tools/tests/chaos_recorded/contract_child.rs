@@ -69,7 +69,7 @@ const PLAIN: &str = "plain";
 const UNOPENED: &str = "sigchld-ignored-pidfd-open-enosys";
 
 /// The address space limit of the cases that run out of memory, in bytes.
-const SPACE: libc::rlim_t = 512 << 20;
+const SPACE: u64 = 512 << 20;
 
 /// The locale archive the C library maps on a host that holds one.
 const ARCHIVE: &str = "/usr/lib/locale/locale-archive";
@@ -82,7 +82,7 @@ struct SizedRow {
     /// The value of `LC_ALL` the script and the tool start under.
     locale: &'static str,
     /// The address space limit in kibibytes, the unit of the shell's `ulimit -v`.
-    limit: libc::rlim_t,
+    limit: u64,
     /// The bytes the stand-in of [`sized`] writes to standard output.
     size: u64,
     /// The size of the recorder's locale archive where the result rests on its mapping.
@@ -269,12 +269,12 @@ fn command(scratch: &Scratch, row: &Object) -> Command {
 }
 
 /// The row holds its address space limit in kibibytes; `space` gives it in bytes, the unit of
-/// `setrlimit`.
-fn space(row: &Object) -> libc::rlim_t {
+/// `setrlimit64`.
+fn space(row: &Object) -> u64 {
     let Value::Integer(limit) = member(row, "limit") else {
         panic!("a row's limit is an integer");
     };
-    let limit: libc::rlim_t = limit.to_string().parse().expect("a limit in kibibytes");
+    let limit: u64 = limit.to_string().parse().expect("a limit in kibibytes");
     limit.checked_mul(1024).expect("a limit in bytes")
 }
 
@@ -309,16 +309,16 @@ fn tool(scratch: &Path, path: &str, args: &[&str]) -> Command {
 }
 
 /// `limited` starts `command` under an address space limit of `space` bytes.
-fn limited(mut command: Command, space: libc::rlim_t) -> Child {
-    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit` with
-    // a stack-local `rlimit`; on failure, it returns `io::Error::last_os_error()`.
+fn limited(mut command: Command, space: u64) -> Child {
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit64` with
+    // a stack-local `rlimit64`; on failure, it returns `io::Error::last_os_error()`.
     unsafe {
         command.pre_exec(move || {
-            let limit = libc::rlimit {
+            let limit = libc::rlimit64 {
                 rlim_cur: space,
                 rlim_max: space,
             };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
+            if libc::setrlimit64(libc::RLIMIT_AS, &limit) != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -495,7 +495,7 @@ fn a_flooding_git_child_is_killed_where_sigchld_is_ignored_and_no_descriptor_ope
 fn a_git_output_is_held_and_refused_at_each_recorded_limit() {
     let rows = recorded();
     let mut faults = Vec::new();
-    let mut refused = BTreeMap::<libc::rlim_t, Vec<bool>>::new();
+    let mut refused = BTreeMap::<u64, Vec<bool>>::new();
     for row in &rows {
         if text(member(row, "start")) != PLAIN {
             continue;
@@ -511,7 +511,7 @@ fn a_git_output_is_held_and_refused_at_each_recorded_limit() {
         at.push(expected.1 == EXHAUSTED);
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
-    let limits = [292_000, 380_000, 480_000].map(|limit: libc::rlim_t| limit * 1024);
+    let limits = [292_000, 380_000, 480_000].map(|limit: u64| limit * 1024);
     let pairs: Vec<_> = refused.into_iter().collect();
     let held_then_refused = |limit| (limit, vec![false, true]);
     assert_eq!(pairs, limits.map(held_then_refused));
