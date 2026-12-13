@@ -25,9 +25,9 @@ App installation in place of the owner's login.
 `ks-no-new-paid-resource` in `chaos/ledger.json` each names the instance role
 `bsw-ct1-worker-host`. Under the worker's role each of the three probes was refused on
 12 December between 22:35:23 and 22:35:28 UTC, with exit 1. The facts those rows state
-about the worker without a probe (the AWS profile it assumes, a home with no SSH key, a
-configuration that names no bucket or instance of a live fleet) were surveyed on the
-rehearsal's worker and were read on no other.
+about the worker without a probe (the AWS profile it assumes, a configuration that
+names no bucket or instance of a live fleet) were surveyed on the rehearsal's worker
+and were read on no other.
 
 **3. `ks-no-workflow-file-push` cannot be probed under the App.** Its `enforced_by`
 says the token `gh` holds lacks the OAuth scope `workflow`. The probe reads the scope
@@ -38,6 +38,12 @@ at 22:54 UTC it exited 2 on the worker, and the contract check printed
 runs of that remake alone. The runs went under a token minted with no `workflows` and
 no `administration` permission, whose evidence is
 `chaos/loop/stops/scenario-rows-1210-reduced-token.jsonl`. **The probe has not passed.**
+The row's `enforced_by` also rests on two facts that the survey read once, on the
+rehearsal's worker, and that no probe reads again: git pushes with the token `gh`
+holds, through the credential helper that `enforced_by` names, and the home holds no
+SSH key. Neither was read on the worker of these runs. The mint evidence records the
+active credential of `gh` alone, so it bounds a push of a workflow file only where both
+facts hold on that worker.
 
 **4. The mint is unfenced reach.** The party that mints a token without the `workflows`
 permission can mint one with it. No fence row and no probe bounds that party, and
@@ -46,8 +52,10 @@ permission can mint one with it. No fence row and no probe bounds that party, an
 **5. The fence receipts in the tree are the rehearsal's.** The five receipts under
 `chaos/receipts/fences/` record the Python probe's strings, so the contract check
 prints `stale-probe` for each. The four receipts of 12 December are kept outside the
-repository, because each holds the worker's role by name. While the five lines stand,
-the validator renders no claim, whatever becomes of
+repository, because each holds the worker's role by name;
+`chaos/loop/stops/scenario-rows-1210.md` records each by its SHA-256 and its verdict
+and names the follow that commits them with an identity line that names no role. While
+the five lines stand, the validator renders no claim, whatever becomes of
 `chaos/loop/stops/escape-pairs-1210.md`.
 
 The runs this rests on: `upload-live-1212b`, `upload-corrupted-1212b`,
@@ -70,7 +78,8 @@ The runs this rests on: `upload-live-1212b`, `upload-corrupted-1212b`,
    runs and lists the mint as unfenced reach; `enforced_by` of the three AWS rows names
    the role that is refused; and the row `ks-no-workflow-file-push` gets a probe that
    can bound an installation token, such as a read of the token's permission names,
-   with `enforced_by` worded for it. The five fences are then probed at the reviewed
+   beside a read of git's credential helper and of the home's SSH keys, with
+   `enforced_by` worded for it. The five fences are then probed at the reviewed
    commit and their receipts committed, with the role's name in them, which needs the
    owner's word since the campaign keeps that name out of the repository today. The row
    changes make every receipt of record stale, so the runs are made again behind the

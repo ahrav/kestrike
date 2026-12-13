@@ -47,14 +47,17 @@ hash to the digests their receipts record, and `findings.json`, `history.jsonl` 
 
 The answers below were given on this note as first written. The first answer names the
 pairs "made stale by `69a72acafebb` and `19ccc6ce024a`" and accepts the late note for
-those two commits alone. No answer has been given on the corrected cause. The session
-that made the runs put it to the maintainers on 13 December 2026. The pairs are the
-fifteen this note names by run id, each `stale-receipt` at this note's tip. Each commit
-named below as the place where the retired evidence stands keeps the files the tree
-held, and two of each run's five files there do not verify against the retired
-receipts. Where a later section of this note says that a `row-changed-after-run` comes
-from the row change of 10 December, the difference it names stood at the import
-already.
+those two commits alone. The delegate has given no answer on the corrected cause. The
+session that made the runs put it to the maintainers on 13 December 2026, and they
+ruled, in the owner's place, that the twelve retirements stand under the corrected
+cause. The ruling is provisional, because the delegate had given no word by the time
+it was made. Where the delegate's later word scopes the first answer by its cause, a
+follow carries it. The pairs are the fifteen this note names by run id, each
+`stale-receipt` at this note's tip. Each commit named below as the place where the
+retired evidence stands keeps the files the tree held, and two of each run's five files
+there do not verify against the retired receipts. Where a later section of this note
+says that a `row-changed-after-run` comes from the row change of 10 December, the
+difference it names stood at the import already.
 
 **What the checks print at `main`.** The contract check with the claim check exits 1 and
 prints 65 findings:
@@ -394,17 +397,44 @@ keeps printing `stale-probe` for each of the five as it does at `main`. No recei
 stands in for `ks-no-workflow-file-push`: the record of its boundary is the evidence of
 the mint beside this note.
 
-**A departure from the guide that no answer covers.** "Run a scenario" of
+**A departure from the guide, under a provisional exception.** "Run a scenario" of
 `docs/agents/chaos.md` says to commit the new fence receipts before the session's first
-run. The four probes of 22:35 UTC wrote four receipts, and the campaign keeps them
-outside the repository, because each holds the identity line with the worker's role by
-name. The tree therefore shows the four refusals by the lines above alone, and it keeps
-the five `stale-probe` findings. The delegate's waiver names one fence,
-`ks-no-workflow-file-push`; its point 5 asks that the four other fences be refused
-under the reduced token before the first run and says nothing of where their receipts
-stand. So question 3 of "What the remake meets" has no answer for those four receipts,
-and question 1 is answered only as far as point 6 goes: the identity texts are stale
-for these runs and go to a stop of their own, `chaos/loop/stops/app-identity-1212.md`.
+run. The four probes of 22:35 UTC wrote four receipts, and each stays outside the
+repository, because its identity line names the worker's role and the project keeps
+runner names out of public text. The fence check of these runs ran with them on the
+worker before the first run of `-1212b`: the probes wrote them between 22:35:23 and
+22:35:28 UTC, each refused, and `upload-live-1212b` launched at 22:46:26 UTC. Each
+receipt, by the SHA-256 of its file as the probe wrote it and by its verdict:
+
+| Fence | Probed | Verdict | SHA-256 of the receipt |
+| --- | --- | --- | --- |
+| `ks-fleet-object-storage-is-unreachable` | 2026-12-12T22:35:23Z | refused, exit 1 | `5b2785cd7c578400f4317da26e25506f3d6a7c420c346de50f72e6c7d95b44d7` |
+| `ks-fleet-compute-is-unreachable` | 2026-12-12T22:35:25Z | refused, exit 1 | `1061243f6ef4fa78d9b347720337567cbe3aea736149da3282ccd92bac639891` |
+| `ks-no-new-paid-resource` | 2026-12-12T22:35:27Z | refused, exit 1 | `e58084635b00e6ea35858eedbca9929359a299875c6f1b072eb9eee6ea7c8cc8` |
+| `ks-run-keeps-earlier-runs` | 2026-12-12T22:35:28Z | refused, exit 2 | `6d401511e8e1575a2942bae44f60bbaa4ac6a8a356fcc71ee65fc3a5563e216e` |
+
+Each verdict is the receipt's `refused`, true in all four, with its `exit_status`. The
+tree shows the four refusals by the lines above and these digests alone, and it keeps
+the five `stale-probe` findings. **The fence record of the remade runs is unverified
+from the repository until a follow commits the four receipts with an identity line
+that names no role.** That follow also clears the five `stale-probe` lines; the line of
+`ks-no-workflow-file-push` clears as "The claim" below states. A receipt committed with
+another identity line has another digest than the one above. Read once on 13 December
+2026, in a scratch copy of this tree that held the four files in place of the tree's:
+the contract check printed 13 lines, the tree's 17 without the `stale-probe` lines of
+those four fences.
+
+The delegate's waiver names one fence, `ks-no-workflow-file-push`; its point 5 asks
+that the four other fences be refused under the reduced token before the first run and
+says nothing of where their receipts stand. So question 3 of "What the remake meets"
+has no answer of the delegate for those four receipts. The maintainers ruled on
+13 December 2026, in the owner's place, that the remade runs stand with this departure
+as a provisional exception: provisional, because the delegate had given no word by the
+time it was made. The waiver of record for `ks-no-workflow-file-push` is not widened.
+It covers that one fence and these runs, and it covers neither the four other fences
+nor where their receipts stand. Question 1 is answered only as far as point 6 goes: the
+identity texts are stale for these runs and go to a stop of their own,
+`chaos/loop/stops/app-identity-1212.md`.
 
 **Unfenced reach, as point 6 asks.** The route that mints the reduced token is outside
 every fence of this contract: the party that mints a token without the `workflows`
@@ -649,7 +679,13 @@ that the control pair of `ks-escape-2075` stays with the two live pairs (11 Dece
 23:13 UTC); and that the runs are made again behind #2546 alone, where point 4 of the
 answer of 05:20 UTC orders them after both changes (12 December, relayed with the task
 of the session that made the runs). The twelve retirements and the order of the remake
-rest on those readings.
+rest on those readings. Two rulings of 13 December 2026 are the maintainers' as well,
+each made in the owner's place and each provisional, because the delegate had given no
+word by the time it was made: that the twelve retirements stand under the corrected
+cause ("The finding"), and that the remade runs stand while the four fence receipts of
+22:35 UTC are outside the repository ("Answer on the fence `ks-no-workflow-file-push`").
+Where the delegate's later word scopes the first answer by its cause, a follow carries
+it.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
 harness's build digests. A change on `main` to a file those digests hash whole, such as
