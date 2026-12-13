@@ -72,8 +72,12 @@ impl Setup {
     }
 }
 impl Drop for Setup {
+    /// A panicking test keeps its own panic: the removal's error is checked only outside an unwind.
     fn drop(&mut self) {
-        fs::remove_dir_all(&self.state).unwrap();
+        let removed = fs::remove_dir_all(&self.state);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
     }
 }
 fn private(path: &Path, bytes: &[u8]) {
@@ -4119,56 +4123,103 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
     );
 }
 
-/// Refusal cleanup removes the `authority` record of the directory the owner lock holds and preserves the record of
-/// a stand-in at the state path.
+const REMOVAL: [RecordStep; 3] = [
+    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
+];
+
+/// `run` must consume every scripted outcome.
+fn scripted<T>(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<RecordStep>) {
+    SCRIPT.set(Some(Script {
+        outcomes,
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let result = run();
+    let script = SCRIPT.take().unwrap();
+    assert!(
+        script.outcomes.is_empty(),
+        "every scripted outcome is taken"
+    );
+    (result, script.reached.into_iter().map(|x| x.0).collect())
+}
+
+/// State directory mode 0750 triggers refusal cleanup by failing the directory check.
+fn refused_check(
+    setup: &Setup,
+    outcomes: Vec<(RecordStep, Scripted)>,
+) -> (Result<(), AdmissionError>, Vec<RecordStep>) {
+    use crate::failover::fresh::LocalRecords;
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+    let retained = scripted(outcomes, || fresh_records(setup).retain_refusal(&record()));
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+    retained
+}
+
+/// Refusal cleanup removes the `authority` record of the directory the owner lock holds, syncs that directory, and
+/// preserves the record of a stand-in at the state path.
 #[test]
 fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_record_alone() {
     use crate::failover::fresh::LocalRecords;
-    use std::os::unix::fs::DirBuilderExt;
     const ROWS: [(&str, bool, u32); 3] = [
         ("a link to a stand-in", true, 0o700),
         ("a stand-in directory", false, 0o700),
         ("a stand-in directory of mode 0755", false, 0o755),
     ];
+    let marker =
+        super::authority::refusal_name(record().binding(), record().pair().key.incarnation());
     let mut outcomes = vec![];
     for (row, link, mode) in ROWS {
         let setup = Setup::new();
-        let aside = setup.state.with_extension("aside");
-        let stand_in = setup.state.with_extension("stand-in");
-        fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
-        private(&stand_in.join("authority"), b"the stand-in's record");
-        fs::set_permissions(&stand_in, fs::Permissions::from_mode(mode)).unwrap();
-        fs::rename(&setup.state, &aside).unwrap();
-        if link {
-            std::os::unix::fs::symlink(&stand_in, &setup.state).unwrap();
-        } else {
-            fs::rename(&stand_in, &setup.state).unwrap();
-        }
+        let stand_in = StandIn::new(&setup, link);
+        private(
+            &stand_in.stand_in.join("authority"),
+            b"the stand-in's record",
+        );
+        fs::set_permissions(&stand_in.stand_in, fs::Permissions::from_mode(mode)).unwrap();
+        let other = fs::metadata(&stand_in.stand_in).unwrap();
+        let sync_of_the_stand_in = Scripted::ErrnoOn {
+            errno: libc::EIO,
+            device: other.dev(),
+            inode: other.ino(),
+        };
+        stand_in.re_point();
 
-        let refused = fresh_records(&setup).retain_refusal(&record());
+        let (refused, reached) = scripted(
+            vec![(RecordStep::DirectorySync, sync_of_the_stand_in)],
+            || fresh_records(&setup).retain_refusal(&record()),
+        );
 
-        let planted = fs::read(setup.state.join("authority")).ok();
-        let locked = fs::symlink_metadata(aside.join("authority"))
-            .err()
-            .map(|error| error.kind());
-        if link {
-            fs::remove_file(&setup.state).unwrap();
-            fs::remove_dir_all(&stand_in).unwrap();
-        } else {
-            fs::remove_dir_all(&setup.state).unwrap();
-        }
-        fs::rename(&aside, &setup.state).unwrap();
-        outcomes.push((row, refused, planted, locked));
+        let planted = (
+            stand_in.names(),
+            fs::read(setup.state.join("authority")).ok(),
+        );
+        let locked = ["authority", marker.as_str()].map(|name| {
+            fs::symlink_metadata(stand_in.aside.join(name))
+                .err()
+                .map(|error| error.kind())
+        });
+        stand_in.restore();
+        outcomes.push((row, refused, reached, planted, locked));
     }
     assert_eq!(
         outcomes,
         ROWS.map(|(row, ..)| (
             row,
             Err(AdmissionError::StateDirectory),
-            Some(b"the stand-in's record".to_vec()),
-            Some(io::ErrorKind::NotFound)
+            REMOVAL.to_vec(),
+            (
+                vec!["authority".to_owned()],
+                Some(b"the stand-in's record".to_vec())
+            ),
+            [Some(io::ErrorKind::NotFound); 2]
         )),
-        "(the row, the retention, the stand-in's record, the locked directory's record)"
+        "(the row, the retention, the record steps reached, the stand-in's names and record, the locked directory's \
+         record and marker)"
     );
 }
 
@@ -4181,7 +4232,7 @@ fn a_cleanup_behind_an_absent_state_path_removes_the_locked_directory_s_record()
     let aside = setup.state.with_extension("aside");
     fs::rename(&setup.state, &aside).unwrap();
 
-    let refused = fresh_records(&setup).retain_refusal(&record());
+    let (refused, reached) = scripted(vec![], || fresh_records(&setup).retain_refusal(&record()));
 
     let locked = fs::symlink_metadata(aside.join("authority"))
         .err()
@@ -4189,45 +4240,35 @@ fn a_cleanup_behind_an_absent_state_path_removes_the_locked_directory_s_record()
     fs::rename(&aside, &setup.state).unwrap();
     setup.relock();
     assert_eq!(
-        (refused, locked, setup.lock.local()),
+        (refused, reached, locked, setup.lock.local()),
         (
             Err(AdmissionError::StateDirectory),
+            REMOVAL.to_vec(),
             Some(io::ErrorKind::NotFound),
             Err(Local::Absent)
         ),
-        "(the retention, the locked directory's record, a fresh lock's read of the local record)"
+        "(the retention, the record steps reached, the locked directory's record, a fresh lock's read of the local \
+         record)"
     );
 }
 
 #[test]
 fn a_cleanup_whose_unlink_fails_refuses_with_durable_write_and_keeps_the_local_record() {
-    use crate::failover::fresh::LocalRecords;
     let setup = Setup::new();
     let stored = fs::read(setup.state.join("authority")).unwrap();
-    let failed = Scripted::Errno(libc::EIO);
-    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
-    SCRIPT.set(Some(Script {
-        outcomes: vec![(RecordStep::Unlink, failed)],
-        reached: vec![],
-        observe: Box::new(|_| {}),
-    }));
 
-    let refused = fresh_records(&setup).retain_refusal(&record());
+    let refused = refused_check(
+        &setup,
+        vec![(RecordStep::Unlink, Scripted::Errno(libc::EIO))],
+    );
 
-    let reached = SCRIPT.take().unwrap().reached;
-    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
+        (refused, fs::read(setup.state.join("authority")).ok()),
         (
-            refused,
-            reached,
-            fs::read(setup.state.join("authority")).ok()
-        ),
-        (
-            Err(AdmissionError::DurableWrite),
-            vec![(RecordStep::Unlink, Some(failed))],
+            (Err(AdmissionError::DurableWrite), vec![RecordStep::Unlink]),
             Some(stored)
         ),
-        "(the retention, the record steps reached, the local record)"
+        "((the retention, the record steps reached), the local record)"
     );
 }
 
@@ -4618,34 +4659,6 @@ fn a_state_path_re_pointed_behind_the_directory_check_leaves_the_hold_s_acts_in_
 fn a_removal_counts_an_absent_record_as_removed_only_behind_a_sync_of_the_locked_directory() {
     use crate::failover::fresh::LocalRecords;
     use crate::failover::restart::LocalSource;
-    const REMOVAL: [RecordStep; 3] = [
-        RecordStep::Unlink,
-        RecordStep::DirectoryOpen,
-        RecordStep::DirectorySync,
-    ];
-    fn scripted<T>(
-        outcomes: Vec<(RecordStep, Scripted)>,
-        run: impl FnOnce() -> T,
-    ) -> (T, Vec<RecordStep>) {
-        SCRIPT.set(Some(Script {
-            outcomes,
-            reached: vec![],
-            observe: Box::new(|_| {}),
-        }));
-        let result = run();
-        let script = SCRIPT.take().unwrap();
-        assert!(
-            script.outcomes.is_empty(),
-            "every scripted outcome is taken"
-        );
-        (result, script.reached.into_iter().map(|x| x.0).collect())
-    }
-    let refused_check = |setup: &Setup, outcomes| {
-        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
-        let retained = scripted(outcomes, || fresh_records(setup).retain_refusal(&record()));
-        fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
-        retained
-    };
 
     let setup = Setup::new();
     fs::remove_file(setup.state.join("authority")).unwrap();
