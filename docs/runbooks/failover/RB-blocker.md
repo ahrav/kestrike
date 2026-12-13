@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach whose root version step M1 read, other than `0x8005`, is retired to the spare through [RB-retirement](RB-retirement.md) exit B under step M1's rollback check; a `foreign-format` entry whose root version reads `0x8005`, this build's sealed encoding, or cannot be read is held and escalated, and every other refusal is escalated, with the volume retained and unchanged. For a held single-reach open that ends `other-device`, `blank-device` or `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the last serving build's `build.digest`. Reading the record's label and a root's format ID waits for their commands (`TBD - BLOCKS EXECUTION`), as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a held single-reach open whose owner entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). No alarm row reads the label; at `E > 0` a held owner entry at the record's tenure on a fresh owner report classes its shard blocked, so `shard-blocked` can ticket it through step 1. |
@@ -629,6 +629,7 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
 - the device's identity stands: the volume the sequence checked on `ebs`, and on single reach a committed label
   that the valid roots carry;
 - the tenure holds its complete coverage fencing;
+- no turn of the owner and no tick, close or housekeeping call of its volume unwound;
 - the cold root decision over the root pair this bootstrap probed would reset or format. On a sealed area the
   warm gate judges each slot on the 4096 bytes of its first read; where that pair would reset or format, or slot
   A's first block records a longer unit that a cold bootstrap reads whole and the gate's read of slot B returned
@@ -640,12 +641,18 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   and the bootstrap's own step withholds the storage's readiness. A confirming read that fails or completes
   short, one that completes whole while the serving machine denies that command, a pair that decision refuses, a
   whole root at a candidate and a failed read of one each hold. The verdict asks for the device's loss ahead
-  of a decision to drop and holds where it reads one. Behind a verdict of drop the fallback's store
-  call checks four things again, in this order, and each holds: an authority that withdrew or closed, an owner
-  whose close began, a close that unwound included, a tenure whose coverage lapsed, and a device loss. The loss
-  check answers from a loss the volume consumed earlier and otherwise asks the command table, which reads its
+  of a decision to drop and holds for the root where it reads one; a tick, a close or a housekeeping call of the
+  volume that unwound reads as a loss there. Behind that it holds for the authority where a turn of the owner
+  unwound. Behind a verdict of drop the fallback's store
+  call checks five things again, in this order, and each holds: an authority that withdrew or closed, an owner
+  whose close began, a close that unwound included, a tenure whose coverage lapsed, a device loss, which holds
+  for the root, and an owner one of whose turns unwound, which holds for the authority. The loss
+  check reads a tick, a close or a housekeeping call of the volume that unwound as a loss, answers from a loss
+  the volume consumed earlier and otherwise asks the command table, which reads its
   admission and its record and, while it is open, the driver's report; the first loss read there clears the
-  stored answer. A hold ahead of the loss check asks nothing of the table. A slot the gate's own read left
+  stored answer. A hold ahead of the loss check asks nothing of the table. A hold for the root behind a call
+  that unwound, and a hold for the authority behind a turn that unwound, show an interrupted call and no loss
+  of the device. A slot the gate's own read left
   unread holds with no further root read.
 
 The drop is one exact-version write of the refusing tenure's own record, on the read its warm source was built
@@ -940,7 +947,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   relays it: an open table becomes
   lost at a submit the driver refuses for the loss, and where the driver reports a loss it latched behind a
   submit it accepted or behind a pick; a closed table keeps its closed admission and records a loss its driver
-  reports at a pick or ahead of its stop request apart from that admission. The calls that hold the volume
+  reports at a pick or ahead of its stop request apart from that admission. The table also records a loss
+  where its loss query behind an accepted submit, behind a pick or ahead of its stop request unwinds, where a
+  pick unwinds and where a Report's identity check unwinds. The calls that hold the volume
   exclusively consume it: the start of each tick, each pick, each submit the driver accepted, a Report or a
   preempt the driver refused, the confirming read's completion behind its authority sample, the driver's
   service, the volume's close, the verdict ahead of a decision to drop and the fallback's loss check ask the
@@ -955,8 +964,9 @@ The code tells a volume of another format from a damaged one by the root pair:
   query among them, asks the table the same way
   and applies the withdrawal alone, which leaves a closed readiness closed. Once the volume consumed a loss, the
   verdict, the fallback's loss check and a shared query answer from it and ask the table nothing, and the start
-  of each later tick still asks the table. A loss the driver has not latched is
-  not observed, and a later report
+  of each later tick still asks the table. A tick, a close or a housekeeping call that unwinds, in a driver
+  call or in its loss query, leaves the volume lost and its readiness withdrawn. A loss the driver has not
+  latched is not observed where no such call unwinds, and a later report
   or command can meet a loss that the confirming read's pick did not. The attach writes nothing.
   On a shard of single reach, where both slots read invalid, the warm attach reads slot A again at the longer unit
   its header records, where it records one, as the cold attach does. Where that read finds a whole root, one
