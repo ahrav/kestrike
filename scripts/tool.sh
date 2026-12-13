@@ -1,6 +1,53 @@
 #!/usr/bin/env bash
 # Usage: bash scripts/tool.sh <tool> [argument ...]
 #        bash scripts/tool.sh --fresh-build <directory> <tool> [argument ...]
+
+# The build's shell takes its standard error back from descriptor 9, where the launcher's start of it
+# keeps the caller's standard error while the start itself writes to /dev/null.
+if [[ ${1-} == --build && -e /proc/self/fd/9 ]]; then
+  exec 2>&9 9>&-
+fi
+
+# Host detection comes first and reads no variable the caller can set: the shell's own version, the two
+# programs that start the build's shell and the two records that prove its start. Each refusal is one
+# fixed line and status 126, and the build's shell adds `no-clean-shell` on its standard output.
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf '%s\n' 'tool.sh: no build outside a clean shell: bash is older than bash 4.4' >&2
+  [[ ${1-} != --build ]] || printf no-clean-shell
+  exit 126
+fi
+if [[ ! -f /usr/bin/env || ! -x /usr/bin/env ]]; then
+  printf '%s\n' 'tool.sh: no build outside a clean shell: /usr/bin/env is no executable file' >&2
+  [[ ${1-} != --build ]] || printf no-clean-shell
+  exit 126
+fi
+if [[ ! -f /bin/bash || ! -x /bin/bash ]]; then
+  printf '%s\n' 'tool.sh: no build outside a clean shell: /bin/bash is no executable file' >&2
+  [[ ${1-} != --build ]] || printf no-clean-shell
+  exit 126
+fi
+if [[ ! -r /proc/self/cmdline ]]; then
+  printf '%s\n' 'tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable' >&2
+  [[ ${1-} != --build ]] || printf no-clean-shell
+  exit 126
+fi
+if [[ ! -r /proc/self/environ ]]; then
+  printf '%s\n' 'tool.sh: no build outside a clean shell: /proc/self/environ is not readable' >&2
+  [[ ${1-} != --build ]] || printf no-clean-shell
+  exit 126
+fi
+
+# A caller's CHLD trap runs in the launcher's shell at the end of each child, and its EXIT trap runs at
+# each refusal and can change the status. The launcher clears both, and refuses a shell that has the
+# `trap`, `set` or `local` builtin disabled.
+declares() { local; }
+if ! trap - CHLD EXIT 2>/dev/null || ! set -- "$@" 2>/dev/null || ! declares >/dev/null 2>&1; then
+  printf '%s\n' 'tool.sh: no build outside a clean shell: the trap, set or local builtin is disabled' >&2
+  [[ ${1-} != --build ]] || printf no-clean-shell
+  # An EXIT trap that stays set runs at `exit`, so the shell ends as a clean one that exits 126.
+  builtin exec /usr/bin/env -i /bin/bash --noprofile --norc -c 'exit 126'
+  exit 126
+fi
 set -euo pipefail
 
 # The preparation runs in a command substitution: its variables, its working directory and the environment
@@ -9,8 +56,11 @@ set -euo pipefail
 # The preparation reads its standard input from /dev/null, so rustup, rustc and Cargo read no byte the
 # caller wrote for the binary, such as Git's ref lines on the pre-push hook's standard input.
 
+# `fail` ends a call for a cause other than the build's shell: one line, `failed` in the binary path's
+# place and status 127.
 fail() {
   printf 'tool.sh: %s\n' "$1" >&2 || true
+  printf failed || true
   exit 127
 }
 
@@ -60,11 +110,6 @@ prepare() {
     build "$@"
     return
   fi
-
-  [[ -f /usr/bin/env && -x /usr/bin/env ]] || refuse "/usr/bin/env is no executable file"
-  [[ -f /bin/bash && -x /bin/bash ]] || refuse "/bin/bash is no executable file"
-  [[ -r /proc/self/cmdline ]] || refuse "/proc/self/cmdline is not readable"
-  [[ -r /proc/self/environ ]] || refuse "/proc/self/environ is not readable"
 
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
@@ -270,34 +315,58 @@ prepare() {
     output=$top/target/tools
   fi
 
-  # `/usr/bin/env -i` starts `/bin/bash` with only the environment assignments in `fields`.
+  # `/usr/bin/env -i` starts `/bin/bash` with only the environment assignments in `fields`. The `exec`
+  # builtin starts `/usr/bin/env` by its absolute path, so no function, alias or PATH entry of the caller
+  # names the program. The start writes its standard error to /dev/null, so a failed start of
+  # `/usr/bin/env` or of `/bin/bash` prints no line of bash or of `env`, and descriptor 9 carries the
+  # caller's standard error to the build's shell. Under a closed standard error the build's shell gets
+  # /dev/null there and no descriptor 9.
+  # A start that fails ends this subshell with no word on its standard output, which the launcher's
+  # shell reads as the refusal. A start that returns is followed at once by the refusal.
   allowed
-  exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "$source" --build "$cargo" "$rustc" \
-    "$host" "$output" "$top"
+  if [[ -e /proc/self/fd/2 ]]; then
+    builtin exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "$source" --build "$cargo" \
+      "$rustc" "$host" "$output" "$top" 9>&2 2>/dev/null
+  else
+    builtin exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "$source" --build "$cargo" \
+      "$rustc" "$host" "$output" "$top" 2>/dev/null 9>&-
+  fi
   refuse "exec did not start the build's shell"
+  exit 126
 }
 
 build() {
-  # `/proc/self/cmdline` and `/proc/self/environ` hold the kernel's record of this process's start.
-  # Different field boundaries can yield the same flattened string.
-  # Bash command substitution strips NUL bytes; the group redirection suppresses the resulting warning.
-  # The empty IFS joins `$*` and `${fields[*]}` without a separator, like a record without its NUL bytes.
-  # With errexit on, Bash 5.2 exits when `$(< file)` encounters a file it cannot open, even inside a
-  # `||` list. With errexit off, the failed open returns status 1.
+  # `/proc/self/cmdline` and `/proc/self/environ` hold the kernel's record of this process's start, each
+  # field ended by a NUL byte. `mapfile -d ''` reads a record into one array element a field, so the
+  # proof compares the fields one by one: the words with the launcher's start and the names with the
+  # list `allowed` makes. Two records with the same bytes and other field boundaries differ.
+  # `line` and `rest` stay `yes` where the count and every field agree.
+  # A refusal that a trap of this shell skips is followed by an exit with status 126 and no word on
+  # standard output, which the launcher's shell reads as the refusal.
   set +e
-  ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) ||
-    refuse "/bin/bash is older than bash 4.4"
   allowed
-  IFS=
-  { line=$(< /proc/self/cmdline); } 2>/dev/null || refuse "/proc/self/cmdline is not readable"
-  { rest=$(< /proc/self/environ); } 2>/dev/null || refuse "/proc/self/environ is not readable"
-  if [[ $line == "/bin/bash--noprofile--norc--${BASH_SOURCE[0]}$*" && $rest == "${fields[*]}" ]]; then
+  { mapfile -d '' lines < /proc/self/cmdline; } 2>/dev/null || refuse "/proc/self/cmdline is not readable"
+  { mapfile -d '' chunks < /proc/self/environ; } 2>/dev/null || refuse "/proc/self/environ is not readable"
+  set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
+  line=yes
+  ((${#lines[@]} == $#)) || line=
+  for ((at = 0; at < $#; at++)); do
+    [[ ${lines[at]-} == "${@:at+1:1}" ]] || line=
+  done
+  rest=yes
+  ((${#chunks[@]} == ${#fields[@]})) || rest=
+  for ((at = 0; at < ${#fields[@]}; at++)); do
+    [[ ${chunks[at]-} == "${fields[at]}" ]] || rest=
+  done
+  shift 5
+  if [[ $line == yes && $rest == yes ]]; then
     cargo=$2 rustc=$3 host=$4 output=$5 top=$6
-  elif [[ $rest == "${fields[*]}" ]]; then
+  elif [[ $rest == yes ]]; then
     refuse "/proc/self/cmdline is not the launcher's start of the build's shell"
   else
     refuse "/proc/self/environ is not the launcher's list of names"
   fi
+  [[ $line == yes && $rest == yes ]] || exit 126
   IFS=$' \t\n'
   unset log rest line entry found lines
   # Cargo can reuse cached `rustc -vV` output for an unchanged rustc executable. The preparation starts
@@ -416,15 +485,31 @@ if [[ ${1-} == --build ]]; then
   prepare "$@" < /dev/null || exit
   exit
 fi
+# The preparation's standard output is the binary's path after a build, `failed` after a call that `fail`
+# ended and `no-clean-shell` after a refusal that printed its line. Every other text, the empty one of a
+# build's shell that did not start among them, is a build's shell without a proof: the launcher prints
+# the refusal's line and exits with status 126.
+# The binary's start stands outside the clean shell on purpose: the binary is the caller's command and
+# the tools read the environment, the working directory and the standard input the caller gives them, so
+# the launcher's own shell starts it by the absolute path that the build's shell printed, and the
+# binary's status is the call's.
 # `--fresh-build` isolates Cargo's intermediate artifacts and final binaries in the supplied directory.
 if [[ ${1-} == --fresh-build ]]; then
-  [[ ${2-} == /* ]] || fail "--fresh-build names no absolute path"
+  [[ ${2-} == /* ]] || { printf '%s\n' 'tool.sh: --fresh-build names no absolute path' >&2 || true; exit 127; }
   set -- "$(prepare "$2" < /dev/null)" "${@:2}"
   [[ $1 != no-clean-shell ]] || exit 126
-  [[ -n $1 ]] || exit 127
+  [[ $1 != *failed ]] || exit 127
+  if [[ $1 != /*/target/tools/*/debug/kestrike-tools ]]; then
+    printf '%s\n' "tool.sh: no build outside a clean shell: the build's shell gave no proof of its start" >&2 || true
+    exit 126
+  fi
   exec "$2/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:3}"
 fi
 set -- "$(prepare < /dev/null)" "$@"
 [[ $1 != no-clean-shell ]] || exit 126
-[[ -n $1 ]] || exit 127
+[[ $1 != *failed ]] || exit 127
+if [[ $1 != /*/target/tools/*/debug/kestrike-tools ]]; then
+  printf '%s\n' "tool.sh: no build outside a clean shell: the build's shell gave no proof of its start" >&2 || true
+  exit 126
+fi
 exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"

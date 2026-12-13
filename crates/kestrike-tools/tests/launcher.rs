@@ -1983,8 +1983,7 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
         refused_at_startup(row, startup, line);
     }
 
-    // With `set` disabled the launcher cannot list the names, and bash adds lines of its own for each
-    // `set` the launcher runs.
+    // With `set` disabled the launcher refuses the shell ahead of every `set` it would run.
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::write(tree.at("startup.sh"), "readonly RUSTFLAGS\nenable -n set\n")
         .expect("the startup file is written");
@@ -1997,11 +1996,10 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
         &env,
         &["scan-weakened-tests"],
     );
-    assert_eq!(output.status.code(), Some(127), "{output:?}");
-    assert!(
-        text(&output.stderr)
-            .lines()
-            .any(|line| line == "tool.sh: cannot read the attributes of the build's variables"),
+    assert_eq!(output.status.code(), Some(126), "{output:?}");
+    assert_eq!(
+        text(&output.stderr),
+        format!("{REFUSED_AT}{DISABLED}\n"),
         "a disabled set: {output:?}"
     );
     assert!(output.stdout.is_empty(), "{output:?}");
@@ -4063,11 +4061,7 @@ fn a_cargo_that_is_a_bash_script_reads_no_startup_file_of_the_caller() {
         let file = tree.at("startup.sh").display().to_string();
         let output = started_with(&tree, &[("BASH_ENV", file.as_str())]);
         let expected = Left {
-            stderr: format!(
-                "{}the startup file ran in {}\n",
-                ending.expected.stderr,
-                tree.launcher().display()
-            ),
+            stderr: ending.expected.stderr.clone(),
             asked: ending.expected.asked,
         };
         let mut faults = Vec::new();
@@ -4093,7 +4087,7 @@ fn a_cargo_that_is_a_bash_script_reads_no_startup_file_of_the_caller() {
     assert_eq!(
         differing,
         [],
-        "each row's standard error holds the launcher's lines and the line of its own shell's end"
+        "each row's standard error holds the launcher's lines alone: the launcher clears the EXIT trap"
     );
 }
 
@@ -4268,7 +4262,7 @@ fn traced_otherwise(trace: &str, printed: Option<&str>) -> Vec<String> {
     }
     let lines: Vec<&str> = trace.lines().collect();
     let execs: Vec<usize> = (0..lines.len())
-        .filter(|at| lines[*at].contains("+ exec /usr/bin/env -i "))
+        .filter(|at| lines[*at].contains("+ builtin exec /usr/bin/env -i "))
         .collect();
     let [exec] = execs[..] else {
         faults.push(format!(
@@ -4528,11 +4522,6 @@ fn a_caller_s_debug_err_and_return_traps_read_no_line_of_a_capture() {
 fn a_builtin_the_caller_disabled_changes_no_capture_s_reach() {
     held_under(&[
         Caller {
-            row: "trap disabled under a DEBUG trap",
-            startup: "set -T\ntrap record DEBUG\nenable -n trap\n",
-            ..QUIET
-        },
-        Caller {
             row: "command disabled",
             startup: "enable -n command\n",
             ..QUIET
@@ -4756,7 +4745,7 @@ fn left_in_place(tree: &Tree, output: &Output) -> Result<Left, String> {
     expected.truncate(2);
     let cached = tree.cache().exists();
     if output.status.code() == Some(127)
-        && output.stdout.is_empty()
+        && output.stdout == b"failed"
         && started == expected
         && !cached
     {
@@ -4773,6 +4762,9 @@ fn left_in_place(tree: &Tree, output: &Output) -> Result<Left, String> {
 
 const WORDS_DIFFER: &str = "/proc/self/cmdline is not the launcher's start of the build's shell";
 const NAMES_DIFFER: &str = "/proc/self/environ is not the launcher's list of names";
+const UNPROVEN: &str = "the build's shell gave no proof of its start";
+const DISABLED: &str = "the trap, set or local builtin is disabled";
+const OLD: &str = "bash is older than bash 4.4";
 
 fn refused_otherwise(
     tree: &Tree,
@@ -4808,17 +4800,18 @@ fn a_caller_s_exec_that_returns_ends_the_call_ahead_of_the_build() {
     let rows = [
         ("exec disabled", "enable -n exec\n"),
         (
-            "a function exec that starts nothing",
-            "exec() { return 1; }\n",
+            "a function builtin that starts nothing for exec",
+            "builtin() { [[ $1 != exec ]] || return 1; command builtin \"$@\"; }\n",
         ),
         (
-            "an alias that puts : in the place of exec",
-            "shopt -s expand_aliases\nalias exec=:\n",
+            "an alias that puts a function that skips exec in the place of builtin",
+            "shopt -s expand_aliases\nskip() { [[ $1 == exec ]] || command builtin \"$@\"; }\n\
+             alias builtin=skip\n",
         ),
         (
             "a DEBUG trap that skips the exec",
-            "trap 'shopt -s extdebug; case $BASH_COMMAND in \"exec /usr/bin/env\"*) false ;; esac' \
-             DEBUG\n",
+            "trap 'shopt -s extdebug; case $BASH_COMMAND in \"builtin exec /usr/bin/env\"*) false ;; \
+             esac' DEBUG\n",
         ),
     ];
     let line = format!("{REFUSED_AT}exec did not start the build's shell\n");
@@ -4830,10 +4823,7 @@ fn a_caller_s_exec_that_returns_ends_the_call_ahead_of_the_build() {
             let stderr = text(&output.stderr);
             assert_eq!(output.status.code(), Some(126), "{row}: {output:?}");
             assert!(output.stdout.is_empty(), "{row}: {output:?}");
-            assert!(
-                stderr.ends_with(&line) && stderr.lines().count() <= 2,
-                "{row}: {stderr}"
-            );
+            assert_eq!(stderr, line, "{row}: the fixed line alone");
             assert_eq!(tree.take_log(), tree.resolved_until(3), "{row}");
             assert!(tree.cache().exists(), "{row}: the cache file stays");
             assert_eq!(
@@ -4850,32 +4840,32 @@ fn a_start_of_the_build_s_shell_that_differs_from_the_launcher_s_own_builds_noth
     let through = [
         (
             Caller {
-                row: "a function exec that adds a name to the environment of the build's shell",
-                startup: "exec() { builtin exec \"$1\" \"$2\" OTHER=1 \"${@:3}\"; }\n",
+                row: "a function builtin that adds a name to the environment of the build's shell",
+                startup: "builtin() { if [[ $1 == exec ]]; then command exec \"$2\" \"$3\" OTHER=1 \"${@:4}\"; else command builtin \"$@\"; fi; }\n",
                 ..QUIET
             },
             NAMES_DIFFER,
         ),
         (
             Caller {
-                row: "a function exec that names the caller's startup file to the build's shell",
-                startup: "exec() { builtin exec \"$1\" \"$2\" BASH_ENV='@ROOT@/startup.sh' \"${@:3}\"; }\n",
+                row: "a function builtin that names the caller's startup file to the build's shell",
+                startup: "builtin() { if [[ $1 == exec ]]; then command exec \"$2\" \"$3\" BASH_ENV='@ROOT@/startup.sh' \"${@:4}\"; else command builtin \"$@\"; fi; }\n",
                 ..QUIET
             },
             NAMES_DIFFER,
         ),
         (
             Caller {
-                row: "a function exec that keeps the caller's environment",
-                startup: "exec() { builtin exec \"$1\" \"${@:3}\"; }\n",
+                row: "a function builtin that keeps the caller's environment",
+                startup: "builtin() { if [[ $1 == exec ]]; then command exec \"$2\" \"${@:4}\"; else command builtin \"$@\"; fi; }\n",
                 ..QUIET
             },
             NAMES_DIFFER,
         ),
         (
             Caller {
-                row: "a function exec that adds an option to the build's shell",
-                startup: "exec() { builtin exec \"${@:1:$#-8}\" +B \"${@:$#-7}\"; }\n",
+                row: "a function builtin that adds an option to the build's shell",
+                startup: "builtin() { if [[ $1 == exec ]]; then command exec \"${@:2:$#-9}\" +B \"${@:$#-7}\"; else command builtin \"$@\"; fi; }\n",
                 ..QUIET
             },
             WORDS_DIFFER,
@@ -5001,11 +4991,13 @@ fn a_start_of_the_build_s_shell_that_differs_from_the_launcher_s_own_builds_noth
     let mut words = vector(&tree).split_off(1);
     words.push("one word more".to_owned());
     let output = in_place(&tree, SHELL, &words, &[]);
-    refused(
-        "a sixth word after --build",
-        &output,
+    assert_eq!(output.status.code(), Some(127), "a sixth word: {output:?}");
+    assert_eq!(
+        text(&output.stderr),
         "tool.sh: --build is the launcher's own word\n",
+        "a sixth word after --build"
     );
+    assert_eq!(text(&output.stdout), "failed", "a sixth word after --build");
     assert_eq!(tree.take_log(), Vec::<String>::new());
 }
 
@@ -5014,7 +5006,7 @@ fn a_trap_that_skips_the_refusal_in_a_shell_the_caller_starts_reaches_no_rustc_a
     let skips = "set -T\n\
                  trap 'shopt -s extdebug; case $BASH_COMMAND in refuse\\ *) false ;; esac' DEBUG\n";
     let caller = Caller {
-        startup: "exec() { builtin exec \"$1\" \"$2\" BASH_ENV='@ROOT@/second.sh' \"${@:3}\"; }\n",
+        startup: "builtin() { if [[ $1 == exec ]]; then command exec \"$2\" \"$3\" BASH_ENV='@ROOT@/second.sh' \"${@:4}\"; else command builtin \"$@\"; fi; }\n",
         ..QUIET
     };
     for ending in &endings() {
@@ -5022,8 +5014,13 @@ fn a_trap_that_skips_the_refusal_in_a_shell_the_caller_starts_reaches_no_rustc_a
         fs::write(tree.at("second.sh"), skips).expect("the second startup file is written");
         let output = caller.start(&tree);
         let row = ending.row;
-        assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+        assert_eq!(output.status.code(), Some(126), "{row}: {output:?}");
         assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        assert_eq!(
+            text(&output.stderr),
+            format!("{REFUSED_AT}{UNPROVEN}\n"),
+            "{row}: the fixed line alone"
+        );
         assert_eq!(tree.take_log(), tree.resolved_until(3), "{row}");
         assert!(tree.cache().exists(), "{row}: the cache file stays");
         let mut faults = tokens("standard error", text(&output.stderr));
@@ -5108,9 +5105,18 @@ fn a_copy_of_the_launcher_that_finds_no_program_or_record_of_the_build_s_shell_b
     fn names(tree: &Tree) -> String {
         format!("PATH={}\0OTHER=1\0", tree.default_path())
     }
+    fn merged(tree: &Tree) -> String {
+        let mut words = vector(tree);
+        let second = words.remove(2);
+        words[1].push_str(&second);
+        words.join("\0") + "\0"
+    }
+    fn halved(tree: &Tree) -> String {
+        format!("PATH=\0{}\0", tree.default_path())
+    }
     type Record = Option<fn(&Tree) -> String>;
     let none: Record = None;
-    let rows: [(&str, &str, usize, &str, Record, &str, usize); 8] = [
+    let rows: [(&str, &str, usize, &str, Record, &str, usize); 10] = [
         (
             "no executable /usr/bin/env",
             "-x /usr/bin/env",
@@ -5149,37 +5155,55 @@ fn a_copy_of_the_launcher_that_finds_no_program_or_record_of_the_build_s_shell_b
         ),
         (
             "no /proc/self/cmdline for the build's shell",
-            "$(< /proc/self/cmdline)",
+            "< /proc/self/cmdline",
             1,
-            "$(< '@ROOT@/absent')",
+            "< '@ROOT@/absent'",
             none,
             "/proc/self/cmdline is not readable",
             3,
         ),
         (
             "no /proc/self/environ for the build's shell",
-            "$(< /proc/self/environ)",
+            "< /proc/self/environ",
             1,
-            "$(< '@ROOT@/absent')",
+            "< '@ROOT@/absent'",
             none,
             "/proc/self/environ is not readable",
             3,
         ),
         (
             "a record of the words without the --",
-            "$(< /proc/self/cmdline)",
+            "< /proc/self/cmdline",
             1,
-            "$(< '@ROOT@/record')",
+            "< '@ROOT@/record'",
             Some(words),
             WORDS_DIFFER,
             3,
         ),
         (
             "a record of the names with one name more",
-            "$(< /proc/self/environ)",
+            "< /proc/self/environ",
             1,
-            "$(< '@ROOT@/record')",
+            "< '@ROOT@/record'",
             Some(names),
+            NAMES_DIFFER,
+            3,
+        ),
+        (
+            "a record of the same bytes with two words in one field",
+            "< /proc/self/cmdline",
+            1,
+            "< '@ROOT@/record'",
+            Some(merged),
+            WORDS_DIFFER,
+            3,
+        ),
+        (
+            "a record of the same bytes with one name in two fields",
+            "< /proc/self/environ",
+            1,
+            "< '@ROOT@/record'",
+            Some(halved),
             NAMES_DIFFER,
             3,
         ),
@@ -5558,7 +5582,10 @@ fn pinned_with_a_name_more(
     let name = forced.map_or("OTHER=1".to_owned(), |value| {
         format!("CLICOLOR_FORCE={value}")
     });
-    let exec = format!("exec() {{ builtin exec \"$1\" \"$2\" {name} \"${{@:3}}\"; }}\n");
+    let exec = format!(
+        "builtin() {{ if [[ $1 == exec ]]; then command exec \"$2\" \"$3\" {name} \"${{@:4}}\"; else \
+         command builtin \"$@\"; fi; }}\n"
+    );
     fs::write(&startup, exec).expect("the startup file is written");
     let mut command = pinned_command(None, launcher, directory, home, build, forced);
     command.env("BASH_ENV", startup);
@@ -6002,4 +6029,167 @@ fn a_traced_call_on_the_pinned_cargo_writes_no_token_of_a_configuration_file() {
         [],
         "each row's trace ends at the start of the build's shell and holds no token"
     );
+}
+
+const TRAPS: &str = "trap 'builtin printf chld >> \"@ROOT@/trapped\"' CHLD\n\
+                     trap 'builtin printf exit >> \"@ROOT@/trapped\"; exit 0' EXIT\n";
+
+#[test]
+fn a_caller_s_chld_and_exit_traps_run_at_no_end_of_a_call() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let caller = Caller {
+        startup: TRAPS,
+        ..QUIET
+    };
+    let output = caller.start(&tree);
+    ran("a build under the traps", &output, 1);
+    assert!(!tree.at("trapped").exists(), "a build under the traps");
+
+    let (tree, _) = endings()[2].tree();
+    let output = caller.start(&tree);
+    assert_eq!(
+        output.status.code(),
+        Some(127),
+        "a failed build: {output:?}"
+    );
+    assert!(
+        !tree.at("trapped").exists(),
+        "a failed build under the traps"
+    );
+
+    let refused = Caller {
+        startup: "trap 'builtin printf chld >> \"@ROOT@/trapped\"' CHLD\n\
+                  trap 'builtin printf exit >> \"@ROOT@/trapped\"; exit 0' EXIT\n\
+                  builtin() { if [[ $1 == exec ]]; then command exec \"$2\" \"$3\" OTHER=1 \"${@:4}\"; \
+                  else command builtin \"$@\"; fi; }\n",
+        ..QUIET
+    };
+    let (tree, _) = endings()[2].tree();
+    let output = refused.start(&tree);
+    assert_eq!(
+        refused_otherwise(&tree, &output, NAMES_DIFFER, "", 3),
+        Vec::<String>::new(),
+        "a start the proof refuses, under the traps"
+    );
+    assert!(!tree.at("trapped").exists(), "a refusal under the traps");
+
+    let kept = [
+        (
+            "trap disabled under a DEBUG trap",
+            "set -T\ntrap record DEBUG\nenable -n trap\n",
+        ),
+        (
+            "trap disabled under an EXIT trap that exits 0",
+            "trap 'builtin printf exit >> \"@ROOT@/trapped\"; exit 0' EXIT\nenable -n trap\n",
+        ),
+    ];
+    for (row, startup) in kept {
+        for tree in [endings()[2].tree().0, built_before()] {
+            let caller = Caller { startup, ..QUIET };
+            let output = caller.start(&tree);
+            assert_eq!(
+                refused_otherwise(&tree, &output, DISABLED, "", 0),
+                Vec::<String>::new(),
+                "{row}"
+            );
+            assert!(!tree.at("trapped").exists(), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_shell_with_set_or_local_disabled_is_refused_ahead_of_rustup() {
+    let rows = [
+        ("set disabled", "enable -n set\n"),
+        ("local disabled", "enable -n local\n"),
+        ("set and local disabled", "enable -n set local\n"),
+    ];
+    for (row, startup) in rows {
+        for tree in [endings()[2].tree().0, built_before()] {
+            let caller = Caller { startup, ..QUIET };
+            let output = caller.start(&tree);
+            assert_eq!(
+                refused_otherwise(&tree, &output, DISABLED, "", 0),
+                Vec::<String>::new(),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_program_of_the_build_s_shell_that_does_not_start_ends_the_call_with_the_refusal() {
+    let rows = [
+        (
+            "an env that the exec builtin cannot start",
+            "builtin exec /usr/bin/env -i",
+            3,
+            "builtin exec '@ROOT@/unstartable' -i",
+        ),
+        (
+            "a bash that env cannot start",
+            " /bin/bash --noprofile",
+            4,
+            " '@ROOT@/unstartable' --noprofile",
+        ),
+    ];
+    for (row, from, times, to) in rows {
+        for tree in [endings()[2].tree().0, built_before()] {
+            script(&tree.at("unstartable"), "#!/nonexistent/interpreter\n");
+            rewrite(&tree, from, to, times);
+            let output = tree.call(&["scan-weakened-tests"]);
+            assert_eq!(
+                refused_otherwise(&tree, &output, UNPROVEN, "", 3),
+                Vec::<String>::new(),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bash_older_than_4_4_is_refused_in_the_launcher_s_shell_and_in_the_build_s_shell() {
+    for tree in [endings()[2].tree().0, built_before()] {
+        rewrite(
+            &tree,
+            "BASH_VERSINFO[0] < 4 ||",
+            "BASH_VERSINFO[0] < 99 ||",
+            1,
+        );
+        let output = tree.call(&["scan-weakened-tests"]);
+        assert_eq!(
+            refused_otherwise(&tree, &output, OLD, "", 0),
+            Vec::<String>::new(),
+            "the launcher's own shell"
+        );
+        let words = vector(&tree).split_off(1);
+        let output = in_place(&tree, SHELL, &words, &[]);
+        assert_eq!(
+            refused_otherwise(&tree, &output, OLD, "no-clean-shell", 0),
+            Vec::<String>::new(),
+            "the build's shell"
+        );
+    }
+}
+
+#[test]
+fn the_binary_starts_in_the_caller_s_environment_and_the_build_in_the_listed_names() {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let caller = Caller {
+        startup: "export OUTSIDE=boundary\n",
+        env: &[("KESTRIKE_CASE", "a value with spaces")],
+        ..QUIET
+    };
+    let output = caller.start(&tree);
+    ran("the binary boundary", &output, 1);
+    let binary = tree.environment("binary.env");
+    let cargo = tree.environment("cargo.env");
+    for name in ["OUTSIDE", "KESTRIKE_CASE", "BASH_ENV"] {
+        assert!(binary.contains_key(name), "the binary holds {name}");
+        assert!(!cargo.contains_key(name), "Cargo holds no {name}");
+    }
+    assert_eq!(binary["OUTSIDE"], "boundary");
+    let directory =
+        fs::read_to_string(tree.at("binary.dir")).expect("the binary's directory reads");
+    assert_eq!(directory, format!("{}\n", tree.at("caller").display()));
 }

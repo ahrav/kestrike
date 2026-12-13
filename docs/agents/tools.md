@@ -127,15 +127,17 @@ as it stands, which the row `values that hold lines like records` shows. On ever
    shell therefore reads no startup file and holds no function, alias, trap or shell option of the
    caller, and the caller's shell holds no byte of rustc's or Cargo's output: it reads the exit status of
    the build's shell and the binary's path, which that shell prints. The tool the launcher starts last
-   keeps the caller's whole environment.
+   keeps the caller's whole environment: the binary's own start stands outside the clean shell on
+   purpose, since the binary is the caller's command and the tools read the environment, the working
+   directory and the standard input the caller gives them. The launcher's own shell starts it by the
+   absolute path the build's shell printed, and the binary's status is the call's.
 
    The build's shell proves its entry by what the kernel recorded of its start. It reads
-   `/proc/self/cmdline` and `/proc/self/environ` with `$(< file)` and compares them in `[[ ]]`, shell
-   syntax that no function, alias or disabled builtin stands in for, against the words above and against
-   the listed names it holds as exported scalars with their values, in the list's order. bash drops the
-   NUL bytes between the words of both records, so the comparison is of each record's other bytes in
-   order; two starts whose words divide the same bytes otherwise compare equal. An entry is clean where
-   both records match. A shell that runs the launcher's file with `--build` in place, with another word,
+   `/proc/self/cmdline` and `/proc/self/environ` with `mapfile -d ''`, one array element for each field
+   a NUL byte ends, and compares them field by field in `[[ ]]` against the words above and against
+   the listed names it holds as exported scalars with their values, in the list's order. The count of
+   fields and each field must agree, so two starts whose words divide the same bytes otherwise differ.
+   An entry is clean where both records match. A shell that runs the launcher's file with `--build` in place, with another word,
    with a name outside the list or with the names in another order, is no clean entry.
 
    The launcher builds in a clean build's shell and nowhere else. The function that starts rustc and
@@ -143,29 +145,38 @@ as it stands, which the row `values that hold lines like records` shows. On ever
    records alone, so a shell whose entry is no clean one starts neither. Where the launcher cannot
    start the build's shell, or that shell cannot prove its entry, the call ends with status 126 and the
    one line `tool.sh: no build outside a clean shell: <what is missing>`, and starts no rustc and no
-   Cargo; [Failures](#failures) lists each ending of that line. The launcher tests the two programs and
-   the two records ahead of every other step: `/usr/bin/env` and `/bin/bash` as executable regular
-   files, `/proc/self/cmdline` and `/proc/self/environ` as readable. On a host without `/proc` or
+   Cargo; [Failures](#failures) lists each ending of that line. The launcher tests its own bash, the two
+   programs and the two records ahead of every other step, the `set` and the declarations of its
+   variables included: the bash as release 4.4 or later, `/usr/bin/env` and `/bin/bash` as executable
+   regular files, `/proc/self/cmdline` and `/proc/self/environ` as readable. It then clears the caller's
+   CHLD and EXIT traps, and refuses a shell whose `trap`, `set` or `local` builtin is disabled. On a host without `/proc` or
    without one of the two programs, macOS among them, every call therefore ends there with status 126:
    the launcher refuses to build, no tool runs on that host, and a commit or a push through the hooks
    of `.githooks`, which start their tools through the launcher, is refused there. The lanes run on
-   Linux, where the four tests pass. Where `exec` returns in the launcher's subshell, under a function
-   or an alias of the caller's under that name or with the builtin disabled, the call ends the same
-   way. The bash at `/bin/bash` needs release 4.4 or later, as the bash that runs the launcher does,
-   and an older one is refused the same way.
+   Linux, where the tests pass. The launcher starts the build's shell with `builtin exec` of
+   `/usr/bin/env -i` by its absolute path, with the start's standard error on /dev/null and the
+   caller's standard error on descriptor 9, which the build's shell takes back. Where that `exec`
+   returns, under a function or an alias of the caller's named `builtin` or with the `exec` builtin
+   disabled, the refusal follows at once. Where `/usr/bin/env` or `/bin/bash` does not start, where the
+   build's shell ends with no word on its standard output, or where a trap of that shell skips its
+   refusal, the launcher's own shell prints the one line
+   `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` and exits
+   126. The bash at `/bin/bash` runs the same test of its release, and an older one is refused the
+   same way.
 
    A refused call starts no binary, the one an earlier call built included. Cargo is asked on every
    call, and where it finds nothing to compile the binary of an earlier call runs; that holds in a
    clean build's shell alone. Where the launcher refuses it has asked no Cargo, so it cannot tell
    whether that binary is current, and it starts none. The refusal prints the word `no-clean-shell` on
-   its standard output, where a build prints the binary's path: the launcher's own shell reads the
-   word there and exits 126, and a start of the launcher's file with `--build` in place shows it. Each
+   its standard output, where a build prints the binary's path and a call that fails for another cause
+   prints the word `failed`: the launcher's own shell reads the word there and exits 126 for the first
+   and 127 for the second, reads every other text that is no binary's path as a build's shell without
+   a proof, and a start of the launcher's file with `--build` in place shows the words. Each
    end of the function that builds leaves unset the six variables that hold a record, the log, the
    command's standard error or a line of one: the refusal unsets them first, the shell unsets them
    once both records match, the end at a cache path that is no regular file unsets the one it set, and
    every other end unsets them ahead of its last line or of the binary's path. The build's shell turns
-   errexit off at its start: under errexit bash 5.2 exits at a `$(< file)` it cannot open, inside a
-   `||` list too, and with errexit off the failed read returns its status and the shell prints the
+   errexit off at its start, so a record it cannot open returns its status and the shell prints the
    refusal.
 3. Replaces itself with the binary, started as `kestrike-tools <top> <tool> <arguments>` in the caller's
    directory, with `<top>` the top level's canonical path. The binary gets the caller's environment as
@@ -238,9 +249,11 @@ the rerun it leaves the rerun's directory in place. A signal the starter blocked
 | 127 | A variable the launcher clears or sets carries an attribute other than export in its shell | `tool.sh: the variable <name> is a name reference`, `... is readonly`, `... is an array`, `... is an integer`, `... carries a case attribute` or, for any other attribute, `... carries the attribute <letters>`, on standard error. Where a variable carries several, the line names the first in this order |
 | 127 | The read of those variables' attributes gives no record for a name: the `declare` builtin is disabled, say, or a shell function stands in the place of `builtin` | `tool.sh: cannot read the attributes of the build's variables` |
 | 127 | The top level cannot be found | `tool.sh: cannot find the top level` |
-| 126 | The host gives the launcher no build's shell: `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the four ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary, the one an earlier call built included | `tool.sh: no build outside a clean shell: /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the four that fails |
-| 126 | `exec` returns in the launcher's subshell in place of starting the build's shell: a function or an alias of the caller's stands under that name, or the builtin is disabled. The call starts no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: exec did not start the build's shell`, behind bash's own line where the builtin is disabled |
-| 126 | The build's shell cannot prove its entry: the bash at `/bin/bash` is older than release 4.4, one of the two records cannot be read there, or a record differs from the launcher's own start, as where the caller's code changes the words `exec` starts or starts the launcher's file with `--build` itself. The shell starts no rustc and no Cargo, the call starts no binary, and `target/tools/.rustc_info.json` stays | `tool.sh: no build outside a clean shell: /bin/bash is older than bash 4.4`, `... /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`. A start of the file with `--build` in place also prints the word `no-clean-shell` on standard output |
+| 126 | The host gives the launcher no build's shell: the bash that runs the launcher, or the one at `/bin/bash`, is older than release 4.4, `/usr/bin/env` or `/bin/bash` is no executable regular file, or `/proc/self/cmdline` or `/proc/self/environ` cannot be read, as on macOS, which has no `/proc`. The launcher tests the five ahead of every other step, so the call starts no rustup, no rustc, no Cargo and no binary, the one an earlier call built included | `tool.sh: no build outside a clean shell: bash is older than bash 4.4`, `... /usr/bin/env is no executable file`, `... /bin/bash is no executable file`, `... /proc/self/cmdline is not readable` or `... /proc/self/environ is not readable`, for the first of the five that fails |
+| 126 | The caller's shell has the `trap`, `set` or `local` builtin disabled, so the launcher cannot clear the caller's CHLD and EXIT traps or set up its own shell. The call starts no rustup, no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: the trap, set or local builtin is disabled` |
+| 126 | `builtin exec` returns in the launcher's subshell in place of starting the build's shell: a function or an alias of the caller's stands under the name `builtin`, or the `exec` builtin is disabled. The call starts no rustc, no Cargo and no binary | `tool.sh: no build outside a clean shell: exec did not start the build's shell` |
+| 126 | The build's shell gives no proof of its start: `/usr/bin/env` or `/bin/bash` does not start, the shell ends with no word on its standard output, or a trap of that shell skips its refusal. The call starts no binary | `tool.sh: no build outside a clean shell: the build's shell gave no proof of its start` |
+| 126 | The build's shell cannot prove its entry: one of the two records cannot be read there, or a record differs from the launcher's own start in a field or in the count of fields, as where the caller's code changes the words `exec` starts or starts the launcher's file with `--build` itself. The shell starts no rustc and no Cargo, the call starts no binary, and `target/tools/.rustc_info.json` stays | `tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable`, `... /proc/self/environ is not readable`, `... /proc/self/cmdline is not the launcher's start of the build's shell` or `... /proc/self/environ is not the launcher's list of names`. A start of the file with `--build` in place also prints the word `no-clean-shell` on standard output |
 | 127 | The first word is `--build`, the word the launcher starts its build's shell with, and other than five words follow it | `tool.sh: --build is the launcher's own word` |
 | 127 | `--fresh-build` is the last word, or the word after it is empty or a relative path | `tool.sh: --fresh-build names no absolute path` |
 | 127 | The path after `--fresh-build` is absent, is no directory or is a link | `tool.sh: <path> is not a directory` |
