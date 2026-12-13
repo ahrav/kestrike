@@ -1368,10 +1368,11 @@ where
                             if let Some(why) = faulted {
                                 return Some(turned(exit, why));
                             }
-                            if let Err(why) = serving.listen(scope, session.1) {
-                                return Some(turned(exit, why));
+                            match serving.listen(scope, session.1) {
+                                Err(why) => return Some(turned(exit, why)),
+                                Ok(true) => (gated.opened)(),
+                                Ok(false) => {}
                             }
-                            (gated.opened)();
                         }
                     }
                     Write::Done(_) => {}
@@ -1480,14 +1481,14 @@ struct Serving<'m, 'c> {
 }
 
 impl Serving<'_, '_> {
-    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<(), String> {
+    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<bool, String> {
         if self.drain.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let desk = Desk::new(&scope.run, scope.cycle, session);
         let bound = Server::bind(&scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
-        Ok(())
+        Ok(true)
     }
 
     fn turn(
