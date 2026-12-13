@@ -18,7 +18,7 @@ use super::measure::{
     stopped,
 };
 use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
-use super::owner::{Refused, redrawn};
+use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
 use super::record::{Binding, Unjudged, ended, identity};
@@ -1543,7 +1543,11 @@ fn a_refused_session_draw_resets_the_store_once_and_draws_again() {
     let refusing = || {
         draws.set(draws.get() + 1);
         match draws.get() {
-            2 => std::collections::VecDeque::from([Ok(1u64), Err(Refused::new("store"))]),
+            2 => std::collections::VecDeque::from([
+                Ok(1u64),
+                Err(Refused::store(RECORDS_REFUSED)),
+                Err(Refused::store(MARKED)),
+            ]),
             _ => std::collections::VecDeque::from([Ok(1), Ok(2)]),
         }
     };
@@ -1554,16 +1558,40 @@ fn a_refused_session_draw_resets_the_store_once_and_draws_again() {
     });
     assert_eq!(fresh, Ok(std::collections::VecDeque::from([Ok(1), Ok(2)])));
     assert!(reset.get() && draws.get() == 3);
+    let of_records = || Err::<u64, _>(Refused::store(RECORDS_REFUSED));
     let unremoved = redrawn(
-        || std::collections::VecDeque::from([Err::<u64, _>(Refused::new("store"))]),
+        || std::collections::VecDeque::from([of_records()]),
         || Err("soak-store PermissionDenied".to_owned()),
     );
     assert_eq!(unremoved, Err("soak-store PermissionDenied".to_owned()));
     let refusing = redrawn(
-        || std::collections::VecDeque::from([Err::<u64, _>(Refused::new("store"))]),
+        || std::collections::VecDeque::from([of_records()]),
         || Ok(()),
     );
     assert_eq!(refusing, Err("the soak store refuses a session".to_owned()));
+    let read = "soak-store InputOutputError";
+    let unanswered = [
+        (Refused::new("store"), UNANSWERED),
+        (Refused::store(read), read),
+    ];
+    for (refused, stated) in unanswered {
+        for beside in [None, Some(MARKED), Some(RECORDS_REFUSED)] {
+            let draws = Cell::new(0);
+            let cut = redrawn(
+                || {
+                    draws.set(draws.get() + 1);
+                    let beside = beside.map(|reason| Err::<u64, _>(Refused::store(reason)));
+                    beside
+                        .into_iter()
+                        .chain([Ok(1), Err(refused.clone())])
+                        .collect()
+                },
+                || panic!("a store was removed behind {refused:?}"),
+            );
+            assert_eq!(cut, Err(stated.to_owned()), "{refused:?} beside {beside:?}");
+            assert_eq!(draws.get(), 1, "{refused:?} beside {beside:?}");
+        }
+    }
     assert_eq!(
         node_entry(Path::new("/sys"), libc::makedev(259, 3)),
         PathBuf::from("/sys/dev/block/259:3")
