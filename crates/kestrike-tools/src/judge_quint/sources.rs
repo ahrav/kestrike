@@ -191,13 +191,15 @@ impl Git<'_> {
     }
 
     /// `ran` rejects an ignored SIGCHLD before it starts Git: under that disposition the kernel
-    /// reaps Git before the capture can collect its exit status.
+    /// reaps Git before the capture can collect its exit status. `-C top --work-tree=.` pins
+    /// Git's work tree to `top`, overriding `core.worktree`.
     fn ran(&self, lead: &[&str], words: &[&str], paths: &[&str]) -> Result<Output, String> {
         refuse_ignored_sigchld()?;
         let child = git_spawned(self.environ, |git| {
             git.args(lead)
                 .arg("-C")
                 .arg(self.top)
+                .arg("--work-tree=.")
                 .args(words)
                 .args(paths)
                 .stdin(Stdio::null())
