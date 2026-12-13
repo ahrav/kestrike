@@ -398,7 +398,23 @@ enum Swap {
     Merged(u64),
     Original(u64),
     Earlier(u64),
-    Kept { kept: u64, backup: Option<u64> },
+    Kept { kept: u64, backup: Option<Backup> },
+}
+
+/// The inode of the directory a [`Swap::Kept`] record names at
+/// `corpus.old`, in one of the two states of that directory's removal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backup {
+    Filled(u64),
+    Emptied(u64),
+}
+
+impl Backup {
+    fn inode(self) -> u64 {
+        match self {
+            Self::Filled(inode) | Self::Emptied(inode) => inode,
+        }
+    }
 }
 
 impl Swap {
@@ -411,16 +427,21 @@ impl Swap {
             Self::Kept { kept, backup: None } => format!("kept {kept}\n"),
             Self::Kept {
                 kept,
-                backup: Some(backup),
+                backup: Some(Backup::Filled(backup)),
             } => format!("kept {kept}\nbackup {backup}\n"),
+            Self::Kept {
+                kept,
+                backup: Some(Backup::Emptied(backup)),
+            } => format!("kept {kept}\nemptied {backup}\n"),
         }
     }
 
     /// `parsed` reads the lines `merged <inode>` and `original <inode>`,
     /// either line alone, `kept <inode>` with or without a line
-    /// `backup <inode>`, `<inode>` alone and `<device> <inode>`, each
-    /// line ended by one newline. The last two forms give `Earlier`.
-    /// Each number must match its parsed `u64`'s `to_string()` output.
+    /// `backup <inode>` or `emptied <inode>`, `<inode>` alone and
+    /// `<device> <inode>`, each line ended by one newline. The last two
+    /// forms give `Earlier`. Each number must match its parsed `u64`'s
+    /// `to_string()` output.
     fn parsed(text: &str) -> Option<Self> {
         let number = |field: &str| {
             let number = field.parse::<u64>().ok()?;
@@ -435,7 +456,11 @@ impl Swap {
                 },
                 ("kept", kept) => Self::Kept {
                     kept: number(kept)?,
-                    backup: Some(number(second.strip_prefix("backup ")?)?),
+                    backup: Some(match second.split_once(' ')? {
+                        ("backup", backup) => Backup::Filled(number(backup)?),
+                        ("emptied", backup) => Backup::Emptied(number(backup)?),
+                        _ => return None,
+                    }),
                 },
                 _ => return None,
             },
@@ -474,7 +499,7 @@ impl Swap {
             (Self::Merged(named) | Self::Original(named), Some(here), None) => named == here,
             (Self::Earlier(merged), Some(here), _) => merged == here,
             (Self::Kept { kept, backup }, Some(here), there) => {
-                kept == here && (there.is_none() || there == backup)
+                kept == here && (there.is_none() || there == backup.map(Backup::inode))
             }
             _ => false,
         }
@@ -552,6 +577,39 @@ fn settled_behind(
     settled(root)
 }
 
+fn written(root: &crate::store::HeldDir, record: Swap) -> io::Result<()> {
+    root.replace(&entry(PENDING), record.text().as_bytes())
+}
+
+fn pinned(root: &crate::store::HeldDir, recorded: Option<Swap>, kept: Swap) -> io::Result<()> {
+    match recorded {
+        None | Some(Swap::Full { .. }) => written(root, kept),
+        Some(_) => Ok(()),
+    }
+}
+
+fn unbacked(
+    root: &crate::store::HeldDir,
+    kept: u64,
+    backup: &crate::store::SubDir,
+    emptied: bool,
+) -> io::Result<()> {
+    let old = entry("corpus.old");
+    if !emptied {
+        root.empty_dir(&old, backup)?;
+        let owed = Some(Backup::Emptied(backup.identity().1));
+        written(root, Swap::Kept { kept, backup: owed })?;
+    }
+    root.remove_empty(&old, backup)
+        .map_err(|refused| match refused.raw_os_error() {
+            Some(libc::ENOTEMPTY) => {
+                let reason = "corpus.old holds an entry behind its emptying: it is kept";
+                io::Error::new(io::ErrorKind::InvalidData, reason)
+            }
+            _ => refused,
+        })
+}
+
 /// On success, `root` contains `corpus/`. When [`PENDING`] exists,
 /// recovery checks the observed directory inodes against the swap
 /// record.
@@ -565,7 +623,7 @@ fn recovered(root: &Path) -> io::Result<()> {
     let held = crate::store::HeldDir::open(root)?;
     let (corpus, old, new) = (entry("corpus"), entry("corpus.old"), entry("corpus.new"));
     let unresolved = |state: &str| {
-        let reason = format!("a swap is pending and {state}: every corpus directory is kept");
+        let reason = format!("{PENDING} stands and {state}: every corpus directory is kept");
         io::Error::new(io::ErrorKind::InvalidData, reason)
     };
     let recorded = pending(&held)?;
@@ -579,12 +637,13 @@ fn recovered(root: &Path) -> io::Result<()> {
         let found = match here {
             Some(kept) => Some(Swap::Kept {
                 kept,
-                backup: there.filter(|there| *there != kept),
+                backup: there.filter(|there| *there != kept).map(Backup::Filled),
             }),
             None => there.map(Swap::Original),
         };
-        if let (None, Some(found)) = (recorded, found) {
-            held.replace(&entry(PENDING), found.text().as_bytes())?;
+        let admitted = recorded.is_none_or(|swap| swap.names(here, there));
+        if let Some(found) = found.filter(|_| admitted) {
+            pinned(&held, recorded, found)?;
         }
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
@@ -596,33 +655,48 @@ fn recovered(root: &Path) -> io::Result<()> {
         }));
     }
     let Some(kept) = current.as_ref().or(backup.as_ref()) else {
-        if stale.is_some() {
+        if let Some(spare) = spare {
+            pinned(&held, recorded, Swap::Original(spare))?;
             let reason = "the root holds corpus.new and no corpus: corpus.new is kept";
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
         held.create_dir(&corpus)?;
         return held.clear_staged(&entry(PENDING));
     };
-    held.readable(kept)?;
-    let restored = current.is_none();
+    let (keeps, restored) = (kept.identity().1, current.is_none());
+    let removal = backup.as_ref().filter(|_| !restored);
+    let owed = removal.map(|removal| Backup::Emptied(removal.identity().1));
+    let emptied = owed.is_some()
+        && recorded
+            == Some(Swap::Kept {
+                kept: keeps,
+                backup: owed,
+            });
+    let cleanup = Swap::Kept {
+        kept: keeps,
+        backup: match emptied {
+            true => owed,
+            false => removal.map(|removal| Backup::Filled(removal.identity().1)),
+        },
+    };
+    let decided = match restored {
+        true => Swap::Original(keeps),
+        false => cleanup,
+    };
+    if let Err(unopened) = held.readable(kept) {
+        pinned(&held, recorded, decided)?;
+        return Err(unopened);
+    }
     if restored {
-        if recorded.is_none() {
-            let restore = Swap::Original(kept.identity().1);
-            held.replace(&entry(PENDING), restore.text().as_bytes())?;
-        }
+        pinned(&held, recorded, decided)?;
         unmoved(&held, &old, Some(kept.identity()))?;
         held.moved(&old, &corpus)?;
         unmoved(&held, &corpus, Some(kept.identity()))?;
     }
-    let removal = backup.as_ref().filter(|_| !restored);
     if recorded.is_some() || restored || removal.is_some() || stale.is_some() {
-        let cleanup = Swap::Kept {
-            kept: kept.identity().1,
-            backup: removal.map(|removal| removal.identity().1),
-        };
         match recorded == Some(cleanup) {
             true => held.sync()?,
-            false => held.replace(&entry(PENDING), cleanup.text().as_bytes())?,
+            false => written(&held, cleanup)?,
         }
         unmoved(&held, &corpus, Some(kept.identity()))?;
         unmoved(&held, &old, removal.map(|removal| removal.identity()))?;
@@ -631,12 +705,11 @@ fn recovered(root: &Path) -> io::Result<()> {
         }
         if let Some(removal) = removal {
             unmoved(&held, &corpus, Some(kept.identity()))?;
-            held.remove_dir(&old, removal)?;
+            unbacked(&held, keeps, removal, emptied)?;
         }
         settled_behind(&held, Some(kept.identity()), None)?;
     } else if let Err(moved) = unmoved(&held, &corpus, Some(kept.identity())) {
-        let found = Swap::Original(kept.identity().1);
-        held.replace(&entry(PENDING), found.text().as_bytes())?;
+        written(&held, Swap::Original(keeps))?;
         return Err(moved);
     }
     held.clear_staged(&entry(PENDING))
@@ -659,7 +732,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         },
         None => Swap::Merged(merged.identity().1),
     };
-    held.replace(&entry(PENDING), record.text().as_bytes())?;
+    written(&held, record)?;
     let Some(original) = original else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -674,7 +747,11 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     }
     held.moved(&current, &old)?;
     unmoved(&held, &old, stood)?;
-    if let Err(failed) = held.moved(&candidate, &current) {
+    let install_moved = match named(&candidate)? == install {
+        true => held.moved(&candidate, &current),
+        false => Err(foreign("corpus.new")),
+    };
+    if let Err(failed) = install_moved {
         unmoved(&held, &old, stood)?;
         if held.moved(&old, &current).is_ok() {
             unmoved(&held, &current, stood)?;
@@ -688,6 +765,11 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let installed = held.directory(&current)?;
     let found = installed.as_ref().map(|dir| dir.identity());
     if found != install {
+        if found.is_none() {
+            let reason = "corpus is vacant behind the swap's second rename";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        }
+        unmoved(&held, &old, stood)?;
         held.exchanged(&current, &old)?;
         unmoved(&held, &current, stood)?;
         unmoved(&held, &old, found)?;
@@ -701,16 +783,12 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         return Err(foreign("corpus"));
     }
     drop(installed);
-    held.sync()?;
+    let kept = merged.identity().1;
+    let backup = Some(Backup::Filled(original.identity().1));
+    written(&held, Swap::Kept { kept, backup })?;
     unmoved(&held, &current, install)?;
     unmoved(&held, &old, stood)?;
-    let cleanup = Swap::Kept {
-        kept: merged.identity().1,
-        backup: Some(original.identity().1),
-    };
-    held.replace(&entry(PENDING), cleanup.text().as_bytes())?;
-    unmoved(&held, &current, install)?;
-    held.remove_dir(&old, &original)?;
+    unbacked(&held, kept, &original, false)?;
     settled_behind(&held, install, None)
 }
 
