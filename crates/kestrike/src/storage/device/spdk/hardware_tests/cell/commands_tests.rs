@@ -14250,6 +14250,7 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
             std::fs::rename(&dir, &judged).unwrap();
             std::fs::create_dir(&dir).unwrap();
             std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+            state::publish(&dir, &record_name("check", 1), b"another\n").unwrap();
             Ok::<_, String>(&mut mem)
         }),
         &mut clock,
@@ -14259,6 +14260,19 @@ fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory
     assert_eq!(exit, 0, "{out}");
     let report = state::read(&judged, &record_name("check", 1)).unwrap();
     assert!(report.is_some(), "the judged directory holds the report");
-    let substitute: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-    assert!(substitute.is_empty(), "{substitute:?}");
+    let kept = state::read(&dir, &record_name("check", 1)).unwrap();
+    assert_eq!(
+        kept.as_deref(),
+        Some("another\n"),
+        "the substitute's report stays"
+    );
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\npub(crate) fn check_as<").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    assert_eq!(
+        body.matches("checked_held(exercise, owner, ").count(),
+        1,
+        "{body}"
+    );
+    assert_eq!(body.matches(" checked(").count(), 0, "{body}");
 }

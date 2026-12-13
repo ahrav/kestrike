@@ -973,7 +973,10 @@ impl Hand<'_> {
         }
         let code = untenured.why();
         noted(code);
-        if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(&self.base.state)) {
+        let state = &self.base.state;
+        let held = (OwnerLock::acquire(state).ok())
+            .filter(|lock| super::binding::state_held(Some(lock), state).is_ok());
+        if let (false, Some(lock)) = (code == "lock", held) {
             self.back(lock, Some(binding), false);
         }
         None
@@ -2792,7 +2795,8 @@ pub(crate) fn checked_held<C: Call>(
     clock: &mut dyn FnMut() -> Option<u64>,
     out: &mut impl Write,
 ) -> i32 {
-    let held = match state_held(&exercise.base.state, owner) {
+    let configured = outside_state(&exercise.base.state, &inputs(&exercise));
+    let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
         Ok(held) => held,
         Err(reason) => return usage(&reason),
     };
