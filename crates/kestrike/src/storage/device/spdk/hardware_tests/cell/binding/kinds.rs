@@ -453,12 +453,13 @@ impl Steps for Local {
     ) -> Result<(OwnerLock, Environment), Untenured> {
         let refused = |refused: Refused| Untenured::refused(refused.code);
         let lock = OwnerLock::acquire(state).map_err(|_| refused(Refused::new("lock")))?;
+        super::state_held(Some(&lock), state).map_err(|_| refused(Refused::new("lock")))?;
         let pair = self.host().instance_and_boot();
         let (instance, now) = pair.ok_or_else(|| refused(Refused::new("host")))?;
         let serial = binding.serial();
         let nvme = self.admitted(&lock, (&instance, &now), serial, Some(binding));
         let nvme = nvme.map_err(refused)?;
-        marked(state, boot).map_err(Untenured::marked)?;
+        marked(&super::held_state(&lock), boot).map_err(Untenured::marked)?;
         let env = started(cpus)(&nvme).map_err(refused)?;
         Ok((lock, env))
     }

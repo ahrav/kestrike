@@ -1100,6 +1100,44 @@ fn a_tenure_of_a_shape_with_no_cpu_pair_is_refused_ahead_of_the_environment() {
 }
 
 #[test]
+fn an_attach_whose_lock_holds_another_directory_than_the_state_path_reads_no_mark_and_starts_no_environment()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's state_held compares no directory");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let linked = scratch.path().join("linked");
+    std::os::unix::fs::symlink(&state, &linked).unwrap();
+    let mappings = Record::sample();
+    scratch.with_state(|dir| mappings.write(dir)).unwrap();
+    let (instance, boot) = mappings.pair();
+    let host = made_host(&scratch.path().join("now"), instance, boot);
+    let (held, _) = mappings.standing(Check::Current).unwrap();
+    let (reads, starts) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let read = |_: &std::path::Path, _: &str| -> Result<(), String> {
+        reads.set(reads.get() + 1);
+        Ok(())
+    };
+    let start = |_: &Recorded| -> Result<(), Refused> {
+        starts.set(starts.get() + 1);
+        Ok(())
+    };
+    let refused = unmarked(&host, (&linked, boot), &held, read, start).map(drop);
+    assert_eq!(refused, Err(Untenured::refused("lock".to_owned())));
+    assert_eq!(
+        (reads.get(), starts.get()),
+        (0, 0),
+        "the refusal comes ahead of the mark and the environment"
+    );
+    let free = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
+    assert!(free.is_ok());
+}
+
+#[test]
 fn a_tenure_whose_owner_cpu_the_environment_refuses_ends_under_environment() {
     let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
@@ -1787,7 +1825,8 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let (lock, _) = began.unwrap().unwrap();
     let locked = std::fs::canonicalize(&state).unwrap();
     assert_ne!(given, locked);
-    assert_eq!(read_in.take(), Some(locked.clone()));
+    let read = read_in.take().map(|read| std::fs::canonicalize(read).unwrap());
+    assert_eq!(read, Some(locked.clone()));
     assert_eq!(held_dir(&lock, &given), Err(private()));
     std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(held_dir(&lock, &given), Ok(locked));
