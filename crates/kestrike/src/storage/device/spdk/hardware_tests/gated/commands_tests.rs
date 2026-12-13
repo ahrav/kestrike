@@ -649,6 +649,21 @@ mod custody {
     use super::super::commands::Records;
     use crate::native::Environment;
 
+    const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    pub(super) fn free(state: &Path) -> OwnerLock {
+        let started = std::time::Instant::now();
+        loop {
+            match OwnerLock::acquire(state) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(started.elapsed() < LOCK_WAIT, "the owner lock stayed held");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                acquired => break acquired.unwrap(),
+            }
+        }
+    }
+
     pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
     pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
@@ -713,8 +728,7 @@ mod custody {
             _: Option<Cpus>,
         ) -> Result<(OwnerLock, Environment), Untenured> {
             self.noted("bound");
-            let lock = OwnerLock::acquire(state).unwrap();
-            Ok((lock, Environment::detached()))
+            Ok((free(state), Environment::detached()))
         }
 
         fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
@@ -933,9 +947,11 @@ fn the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_orde
     let caller = (super::super::cell::commands::own_euid(), (0, &host));
     let logs = [custody::Log::default(), custody::Log::default()];
     cycle.started(1);
+    drop(custody::free(&cycle.state));
     let fixture =
         super::super::cell::commands::owner_with(&cycle.var(), caller, &cycle.kind(&logs[0]));
     cycle.started(2);
+    drop(custody::free(&cycle.state));
     let records = cycle.records(&cycle.host.0);
     let gated = super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&logs[1]), &records);
     super::super::cell::exercise::composing(Composition::Fixture);
