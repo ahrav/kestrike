@@ -208,7 +208,8 @@
 //!   for an attachment that holds no debt.
 //!   Omission: a debt whose shard the directory omits, or whose shard's records the survey left unread, stands
 //!   until its evidence or its bound ends it, and the loop reads no record by key for it. A pass of the restart
-//!   read that reads its shard's records for another volume judges it by them (Restart).
+//!   read is the exception, inside the loop's first `debt_max_us`: where it reads the records of the debt's
+//!   shard by key, for the debt's volume or for another, it judges the debt by them (Restart).
 //!   Restart: a new loop holds no debt until a survey reads the records that start one, and a survey reads the
 //!   records of the shards its directory lists. For the shards the directory omits, the loop makes the restart
 //!   read (`ZoneLoop::recall`): one pass on each survey of its first `debt_max_us` whose observation the store
