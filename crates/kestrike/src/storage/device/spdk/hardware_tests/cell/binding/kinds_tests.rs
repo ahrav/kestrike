@@ -892,14 +892,22 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     assert_eq!(refused, "kind ebs: these entries bind nvme or hdd alone");
 
     let measure = include_str!("../measure.rs");
-    let command = &measure[measure.find("pub(crate) fn command(").unwrap()..];
-    let made = command
-        .find("kind(Binder::new(host, inputs.state.clone()))")
+    let span = |from: &str| {
+        let body = &measure[measure.find(from).unwrap()..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let measured = span("\nfn measured(");
+    let at = |text: &str| measured.find(text).unwrap_or_else(|| panic!("{text}"));
+    let checked = at("return usage(\"measure runs as root in the host's PID namespace\");");
+    let called = at("match kind_gate(var, host, &inputs.state, &workload.kind, kind) {");
+    let refusal = at("Err(reason) => return usage(&reason),\n    };\n    let manifest");
+    let settled = at("settled(&inputs.state, 0)");
+    assert!(checked < called && called < refusal && refusal < settled);
+    let gate = span("\npub(crate) fn kind_gate(");
+    let made = gate
+        .find("kind(Binder::new(host, state.to_owned()))")
         .unwrap();
-    let refusal = command
-        .find("Err(reason) => return usage(&reason),\n    };\n    let manifest")
-        .unwrap();
-    assert!(made < refusal && refusal < command.find("settled(&inputs.state, 0)").unwrap());
+    assert!(made < gate.find("binder.attached(word)").unwrap(), "{gate}");
     let commands = include_str!("../commands.rs");
     let ordered = |from: &str, texts: &[&str]| {
         let body = &commands[commands.find(from).unwrap()..];
@@ -958,6 +966,100 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         Settle::Refuse(why)
     );
     assert_eq!(cell.record(), before);
+}
+
+const KIND_GATE: &str = "KESTRIKE_CELL_CASE_KIND_GATE";
+const KIND_GATE_CASE: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::",
+    "the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written",
+);
+
+#[test]
+fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written()
+ {
+    use super::super::super::commands_tests::{child_of, full_device};
+    use super::super::super::inputs::USAGE;
+    use super::super::super::measure::{kind_gate, usage};
+    type Pairs = Vec<(&'static str, &'static str)>;
+    let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
+    let eni = "KESTRIKE_CELL_ENI: the measure command binds no ENI";
+    let kinds: [(DeviceKind, Pairs, &str, &str, Pairs, &str); 2] = [
+        (
+            DeviceKind::Nvme,
+            vec![(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)],
+            "hdd",
+            "kind hdd: KESTRIKE_CELL_SERIAL is stated for nvme alone",
+            vec![(VOLUME, CACHE_NAME), (SERIAL, "AWS 1")],
+            "KESTRIKE_CELL_SERIAL: 1 to 20 printable ASCII characters with no space and no =",
+        ),
+        (
+            DeviceKind::Hdd,
+            vec![(VOLUME, VOLUME_ID)],
+            "nvme",
+            "kind nvme: KESTRIKE_CELL_SERIAL is unset",
+            vec![(VOLUME, "vol-xyz")],
+            "KESTRIKE_CELL_VOLUME: the volume ID of an st1 volume",
+        ),
+    ];
+    let mut rows: Vec<(DeviceKind, Pairs, &str, Option<String>)> = Vec::new();
+    for (kind, own, other, crossed, unmade, why) in kinds {
+        let word = kind.name();
+        let set = |pairs: &Pairs| (pairs.iter().copied()).chain([("ENI", "eni-0")]).collect();
+        rows.extend([
+            (kind, own.clone(), "ebs", Some(alone("ebs"))),
+            (kind, own.clone(), other, Some(crossed.to_owned())),
+            (kind, own.clone(), "made", Some(alone("made"))),
+            (kind, set(&unmade), "ebs", Some(eni.to_owned())),
+            (kind, unmade, "ebs", Some(why.to_owned())),
+            (kind, own, word, None),
+        ]);
+    }
+    if std::env::var_os(KIND_GATE).is_some() {
+        for (kind, pairs, word, refused) in &rows {
+            let cell = match kind {
+                DeviceKind::Nvme => Planted::new(&Record::local(), LOCAL_SERIAL, INSTANCE_STORAGE),
+                _ => Planted::new(&Record::st1(), VOLUME_SERIAL, EBS),
+            };
+            let before = listing(&cell.state);
+            let read = var(pairs);
+            let factory =
+                |binder| Local::of(&read, binder).map(|local| Box::new(local) as Box<dyn Steps>);
+            let gated = kind_gate(&read, cell.host.clone(), &cell.state, word, &factory);
+            match (gated, refused) {
+                (Ok(binder), None) => {
+                    assert_eq!(binder.state_dir(), cell.state, "{word}");
+                    assert_eq!(binder.host().sys(), cell.host.sys(), "{word}");
+                }
+                (Err(reason), Some(refused)) => {
+                    assert_eq!(&reason, refused, "{kind:?}: {word}");
+                    assert_eq!(usage(&reason), 2, "{kind:?}: {word}");
+                }
+                (gated, _) => panic!("{kind:?}: {word}: {:?}", gated.err()),
+            }
+            let after = (listing(&cell.state), cell.record());
+            assert_eq!(after, (before, None), "{kind:?}: {word}");
+        }
+        return;
+    }
+    assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
+    let gate = |stderr: std::fs::File| {
+        child_of(KIND_GATE_CASE, |child| {
+            child.env(KIND_GATE, "1").stderr(stderr);
+        })
+    };
+    let scratch = Scratch::new();
+    let said = scratch.path().join("said");
+    let ended = gate(std::fs::File::create_new(&said).unwrap());
+    let lines: String = (rows.iter().filter_map(|row| row.3.as_ref()))
+        .map(|why| format!("measure: {why}\n{USAGE}\n"))
+        .collect();
+    let told = std::fs::read_to_string(&said).unwrap();
+    assert_eq!((ended.success(), told), (true, lines), "{ended}");
+    let unwritten = gate(full_device());
+    assert!(
+        unwritten.success(),
+        "an error stream that takes no byte: {unwritten}"
+    );
 }
 
 #[test]

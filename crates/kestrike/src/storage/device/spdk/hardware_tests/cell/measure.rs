@@ -157,7 +157,7 @@ pub(crate) fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<
     out.write_all(line.as_bytes()).and_then(|()| out.flush())
 }
 
-fn usage(why: &str) -> i32 {
+pub(crate) fn usage(why: &str) -> i32 {
     super::said::said(format_args!("measure: {why}\n{USAGE}"));
     2
 }
@@ -1932,6 +1932,18 @@ pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
     }
 }
 
+pub(crate) fn kind_gate(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    host: Host,
+    state: &Path,
+    word: &str,
+    kind: Kind<'_>,
+) -> Result<Box<dyn Steps>, String> {
+    binding::without_eni(var)
+        .and_then(|()| kind(Binder::new(host, state.to_owned())))
+        .and_then(|binder| binder.attached(word).map(|()| binder))
+}
+
 /// `queued` runs `run` under one `Deferred` scope: each line that `run` sends through `said` waits in the queue, and the scope's drop writes the lines in order at the return.
 pub(crate) fn queued<T>(run: impl FnOnce() -> T) -> T {
     let _said = super::said::Deferred::begin();
@@ -1969,10 +1981,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    let binder = binding::without_eni(var)
-        .and_then(|()| kind(Binder::new(host, inputs.state.clone())))
-        .and_then(|binder| binder.attached(&workload.kind).map(|()| binder));
-    let binder = match binder {
+    let binder = match kind_gate(var, host, &inputs.state, &workload.kind, kind) {
         Ok(binder) => binder,
         Err(reason) => return usage(&reason),
     };
