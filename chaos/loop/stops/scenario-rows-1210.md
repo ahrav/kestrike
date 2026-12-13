@@ -559,7 +559,8 @@ So point 4 holds for one of its two changes. #2542 changes
 every receipt this remake adds; its description says the same of `main`'s receipts.
 The delegate's answer of 13 December 2026 at 05:56 UTC amends the order of point 4, and
 the remake stands behind #2546 alone: "What rests on the maintainers' words" below
-holds its terms.
+holds its terms. #2542 was closed on 13 December 2026 without landing, so `main` holds
+the digest change alone and the sentences above describe a merge that did not happen.
 
 ## The remake of 12 December 2026
 
@@ -745,8 +746,37 @@ for word; a bracket stands where the answer names a record of the campaign:
 
 The citing commit of term (2) is the commit that holds these lines. The reads of that
 term are made at the head that holds it and are written in the landing line, which the
-tree does not hold. Term (3) names an answer of 12 December at 23:13; this note holds
-no answer of that minute, and the term stands as the delegate's words give it.
+tree does not hold.
+
+Term (3) has no case left. The change it names, #2542, the change to the replay row of
+the pre-push checks, was closed on 13 December 2026 without landing. It changed no
+digest input on `main`, the remade receipts did not go stale on its account, and no
+second remake is owed for it. Term (4) gives the same result for a #2542 closed under a
+question of the campaign; the pull request reads closed by the maintainers' ruling and
+unmerged, and the question it was closed under is not in this tree. Term (3) also names
+"the `incomplete` term of the answer of 12 December at 23:13" among the push terms of
+that second remake. No file of this repository holds an answer of that minute. The
+words stay above because the answer is quoted whole, and nothing in this note or in the
+log rests on them: the remake they would have governed is not owed, so no push term is
+read from an answer the tree does not hold.
+
+Term (4) attaches a report to that closing: the head lead says in one line whether the
+push hook still refuses on the lines that remain at #2499's landing. #2499, the pull
+request of the remake, merged into `main` on 13 December 2026 at 07:12 UTC as
+`e52c9838623d`. The head lead's report of 13 December 2026 at 09:16 UTC, recorded
+outside the repository, gives it. A lead of the campaign relayed its text to the
+session of #1613 that wrote these lines, and that session read the relayed text and
+not the record. Its words:
+
+> at #2499's landing the push hook refuses on none of the lines that remain. Main's
+> contract check prints 8 lines, which a range compares as base lines, and its receipt
+> replay prints none. The first plain push under chaos/ after the landing,
+> 53602db04c70 at 08:28, passed the hook, and so did fd590f9bbf2d at about 09:08.
+> #2542 closed under the maintainers' ruling at 07:02, so no second remake is owed on
+> its account.
+
+Its times are UTC, and the two commits it names are commits of the change that holds
+these lines.
 
 The delegate's answers of 13 December 2026 stand
 where the other two readings and two provisional rulings of the maintainers stood. The
@@ -762,9 +792,10 @@ so the second reading is replaced. "The three pairs of `ks-escape-2075`, set dow
 fence receipts" below record the answers.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
-harness's build digests. A change on `main` to a file those digests hash whole, such as
-the merge of #2542, makes all 28 stale again, and the runs are then made again or the
-finding stands. No session is named for that remake yet. The guide's order asks for its
+harness's build digests. A change on `main` to a file those digests hash whole makes
+all 28 stale again, and the runs are then made again or the finding stands. #2542 would
+have been such a change; it was closed on 13 December 2026 without landing, so it makes
+none stale. No session is named for a later remake yet. The guide's order asks for its
 stop note before the merge that makes the receipts stale.
 
 **No ledger row, judge, harness file or frozen path changes** in the range, and no
