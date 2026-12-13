@@ -4867,9 +4867,10 @@ set. The replay refuses a trace of another model text, or one whose state
 count differs from its recorded steps plus one, before any state replays.
 Controls: a driver that drops a return, one whose stale return names the
 current incarnation and one that forgets a handle each fail at the step
-they change. A raw return of a held reference fails before its call, and a
-trace altered in one field the replay compares fails at that state. The
-replay is evidence for exactly the schedules these traces record.
+they change. A raw return of a held reference, or one whose buffer number
+does not fit the pool's `u32` index, fails before its call, and a trace
+altered in one field the replay compares fails at that state. The replay is
+evidence for exactly the schedules these traces record.
 
 ## Attach gate model
 

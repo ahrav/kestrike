@@ -117,6 +117,8 @@ struct Kept<'a> {
 ///
 /// A trace that fails to parse or whose model digest or length is wrong; a step that names a handle, record, posting or hold the replay does not keep; otherwise the first step whose action name, outcome, named buffer and incarnation, buffer classes and incarnations, reference counts, free stack or counters differ from the model's state, named with its index.
 ///
+/// A `ret` whose buffer number does not fit a `u32` pool index fails before its call.
+///
 /// # Panics
 ///
 /// If a number the trace records is missing or is not an integer; if a step that ends, lends, gives, hands off, views, stores, restores, detaches, discards, completes or unposts names a buffer outside `0..=1`; or if a production call other than a view panics.
@@ -258,6 +260,9 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
             }
             "ret" if driver == Driver::ReturnDropped && res == "Matched" => res.into(),
             "ret" => {
+                // For `b` in `0..2`, `nic_return` targets the record the reference check reads. Indices `2..=u32::MAX` remain outside the pool.
+                let index = u32::try_from(b)
+                    .map_err(|_| format!("ret at {i}: buffer {b} does not fit a pool index"))?;
                 let sent = if driver == Driver::StaleNamesCurrent && res == "Mismatched" && at < 2 {
                     pools.snapshot(KIND)[at].1
                 } else {
@@ -273,7 +278,7 @@ fn replay(json: &str, base: u64, driver: Driver) -> Result<Vec<(String, String)>
                     }
                 }
                 // SAFETY: a return names a live reference when it names the buffer's current incarnation while the buffer's count is positive, and the check above passes such a return only when the count exceeds the holds in `kept.lent`. The replay takes every device reference of this pool with `hold` and keeps the hold, hands it over with `into_raw`, or hands it over with `into_device`, so a count above the kept holds is a handed-over reference the device has yet to return, and this call is that reference's only return.
-                if unsafe { arena.nic_return(KIND, b as u32, sent) } {
+                if unsafe { arena.nic_return(KIND, index, sent) } {
                     "Matched".into()
                 } else {
                     "Mismatched".into()
@@ -490,6 +495,24 @@ fn negative_control_a_raw_return_of_a_held_reference_fails_before_the_call() {
         assert_eq!(
             replay(&trace.to_string(), base, Driver::Faithful).unwrap_err(),
             "ret at 5: buffer 0 has 1 references and 1 kept holds"
+        );
+    }
+}
+
+/// A raw return whose buffer number exceeds the pool's `u32` index fails before its call. Narrowed, the number 2^32 names buffer 0, whose one device reference the kept hold owns.
+#[test]
+fn negative_control_a_raw_return_of_an_oversized_buffer_number_fails_before_the_call() {
+    // In `posting`, `drop(0)` at state 4 leaves buffer 0's kept hold for `unlend(0)` at state 5.
+    let mut trace: Value = serde_json::from_str(fixture("posting")).unwrap();
+    let state = &mut trace["states"][5];
+    state["mbt::actionTaken"] = "ret".into();
+    state[STATE]["ev"]["act"] = "ret".into();
+    state[STATE]["ev"]["res"] = "Matched".into();
+    state[STATE]["ev"]["buf"] = serde_json::json!({ "#bigint": (1_u64 << 32).to_string() });
+    for base in [0, PLANTED] {
+        assert_eq!(
+            replay(&trace.to_string(), base, Driver::Faithful).unwrap_err(),
+            "ret at 5: buffer 4294967296 does not fit a pool index"
         );
     }
 }
