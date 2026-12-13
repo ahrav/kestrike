@@ -41,7 +41,7 @@ impl Drop for Step {
     }
 }
 
-fn stopped(shell: &mut Child) -> Result<(), String> {
+pub(crate) fn stopped(shell: &mut Child) -> Result<(), String> {
     let poll = |shell: &mut Child| shell.try_wait().map_err(|error| format!("poll: {error}"));
     if poll(shell)?.is_some() {
         return Ok(());

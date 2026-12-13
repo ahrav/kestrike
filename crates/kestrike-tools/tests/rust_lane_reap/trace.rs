@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use crate::fis_support::process::report;
 use crate::pre_push_checks::validated::{SYSCALL_STOP, trace, try_trace};
 use crate::process_support::{Pinned, Stat, marker};
-use crate::rust_lane::{Lane, scanned};
+use crate::rust_lane::{Lane, cancel, scanned};
 
 /// `HANG` bounds each event wait, measured from a monotonic clock reading taken before the wait.
 pub(super) const HANG: Duration = Duration::from_secs(120);
@@ -119,8 +119,15 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let Err(reason) = cancel::stopped(&mut self.child) else {
+            return;
+        };
+        // A panic raised while the thread already unwinds aborts the test process.
+        if std::thread::panicking() {
+            eprintln!("the step {} is not stopped: {reason}", self.id);
+        } else {
+            panic!("the step {} is not stopped: {reason}", self.id);
+        }
     }
 }
 
@@ -659,4 +666,44 @@ fn the_tool_is_the_one_child_of_its_name_that_started_no_later_than_the_command(
         None,
         "an earlier tool beside the command's tool"
     );
+}
+
+/// The environment variable that marks the run of the case below in a process of its own.
+const UNKILLED: &str = "KESTRIKE_REAP_STEP_UNKILLED";
+
+/// A seccomp filter answers `kill` with `EPERM` on the case's thread, so the case runs in a
+/// process of its own. The step's child sleeps 5 seconds and its drop must fail within 1 second.
+#[test]
+fn a_step_whose_kill_is_refused_fails_its_drop_without_a_wait_for_the_child() {
+    const NAME: &str = "a_step_whose_kill_is_refused_fails_its_drop_without_a_wait_for_the_child";
+    if std::env::var_os(UNKILLED).is_none() {
+        let module = module_path!()
+            .split_once("::")
+            .map_or("", |(_, module)| module);
+        let executable = std::env::current_exe().expect("the test executable has a path");
+        let mut again = Command::new(executable);
+        again
+            .args(["--exact", &format!("{module}::{NAME}")])
+            .args(["--nocapture", "--test-threads=1"])
+            .env(UNKILLED, "1")
+            .stdin(Stdio::null());
+        let output = crate::restart::bounded(again, HANG);
+        let passed = String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;");
+        assert!(output.status.success() && passed, "{output:?}");
+        return;
+    }
+    let mut sleeper = Command::new("sleep");
+    sleeper.arg("5");
+    let step = Step::started(sleeper);
+    crate::process_support::call_answered(libc::SYS_kill, libc::EPERM);
+    let begun = Instant::now();
+    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(step)));
+    let took = begun.elapsed();
+    let failure = dropped.expect_err("the drop of a step whose SIGKILL is refused fails");
+    let reason = failure.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(
+        reason.ends_with("SIGKILL: Operation not permitted (os error 1)"),
+        "{reason}"
+    );
+    assert!(took < Duration::from_secs(1), "{took:?}");
 }
