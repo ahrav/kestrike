@@ -2856,12 +2856,14 @@ fn a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file(
     let case = Case::new();
     let new = case.root.join("corpus.new");
     let merged = crate::store::create_dir(&new).unwrap();
+    let empty = unfilled(&merged).expect("an output of no file is a cause, no error");
+    assert!(empty.is_err(), "an output of no file");
     std::fs::create_dir(new.join("nested")).unwrap();
     let nested = unfilled(&merged).expect("a directory in the output is a cause, no error");
-    assert!(nested.is_some(), "a directory in the merge's output");
+    assert!(nested.is_err(), "a directory in the merge's output");
     std::fs::remove_dir(new.join("nested")).unwrap();
     std::fs::write(new.join("merged"), "merged").unwrap();
-    assert_eq!(unfilled(&merged).ok(), Some(None), "one regular file");
+    assert_eq!(unfilled(&merged).ok(), Some(Ok(1)), "one regular file");
     let mut first = true;
     crate::sys::tests::answered(libc::SYS_getdents64, move |_| {
         std::mem::take(&mut first).then_some(64)
@@ -3102,4 +3104,70 @@ fn a_start_goes_on_only_with_its_corpus_at_the_corpus_name() {
     let held = recovered(&root).expect_err("the next start removes the corpus at `corpus.new`");
     assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
     assert_eq!(snapshot(&root.join("corpus.new")), corpus("kept"));
+}
+
+#[test]
+fn an_adopted_merge_reports_the_count_read_ahead_of_its_swap() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let counted = unfilled(&merged).expect("the merge's output is counted");
+    assert_eq!(counted, Ok(1));
+    let failing = crate::step::Script {
+        nth: Some((Step::List, 0, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    };
+    let prior = crate::step::install(Some(failing));
+    let adoption = adopted(&root, &merged, counted);
+    crate::step::install(prior);
+    let adoption = adoption.expect("an adopted merge lists nothing behind its swap");
+    assert_eq!(adoption, (None, 1));
+    assert_eq!(names(&root), ["corpus"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+}
+
+#[test]
+fn a_merge_of_no_file_is_discarded_and_reports_the_corpus_it_leaves() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    std::fs::remove_file(root.join("corpus.new/merged")).unwrap();
+    let counted = unfilled(&merged).expect("an output of no file is a cause, no error");
+    let cause = counted.clone().expect_err("a merge of no file is adopted");
+    let adoption = adopted(&root, &merged, counted).expect("the merge's directory is discarded");
+    assert_eq!(adoption, (Some(cause), 1));
+    assert_eq!(names(&root), ["corpus"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+}
+
+#[test]
+fn a_swap_that_cancels_its_record_syncs_the_root_ahead_of_the_record_s_removal() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let (new, aside) = (root.join("corpus.new"), root.join("aside"));
+    let pending = root.join("corpus.swap");
+    let marks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&marks);
+    let mut published = false;
+    let observe = move |step| match step {
+        Step::Sync if !aside.exists() => published |= pending.exists(),
+        Step::Check if published && !aside.exists() => {
+            taken(&new, &aside);
+            seen.borrow_mut().push("taken");
+        }
+        Step::Sync => seen.borrow_mut().push("sync"),
+        Step::Unlink if pending.exists() => seen.borrow_mut().push("corpus.swap"),
+        _ => {}
+    };
+    let refused = crate::store::fixture::observed(observe, || swapped(&root, &merged))
+        .expect_err("a directory that took `corpus.new` behind the record is adopted");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(
+        *marks.borrow(),
+        ["taken", "sync", "corpus.swap", "sync"],
+        "the syncs and the record's removal behind the directory that took `corpus.new`"
+    );
+    assert_eq!(names(&root), ["aside", "corpus", "corpus.new"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
 }

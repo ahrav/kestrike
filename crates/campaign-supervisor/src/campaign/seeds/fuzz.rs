@@ -664,9 +664,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let stood = Some(original.identity());
     unmoved(&held, &current, stood)?;
     if named(&candidate)? != install {
-        unmoved(&held, &current, stood)?;
-        unmoved(&held, &old, None)?;
-        settled(&held)?;
+        settled_behind(&held, stood, None)?;
         return Err(foreign("corpus.new"));
     }
     held.moved(&current, &old)?;
@@ -706,14 +704,33 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     settled_behind(&held, install, None)
 }
 
-/// `unfilled` returns the cause that keeps the output of a merge that
-/// exited 0 from adoption: the held directory holds no file, or an entry
-/// that is no regular file.
-fn unfilled(merged: &crate::store::NewDir) -> io::Result<Option<String>> {
+/// `unfilled` counts the entries in the held output directory of a merge
+/// that exited 0. It returns the count when every entry is a regular file
+/// and at least one exists, and otherwise the cause that keeps the output
+/// from adoption.
+fn unfilled(merged: &crate::store::NewDir) -> io::Result<Result<u64, String>> {
     Ok(match merged.regular_files()? {
-        Some(files) if files > 0 => None,
-        _ => Some("the merge left no regular file alone in corpus.new".to_owned()),
+        Some(files) if files > 0 => Ok(files),
+        _ => Err("the merge left no regular file alone in corpus.new".to_owned()),
     })
+}
+
+/// For an adopted merge, `adopted` reports the count read ahead of the
+/// swap, so the swap is the last step of an adoption that can fail. For
+/// an unadopted merge, it discards the merge's directory and reports the
+/// count of `corpus`.
+fn adopted(
+    root: &Path,
+    merged: &crate::store::NewDir,
+    counted: Result<u64, String>,
+) -> io::Result<(Option<String>, u64)> {
+    match counted {
+        Ok(files) => swapped(root, merged).map(|()| (None, files)),
+        Err(cause) => {
+            discarded(root, merged)?;
+            Ok((Some(cause), regular_files(&root.join("corpus"))?))
+        }
+    }
 }
 
 fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
@@ -1497,27 +1514,16 @@ impl Session<'_> {
             discarded(root, &merged).map_err(held)?;
             return Ok(None);
         };
-        let cause = match (ended.killed, ended.status) {
-            _ if self.stop.get().is_some() => Some("a stop came during the merge".to_owned()),
-            (Some(bound), _) => Some(format!("the merge was killed at its {bound} bound")),
-            (None, None) => Some("the wait for the merge failed".to_owned()),
+        let counted = match (ended.killed, ended.status) {
+            _ if self.stop.get().is_some() => Err("a stop came during the merge".to_owned()),
+            (Some(bound), _) => Err(format!("the merge was killed at its {bound} bound")),
+            (None, None) => Err("the wait for the merge failed".to_owned()),
             (None, Some(status)) if !status.success() => {
-                Some(format!("the merge ended with {status}"))
+                Err(format!("the merge ended with {status}"))
             }
             (None, Some(_)) => unfilled(&merged).map_err(held)?,
         };
-        match cause {
-            None => swapped(root, &merged),
-            Some(_) => discarded(root, &merged),
-        }
-        .map_err(held)?;
-        let files = match cause {
-            None => merged
-                .regular_files()
-                .and_then(|files| files.ok_or_else(|| io::ErrorKind::InvalidData.into())),
-            Some(_) => regular_files(&root.join("corpus")),
-        }
-        .map_err(held)?;
+        let (cause, files) = adopted(root, &merged, counted).map_err(held)?;
         let log = String::from_utf8_lossy(&tail(&job.log).unwrap_or_default()).into_owned();
         let attempts = log.lines().rev().find_map(|line| {
             let count = line.split_once("MERGE-OUTER: successful in ")?.1;
