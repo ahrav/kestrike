@@ -93,7 +93,10 @@ the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
-starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists.
+starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
+writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
+id in each line it writes, so a fence receipt holds those words in its identity line and in
+its recorded refusal.
 
 The fifth fence, `ks-run-keeps-earlier-runs`, is a boundary of the harness. It is
 probed by the harness's dry-run form on an existing run id,
