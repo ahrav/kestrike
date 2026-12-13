@@ -1074,6 +1074,10 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
+    if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
+        told(format_args!("{reason}"));
+        return Err(Refused::new("lock"));
+    }
     is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
@@ -1098,17 +1102,22 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     is_last(last_start_of_all(dir), ordinal)
 }
 
-/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
-/// may hold the device, so `held_last` preserves the mappings record and the custody mark, attempts to publish the open
-/// refusal with the code from [`still_last`], calls `teardown(env)` under `lock`, drops `lock`, and returns `None`
-/// regardless of the publication outcome.
+/// `held_last` returns `Some((lock, env))` when `ordinal` matches the last start in `base.state` and `reserved`
+/// confirms room for `OWNER_REMAINDER`.
+///
+/// Otherwise `held_last` attempts to publish the open refusal. Regardless of the publication outcome, `held_last` runs
+/// `teardown(env)` under `lock`, drops `lock`, and returns `None`.
 pub(crate) fn held_last<E>(
     base: &Base,
     ordinal: u64,
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let last = is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None));
+    let held = super::binding::state_held(Some(&lock), &base.state)
+        .map_err(|reason| (Refused::new("lock"), Some(reason)));
+    let last = held.and_then(|()| {
+        is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None))
+    });
     let roomy = last.and_then(|()| {
         let room = reserved(&base.state, "the owner", OWNER_REMAINDER);
         room.map_err(|reason| (Refused::new("history"), Some(reason)))

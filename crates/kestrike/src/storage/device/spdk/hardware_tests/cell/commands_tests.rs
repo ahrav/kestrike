@@ -14,9 +14,9 @@ use super::binding_tests::{
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
-    announced, answering, blank, ceased, ceasing, check_as, checked, checked_held, chosen, custody_exit,
-    custody_held, end_published, end_published_by, entered, exit_told, fill_as, filled,
-    held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
+    announced, answering, blank, ceased, ceasing, check_as, checked, checked_held, chosen,
+    custody_exit, custody_held, end_published, end_published_by, entered, exit_told, fill_as,
+    filled, held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
     outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
     refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
     settle_step, settled_by, start_as, state_held, still_last, stop_run, stopped, taken, unit_env,
@@ -1073,6 +1073,51 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let custody = (1, Some(BOOT.to_owned()), false);
     assert!(!yielded(dir, custody, clean, lock, release, unheld));
     assert!(released, "a took record whose removal fails");
+}
+
+#[test]
+fn an_owner_whose_lock_holds_another_directory_than_its_state_path_enters_no_tenure() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    started(dir, 1);
+    let other = Scratch::new();
+    let elsewhere = OwnerLock::acquire(other.path()).unwrap();
+    let refused = super::commands::entered(&base, 1, elsewhere).map(drop);
+    assert_eq!(
+        refused.map_err(|refused| refused.code),
+        Err("lock".to_owned())
+    );
+    for dir in [dir, other.path()] {
+        assert!(!dir.join(record_name("tenure", 1)).exists());
+    }
+    let own = OwnerLock::acquire(dir).unwrap();
+    assert!(super::commands::entered(&base, 1, own).is_ok());
+    assert!(dir.join(record_name("tenure", 1)).exists());
+}
+
+#[test]
+fn an_attach_whose_lock_holds_another_directory_ends_with_the_refusal_lock_and_one_teardown() {
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (state, (_, boot)) = (bound.state.as_path(), bound.mappings.pair());
+    started(state, 1);
+    taken(state, 1, boot, true).unwrap();
+    let base = base(state);
+    let other = Scratch::new();
+    let teardowns = std::cell::Cell::new(0);
+    let teardown = |()| -> Result<(), String> {
+        teardowns.set(teardowns.get() + 1);
+        Ok(())
+    };
+    let lock = OwnerLock::acquire(other.path()).unwrap();
+    assert!(held_last(&base, 1, (lock, ()), teardown).is_none());
+    assert_eq!(teardowns.get(), 1);
+    let published = super::exercise::opening(state, 1, &base).unwrap();
+    let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+    assert_eq!(published, Some((Opened::Refused, "lock".to_owned())));
+    assert!(custody_held(state, boot), "the custody mark stays");
+    assert!(bound.record().is_some(), "the mappings record stays");
 }
 
 #[test]
