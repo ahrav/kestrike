@@ -109,7 +109,7 @@ fn a_number_sign_that_names_no_tracker_item_passes() {
 fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
     let (issue, ticket) = (word("iss", "ue"), word("tic", "ket"));
     let split = [
-        format!("the body of pull \\\nrequest 12, which"),
+        "the body of pull \\\nrequest 12, which".to_owned(),
         format!("// see {issue}\n// 1193 for the cause"),
         format!("  \"{}\":\n    2327,", word("pull_req", "uest")),
         format!("  \"{issue}\":\n    142,"),
@@ -118,8 +118,8 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         assert_eq!(lines("src/a.rs", &text), [2], "{text}");
     }
     let whole = [
-        format!("as the pull request\n\n12 rows hold"),
-        format!("a wrapped pull\n12 rows hold"),
+        "as the pull request\n\n12 rows hold".to_owned(),
+        "a wrapped pull\n12 rows hold".to_owned(),
         format!("the {ticket}\n2. names the unit"),
         format!("the {ticket}\n2) names the unit"),
         format!("the {issue}\n2026-12-11 is the date"),

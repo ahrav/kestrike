@@ -185,10 +185,7 @@ pub fn texts(start: Start<'_>, ids: &[&str]) -> Result<Vec<Vec<u8>>, String> {
     let (Some(mut input), Some(replies), Some(mut errors)) = pipes else {
         return Err(format!("{BATCH}: the child holds no pipe"));
     };
-    let asked: Vec<u8> = ids
-        .iter()
-        .flat_map(|id| id.bytes().chain([b'\n']))
-        .collect();
+    let asked: Vec<u8> = ids.iter().flat_map(|id| id.bytes().chain(*b"\n")).collect();
     let asking = thread::spawn(move || {
         let written = input.write_all(&asked);
         drop(input);
