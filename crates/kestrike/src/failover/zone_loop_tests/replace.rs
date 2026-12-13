@@ -4501,7 +4501,7 @@ fn a_failing_restart_read_keeps_each_new_slot_and_its_debt_counts_its_bound_from
 
 #[test]
 fn a_restart_read_that_reads_a_volume_and_not_its_shard_owes_the_one_slot_of_the_record_s_host() {
-    for unread in ["shard", "receipt", "listed"] {
+    for unread in ["shard", "receipt", "listed", "later"] {
         let OneSlot {
             mut cell,
             owner,
@@ -4514,7 +4514,7 @@ fn a_restart_read_that_reads_a_volume_and_not_its_shard_owes_the_one_slot_of_the
         let receipt = Key::Replacement(shard(1));
         let failing = match unread {
             "shard" => Some(Key::Shard(shard(1))),
-            "receipt" => Some(receipt),
+            "receipt" | "later" => Some(receipt),
             "listed" => None,
             other => panic!("{other}: no such row"),
         };
@@ -4524,6 +4524,12 @@ fn a_restart_read_that_reads_a_volume_and_not_its_shard_owes_the_one_slot_of_the
         list_shard_1(&mut cell, unread == "listed");
         cell.restart();
         let restarted_us = cell.now_us;
+        if unread == "later" {
+            cell.faults.borrow_mut().unread = Some(Key::Shard(shard(3)));
+            let (_, unanswered) = survey_reads(&mut cell);
+            assert!(!unanswered.contains(&Key::Volume(first)), "{unanswered:?}");
+            cell.now_us += TICK;
+        }
         cell.faults.borrow_mut().unread = failing;
         let mut planned = 0;
         for round in 0..8 {
