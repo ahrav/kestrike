@@ -54,7 +54,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 const SHELL_SET: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 /// Variables the launcher clears or sets for the build, with at least one of each class it clears and
 /// one whose name differs by case alone from `CARGO_BUILD_JOBS`, which it keeps.
-const CLEARED: [&str; 14] = [
+const CLEARED: [&str; 16] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUSTDOCFLAGS",
@@ -69,11 +69,13 @@ const CLEARED: [&str; 14] = [
     "CARGO_BUILD_jobs",
     "CARGO_TARGET_DIR",
     "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+    "BASH_ENV",
+    "ENV",
 ];
 
 /// Names the launcher's attribute check reads: each name it lists one by one, and one of each prefix
 /// class, which it reads where the name holds a value.
-const CHECKED: [&str; 16] = [
+const CHECKED: [&str; 18] = [
     "RUSTUP_HOME",
     "CARGO_HOME",
     "RUSTUP_TOOLCHAIN",
@@ -87,6 +89,8 @@ const CHECKED: [&str; 16] = [
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
     "CARGO_BUILD_BUILD_DIR",
+    "BASH_ENV",
+    "ENV",
     "CARGO_PROFILE_DEV_OPT_LEVEL",
     "CARGO_BUILD_TARGET",
     "CARGO_TARGET_DIR",
@@ -2803,6 +2807,10 @@ fn failing(says: Says<'_>, said: &str) -> (Tree, usize) {
 /// starts each program through the failing one, and removes the cache file. An optional final
 /// `cargo metadata` call must use the build's environment.
 fn left(tree: &Tree, calls: usize, output: &Output) -> Result<Left, String> {
+    ended(tree, calls, output, true)
+}
+
+fn ended(tree: &Tree, calls: usize, output: &Output, same: bool) -> Result<Left, String> {
     let mut started = tree.take_log();
     let asked = started.len() > calls && started.last() == Some(&asked(tree));
     if asked {
@@ -2813,7 +2821,7 @@ fn left(tree: &Tree, calls: usize, output: &Output) -> Result<Left, String> {
         && output.stdout.is_empty()
         && started == tree.resolved_until(calls)
         && !cached
-        && (!asked || tree.environment("metadata.env") == tree.environment("cargo.env"))
+        && (!same || !asked || tree.environment("metadata.env") == tree.environment("cargo.env"))
     {
         Ok(Left {
             stderr: text(&output.stderr).to_owned(),
@@ -3882,7 +3890,7 @@ struct Resumed<'a> {
 
 /// Bash traces the command that turns xtrace off before the option takes effect, so the trace holds
 /// this line.
-const OFF: &str = "++ set +x +T +E";
+const OFF: &str = "++ builtin set +x +a +T +E";
 
 fn traced_otherwise(
     how: Traced,
@@ -4044,6 +4052,12 @@ enum Hook {
     /// The caller exports `SHELLOPTS=errtrace:functrace`, so the startup file's `DEBUG` trap runs
     /// inside the launcher's function and its command substitutions.
     Inherited,
+    /// The startup file's `DEBUG` trap sets `extdebug`, which enables `functrace`, so shell functions
+    /// inherit the trap.
+    Extended,
+    /// With `functrace`, shell functions inherit the startup file's `RETURN` trap and run it before
+    /// returning to the caller.
+    Returned,
 }
 
 const NAMED: [&str; 2] = [
@@ -4052,12 +4066,14 @@ const NAMED: [&str; 2] = [
 ];
 
 impl Hook {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Prefix,
         Self::Exported,
         Self::Descriptor,
         Self::Debug,
         Self::Inherited,
+        Self::Extended,
+        Self::Returned,
     ];
 
     /// The value of `SHELLOPTS` in the launcher's environment.
@@ -4065,7 +4081,7 @@ impl Hook {
         match self {
             Self::Exported => Some("xtrace"),
             Self::Inherited => Some("errtrace:functrace"),
-            Self::Prefix | Self::Descriptor | Self::Debug => None,
+            Self::Prefix | Self::Descriptor | Self::Debug | Self::Extended | Self::Returned => None,
         }
     }
 
@@ -4076,15 +4092,19 @@ impl Hook {
         let trace = tree.at("xtrace.out");
         let written = trace.to_str().expect("the path reads as UTF-8");
         assert!(!written.contains('\''), "the path holds no quote");
-        let trap = format!("trap 'printf \"hook %s\\n\" \"{names}\" >&2' DEBUG\n");
+        let trap = |ahead: &str, signal: &str| {
+            format!("trap '{ahead}printf \"hook %s\\n\" \"{names}\" >&2' {signal}\n")
+        };
         let startup = match self {
             Self::Prefix => format!("PS4='{names}+ '\nset -x\n"),
             Self::Exported => format!("PS4='{names}+ '\n"),
             Self::Descriptor => {
                 format!("exec 9>'{written}'\nBASH_XTRACEFD=9\nPS4='{names}+ '\nset -x\n")
             }
-            Self::Debug => format!("set -T\n{trap}"),
-            Self::Inherited => trap,
+            Self::Debug => format!("set -T\n{}", trap("", "DEBUG")),
+            Self::Inherited => trap("", "DEBUG"),
+            Self::Extended => trap("shopt -s extdebug; ", "DEBUG"),
+            Self::Returned => format!("set -T\n{}", trap("", "RETURN")),
         };
         fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
         let file = tree.at("startup.sh").display().to_string();
@@ -4104,14 +4124,17 @@ impl Hook {
 
     /// `resumed` holds when the hook ran in the preparation's subshell and in the caller's shell
     /// after the launcher's lines, with every named variable empty. The `DEBUG` trap stays removed
-    /// in the subshell, so its row reads the caller's shell alone.
+    /// in the subshell, so its row reads the caller's shell alone. The subshell clears the `RETURN`
+    /// trap, and the caller completes zero functions after the launcher's lines, so the `RETURN` row
+    /// expects zero hook lines.
     fn resumed(self, stderr: &str, trace: Option<&str>) -> bool {
         let stream = trace.unwrap_or(stderr);
         match self {
             Self::Prefix | Self::Exported | Self::Descriptor => {
                 stream.contains("\n++ exit 127\n") && stream.ends_with("\n+ exit 127\n")
             }
-            Self::Debug | Self::Inherited => stream.ends_with("\nhook \n"),
+            Self::Debug | Self::Inherited | Self::Extended => stream.ends_with("\nhook \n"),
+            Self::Returned => !stream.lines().any(|line| line.starts_with("hook ")),
         }
     }
 
@@ -4138,6 +4161,39 @@ impl Hook {
     }
 }
 
+/// `streams_otherwise` reports token-count mismatches for `QUOTED` and `PROBED`. Standard output must
+/// contain zero occurrences of each; standard error must match the counts in `expected`, and must hold
+/// each nonempty line of `expected` as a line of its own as often as `expected` does.
+fn streams_otherwise(output: &Output, expected: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    let stderr = text(&output.stderr);
+    let streams = [
+        ("standard output", text(&output.stdout), ""),
+        ("standard error", stderr, expected),
+    ];
+    for (name, stream, printed) in streams {
+        for token in [QUOTED, PROBED] {
+            let held = stream.matches(token).count();
+            if held != printed.matches(token).count() {
+                faults.push(format!("{name} holds the token {token} {held} times"));
+            }
+        }
+    }
+    let mut lines: Vec<&str> = expected.lines().filter(|line| !line.is_empty()).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    for line in lines {
+        let stands = |stream: &str| stream.lines().filter(|other| *other == line).count();
+        if stands(stderr) != stands(expected) {
+            faults.push(format!(
+                "standard error holds {} lines {line:?}",
+                stands(stderr)
+            ));
+        }
+    }
+    faults
+}
+
 /// `hooked_otherwise` returns each way a failed call under `hook` differs from `expected`. Each
 /// stream holds a token as often as the lines the launcher prints hold it and no more often, so a
 /// log that prints whole stands on standard error once. Each nonempty line the launcher prints
@@ -4158,46 +4214,47 @@ fn hooked_otherwise(
         Ok(left) => faults.push(format!("cargo metadata started: {}", left.asked)),
         Err(other) => faults.push(other),
     }
-    let streams = [
-        ("standard output", Some(text(&output.stdout)), ""),
-        ("standard error", Some(stderr), expected.stderr.as_str()),
-        ("the trace", trace.as_deref(), ""),
-    ];
-    for (name, stream, printed) in streams {
-        for token in [QUOTED, PROBED] {
-            let held = stream.map_or(0, |stream| stream.matches(token).count());
-            if held != printed.matches(token).count() {
-                faults.push(format!("{name} holds the token {token} {held} times"));
-            }
-        }
-    }
-    let mut lines: Vec<&str> = expected
-        .stderr
-        .lines()
-        .filter(|line| !line.is_empty())
-        .collect();
-    lines.sort_unstable();
-    lines.dedup();
-    for line in lines {
-        let stands = |stream: &str| stream.lines().filter(|other| *other == line).count();
-        if stands(stderr) != stands(&expected.stderr) {
-            faults.push(format!(
-                "standard error holds {} lines {line:?}",
-                stands(stderr)
-            ));
+    faults.extend(streams_otherwise(output, &expected.stderr));
+    for token in [QUOTED, PROBED] {
+        let held = trace
+            .as_deref()
+            .map_or(0, |trace| trace.matches(token).count());
+        if held != 0 {
+            faults.push(format!("the trace holds the token {token} {held} times"));
         }
     }
     if trace.is_some() && stderr != expected.stderr {
         faults.push(format!("standard error is {stderr:?}"));
     }
     if !hook.resumed(stderr, trace.as_deref()) {
-        faults.push("the hook ran in no command after the launcher's lines".to_owned());
+        faults.push(
+            "after the launcher's lines the hook ran otherwise than its row names".to_owned(),
+        );
     }
     faults
 }
 
-#[test]
-fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_log_or_of_the_command() {
+struct Ending {
+    row: &'static str,
+    said: String,
+    command: Option<(bool, String)>,
+    expected: Left,
+}
+
+impl Ending {
+    fn tree(&self) -> (Tree, usize) {
+        let (tree, calls) = failing(Says::Cargo, &self.said);
+        if let Some((loads, answer)) = &self.command {
+            tree.answer("metadata-says", Some(answer));
+            if *loads {
+                tree.answer("configuration-loads", Some(""));
+            }
+        }
+        (tree, calls)
+    }
+}
+
+fn endings() -> [Ending; 4] {
     let ahead = format!("warning: `{QUOTED}` stands ahead of the message");
     let named =
         format!("  could not parse TOML configuration in `/cargo-home/{QUOTED}/config.toml`");
@@ -4218,44 +4275,46 @@ fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_log_or_of_the_
     ]);
     let script = joined(&[&ahead, HEADER, MARKER, &refused]);
     let compiled = joined(&[&ahead, COMPILED, &format!("note: `{QUOTED}` ends the log")]);
-    let rows = [
-        (
-            "a log outside the shape prints whole",
-            &compiled,
-            Says::Cargo,
-            printed(&compiled),
-        ),
-        (
-            "a log in the shape prints whole where the command exits 0",
-            &message,
-            Says::Loads,
-            confirmed(&message),
-        ),
-        (
-            "the first fixed line",
-            &message,
-            Says::Answers(&same),
-            withheld(),
-        ),
-        (
-            "the second fixed line",
-            &script,
-            Says::Answers(&other),
-            unconfirmed(true),
-        ),
-    ];
+    [
+        Ending {
+            row: "a log outside the shape prints whole",
+            expected: printed(&compiled),
+            said: compiled,
+            command: None,
+        },
+        Ending {
+            row: "a log in the shape prints whole where the command exits 0",
+            expected: confirmed(&message),
+            said: message.clone(),
+            command: Some((true, other.clone())),
+        },
+        Ending {
+            row: "the first fixed line",
+            expected: withheld(),
+            said: message,
+            command: Some((false, same)),
+        },
+        Ending {
+            row: "the second fixed line",
+            expected: unconfirmed(true),
+            said: script,
+            command: Some((false, other)),
+        },
+    ]
+}
+
+#[test]
+fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_log_or_of_the_command() {
+    let endings = endings();
     let mut differing = Vec::new();
     for hook in Hook::ALL {
         for names in NAMED {
-            for (row, said, says, expected) in &rows {
-                let (tree, calls) = failing(*says, said);
-                if matches!(says, Says::Loads) {
-                    tree.answer("metadata-says", Some(&other));
-                }
+            for ending in &endings {
+                let (tree, calls) = ending.tree();
                 let started = hook.start(&tree, names);
-                let faults = hooked_otherwise(hook, &tree, calls, &started, expected);
+                let faults = hooked_otherwise(hook, &tree, calls, &started, &ending.expected);
                 if !faults.is_empty() {
-                    differing.push((hook, names, *row, faults));
+                    differing.push((hook, names, ending.row, faults));
                 }
             }
         }
@@ -4266,7 +4325,6 @@ fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_log_or_of_the_
         "each row's streams hold the launcher's lines and no other line of a capture"
     );
 }
-
 /// A successful build's captured output is printed nowhere. Under each hook the call starts the
 /// binary, and no stream holds a line the stand-in Cargo wrote.
 #[test]
@@ -4291,12 +4349,13 @@ fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_successful_bui
                 Hook::Prefix | Hook::Exported | Hook::Descriptor => {
                     stream.contains("\n++ [[ -z yes ]]\n") && stream.contains("\n+ exec ")
                 }
-                Hook::Debug | Hook::Inherited => {
+                Hook::Debug | Hook::Inherited | Hook::Extended => {
                     stream.ends_with("\nhook \nthe binary on standard error\n")
                 }
+                Hook::Returned => !stream.lines().any(|line| line.starts_with("hook ")),
             };
             if !resumed {
-                faults.push("the hook ran in no command after the build".to_owned());
+                faults.push("after the build the hook ran otherwise than its row names".to_owned());
             }
             let started = tree.take_log();
             if output.status.code() != Some(7)
@@ -4320,6 +4379,333 @@ fn a_startup_file_s_trace_prefix_or_debug_trap_reads_no_line_of_a_successful_bui
         differing,
         [],
         "each call starts the binary and prints no line of the build"
+    );
+}
+
+/// `SLOTS` names the scan's working variables that must stay out of child environments.
+const SLOTS: [&str; 8] = [
+    "log", "rest", "line", "entry", "found", "lines", "value", "at",
+];
+
+/// `carried` reports one fault per detected marker (`QUOTED` or `PROBED`) in the child environment
+/// record, and one per name of [`SLOTS`], `BASH_ENV` and `ENV` that a line of the record sets.
+fn carried(tree: &Tree, record: &str) -> Vec<String> {
+    let text = match fs::read_to_string(tree.at(record)) {
+        Ok(text) => text,
+        Err(error) => return vec![format!("{record} does not read: {error}")],
+    };
+    let mut faults = Vec::new();
+    for token in [QUOTED, PROBED] {
+        if text.contains(token) {
+            faults.push(format!("{record} holds the token {token}"));
+        }
+    }
+    for name in SLOTS.into_iter().chain(["BASH_ENV", "ENV"]) {
+        let given = |line: &str| {
+            line.strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with('='))
+        };
+        if text.lines().any(given) {
+            faults.push(format!("{record} holds the variable {name}"));
+        }
+    }
+    faults
+}
+
+fn listed(tree: &Tree, record: &str, option: &str) -> Result<bool, String> {
+    let text = fs::read_to_string(tree.at(record))
+        .map_err(|error| format!("{record} does not read: {error}"))?;
+    let mut values = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("SHELLOPTS="));
+    match (values.next(), values.next()) {
+        (Some(value), None) => Ok(value.split(':').any(|name| name == option)),
+        _ => Err(format!("{record} holds no single SHELLOPTS line")),
+    }
+}
+
+/// The launcher resolves `rm` through `PATH`, so `bin/rm` captures the environment used for cache
+/// removal in `rm.env` and then starts the next `rm` on `PATH` with its arguments.
+fn recording_rm(tree: &Tree) {
+    let text = format!("#!/bin/sh\nenv > '@ROOT@/rm.env'\nPATH={PATH_TAIL}\nexec rm \"$@\"\n");
+    script(&tree.at("bin/rm"), &tree.fill(&text));
+}
+
+fn started_with(tree: &Tree, env: &[(&str, &str)]) -> Output {
+    tree.start(
+        &tree.launcher(),
+        &tree.at("caller"),
+        &tree.default_path(),
+        env,
+        &["scan-weakened-tests"],
+    )
+}
+
+#[test]
+fn under_allexport_a_started_program_inherits_no_variable_of_the_scan() {
+    let endings = endings();
+    let mut differing = Vec::new();
+    for exported in [false, true] {
+        for ending in &endings {
+            let (tree, calls) = ending.tree();
+            recording_rm(&tree);
+            fs::write(tree.at("startup.sh"), "set -a\n").expect("the startup file is written");
+            let file = tree.at("startup.sh").display().to_string();
+            let env = if exported {
+                [("SHELLOPTS", "allexport")]
+            } else {
+                [("BASH_ENV", file.as_str())]
+            };
+            let output = started_with(&tree, &env);
+            let mut faults = Vec::new();
+            match ended(&tree, calls, &output, false) {
+                Ok(left) if left == ending.expected => {}
+                Ok(left) => faults.push(format!("the call left {left:?}")),
+                Err(other) => faults.push(other),
+            }
+            let mut records = vec!["cargo.env", "rm.env"];
+            if ending.command.is_some() {
+                records.push("metadata.env");
+            } else if tree.at("metadata.env").exists() {
+                faults.push("the call started cargo metadata".to_owned());
+            }
+            for record in &records {
+                faults.extend(carried(&tree, record));
+                if exported {
+                    match listed(&tree, record, "allexport") {
+                        Ok(set) if set == (*record == "rm.env") => {}
+                        Ok(set) => {
+                            faults.push(format!("{record} holds allexport in SHELLOPTS: {set}"));
+                        }
+                        Err(other) => faults.push(other),
+                    }
+                }
+            }
+            if !faults.is_empty() {
+                differing.push((exported, ending.row, faults));
+            }
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's call ends as it does with allexport off, and its children inherit no capture"
+    );
+}
+
+fn through_a_bash(tree: &Tree) {
+    let bash = bash().to_str().expect("bash's path reads as UTF-8");
+    assert!(!bash.contains('\''), "bash's path holds no quote");
+    fs::rename(
+        tree.at("toolchain/bin/cargo"),
+        tree.at("toolchain/stand-in"),
+    )
+    .expect("the stand-in is moved");
+    let lines = tree.fill("'@ROOT@/toolchain/stand-in' \"$@\"\nexit \"$?\"\n");
+    fs::write(tree.at("toolchain/wrapped"), lines).expect("the script is written");
+    let starter = format!("#!/bin/sh\nexec '{bash}' '@ROOT@/toolchain/wrapped' \"$@\"\n");
+    script(&tree.at("toolchain/bin/cargo"), &tree.fill(&starter));
+}
+
+#[test]
+fn a_cargo_that_is_a_bash_script_reads_no_startup_file_of_the_caller() {
+    let endings = endings();
+    let mut differing = Vec::new();
+    for ending in &endings {
+        let (tree, calls) = ending.tree();
+        through_a_bash(&tree);
+        let startup = "trap 'echo \"the startup file ran in $0\" >&2' EXIT\n";
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let output = started_with(&tree, &[("BASH_ENV", file.as_str())]);
+        let expected = Left {
+            stderr: format!(
+                "{}the startup file ran in {}\n",
+                ending.expected.stderr,
+                tree.launcher().display()
+            ),
+            asked: ending.expected.asked,
+        };
+        let mut faults = Vec::new();
+        let asked = match ended(&tree, calls, &output, true) {
+            Ok(left) if left == expected => left.asked,
+            Ok(left) => {
+                faults.push(format!("the call left {left:?}"));
+                left.asked
+            }
+            Err(other) => {
+                faults.push(other);
+                false
+            }
+        };
+        faults.extend(carried(&tree, "cargo.env"));
+        if asked {
+            faults.extend(carried(&tree, "metadata.env"));
+        }
+        if !faults.is_empty() {
+            differing.push((ending.row, faults));
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's standard error holds the launcher's lines and the line of its own shell's end"
+    );
+}
+
+const RECORDED: &str = "${log-}${rest-}${lines[*]-}${line-}${entry-}${found-}";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shadow {
+    Function(&'static str),
+    Alias(&'static str),
+    Kept,
+    Path,
+}
+
+impl Shadow {
+    const ALL: [Self; 6] = [
+        Self::Function("printf"),
+        Self::Alias("set"),
+        Self::Alias("break"),
+        Self::Alias("printf"),
+        Self::Kept,
+        Self::Path,
+    ];
+
+    fn record(tree: &Tree) -> String {
+        tree.fill(&format!(
+            "builtin printf '%s\\n' \"{RECORDED}\" >> '@ROOT@/hooked'"
+        ))
+    }
+
+    fn exported(tree: &Tree, name: &str) -> (String, String) {
+        let record = Self::record(tree);
+        (
+            format!("BASH_FUNC_{name}%%"),
+            format!("() {{ {record}; builtin {name} \"$@\"; }}"),
+        )
+    }
+
+    fn start(self, tree: &Tree, cargo: &str) -> Output {
+        let record = Self::record(tree);
+        let defined = format!("record() {{ {record}; }}\n");
+        let startup = match self {
+            Self::Function(_) => String::new(),
+            Self::Alias(name) => {
+                format!("{defined}shopt -s expand_aliases\nalias {name}='record; {name}'\n")
+            }
+            Self::Kept => {
+                format!(
+                    "{defined}set -T\ntrap record DEBUG\nshopt -s expand_aliases\nalias trap=:\n"
+                )
+            }
+            Self::Path => {
+                tree.answer("cargo", Some(&format!("{cargo}\n")));
+                format!("{defined}function {cargo} {{ record; command '{cargo}' \"$@\"; }}\n")
+            }
+        };
+        fs::write(tree.at("startup.sh"), startup).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        let function = match self {
+            Self::Function(name) => Some(Self::exported(tree, name)),
+            Self::Alias(_) | Self::Kept | Self::Path => None,
+        };
+        let mut env = vec![("BASH_ENV", file.as_str())];
+        env.extend(
+            function
+                .as_ref()
+                .map(|(name, body)| (name.as_str(), body.as_str())),
+        );
+        started_with(tree, &env)
+    }
+
+    fn runs_outside(self) -> bool {
+        match self {
+            Self::Function(_) | Self::Alias("set" | "printf") | Self::Kept => true,
+            Self::Alias(_) | Self::Path => false,
+        }
+    }
+}
+
+fn recorded(tree: &Tree, runs: bool) -> Vec<String> {
+    let text = match fs::read_to_string(tree.at("hooked")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !runs => String::new(),
+        Err(error) => return vec![format!("the caller's record does not read: {error}")],
+    };
+    [QUOTED, PROBED]
+        .into_iter()
+        .filter(|token| text.contains(token))
+        .map(|token| format!("the caller's code read the token {token}"))
+        .collect()
+}
+
+#[test]
+fn a_caller_s_function_or_alias_under_a_command_s_name_reads_no_line_of_a_capture() {
+    let endings = endings();
+    let mut differing = Vec::new();
+    for shadow in Shadow::ALL {
+        for ending in &endings {
+            let (tree, calls) = ending.tree();
+            let link = scratch("launcher-link-");
+            symlink(&tree.root, link.0.join("tree")).expect("the link is made");
+            let cargo = format!("{}/tree/toolchain/bin/cargo", link.0.display());
+            assert!(
+                cargo
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte)),
+                "{cargo} holds a byte outside the letters, digits, `/`, `.`, `_` and `-` of the \
+                 function's name"
+            );
+            let output = shadow.start(&tree, &cargo);
+            let mut faults = recorded(&tree, shadow.runs_outside());
+            match ended(&tree, calls, &output, false) {
+                Ok(left) if left == ending.expected => {}
+                Ok(left) => faults.push(format!("the call left {left:?}")),
+                Err(other) => faults.push(other),
+            }
+            if !faults.is_empty() {
+                differing.push((format!("{shadow:?}"), ending.row, faults));
+            }
+        }
+    }
+    for ending in &endings[..2] {
+        let (tree, calls) = ending.tree();
+        let (name, body) = Shadow::exported(&tree, "true");
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "exec \"$@\" 2>&-", "sh"])
+            .arg(bash())
+            .arg(tree.launcher())
+            .arg("scan-weakened-tests")
+            .current_dir(tree.at("caller"))
+            .env_clear()
+            .env("PATH", tree.default_path())
+            .env(name, body);
+        let output = finish(command, b"");
+        let mut faults = recorded(&tree, true);
+        let expected = Left {
+            stderr: String::new(),
+            asked: ending.expected.asked,
+        };
+        match ended(&tree, calls, &output, false) {
+            Ok(left) if left == expected => {}
+            Ok(left) => faults.push(format!("the call left {left:?}")),
+            Err(other) => faults.push(other),
+        }
+        if !faults.is_empty() {
+            differing.push((
+                "a function true, with standard error closed".to_owned(),
+                ending.row,
+                faults,
+            ));
+        }
+    }
+    assert_eq!(
+        differing,
+        [],
+        "each row's call ends as it does without the caller's code, which records no token"
     );
 }
 

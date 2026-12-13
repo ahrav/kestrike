@@ -55,7 +55,7 @@ prepare() {
   # `CARGO_BUILD_JOBS`, even when `nocasematch` is set: prefix removal matches case under that option.
   set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
-    CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
+    CARGO_BUILD_BUILD_DIR BASH_ENV ENV "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
     fail "cannot read the attributes of the build's variables"
   value=$(
     set +e
@@ -218,6 +218,9 @@ prepare() {
     [[ -z ${!at#CARGO_BUILD_JOBS} ]] || unset "${!at}"
   done
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
+  # Noninteractive Bash sources the file named by `BASH_ENV` before running a script. An interactive
+  # POSIX shell sources the file named by `ENV` at startup.
+  unset BASH_ENV ENV
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads
   # under a set RUSTUP_HOME to fingerprint rustc for that cache.
   export RUSTUP_TOOLCHAIN=$pin-$host RUSTC=$rustc RUSTC_WRAPPER=$wrapper RUSTC_WORKSPACE_WRAPPER=$wrapper \
@@ -245,20 +248,26 @@ prepare() {
     # command's standard error and the lines the scan takes from them stand in those six variables,
     # and `value` holds a fixed word of the scan's or the empty string. A log that prints whole prints
     # inside the span.
-    # Under `functrace` the preparation's subshell inherits a caller's `DEBUG` trap, which runs the
-    # caller's code ahead of each command, and under `errtrace` its `ERR` trap, which runs after a
-    # command that fails. Either trap's code can read every variable. The span turns both options off
-    # and removes both traps, and all four stay so to the subshell's end.
-    # Where the caller exports `SHELLOPTS`, the build and the command inherit its value with `xtrace`,
-    # `functrace` and `errtrace` removed.
-    # Limit: the launcher's shell executes the caller's startup file, and that file's own code is
-    # outside what the launcher withholds. An alias it defines for `trap`, for example, keeps its
-    # `DEBUG` trap in place over the span.
+    # Under allexport Bash marks each assigned variable for export, and the variable keeps the mark
+    # after `set +a`. `local +x` clears the export mark on the named local variables.
+    # Under `functrace` the preparation's subshell inherits a caller's `DEBUG` and `RETURN` traps, and
+    # under `errtrace` it inherits the caller's `ERR` trap. Inherited traps can read variables in scope
+    # when they run. The subshell disables both options and clears all three traps for the rest of its
+    # lifetime.
+    # Bash expands aliases during parsing and resolves shell functions during command lookup.
+    # `builtin` and `command` skip the function lookup for the word after them, and Bash expands an
+    # alias for an unquoted command word. A trailing blank in an alias value also makes the next word
+    # eligible for alias expansion.
+    # Limit: for ordinary noninteractive Bash scripts, Bash sources the file named by `BASH_ENV` before
+    # executing the script. If a shell function named `builtin` exists, Bash resolves the word
+    # `builtin` to that function, which then runs in place of the `set`, `trap`, `local`, `break`,
+    # `printf` and `true` below.
     shown=$-
-    set +x +T +E
-    trap - DEBUG ERR
-    if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
-      --target-dir "$output" 2>&1); then
+    builtin set +x +a +T +E
+    builtin trap - DEBUG ERR RETURN
+    builtin local +x log rest line entry found lines value at 2>/dev/null
+    if log=$(command "$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools \
+      --target "$host" --target-dir "$output" 2>&1); then
       built=yes
     else
       # Cargo ends a failed call with its own message: the line `error: <summary>` and, for each cause, an
@@ -300,11 +309,11 @@ prepare() {
       #   second fixed line stands in the log's place.
       rest=$log
       for at in 1 2; do
-        set -f
+        builtin set -f
         IFS=$'\n'
         lines=($rest)
         IFS=$' \t\n'
-        set +f
+        builtin set +f
         value=
         for line in "${lines[@]}"; do
           if [[ ($line == 'error: could not load Cargo configuration' &&
@@ -327,15 +336,15 @@ prepare() {
           [[ $value == cause && -z ${entry#"$found"} ]] && value=confirmed || value=unconfirmed
         elif [[ $value != cause ]]; then
           value=
-          break
-        elif rest=$("$cargo" metadata --no-deps --format-version 1 --locked --quiet 2>&1 >/dev/null); then
+          builtin break
+        elif rest=$(command "$cargo" metadata --no-deps --format-version 1 --locked --quiet 2>&1 >/dev/null); then
           value=
-          break
+          builtin break
         else
           found=$entry
         fi
       done
-      [[ -n $value ]] || printf '%s\n' "$log" >&2 || true
+      [[ -n $value ]] || builtin printf '%s\n' "$log" >&2 || builtin true
     fi
     log=
     rest=
@@ -343,7 +352,8 @@ prepare() {
     entry=
     found=
     lines=()
-    [[ $shown != *x* ]] || set -x
+    [[ $shown != *a* ]] || builtin set -a
+    [[ $shown != *x* ]] || builtin set -x
   else
     printf '%s\n' "$log" >&2 || true
   fi
