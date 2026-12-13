@@ -1044,15 +1044,25 @@ fn finished_returns_once_the_writer_s_thread_has_ended() {
     );
 }
 
+fn unlocked() -> std::path::PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let states = std::env::var_os("HOME")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join(".tmp/kestrike-gated-commands-tests");
+    crate::bind::prepare_state_dir(&states, owner).unwrap();
+    crate::scratch::own_dir(&states, "ready", 0o700)
+}
+
 #[test]
 fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience() {
-    let setup = owner_setup();
-    let base = based(&setup.state);
+    let dir = unlocked();
+    let base = based(&dir);
     let digest = "ab".repeat(32);
     let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
     let (publish, entered, release) = holding(confirmed.clone());
     let stop = Arc::new(AtomicBool::new(false));
-    let held = std::fs::File::open(&setup.state);
+    let held = std::fs::File::open(&dir);
     let started =
         super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
     entered.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -1072,15 +1082,17 @@ fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience
         "a publication begun ahead of the withdrawal completes"
     );
     let name = super::super::cell::units::ready_name(2);
-    assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+    assert_eq!(state::read(&dir, &name).unwrap(), Some(confirmed));
     assert!(!stop.load(Ordering::Acquire));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
 
-    let setup = owner_setup();
-    let base = based(&setup.state);
+    let dir = unlocked();
+    let base = based(&dir);
     let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
     let (publish, entered, release) = holding(pending.clone());
     let stop = Arc::new(AtomicBool::new(false));
-    let held = std::fs::File::open(&setup.state);
+    let held = std::fs::File::open(&dir);
     let started =
         super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
     entered.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -1091,10 +1103,12 @@ fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience
         .expect_err("a withdrawn writer confirms no record");
     assert!(stop.load(Ordering::Acquire), "{notes:?}");
     assert_eq!(
-        state::read(&setup.state, &name).unwrap(),
+        state::read(&dir, &name).unwrap(),
         Some(pending),
         "{notes:?}"
     );
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
 }
 
 #[test]
