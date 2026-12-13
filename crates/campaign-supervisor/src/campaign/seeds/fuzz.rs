@@ -576,11 +576,14 @@ fn recovered(root: &Path) -> io::Result<()> {
     let (here, there, spare) = (inode(&current), inode(&backup), inode(&stale));
     let twice = |one: Option<u64>, other: Option<u64>| one.is_some() && one == other;
     if twice(here, there) || twice(here, spare) || twice(there, spare) {
-        if let (None, Some(kept)) = (recorded, here) {
-            let found = Swap::Kept {
+        let found = match here {
+            Some(kept) => Some(Swap::Kept {
                 kept,
                 backup: there.filter(|there| *there != kept),
-            };
+            }),
+            None => there.map(Swap::Original),
+        };
+        if let (None, Some(found)) = (recorded, found) {
             held.replace(&entry(PENDING), found.text().as_bytes())?;
         }
         let reason = "two corpus names give one directory: every name is kept";
@@ -631,8 +634,10 @@ fn recovered(root: &Path) -> io::Result<()> {
             held.remove_dir(&old, removal)?;
         }
         settled_behind(&held, Some(kept.identity()), None)?;
-    } else {
-        unmoved(&held, &corpus, Some(kept.identity()))?;
+    } else if let Err(moved) = unmoved(&held, &corpus, Some(kept.identity())) {
+        let found = Swap::Original(kept.identity().1);
+        held.replace(&entry(PENDING), found.text().as_bytes())?;
+        return Err(moved);
     }
     held.clear_staged(&entry(PENDING))
 }
@@ -677,11 +682,15 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         }
         return Err(failed);
     }
-    let installed = named(&current)?;
-    if installed != install {
+    // The open handle keeps the inode of the directory read at `corpus`
+    // from reuse, so `found` names that directory alone through the
+    // exchange, the read of `corpus.old` and the move to `corpus.new`.
+    let installed = held.directory(&current)?;
+    let found = installed.as_ref().map(|dir| dir.identity());
+    if found != install {
         held.exchanged(&current, &old)?;
         unmoved(&held, &current, stood)?;
-        unmoved(&held, &old, installed)?;
+        unmoved(&held, &old, found)?;
         match held.moved(&old, &candidate) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
             moved => {
@@ -691,6 +700,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         }
         return Err(foreign("corpus"));
     }
+    drop(installed);
     held.sync()?;
     unmoved(&held, &current, install)?;
     unmoved(&held, &old, stood)?;

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File};
 use std::marker::PhantomData;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -323,6 +323,16 @@ pub(crate) fn recovered(state: &Path, context: &str) -> Snapshot {
     drop(super::Store::open(state).expect("a second recovery opens"));
     assert_eq!(snapshot(state), once, "{context}");
     once
+}
+
+/// `file` identifies its target by device and inode, so the target's open
+/// descriptors still match after a rename or an unlink.
+pub(crate) fn descriptors_of(file: (u64, u64)) -> usize {
+    let descriptors = fs::read_dir("/proc/self/fd").expect("the descriptors list");
+    descriptors
+        .filter_map(|entry| fs::metadata(entry.expect("the entry reads").path()).ok())
+        .filter(|status| (status.dev(), status.ino()) == file)
+        .count()
 }
 
 /// Every entry under `path` by relative path: a file's bytes, or `None`

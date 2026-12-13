@@ -13,7 +13,7 @@ use super::{Archive, Built, Error, Invalid, Unfinished, publish};
 use crate::exit::Exit;
 use crate::record::{Build, Digest, Native, Provenance, Text};
 use crate::step::{Outcome, Step};
-use crate::store::fixture::{Case, name, observed, processes, scripted, stamped};
+use crate::store::fixture::{Case, descriptors_of, name, observed, processes, scripted, stamped};
 use crate::store::{COPY_CHUNK, Name, Refusal, Store, Unreadable, View, open_host};
 
 /// The executable every test archives: dynamically linked against the C
@@ -682,15 +682,6 @@ fn an_archive_swapped_during_a_use_and_restored_fails_the_finish() {
 fn file_of(path: &Path) -> (u64, u64) {
     let status = fs::metadata(path).expect("it exists");
     (status.dev(), status.ino())
-}
-
-/// The number of this process's descriptors that hold `file`.
-fn descriptors_of(file: (u64, u64)) -> usize {
-    let descriptors = fs::read_dir("/proc/self/fd").expect("the descriptors list");
-    descriptors
-        .filter_map(|entry| fs::metadata(entry.expect("the entry reads").path()).ok())
-        .filter(|status| (status.dev(), status.ino()) == file)
-        .count()
 }
 
 /// A shell that starts the word it is given as its own program, as a gate

@@ -3171,3 +3171,114 @@ fn a_swap_that_cancels_its_record_syncs_the_root_ahead_of_the_record_s_removal()
     assert_eq!(names(&root), ["aside", "corpus", "corpus.new"]);
     assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
 }
+
+#[test]
+fn a_start_whose_backup_moves_to_the_merge_s_name_records_it_for_the_next_start() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for taken in ["corpus", "corpus.old"] {
+        std::fs::remove_dir_all(&root).ok();
+        filled(&root, "corpus.old", "kept");
+        let (from, to) = (root.join("corpus.old"), root.join("corpus.new"));
+        let mut checks = 0;
+        let moved = crate::store::fixture::observed(
+            move |step| {
+                checks += usize::from(step == Step::Check);
+                if checks == 3 && from.exists() {
+                    std::fs::rename(&from, &to).unwrap();
+                }
+            },
+            || recovered(&root),
+        );
+        let held = moved.expect_err("one directory read at `corpus.old` and at `corpus.new`");
+        assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{taken}: {held}");
+        filled(&root, taken, "theirs");
+        let before = snapshot(&root);
+        let held = recovered(&root).expect_err("the next start removes the backup at `corpus.new`");
+        assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{taken}: {held}");
+        assert_eq!(
+            snapshot(&root),
+            before,
+            "{taken}: the next start changed the root"
+        );
+        assert_eq!(
+            snapshot(&root.join("corpus.new")),
+            corpus("kept"),
+            "{taken}"
+        );
+    }
+}
+
+#[test]
+fn a_start_whose_corpus_moves_behind_its_reads_records_it_for_the_next_start() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for taken in ["corpus", "corpus.old"] {
+        std::fs::remove_dir_all(&root).ok();
+        filled(&root, "corpus", "kept");
+        let (from, to) = (root.join("corpus"), root.join("corpus.new"));
+        let mut opens = 0;
+        let moved = crate::store::fixture::observed(
+            move |step| {
+                opens += usize::from(step == Step::Open);
+                if step == Step::Open && opens == 3 {
+                    std::fs::rename(&from, &to).unwrap();
+                }
+            },
+            || recovered(&root),
+        );
+        let held = moved.expect_err("a start goes on with no directory at `corpus`");
+        assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{taken}: {held}");
+        filled(&root, taken, "theirs");
+        let before = snapshot(&root);
+        let held = recovered(&root).expect_err("the next start removes the corpus at `corpus.new`");
+        assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{taken}: {held}");
+        assert_eq!(
+            snapshot(&root),
+            before,
+            "{taken}: the next start changed the root"
+        );
+        assert_eq!(
+            snapshot(&root.join("corpus.new")),
+            corpus("kept"),
+            "{taken}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_swap_holds_the_directory_it_read_at_corpus_open_through_its_rollback() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let mut substitute = substituted(&root);
+    let (old, theirs) = (root.join("corpus.old"), root.join("corpus.old/theirs"));
+    let holders = std::rc::Rc::new(std::cell::Cell::new(None));
+    let counted = std::rc::Rc::clone(&holders);
+    let observe = move |step| {
+        substitute(step);
+        if step == Step::Check && theirs.exists() {
+            let read = std::fs::metadata(&old).unwrap();
+            let held = crate::store::fixture::descriptors_of((read.dev(), read.ino()));
+            counted.set(Some(held));
+            std::fs::remove_dir_all(&old).unwrap();
+            std::fs::create_dir(&old).unwrap();
+            std::fs::write(old.join("replaced"), "replaced").unwrap();
+        }
+    };
+    let refused = crate::store::fixture::observed(observe, || swapped(&root, &merged))
+        .expect_err("a directory that replaced the one read at `corpus` moves to `corpus.new`");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(
+        holders.get(),
+        Some(1),
+        "the descriptors that hold the directory read at `corpus`, behind the exchange"
+    );
+    assert_eq!(
+        names(&root),
+        ["aside", "corpus", "corpus.old", "corpus.swap"]
+    );
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("replaced"));
+}
