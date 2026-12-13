@@ -1399,7 +1399,8 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
     let unprivileged =
         unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
     assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
-    let mode = libc::c_long::from(libc::SECCOMP_SET_MODE_FILTER);
+    let mode = u64::from(libc::SECCOMP_SET_MODE_FILTER);
+    let mode = libc::c_long::try_from(mode).expect("the mode fits");
     let read = (&raw const program) as usize as libc::c_long;
     // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
     // the call.
@@ -1418,8 +1419,15 @@ pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
     assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
 }
 
+/// `STATUS_AT` identifies the syscall that reads file metadata by path relative to a directory
+/// descriptor.
+#[cfg(any(target_arch = "arm", target_arch = "x86"))]
+const STATUS_AT: libc::c_long = libc::SYS_fstatat64;
+#[cfg(not(any(target_arch = "arm", target_arch = "x86")))]
+const STATUS_AT: libc::c_long = libc::SYS_newfstatat;
+
 fn status_answered(errno: libc::c_int) {
-    for call in [libc::SYS_newfstatat, libc::SYS_fstat] {
+    for call in [STATUS_AT, libc::SYS_fstat] {
         call_answered(call, errno);
     }
 }
@@ -1442,7 +1450,7 @@ fn number_status_refused(kept: libc::c_int) {
     let mut filter = [
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
         statement(equal, 3, 0, number(libc::SYS_fstat)),
-        statement(equal, 0, 5, number(libc::SYS_newfstatat)),
+        statement(equal, 0, 5, number(STATUS_AT)),
         load(3),
         statement(equal, 0, 3, empty),
         load(0),

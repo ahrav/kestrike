@@ -378,17 +378,17 @@ fn a_pipe_set_to_packet_mode_behind_queued_bytes_takes_a_refusal_into_its_one_pa
     );
 }
 
-fn limited(command: &mut Command, bytes: libc::rlim_t) {
+fn limited(command: &mut Command, bytes: u64) {
     defaulted(command, &[libc::SIGXFSZ]);
-    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit` with a limit
+    // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `setrlimit64` with a limit
     // on the closure's stack.
     unsafe {
         command.pre_exec(move || {
-            let limit = libc::rlimit {
+            let limit = libc::rlimit64 {
                 rlim_cur: bytes,
                 rlim_max: bytes,
             };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+            if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
