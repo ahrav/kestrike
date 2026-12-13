@@ -19,7 +19,7 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, int
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
-use crate::kani::top::{CEILING, LEVEL, below, ceiling};
+use crate::kani::top::{CEILING, LEVEL, below, ceiling, unredirected};
 use crate::paths;
 use crate::process::{self, Interrupt, Interrupted, Overlong};
 use crate::python;
@@ -571,6 +571,7 @@ fn probe(
     let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| match streams {
         Streams::Git(pin) => crate::git::spawned(setting.environ, program, |git: &mut Command| {
             set(git)?;
+            unredirected(git);
             git.env("GIT_WORK_TREE", pin.tree);
             if let Some(ceiling) = pin.ceiling {
                 git.env(CEILING, ceiling);
@@ -604,6 +605,7 @@ fn probed(
         && !output.status.success()
     {
         level(setting, program, pin)?;
+        succeeded(&described, output.status)?;
     }
     let decoded = String::from_utf8(bytes).map_err(|error| {
         Stop::Failed(text!(
@@ -654,10 +656,15 @@ fn level(setting: &Setting<'_>, git: &OsStr, pin: Pin<'_>) -> Result<(), Stop> {
     let args = ["-C".as_ref(), pin.tree.as_os_str()];
     let args = [&args[..], &LEVEL.map(OsStr::new)].concat();
     let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| {
-        crate::git::spawned(setting.environ, git, set)
+        crate::git::spawned(setting.environ, git, |command: &mut Command| {
+            set(command)?;
+            unredirected(command);
+            Ok(())
+        })
     };
-    let (found, _) = captured(setting, git, &args, launch)?;
+    let (found, described) = captured(setting, git, &args, launch)?;
     unsignalled(setting.interrupt)?;
+    succeeded(&described, found.status)?;
     match below(pin.tree, &found) {
         Some(refusal) => Err(Stop::Failed(Text::from(refusal))),
         None => Ok(()),

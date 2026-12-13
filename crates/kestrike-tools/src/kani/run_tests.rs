@@ -991,6 +991,34 @@ fn the_sample_reads_the_files_under_the_top_whatever_tree_git_work_tree_names() 
     );
 }
 
+#[test]
+fn the_sample_reads_the_top_s_repository_under_the_repository_variables_of_another() {
+    let (scratch, revision) = repository("kani-run-foreign", &[]);
+    let root = root(&scratch);
+    let second = cloned(&scratch);
+    let clone = Path::new(&second);
+    fs::write(clone.join("b.txt"), "b\n").expect("b.txt is written");
+    git_in(clone, &["add", "."]);
+    git_in(clone, &["commit", "-qm", "b"]);
+    assert_ne!(git_in(clone, &["rev-parse", "HEAD"]).trim(), revision);
+    let mut environ = isolated();
+    set(&mut environ, "GIT_DIR", clone.join(".git").into());
+    set(
+        &mut environ,
+        "GIT_INDEX_FILE",
+        clone.join(".git/index").into(),
+    );
+    let git = sampler(&environ);
+    assert_eq!(
+        tree_state_in(&root, &git).expect("the tree samples"),
+        (Some(revision.clone()), true)
+    );
+    assert_eq!(
+        git_revision_in(&root, &git).expect("the lookup runs"),
+        Some(revision)
+    );
+}
+
 /// `git --work-tree=. status` reports a clean tree because `below/a.txt` matches the parent
 /// repository's tracked `a.txt`.
 #[test]

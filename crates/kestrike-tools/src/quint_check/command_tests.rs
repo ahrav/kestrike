@@ -819,11 +819,136 @@ fn a_top_below_its_repository_s_top_level_ends_with_exit_1_and_no_record() {
     assert_eq!(ran.calls, Vec::<String>::new());
 }
 
+fn refused_with(ran: Ran, refusal: &str) {
+    let stderr = String::from_utf8(ran.stderr).expect("the run writes UTF-8");
+    assert_eq!(ran.exit, 1, "{stderr}");
+    let line = format!("quint-check: {refusal}\n");
+    assert!(stderr.ends_with(&line), "{stderr}");
+    let output = ran.scratch.0.join("out");
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "no results.json");
+    assert_eq!(ran.calls, Vec::<String>::new());
+}
+
+fn status_of(top: &Path) -> String {
+    let source = paths::resolve(&top.join("quint")).unwrap();
+    format!(
+        "git -C {} status --porcelain --untracked-files=no",
+        source.display()
+    )
+}
+
+#[test]
+fn a_status_that_fails_on_an_index_of_11_bytes_ends_with_exit_1_and_no_record() {
+    let row = row("git-reads-the-source");
+    let hosted = Hosted::new(row);
+    let top = hosted.top.0.clone();
+    hosted.committed();
+    fs::write(top.join(".git/index"), b"eleven byte").unwrap();
+    let refusal = format!("{} returned exit status 128", status_of(&top));
+    refused_with(hosted.ran(row, &top), &refusal);
+}
+
+#[test]
+fn a_status_that_a_signal_ends_ends_with_exit_1_and_no_record() {
+    let row = row("git-reads-the-source");
+    let hosted = Hosted::new(row);
+    let top = hosted.top.0.clone();
+    hosted.committed();
+    script(
+        &hosted.scratch.0.join("bin/git"),
+        "#!/bin/sh\ncase \"$3\" in status) kill -9 $$ ;; esac\nexec /usr/bin/git \"$@\"\n",
+    );
+    let refusal = format!("{} returned exit status -9", status_of(&top));
+    refused_with(hosted.ran(row, &top), &refusal);
+}
+
+#[test]
+fn a_top_that_the_core_worktree_of_the_repository_above_names_ends_with_exit_1_and_no_record() {
+    let row = row("git-reads-the-source");
+    let hosted = Hosted::new(row);
+    let level = hosted.top.0.clone();
+    hosted.committed();
+    let top = level.join("below");
+    private_dir(&top);
+    private_dir(&top.join("quint"));
+    fs::copy(
+        level.join("quint").join(MODEL),
+        top.join("quint").join(MODEL),
+    )
+    .unwrap();
+    let named = top.to_str().expect("the scratch path is UTF-8");
+    hosted.git(&level, &["config", "core.worktree", named]);
+    assert_eq!(
+        hosted
+            .git(&top, &["rev-parse", "--show-toplevel"])
+            .trim_end(),
+        named
+    );
+    let source = paths::resolve(&top.join("quint")).unwrap();
+    let refusal = format!(
+        "git -C {} rev-parse HEAD returned exit status 128",
+        source.display()
+    );
+    refused_with(hosted.ran(row, &top), &refusal);
+}
+
+#[test]
+fn the_record_reads_the_top_s_repository_under_the_repository_variables_of_another() {
+    let row = row("git-reads-the-source");
+    let mut hosted = Hosted::new(row);
+    let top = hosted.top.0.clone();
+    let head = hosted.committed();
+    let clone = hosted.scratch.0.join("clone");
+    let second = clone.to_str().expect("the scratch path is UTF-8");
+    hosted.git(&top, &["clone", "--quiet", "--template=", ".", second]);
+    fs::write(clone.join("quint/other.qnt"), "one\n").unwrap();
+    hosted.git(&clone, &["add", "--", "quint"]);
+    hosted.git(&clone, &["commit", "--quiet", "-m", "two"]);
+    let foreign = hosted.git(&clone, &["rev-parse", "HEAD"]);
+    assert_ne!(foreign.trim_end(), head);
+    for (name, value) in [
+        ("GIT_DIR", clone.join(".git")),
+        ("GIT_INDEX_FILE", clone.join(".git/index")),
+    ] {
+        environ::set(&mut hosted.environ, name, value.into());
+    }
+    let ran = hosted.ran(row, &top);
+    assert_eq!(ran.exit, 0, "{}", String::from_utf8_lossy(&ran.stderr));
+    let record = record(&ran);
+    assert_eq!(text(record.get("revision").unwrap()), head);
+    assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
+}
+
 const FAILING_GIT: &[&str] = &["a-failing-git"];
 
 #[test]
-fn a_failing_git_leaves_the_revision_empty() {
-    hold_each(FAILING_GIT);
+fn a_failing_git_ends_with_exit_1_and_no_record_where_the_script_left_the_revision_empty() {
+    let row = row(FAILING_GIT[0]);
+    assert_eq!(texts(member(row, "differs")), ["git-refusal"]);
+    let ran = ran_within(row, START_BOUND);
+    assert_eq!(masked(&ran, &ran.stdout), "Evidence: {scratch}/out\n");
+    let listed: Vec<String> = texts(member(row, "tree"))
+        .into_iter()
+        .filter(|entry| entry != "out/results.json")
+        .collect();
+    assert_eq!(tree(&ran), listed);
+    let top = paths::resolve(&ran.top.0).unwrap();
+    let stderr = String::from_utf8(ran.stderr.clone()).expect("the run writes UTF-8");
+    assert_eq!(
+        stderr,
+        format!(
+            "fatal: not a git repository\nquint-check: git -C {} rev-parse --show-toplevel returned \
+             exit status 128\n",
+            top.display()
+        )
+    );
+    refused_with(
+        ran,
+        &format!(
+            "git -C {} rev-parse --show-toplevel returned exit status 128",
+            top.display()
+        ),
+    );
 }
 
 const ESCAPES: &[&str] = &["letters-outside-ascii-in-the-record"];

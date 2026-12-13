@@ -250,6 +250,42 @@ fn the_listing_reads_the_top_under_a_core_worktree_that_names_another_tree() {
     );
 }
 
+#[test]
+fn the_listing_reads_the_top_s_index_under_a_git_index_file_of_another_repository() {
+    let scratch = Scratch::new("surface");
+    let committed = Committed::new(&scratch);
+    let other = scratch.0.join("other");
+    let second = other.to_str().expect("a UTF-8 scratch path");
+    committed.done(&["init", "--quiet", "--template=", second]);
+    fs::write(other.join("a.txt"), "a\n").expect("the file is written");
+    committed.done(&["-C", second, "add", "--", "a.txt"]);
+    let mut environ = committed.environ.clone();
+    crate::environ::set(
+        &mut environ,
+        "GIT_INDEX_FILE",
+        other.join(".git/index").into(),
+    );
+    let foreign = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(&committed.top)
+        .args(["ls-files", "-z"])
+        .env_clear()
+        .envs(environ.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .output()
+        .expect("git starts");
+    assert_eq!(foreign.stdout, b"a.txt\0", "{foreign:?}");
+    let wanted: Vec<PathBuf> = MANIFESTS
+        .iter()
+        .map(PathBuf::from)
+        .chain(COMPILED.map(|package| Path::new(package).join("src/lib.rs")))
+        .collect();
+    assert_eq!(
+        compiled_sources(&committed.top, &environ, &[]).expect("the top's index lists"),
+        wanted
+    );
+}
+
 /// The packages under the top hold the paths the repository above the top tracks, so a listing
 /// that read that repository's index with the work tree at the top would name them.
 #[test]

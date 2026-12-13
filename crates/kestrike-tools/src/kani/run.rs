@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use super::declaration::{BatchFiles, Declaration, batch_files, batches, declaration};
 use super::evidence::{Entry, Evidence};
-use super::top::{CEILING, ceiling};
+use super::top::{CEILING, ceiling, unredirected};
 use super::{KINDS, RUN_RECORD, WORKERS, is_batch_file, located_batch};
 use crate::decimal::nearest_double;
 use crate::environ::Environ;
@@ -553,6 +553,7 @@ impl Git<'_> {
         refuse_ignored_sigchld().map_err(failure)?;
         let ceiling = ceiling(top, self.environ).map_err(failure)?;
         let child = crate::git::spawned(self.environ, "git", |command| {
+            unredirected(command);
             command
                 .args(lead)
                 .arg("-C")

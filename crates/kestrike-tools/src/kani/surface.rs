@@ -21,7 +21,7 @@ use toml::de::{DeTable, DeValue};
 
 use super::declaration::Declaration;
 use super::evidence::Evidence;
-use super::top::{CEILING, LEVEL, below, ceiling};
+use super::top::{CEILING, LEVEL, below, ceiling, unredirected};
 use crate::classes::{SPACE, WORD, captures_bounded, compiled, is_word};
 use crate::environ::Environ;
 use crate::genmc::refusal::{Error, tool_failure};
@@ -52,7 +52,8 @@ pub const GIT_SECONDS: u64 = 60;
 /// `core.worktree`, and `listed` sets [`CEILING`] to the value of [`ceiling`] for `top`.
 /// For a nonempty relative `top`, `listed` first joins `top` to the
 /// working directory, so Git resolves the package paths under the directory named by `-C`. Git
-/// starts in `environ`, with this process's standard input and both output streams captured under
+/// starts in `environ` after [`unredirected`] removes [`crate::git::REPOSITORY_VARIABLES`] from
+/// the child environment, with this process's standard input and both output streams captured under
 /// [`GIT_SECONDS`]; when polling detects a timeout, the capture kills and reaps the child if it is
 /// still running. The capture reads the process-wide [`INTERRUPT`], which retains the signal
 /// recorded by the crate's signal handlers for the rest of the process. A recorded signal ends the
@@ -153,6 +154,7 @@ fn captured(
     mut set: impl FnMut(&mut Command),
 ) -> Result<Output, String> {
     let mut child = git_spawned(environ, |git| {
+        unredirected(git);
         set(git);
         git.stdin(Stdio::inherit())
             .stdout(Stdio::piped())

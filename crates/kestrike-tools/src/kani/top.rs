@@ -10,9 +10,10 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output};
 
 use crate::environ::{self, Environ};
+use crate::git::REPOSITORY_VARIABLES;
 use crate::paths;
 
 #[cfg(test)]
@@ -25,6 +26,14 @@ pub(crate) const CEILING: &str = "GIT_CEILING_DIRECTORIES";
 /// `git -C <top> rev-parse --show-toplevel` names the top level of the repository Git finds from
 /// `top`.
 pub(crate) const LEVEL: [&str; 2] = ["rev-parse", "--show-toplevel"];
+
+/// A Git child that keeps one of [`REPOSITORY_VARIABLES`] reads the repository, index or work
+/// tree that variable names in place of the one it finds from its `-C` directory.
+pub(crate) fn unredirected(git: &mut Command) {
+    for name in REPOSITORY_VARIABLES {
+        git.env_remove(name);
+    }
+}
 
 /// `ceiling` returns the value of [`CEILING`] for a Git child that reads `top`. The directory
 /// above the resolved `top` precedes the entries `environ` holds and bounds Git's search, which
