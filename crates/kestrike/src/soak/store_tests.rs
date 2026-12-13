@@ -1146,6 +1146,49 @@ fn a_state_directory_replaced_behind_the_rule_refuses_on_the_opened_directory() 
     remove(&state);
 }
 
+/// `store_dir` requires the opened state directory to match the directory held by `lock`. When a private
+/// directory owned by the same user replaces the locked directory at the state path during `Admission::Rule`,
+/// `store_dir` returns the rule's refusal and creates no store directory in either directory.
+#[test]
+fn a_private_directory_at_the_state_path_behind_the_rule_refuses_as_another_than_the_locked_one() {
+    let state = state("admit-rule-private");
+    let lock = lock(&state);
+    let named = state.clone();
+    let refused = behind_step(
+        Admission::Rule,
+        move || drop(set_aside(&named, 0o700)),
+        || store_dir(&lock).map(drop),
+    );
+    let aside = aside(&state);
+    let modes = [&aside, &state].map(|dir| fs::metadata(dir).unwrap().mode() & 0o777);
+    assert_eq!(
+        modes,
+        [0o700, 0o700],
+        "premise: the locked directory and the one at its path are both private"
+    );
+    let locked = |dir: &Path| lock.directory().is(&fs::metadata(dir).unwrap()).unwrap();
+    assert_eq!(
+        [&aside, &state].map(|dir| locked(dir)),
+        [true, false],
+        "premise: the lock holds the directory set aside, and another stands at its path"
+    );
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with("soak store: the state directory must be")
+            && refused.ends_with("the opened directory differs"),
+        "{refused}"
+    );
+    assert_eq!(
+        [&state, &aside].map(|dir| dir.join(STORE_DIR).exists()),
+        [false, false],
+        "no store directory is created"
+    );
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&aside, &state).unwrap();
+    drop(lock);
+    remove(&state);
+}
+
 /// `store_dir` creates and syncs through the state directory it opened: behind that open and its check, a
 /// private directory takes the state directory's name, and the store directory appears in the directory that was
 /// opened while the directory under the name is neither opened nor changed.

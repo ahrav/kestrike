@@ -307,7 +307,11 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::Open);
     let meta = state.0.metadata().map_err(failed)?;
-    if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
+    let locked = lock
+        .directory()
+        .is(&meta)
+        .map_err(|error| format!("{rule}: {error}"))?;
+    if !locked || meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(format!("{rule}: the opened directory differs"));
     }
     #[cfg(test)]
