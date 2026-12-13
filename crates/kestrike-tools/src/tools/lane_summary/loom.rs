@@ -3,19 +3,19 @@
 //! the module under its crate's `src`, or the one inline `mod <module> {` block there.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::report::{Summary, line, read_text};
+use super::report::{Summary, line, read_text, refused};
 use super::suites::count;
 use super::values::{members_of, shown};
 use crate::json::Value;
+use crate::ownership::{ignored, is_dir, status};
 use crate::python::{DIGIT, WORD, is_word, isdigit, truthy};
 use crate::text::{Text, strip_str, text};
 use crate::tools::json_field::document::{Stop, backslashed, join, member, members};
@@ -31,66 +31,98 @@ static BOUND: LazyLock<Regex> = LazyLock::new(|| {
 static FUNCTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"fn ({}+)\(([^)]*)\)", *WORD)).expect("the pattern"));
 
-/// `descends` classifies an entry's type lookup for the walk: `Ok(true)` for a directory and
-/// `Ok(false)` for a leaf. A lookup that fails with `ENOENT`, `ENOTDIR`, `ELOOP`, `EBADF` or a
-/// permission error makes the entry a leaf.
-///
-/// # Errors
-///
-/// `descends` returns every other lookup error.
-fn descends(directory: io::Result<bool>) -> io::Result<bool> {
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Leaf,
+    Enter,
+    Leave,
+}
+
+fn step(directory: io::Result<bool>) -> io::Result<Step> {
     match directory {
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
-            ) || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::EBADF)) =>
-        {
-            Ok(false)
-        }
-        found => found,
+        Ok(true) => Ok(Step::Enter),
+        Ok(false) => Ok(Step::Leaf),
+        Err(error) if ignored(&error) => Ok(Step::Leaf),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Step::Leave),
+        Err(error) => Err(error),
     }
 }
 
-/// Every entry under `tree` that `named` takes by its name, read through directories and
-/// through no link to one. A directory that is absent, is no directory or refuses its listing
-/// by permission adds no entry.
-///
-/// # Errors
-///
-/// `entries` refuses a directory under `tree` whose listing fails another way.
-fn entries(tree: &Path, named: &dyn Fn(&OsStr) -> bool) -> Result<Vec<PathBuf>, Stop> {
-    let mut found = Vec::new();
-    let mut pending = vec![tree.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let listing = match fs::read_dir(&directory) {
-            Ok(listing) => listing,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
-                ) =>
-            {
-                continue;
-            }
-            Err(error) => {
-                return Err(Stop::refused(format!("{}: {error}", directory.display())));
-            }
+fn enters(entry: &fs::DirEntry) -> io::Result<bool> {
+    let kind = entry.file_type()?;
+    if kind.is_symlink() {
+        fs::metadata(entry.path()).map(|_| false)
+    } else {
+        Ok(kind.is_dir())
+    }
+}
+
+fn listed(directory: &Path) -> Result<Vec<fs::DirEntry>, Stop> {
+    match fs::read_dir(directory).and_then(|entries| entries.collect::<io::Result<Vec<_>>>()) {
+        Ok(entries) => Ok(entries),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Vec::new()),
+        Err(error) => Err(refused(directory, &error)),
+    }
+}
+
+const DEEPEST: usize = 988;
+
+fn walk(tree: &Path, visit: &mut dyn FnMut(&Path) -> Result<(), Stop>) -> Result<(), Stop> {
+    if !is_dir(tree).map_err(|failed| refused(tree, failed.error()))? {
+        return Ok(());
+    }
+    visit(tree)?;
+    let mut open = vec![listed(tree)?.into_iter()];
+    while let Some(entries) = open.last_mut() {
+        let Some(entry) = entries.next() else {
+            open.pop();
+            continue;
         };
-        for entry in listing {
-            let entry = entry
-                .map_err(|error| Stop::refused(format!("{}: {error}", directory.display())))?;
-            if named(&entry.file_name()) {
-                found.push(entry.path());
+        let path = entry.path();
+        match step(enters(&entry)).map_err(|error| refused(&path, &error))? {
+            Step::Leaf => {}
+            Step::Leave => {
+                open.pop();
             }
-            let directory = descends(entry.file_type().map(|kind| kind.is_dir()))
-                .map_err(|error| Stop::refused(format!("{}: {error}", entry.path().display())))?;
-            if directory {
-                pending.push(entry.path());
+            Step::Enter if open.len() > DEEPEST => {
+                return Err(Stop::refused(format!(
+                    "{}: more than {DEEPEST} directories below {}",
+                    path.display(),
+                    tree.display()
+                )));
+            }
+            Step::Enter => {
+                visit(&path)?;
+                open.push(listed(&path)?.into_iter());
             }
         }
     }
-    Ok(found)
+    Ok(())
+}
+
+fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
+    let file = format!("{module}.rs");
+    let mut sources = Vec::new();
+    walk(tree, &mut |directory| {
+        let path = directory.join(&file);
+        match status(&path) {
+            Ok(Some(_)) => sources.push(read_text(&path)?),
+            Ok(None) => {}
+            Err(denied) if denied.error().kind() == ErrorKind::PermissionDenied => {}
+            Err(failed) => return Err(refused(&path, failed.error())),
+        }
+        Ok(())
+    })?;
+    walk(tree, &mut |directory| {
+        for entry in listed(directory)? {
+            if entry.file_name().as_bytes().ends_with(b".rs") {
+                let text = read_text(&entry.path())?;
+                sources.extend(blocks(&text, module).into_iter().map(str::to_owned));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(sources)
 }
 
 /// Each inline block of the module `name` in `text`: from a line that holds, behind spaces and
@@ -273,15 +305,7 @@ pub(super) fn lines(
         ))
     })?;
     let tree = summary.host.top.join("crates").join(crate_name).join("src");
-    let file = format!("{module_name}.rs");
-    let mut sources = Vec::new();
-    for path in entries(&tree, &|name| name == OsStr::new(&file))? {
-        sources.push(read_text(&path)?);
-    }
-    for path in entries(&tree, &|name| name.as_bytes().ends_with(b".rs"))? {
-        let text = read_text(&path)?;
-        sources.extend(blocks(&text, module_name).into_iter().map(str::to_owned));
-    }
+    let sources = sources(&tree, module_name)?;
     let [source] = sources.as_slice() else {
         return Err(Stop::refused(format!(
             "expected one source for Loom {module_name}, found {}",
@@ -331,6 +355,7 @@ pub(super) fn lines(
 mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+    use std::path::PathBuf;
 
     use super::*;
     use crate::paths::tests::Scratch;
@@ -342,40 +367,69 @@ mod tests {
         let scratch = Scratch::new("loom-names");
         let below = scratch.0.join("below");
         fs::create_dir(&below).expect("the directory is made");
+        let block = "mod word_model {\n    odd\n}";
         let odd = below.join(OsString::from_vec(b"\xff.rs".to_vec()));
-        let plain = scratch.0.join("plain.rs");
-        for path in [&odd, &plain, &scratch.0.join("notes.txt")] {
-            fs::write(path, "").expect("the file is written");
+        for (path, text) in [
+            (&odd, block),
+            (&scratch.0.join("notes.txt"), block),
+            (&scratch.0.join("word_model.rs"), "plain"),
+        ] {
+            fs::write(path, text).expect("the file is written");
         }
-        let mut found =
-            entries(&scratch.0, &|name| name.as_bytes().ends_with(b".rs")).expect("the tree lists");
-        found.sort();
-        assert_eq!(found, [odd.clone(), plain.clone()]);
-        let named = entries(&scratch.0, &|name| name == OsStr::new("plain.rs"));
-        assert_eq!(named.expect("the tree lists"), [plain]);
+        let found = sources(&scratch.0, "word_model").expect("the tree reads");
+        assert_eq!(found, ["plain", block]);
     }
 
     #[test]
-    fn a_failed_type_lookup_is_a_leaf_only_where_the_entry_is_gone_or_closed() {
-        assert_eq!(descends(Ok(true)).ok(), Some(true));
-        assert_eq!(descends(Ok(false)).ok(), Some(false));
-        for code in [
-            libc::ENOENT,
-            libc::ENOTDIR,
-            libc::ELOOP,
-            libc::EBADF,
-            libc::EACCES,
-            libc::EPERM,
-        ] {
-            let leaf = descends(Err(io::Error::from_raw_os_error(code)));
-            assert_eq!(leaf.ok(), Some(false), "{code}");
+    fn a_denied_lookup_leaves_the_directory_and_a_lookup_of_nothing_is_a_leaf() {
+        assert_eq!(step(Ok(true)).ok(), Some(Step::Enter));
+        assert_eq!(step(Ok(false)).ok(), Some(Step::Leaf));
+        for code in [libc::ENOENT, libc::ENOTDIR, libc::ELOOP, libc::EBADF] {
+            let leaf = step(Err(io::Error::from_raw_os_error(code)));
+            assert_eq!(leaf.ok(), Some(Step::Leaf), "{code}");
+        }
+        for code in [libc::EACCES, libc::EPERM] {
+            let left = step(Err(io::Error::from_raw_os_error(code)));
+            assert_eq!(left.ok(), Some(Step::Leave), "{code}");
         }
         for code in [libc::EIO, libc::ENOMEM, libc::ENAMETOOLONG] {
-            let failed = descends(Err(io::Error::from_raw_os_error(code)));
+            let failed = step(Err(io::Error::from_raw_os_error(code)));
             assert_eq!(
                 failed.map_err(|error| error.raw_os_error()),
                 Err(Some(code))
             );
         }
+    }
+
+    fn preorder(directory: &Path, found: &mut Vec<PathBuf>) {
+        found.push(directory.to_path_buf());
+        for entry in fs::read_dir(directory).expect("the directory lists") {
+            let entry = entry.expect("the directory lists");
+            if entry.file_type().expect("the entry has a type").is_dir() {
+                preorder(&entry.path(), found);
+            }
+        }
+    }
+
+    /// `walk` visits directories in preorder, taking siblings in `fs::read_dir` order.
+    #[test]
+    fn the_walk_visits_a_directory_ahead_of_those_it_holds_in_the_order_of_its_listing() {
+        let scratch = Scratch::new("loom-order");
+        for below in ["a/c/e", "a/d", "b/f", "g"] {
+            fs::create_dir_all(scratch.0.join(below)).expect("the directories are made");
+        }
+        std::os::unix::fs::symlink(scratch.0.join("a"), scratch.0.join("b/link"))
+            .expect("the link is made");
+        fs::write(scratch.0.join("a/file.rs"), "").expect("the file is written");
+        let mut expected = Vec::new();
+        preorder(&scratch.0, &mut expected);
+        let mut visited = Vec::new();
+        walk(&scratch.0, &mut |directory| {
+            visited.push(directory.to_path_buf());
+            Ok(())
+        })
+        .expect("the tree is walked");
+        assert_eq!(visited, expected);
+        assert_eq!(visited.len(), 8);
     }
 }

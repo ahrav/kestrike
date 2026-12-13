@@ -93,67 +93,97 @@ fn bytes(name: &str, content: &Value) -> Vec<u8> {
     }
 }
 
-/// `replay` runs `form` on each row of `recorded` in a new directory that holds the row's files
-/// and directories, and fails where the form's exit code, its standard output, a line the
-/// program itself wrote to standard error or a file the program left differs from the row's. A
-/// row whose program ended in a traceback requires a named refusal of the form.
-pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, Stop>) {
-    let document = json::parse(recorded).expect("the recorded document is JSON");
-    let Value::Object(document) = &document else {
+fn laid(common: Option<&Object>, row: &Object, name: &str) -> Scratch {
+    let scratch = Scratch::new("recorded-row");
+    let own = match row.get("files") {
+        Some(Value::Object(files)) => Some(files),
+        _ => None,
+    };
+    let shared = common
+        .iter()
+        .flat_map(|files| files.iter())
+        .filter(|(path, _)| own.is_none_or(|own| own.get_text(path).is_none()));
+    for (path, content) in shared.chain(own.iter().flat_map(|files| files.iter())) {
+        let path = scratch.0.join(path.to_str().expect("a recorded path"));
+        fs::create_dir_all(path.parent().expect("a file stands in a directory"))
+            .expect("the file's directory is made");
+        let stand_in = path
+            .parent()
+            .is_some_and(|held| held.ends_with("bin") || held.ends_with("tools"))
+            && path.extension().is_none();
+        // A stand-in is written by a child process, so no thread of this process holds
+        // it open for writing while another forks: `execve` refuses such a file.
+        match content {
+            Value::String(text) if stand_in => {
+                script(&path, text.to_str().expect("a recorded stand-in"));
+            }
+            _ => fs::write(&path, bytes(name, content)).expect("the row's file is written"),
+        }
+    }
+    let placed = Row {
+        name,
+        row,
+        dir: &scratch.0,
+    };
+    for dir in placed.list("dirs") {
+        fs::create_dir_all(scratch.0.join(dir)).expect("the row's directory is made");
+    }
+    scratch
+}
+
+fn rows(document: &Value) -> (Option<&Object>, Vec<(&str, &Object)>) {
+    let Value::Object(document) = document else {
         panic!("the recorded document is an object");
     };
     let Some(Value::Array(rows)) = document.get("rows") else {
         panic!("the recorded document holds rows");
     };
-    assert!(!rows.is_empty(), "the recorded document holds a row");
-    let common = match document.get("common") {
-        Some(Value::Object(files)) => Some(files),
-        _ => None,
-    };
-    for row in rows {
+    let named = rows.iter().map(|row| {
         let Value::Object(row) = row else {
             panic!("a row is an object");
         };
         let Some(Value::String(name)) = row.get("name") else {
             panic!("a row has a name");
         };
-        let name = name.to_str().expect("a row's name");
-        let scratch = Scratch::new("recorded-row");
+        (name.to_str().expect("a row's name"), row)
+    });
+    let common = match document.get("common") {
+        Some(Value::Object(files)) => Some(files),
+        _ => None,
+    };
+    (common, named.collect())
+}
+
+pub(crate) fn with_row<T>(recorded: &str, name: &str, run: impl FnOnce(&Row<'_>) -> T) -> T {
+    let document = json::parse(recorded).expect("the recorded document is JSON");
+    let (common, rows) = rows(&document);
+    let (_, row) = rows
+        .into_iter()
+        .find(|(named, _)| *named == name)
+        .unwrap_or_else(|| panic!("the recorded document holds no row {name}"));
+    let scratch = laid(common, row, name);
+    run(&Row {
+        name,
+        row,
+        dir: &scratch.0,
+    })
+}
+
+/// `replay` runs `form` on each row of `recorded` in a new directory that holds the row's files
+/// and directories, and fails where the form's exit code, its standard output, a line the
+/// program itself wrote to standard error or a file the program left differs from the row's. A
+/// row whose program ended in a traceback requires a named refusal of the form.
+pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, Stop>) {
+    let document = json::parse(recorded).expect("the recorded document is JSON");
+    let (common, rows) = rows(&document);
+    assert!(!rows.is_empty(), "the recorded document holds a row");
+    for (name, row) in rows {
+        let scratch = laid(common, row, name);
         let placed = Row {
             name,
             row,
             dir: &scratch.0,
         };
-        let own = match row.get("files") {
-            Some(Value::Object(files)) => Some(files),
-            _ => None,
-        };
-        let shared = common
-            .iter()
-            .flat_map(|files| files.iter())
-            .filter(|(path, _)| own.is_none_or(|own| own.get_text(path).is_none()));
-        {
-            for (path, content) in shared.chain(own.iter().flat_map(|files| files.iter())) {
-                let path = scratch.0.join(path.to_str().expect("a recorded path"));
-                fs::create_dir_all(path.parent().expect("a file stands in a directory"))
-                    .expect("the file's directory is made");
-                let stand_in = path
-                    .parent()
-                    .is_some_and(|held| held.ends_with("bin") || held.ends_with("tools"))
-                    && path.extension().is_none();
-                // A stand-in is written by a child process, so no thread of this process holds
-                // it open for writing while another forks: `execve` refuses such a file.
-                match content {
-                    Value::String(text) if stand_in => {
-                        script(&path, text.to_str().expect("a recorded stand-in"));
-                    }
-                    _ => fs::write(&path, bytes(name, content)).expect("the row's file is written"),
-                }
-            }
-        }
-        for dir in placed.list("dirs") {
-            fs::create_dir_all(scratch.0.join(dir)).expect("the row's directory is made");
-        }
         let (code, stdout, stderr, named) = match form(&placed) {
             Ok(stdout) => (0, stdout, String::new(), false),
             Err(stop) => (stop.code, stop.stdout, stop.stderr, stop.named),
@@ -198,7 +228,7 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
 }
 
 /// The variable that marks a test's second run, the one [`rerun_with_open_input`] starts.
-const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
+pub(crate) const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
 
 /// [`rerun_with_open_input`] kills the second run if a poll finds it still running and elapsed
 /// time exceeds this limit.
@@ -213,12 +243,20 @@ const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60)
 /// `rerun_with_open_input` returns `Some(Err(report))`. In the second run itself the call
 /// returns `None`, so the test can continue with the open input pipe.
 pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(), String>> {
+    use std::io::{Read as _, Seek as _};
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::FileTypeExt as _;
     use std::process::Stdio;
     use std::time::Instant;
 
-    if std::env::var_os(OPEN_INPUT).is_some() {
+    if crate::restart::started_again(OPEN_INPUT).is_some() {
+        let input = std::io::stdin().as_fd().try_clone_to_owned();
+        let kind = input.and_then(|input| fs::File::from(input).metadata());
+        let piped = kind.is_ok_and(|kind| kind.file_type().is_fifo());
+        assert!(piped, "the second run's standard input is a pipe");
         return None;
     }
+    let start = crate::restart::Start::new(OPEN_INPUT);
     let test = crate::restart::case_id(module, name);
     // Output files let the parent poll for exit without having to drain stdout and stderr
     // concurrently.
@@ -233,7 +271,7 @@ pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(
     let mut second = crate::git::spawned(&environ, executable, |second| {
         second
             .args([test.as_str(), "--exact", "--test-threads=1"])
-            .env(OPEN_INPUT, "1")
+            .env(OPEN_INPUT, start.place())
             .stdin(Stdio::piped())
             .stdout(streams[0].try_clone()?)
             .stderr(streams[1].try_clone()?);
@@ -252,18 +290,26 @@ pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    let read = |file: &str| {
-        let bytes = fs::read(scratch.0.join(file)).expect("the stream's file is read");
+    // The second run wrote through duplicates of these descriptors, which share their offsets.
+    let read = |mut file: &fs::File| {
+        let mut bytes = Vec::new();
+        file.rewind()
+            .and_then(|()| file.read_to_end(&mut bytes))
+            .expect("the stream's file is read");
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    let (stdout, stderr) = (read("stdout"), read("stderr"));
+    let (stdout, stderr) = (read(&streams[0]), read(&streams[1]));
     let fault = match ended {
         None => format!("ran past {OPEN_INPUT_LIMIT:?}"),
         Some(status) if !status.success() => format!("ended with {status}"),
         Some(_) if !stdout.contains("test result: ok. 1 passed") => {
             "passed another count of tests than one".to_owned()
         }
-        Some(_) => return Some(Ok(())),
+        Some(_) if !start.taken() => "left its start unclaimed".to_owned(),
+        Some(_) => {
+            start.expect_taken();
+            return Some(Ok(()));
+        }
     };
     Some(Err(format!(
         "the second run of {test} {fault}\nstandard output:\n{stdout}\nstandard error:\n{stderr}"

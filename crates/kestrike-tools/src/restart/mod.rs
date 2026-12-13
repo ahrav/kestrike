@@ -63,6 +63,10 @@ impl Start {
         let made = Scratch::new("start");
         let own = Own::of(&made.0);
         expect_child(&made.0);
+        // A umask that clears the owner's read bit leaves a token the child cannot read.
+        let readable = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(made.0.join(token::TOKEN), readable)
+            .expect("the token's mode is set");
         Self {
             variable: variable.to_owned(),
             made,
@@ -105,12 +109,20 @@ fn claimed_line(variable: &str) -> String {
 }
 
 /// `case_id` returns the ID the test executable lists for `module`'s test `name`. `module` is a
-/// value of `module_path!()`, and the ID starts with the module path following the crate name.
+/// value of `module_path!()`, and the ID starts with the module path following the crate name:
+/// a test of the crate's root has its name as its ID.
 pub(crate) fn case_id(module: &str, name: &str) -> String {
-    let (_, path) = module
-        .split_once("::")
-        .expect("a test module lies under the crate");
-    format!("{path}::{name}")
+    match module.split_once("::") {
+        Some((_, path)) => format!("{path}::{name}"),
+        None => name.to_owned(),
+    }
+}
+
+#[test]
+fn a_case_id_holds_the_modules_below_the_crate_and_the_name() {
+    let nested = case_id("kestrike_tools::tools::lane_summary::tests", "probe");
+    assert_eq!(nested, "tools::lane_summary::tests::probe");
+    assert_eq!(case_id("kestrike_tools", "root_probe"), "root_probe");
 }
 
 #[test]
