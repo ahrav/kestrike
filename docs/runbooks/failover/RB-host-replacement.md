@@ -343,5 +343,10 @@ For the shard of each role, the named host:
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
-   (`Census::pending`; read the census record `standbys#<zone number>`). A host with room for one more attach
-   takes one role of the list.
+   (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each created
+   replacement whose record holds one attach event that names it, until its report lists an entry of that volume
+   (ATTACH-DEBT in `failover/zone_loop/plan.rs`; read `replacement#<shard>` of each shard whose row reads
+   `Replacing`, and the record `volume#<volume id>` of the volume a receipt at `Created` names). The loop keeps
+   that debt in its memory past the flip or the retirement of the replacement while the volume's listing shows
+   the host's instance and the host's report lists no entry of the volume; no record shows that part. A host
+   with room for one more attach takes one role of the list.

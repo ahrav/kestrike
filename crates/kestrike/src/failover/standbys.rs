@@ -280,12 +280,10 @@ impl Census {
         self.rows().iter().filter_map(entry)
     }
 
-    /// HEADROOM: a reservation of another shard than `shard` for `candidate`'s writer counts against its attachment
-    /// headroom unless `known` gives that shard's active volume at the entry's generation or a later one and
-    /// `candidate`'s report lists that shard in the standby role on that volume.
+    /// HEADROOM: census reservations awaiting inclusion in `candidate`'s report consume attachment headroom.
     pub(crate) fn pending(
         &self,
-        shard: Shard,
+        exempt: Option<Shard>,
         candidate: &HostReport,
         known: impl Fn(Shard) -> Option<ActiveVolume>,
     ) -> u64 {
@@ -297,6 +295,7 @@ impl Census {
                     && lists_standby(candidate, held, active.volume)
             })
         };
+        let exempt = exempt.map(Shard::get);
         let mut pending = 0;
         for chunk in self.rows().chunks(64) {
             let named_bit = |mask: u64, (bit, row): (usize, &Row)| {
@@ -305,7 +304,7 @@ impl Census {
             let mut named_rows = chunk.iter().enumerate().fold(0, named_bit);
             while named_rows != 0 {
                 let (held, generation, ..) = fields(&chunk[named_rows.trailing_zeros() as usize]);
-                pending += u64::from(held != shard.get() && !credited(held, generation));
+                pending += u64::from(exempt != Some(held) && !credited(held, generation));
                 named_rows &= named_rows - 1;
             }
         }
@@ -669,7 +668,7 @@ impl Population {
             Attach::Live => true,
             Attach::Open => room(
                 headroom.attachments,
-                census.pending(record.shard, candidate, known),
+                census.pending(Some(record.shard), candidate, known),
             ),
             Attach::Closed => return Err(Refusal::Closed),
         };
