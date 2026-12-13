@@ -192,3 +192,143 @@ more make of the twelve runs. The diff is the
 sitting's to approve, and the twelve pairs are the owner's to name for retirement, or
 the named delegate's. Filing this section passes no probe, retires no pair and lets no
 session edit a frozen path.
+
+**The answer.** The request has its answer:
+the answer of the owner's delegate, the side session, of 13 December 2026 at 12:24 UTC, recorded outside the repository,
+which is yes: "The delegate names the twelve `-1212b` pairs, by the run ids the stop
+note lists, for retirement and one make behind the probe change." The retirement and
+the one make are those of option 1 above. A lead of the campaign relayed the answer's
+text, as copied from the record, to the helper session of #1613 that wrote these lines.
+That session read the relayed text and not the record, and the owner did not write it.
+The answer says of itself: "It was read first by a second reader on the other model
+family: it holds only with its changes, and all eight are taken." Its ten terms follow
+word for word; a bracket stands where the answer names a record or a session of the
+campaign:
+
+> (1) Scope. The twelve pairs and no other; the three `ks-escape-2075` pairs stay
+> retired. A pair is retired only where its receipt reads `stale-receipt` from either
+> change of term (3). If another run of record reaches `main` before the probe change,
+> the question returns to the delegate.
+>
+> (2) Order. The stop note's commit is pushed alone, from a tip whose findings are
+> those `main`'s tip prints, and cites this answer. The probe change lands behind it.
+> The patch's second commit was made 81 seconds behind its first and ahead of any
+> answer; it is accepted by its id as the change, since it has reached no record.
+>
+> (3) One make behind the later landing. No probe and no run starts before the later
+> of the probe change and the `tool.sh` change (#2424) is on `main`, and the note names
+> #2424's change before it lands. The remake guard stands from the first of the two
+> landings to the make's merge. If #2424 is closed, one make stands behind the probe
+> change and nothing more is owed on its account.
+>
+> (4) The probe change lands as its own freeze merge by the driver's hand. The push of
+> the make by [a question of the campaign]'s form carries no frozen path. [A lead]'s
+> default of one branch for the patch and the runs is refused.
+>
+> (5) Verdict carry and attempts. Each remade receipt's verdict equals the retired
+> one's, shown in a verdict table; the first valid run of each is kept, every attempt
+> is logged, and no row's status changes. A remade receipt that reads another verdict
+> or `incomplete` stops the make for that pair, which stays in the tree with its own
+> stop.
+>
+> (6) Evidence kept. The retired runs' evidence digests go in the finding file, and the
+> record names the commit that keeps the retired pairs.
+>
+> (7) The fences. The four fences of the answer of 04:50 are probed again from the
+> reviewed tree under the reduced token (no `workflows`, no `administration`, one
+> repository) and refused, and their role-free, instance-free receipts are committed
+> before the first run. The fence `ks-no-workflow-file-push` keeps its receipt with its
+> `stale-probe` line and reads "waived, probe not passed" for these runs, for good; the
+> waiver names both of the guide's gates (exit 0, and no finding on a fence) and covers
+> this make's runs alone. The token's terms, the mint evidence, the pinned tree and the
+> mint route named as unfenced reach bind as in the answers of 11 December at 23:18 and
+> 13 December at 08:28.
+>
+> (8) What the record may claim. For the four fences: refusals verified, identity not.
+> The log states that the probes and the runs used one worker, by a locator and no host
+> name, and that the probing role differs from `trusted_base`. The stop note's items 1
+> to 5 stay open, and `main`'s chaos claim stays unrendered for this run.
+>
+> (9) At the landing: the validator names no finding that `main`'s tip lacks and no
+> `stale-receipt` on a remade pair, read on the commit that merges or with the tip
+> recorded as unmoved; every evidence file hashes to its receipt.
+>
+> (10) On a failure of term (2), (5) or (9) the make stops and the question returns to
+> the delegate; nothing is retired on a partial make.
+
+**The terms read against this note.** "The stop note" of the terms is this file. "The
+run ids the stop note lists" are the twelve under "What it rests on and what it makes
+stale" above, and "the stop note's items 1 to 5" are the five items of "The finding" in
+this note's first part. The answer closes none of them and takes none of that part's
+three options.
+
+Term (2). The commit that holds these lines cites the answer. With the commit ahead of
+it, which holds this section's first text, it is the whole push: two commits of text
+under `chaos/loop/` and nothing else. "The patch" is the pair of commits that a session
+of #1613 made on 13 December 2026, ahead of the answer: the first at 08:54:16 UTC, with
+this section's text as far as "Recommendation", and the second at 08:55:37 UTC, the
+change. The id the answer accepts is that second commit's,
+`44da9369185be610fcd18c78d340d5d9ed06d3f4`. No branch of this repository held it at a
+fetch of 13 December 2026 at 12:56 UTC. Read once on an aarch64 Linux worker: the two
+commits, applied to `main` `230d2deed61999a8f197038bc78f7dece87f7324` with their
+author's name and dates as the committer's, have the ids `3b6d22b18e29` and
+`44da9369185b`, and the second commit's diff over the entries of `frozen_paths` is 319
+lines with the SHA-256
+`7952b48b1c9b0c1c39cd225f2bf9a9ad088e6fc34f6b00ac05929e9f89757f97`, in two files,
+`reach.rs` and `reach_tests.rs` of `crates/kestrike-tools/src/chaos_harness/`. This
+note records no vote of a sitting; that record belongs to the pull request that carries
+the change.
+
+Term (3) and the change of #2424. #2424 is an issue of this repository, "Lanes:
+unchecked build inputs reach the Quint replay, and the Kani and GenMC lanes publish
+Cargo configuration that can hold a credential", closed on 13 December 2026. The change
+the term names is a change to the launcher, `scripts/tool.sh`, whose first commits say that
+they are part of #2424. By its own decision texts the launcher prints a fixed line in
+place of a failed build's output that ends in the shape of Cargo's message for a
+configuration it could not load, reads a toolchain pin as ASCII graphic bytes in the C
+locale, and builds the tools crate in a shell that `env -i` starts with a fixed list of
+environment names, ending with status 126 where it cannot start that shell. Read once
+on 13 December 2026 at 12:56 UTC: the change stood on a branch of this repository at
+`e8163b21ed27da6421261c39035b6f3871b50d5e`, 18 commits that `main` lacks, with no pull
+request, so it can still change before it lands. `scripts/tool.sh` is an entry of
+`frozen_paths`, so the change lands by the freeze route, and it is a file that each
+chaos tool's build digest holds whole (`docs/agents/tools.md`, "What a port keeps").
+Read once on an aarch64 Linux worker, on `main`
+`f00bd976ce8293d9ace9d958609614f3af220ac1` with `scripts/tool.sh` of the change's
+commit `e8163b21ed27` in place of `main`'s and nothing else changed: the contract check
+exits 1 with 44 lines,
+the 8 that `main` prints and 36 more (28 `stale-receipt`, and `witness-missing` and
+`control-missing` for each of the four other invariants), and the receipt replay exits
+1 with 28 lines, each of which names `key.judge` alone. Those are the counts this
+section gives for the probe change. So whichever of the two changes lands first makes
+the 28 receipts stale, no probe and no run starts until both are on `main` or #2424's
+change is closed, and one make follows. The term's remake guard is the campaign's, and
+no file of this repository states it.
+
+Term (4). The probe change has a pull request of its own, and its merge is the freeze.
+The runs and their receipts go in another push, which changes no frozen path.
+
+Term (7). "The answer of 04:50" is the delegate's answer of 13 December 2026 at 04:50
+UTC, which `chaos/loop/stops/scenario-rows-1210.md` holds under "Answers of 13 December
+2026 on the corrected cause and on the fence receipts", and its four fences are the
+four that option 1 above names. The same note holds the answer of 11 December 2026 at
+23:18 UTC under "Answer on the fence `ks-no-workflow-file-push`". No file of this
+repository holds an answer of 13 December at 08:28. The words stay above because the
+terms are quoted whole, and the session that probes the fences reads that answer's
+terms from the record outside the repository.
+
+**No other run of record stands to go stale.** An earlier follow of #1613 was to make
+two runs for a witness of `ks-no-fill-admitted-after-close`. The answer says that they
+"would go stale unnamed if they ever land ahead of the change" and asks this note to
+say that they are unmade. They were never made, as a lead of the campaign relayed with
+the answer. The tree agrees: it holds no run of `ks-escape-2075` and no receipt of that
+invariant, the contract check prints `witness-missing` and `control-missing` for it,
+and `chaos/runs/` and `chaos/receipts/` hold the twelve pairs and, beside them, the
+fence receipts alone. So no run of record outside the twelve pairs stands to go stale
+behind either change. By term (1), a run of record that reaches `main` ahead of the
+probe change returns the question to the delegate.
+
+**What the commit that holds these lines changes.** Text alone, in this note and in
+`chaos/loop/log.md`. It retires no pair, passes no probe, makes no run and edits no
+frozen path. The twelve pairs leave the tree in the commit that adds their
+replacements, under the terms above.
