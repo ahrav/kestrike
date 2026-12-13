@@ -214,5 +214,16 @@
           "Behind an entry of the owner or of a failed host, and with no census entry, the incumbent is the standby the shard record names, where that host holds a live attach of the active volume and does not read lost.",
           "Item 4 does not apply to it: the planner tries the incumbent in any partition and color.",
           "And for an incumbent that the shard record names standby, item 3 does not apply (`Zone::stuck`) and item 1 also passes where the directory reads the host `draining`."],
-   "ends": "A shard with no incumbent takes any host that passes items 1 to 9 as written. "}
+   "ends": "A shard with no incumbent takes any host that passes items 1 to 9 as written. "},
+  {"case": "a_committed_capacity_proof_proves_a_shards_incumbent_and_counts_no_other_host_for_it",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"section": "## The capacity proof of step 4"}],
+   "in": ["For a shard with an incumbent that host is its incumbent and no other, as stated ahead of the list.",
+          "Three items read otherwise for an incumbent (`Zone::choose`).",
+          " 4. sits in another partition and another color than the owner in `{directory_file}`, unless it is the shard's incumbent;"]},
+  {"case": "a_committed_capacity_proof_proves_a_shards_incumbent_and_counts_no_other_host_for_it",
+   "document": "docs/runbooks/failover/RB-host-replacement.md",
+   "region": [{"step": "4"}, {"after": "**Precondition:**"}, {"before": "- **Target proof:**"}],
+   "in": ["over the zone's remaining hosts, the replacement among them, and for a shard with an incumbent over that host alone.",
+          "A role with no host that passes it, or whose incumbent does not pass it, keeps the retirement blocked"]}
 ]}

@@ -163,7 +163,8 @@
   the new host can take a role. In a decommission with no replacement, step 3 is skipped and `{approver}` records
   the capacity decision in its place. In both cases
   [the capacity proof](#the-capacity-proof-of-step-4) holds for each standby role the old host leaves, over the
-  zone's remaining hosts, the replacement among them. A role with no host that passes it keeps the retirement
+  zone's remaining hosts, the replacement among them, and for a shard with an incumbent over that host alone. A
+  role with no host that passes it, or whose incumbent does not pass it, keeps the retirement
   blocked, in a replacement as in a decommission. No handoff targets the old host: the
   deploy gate holds no unreleased handoff whose target is the old host (the readback of the gate's actions:
   `TBD - BLOCKS EXECUTION`), none that was abandoned lacks its accounts
@@ -225,7 +226,8 @@ its own order and gives each shard the first host of its own ranking, finds a ho
 
 Step 4 retires the old host only when, for each standby role the old host leaves, a remaining host passes every
 filter the planner applies to a standby candidate (`Zone::choose` in `failover/zone_loop/plan.rs`), in the
-planner's order. While the old host stands by, the planner needs nothing for the shard and designates no host, so
+planner's order. For a shard with an incumbent that host is its incumbent and no other, as stated ahead of the
+list. While the old host stands by, the planner needs nothing for the shard and designates no host, so
 only this list shows a bound before the edit; the enrollment that proves it afterwards reads
 `TBD - BLOCKS EXECUTION` on this tree, behind `StandbyGate`. The zone's counts (`cap`, `census` and the shard rows
 of `status.json`) do not show it alone, and neither does a report that was only read. Read the list on a document
@@ -255,7 +257,7 @@ the slot as a draining or retired host does (step 1), or the plan ends its live 
 (`Zone::slot_failed` and `Zone::ends`). Where you cannot show that the entry's host has failed, it is the
 incumbent. Behind an entry of the owner or of a failed host, and with no census entry, the incumbent is the
 standby the shard record names, where that host holds a live attach of the active volume and does not read lost.
-Two items read otherwise for an incumbent (`Zone::choose`). Item 4 does not apply to it: the planner tries the
+Three items read otherwise for an incumbent (`Zone::choose`). Item 4 does not apply to it: the planner tries the
 incumbent in any partition and color. And for an incumbent that the shard record names standby, item 3 does not
 apply (`Zone::stuck`) and item 1 also passes where the directory reads the host `draining`. A shard with no
 incumbent takes any host that passes items 1 to 9 as written.
@@ -304,7 +306,8 @@ For the shard of each role, the named host:
    counts `attach_stuck_us` from the first survey of that displacement (`ZoneLoop::stuck` in
    `failover/zone_loop/actuate.rs`). `{config}` can set both times, and these are the defaults. No status field
    shows that set: do not count a host whose attach of the volume is live and unenrolled;
-4. sits in another partition and another color than the owner in `{directory_file}`;
+4. sits in another partition and another color than the owner in `{directory_file}`, unless it is the shard's
+   incumbent;
 5. holds no device-failure hold for the shard's active volume in its last accepted report (`device_hold` in
    `failover/zone_loop/plan.rs`): no entry for that shard and volume reads `entries.phase` `held`, other than a
    recorded holder's (an `entries.withdrawal` of `recorded-holder`, or a held attempt whose
