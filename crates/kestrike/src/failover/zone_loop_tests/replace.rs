@@ -4274,6 +4274,42 @@ fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_ag
 }
 
 #[test]
+fn an_attach_request_the_control_plane_takes_starts_the_pair_of_omitting_listings_again() {
+    let unknown = AttachFault::Unknown { attached: false };
+    for (fault, reply, stands) in [
+        (None, AttachReply::Accepted, true),
+        (Some(AttachFault::Listed), AttachReply::AlreadyListed, true),
+        (Some(unknown), AttachReply::Unknown, false),
+    ] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let settle_us = cell.bounds.config().detach_settle_us;
+        cell.now_us += TICK;
+        let first_us = cell.now_us;
+        let listed = replace_host_of(&cell.survey(), 3);
+        assert_eq!(listed, None, "{reply:?}: the first listing");
+        while cell.now_us + 2 * TICK < first_us + settle_us {
+            cell.now_us += TICK;
+            assert_eq!(replace_host_of(&cell.survey(), 3), None, "{reply:?}");
+        }
+        cell.now_us = first_us + settle_us - TICK;
+        cell.fixture.world.faults.attach.extend(fault);
+        let (_, outcomes) = cell.tick();
+        let requested = Some(Replaced::Requested(reply));
+        assert_eq!(replace_step(&outcomes, 1).2, requested, "{reply:?}");
+        attachments_of(&mut cell, first).clear();
+        assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
+        let host = if stands { None } else { Some(owner) };
+        let behind = replace_host_of(&cell.survey(), 3);
+        assert_eq!(behind, host, "{reply:?}: one tick behind the request");
+    }
+}
+
+#[test]
 fn no_debt_charges_its_host_past_debt_max_us_whatever_the_loop_reads() {
     use crate::failover::report::RecordedRole;
     let OneSlot {

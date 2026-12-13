@@ -673,6 +673,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {
                 requested.refusals = 0;
+                self.survey.debts.sighted(volume);
                 Verdict::Advance
             }
             AttachReply::Unknown => Verdict::Wait(Reason::Unknown),

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -357,7 +357,8 @@ For the shard of each role, the named host:
    `detach_settle_us` or more apart that both omit the host's instance on the volume; a survey that reads the
    shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. A
    sighting of the instance between the two listings, in a listing or in the replacement step's own read of the
-   volume's attachments, starts that pair again, and a failed listing counts as no listing. The loop keeps its
+   volume's attachments, starts that pair again, and so does an attach request of that step that the control
+   plane accepts or answers as already listed; a failed listing counts as no listing. The loop keeps its
    debts in memory and no record or status field shows one. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
