@@ -408,7 +408,12 @@ scenario" of
 `docs/agents/chaos.md` says to commit the new fence receipts before the session's first
 run. The four probes of 22:35 UTC wrote four receipts, and each stays outside the
 repository, because its identity line names the worker's role and the project keeps
-runner names out of public text. The fence check of these runs ran with them on the
+runner names out of public text. The role stands in a second field of three of the
+four: the receipts of `ks-fleet-object-storage-is-unreachable`,
+`ks-fleet-compute-is-unreachable` and `ks-no-new-paid-resource` hold it in `output` as
+well, the refusal line the probe recorded, and the receipt of
+`ks-run-keeps-earlier-runs` holds it in the identity line alone. The fence check of
+these runs ran with them on the
 worker before the first run of `-1212b`: the probes wrote them between 22:35:23 and
 22:35:28 UTC, each refused, and `upload-live-1212b` launched at 22:46:26 UTC. Each
 receipt, by the SHA-256 of its file as the probe wrote it and by its verdict:
@@ -428,8 +433,8 @@ evidence. Their place: the evidence the campaign keeps for #1613, in the set nam
 since an edited identity line changes the digest: a receipt committed with another
 identity line has another digest than the one above. **The fence record of the remade
 runs is unverified from the repository** until a follow probes the four fences again
-under the reduced token and commits receipts whose identity line names no role, as new
-receipts. If the host files stop matching the digests above before that follow lands,
+under the reduced token and commits new receipts that name no role in any field. If
+the host files stop matching the digests above before that follow lands,
 the twelve runs are made again. "Answers of 13 December 2026 on the corrected cause and
 on the fence receipts" below holds the delegate's answer in full, with the follow's
 owner and minute. Read once on 13 December
@@ -552,6 +557,9 @@ So point 4 holds for one of its two changes. #2542 changes
 `crates/kestrike-tools/src/hook/plan.rs`, a file the judges' digest hashes whole
 (`CHAOS_FILES` of `crates/kestrike-tools/build.rs`), so its merge changes the digest of
 every receipt this remake adds; its description says the same of `main`'s receipts.
+The delegate's answer of 13 December 2026 at 05:56 UTC amends the order of point 4, and
+the remake stands behind #2546 alone: "What rests on the maintainers' words" below
+holds its terms.
 
 ## The remake of 12 December 2026
 
@@ -700,8 +708,47 @@ that the rows differed from the import on);
 that the control pair of `ks-escape-2075` stays with the two live pairs (11 December,
 23:13 UTC); and that the runs are made again behind #2546 alone, where point 4 of the
 answer of 05:20 UTC orders them after both changes (12 December, relayed with the task
-of the session that made the runs). The order of the remake rests on the third
-reading, which stays the maintainers'. The delegate's answers of 13 December 2026 stand
+of the session that made the runs). The order of the remake no longer rests on the
+third reading. It rests on
+the answer of the owner's delegate, the side session, of 13 December 2026 at 05:56 UTC, recorded outside the repository,
+which is yes: "The order of the answer of 12 December at 05:20 is amended, and the
+remake stands behind #2546 alone." The maintainers relayed its text to the helper
+session of #1613 that wrote these lines. That session read the relayed text and not
+the record, and the owner did not write it. The answer was given after the runs were
+made and after the commit `60a70541d764`, which added them. Its five terms follow word
+for word; a bracket stands where the answer names a record of the campaign:
+
+> (1) The order "once after both" was an order of economy: both changes edit inputs of
+> the judges' digest, so one remake behind both would have stayed current. It set no
+> condition on what makes a remade receipt true. A receipt is current where the digest
+> it records equals the digest of the tree it stands in, and the validator checks that
+> at every tip and prints `stale-receipt` where it differs.
+>
+> (2) Conditions, read at the head that holds the citing commit and written in the
+> landing line: (a) at that head joined with `main`'s tip, the validator names no
+> finding that `main`'s tip lacks and no `stale-receipt` on a remade pair, and either
+> the read is on the exact commit that merges or the landing line records that `main`'s
+> tip stood unmoved between the read and the merge; (b) every evidence file of the
+> remade runs hashes to its receipt.
+>
+> (3) If #2542's final diff changes a digest input and it lands, the remade receipts
+> read `stale-receipt` from that commit, and a second remake follows its landing under
+> the same conditions, with the `incomplete` term of the answer of 12 December at 23:13
+> among its push terms. `main`'s chaos claim stays unrendered after #2499 in either
+> branch, and no record calls a stale receipt current.
+>
+> (4) If #2542 is closed under [a question of the campaign], no second remake is owed
+> on its account; the head lead reports in one line whether the push hook still refuses
+> on the lines that remain at #2499's landing.
+>
+> (5) Nothing else of the delegate's earlier answers is loosened.
+
+The citing commit of term (2) is the commit that holds these lines. The reads of that
+term are made at the head that holds it and are written in the landing line, which the
+tree does not hold. Term (3) names an answer of 12 December at 23:13; this note holds
+no answer of that minute, and the term stands as the delegate's words give it.
+
+The delegate's answers of 13 December 2026 stand
 where the other two readings and two provisional rulings of the maintainers stood. The
 answer of 04:50 UTC says that the twelve retirements stand under the corrected cause
 ("The finding") and replaces conditions 1 and 2 of the first answer for these pairs,
@@ -815,8 +862,11 @@ repository.** The answer's points:
   set named `reduced-token-2235`, each file named for its fence.
 - Hand-edited copies of those four files are not committed, since an edited identity
   line changes the digest.
-- A follow probes the four fences again under the reduced token and commits receipts
-  whose identity line names no role, as new receipts. Its owner is the lead of #1613.
+- A follow probes the four fences again under the reduced token and commits new
+  receipts that name no role in any field. The role stands in the identity line of
+  each of the four receipts of 22:35 UTC and in the recorded refusal line, `output`, of
+  three of them, as "A departure from the guide" above states. The follow's owner is the
+  lead of #1613.
   Its minute is the landing of the pull request that holds this section: the follow is
   placed then, and its receipts are due within 24 hours of that landing.
 - Until the follow lands, **the fence record of the twelve runs is unverified from the

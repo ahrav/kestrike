@@ -52,9 +52,10 @@ permission can mint one with it. No fence row and no probe bounds that party, an
 **5. The fence receipts in the tree are the rehearsal's.** The five receipts under
 `chaos/receipts/fences/` record the Python probe's strings, so the contract check
 prints `stale-probe` for each. The four receipts of 12 December are kept outside the
-repository, because each holds the worker's role by name;
+repository, because each holds the worker's role by name, in its identity line and,
+for the three AWS fences, in `output` as well;
 `chaos/loop/stops/scenario-rows-1210.md` records each by its SHA-256 and its verdict
-and names the follow that commits them with an identity line that names no role. While
+and names the follow that commits new receipts that name no role in any field. While
 the five lines stand, the validator renders no claim, whatever becomes of
 `chaos/loop/stops/escape-pairs-1210.md`.
 

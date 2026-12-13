@@ -104,6 +104,7 @@ texts that note names change at the next freeze.
 
 This section holds
 the answer of the owner's delegate, the side session, of 13 December 2026 at 04:28 UTC, recorded outside the repository, under the overseer's ruling of 03:13.
+The overseer is the campaign's maintainer who rules in the owner's place for this run.
 The maintainers relayed its text to the helper session of #1613 that wrote this
 section, and the owner did not write it. The answer names
 `record-escape-live-1125b`, `record-escape-judged-open-1125b` and
