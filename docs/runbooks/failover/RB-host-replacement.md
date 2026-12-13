@@ -244,6 +244,22 @@ that last read and the edit, nothing on this tree holds that capacity for the re
 reservation that lands in that gap leaves the shard `NoCandidate` after the retirement, and
 [RB-blocker](RB-blocker.md) names its blocker.
 
+Find the shard's incumbent before the list. The planner gives a shard that has an incumbent to that host alone
+(`Zone::incumbent` in `failover/zone_loop/plan.rs`): prove that host by the list and count no other host for the
+shard. A role whose incumbent fails an item is not proven, whatever other host passes: a device-failure hold on
+the incumbent, a verdict of it that reads `Unknown` or `Conflict`, or a doubt whether the plan ends its attach
+gives the role to no other host. Read the incumbent as the planner reads it after the retirement, with the old
+host lost. It is the host of the shard's census entry, unless that host is the shard's owner or has failed for
+the slot: it reads lost, its own entries close its attach of the active volume (`OwnEntry` of item 7), it yields
+the slot as a draining or retired host does (step 1), or the plan ends its live attach of the active volume
+(`Zone::slot_failed` and `Zone::ends`). Where you cannot show that the entry's host has failed, it is the
+incumbent. Behind an entry of the owner or of a failed host, and with no census entry, the incumbent is the
+standby the shard record names, where that host holds a live attach of the active volume and does not read lost.
+Two items read otherwise for an incumbent (`Zone::choose`). Item 4 does not apply to it: the planner tries the
+incumbent in any partition and color. And for an incumbent that the shard record names standby, item 3 does not
+apply (`Zone::stuck`) and item 1 also passes where the directory reads the host `draining`. A shard with no
+incumbent takes any host that passes items 1 to 9 as written.
+
 For the shard of each role, the named host:
 
 1. reads `active` in `{directory_file}`;
@@ -321,9 +337,13 @@ For the shard of each role, the named host:
    entry names the host, or the designation is a standby role as this item defines one, the standby limit counts
    the host's other census entries and the roles this list gave it alone: the reservation adds no standby role.
    The second is for a record you could not read. A volume record or a replacement receipt that you could not read
-   leaves its shard unread and names no host for the role it may hold. Count each such shard as the planner counts
-   a shard its tick left unread: as one role on every host you prove by this list, a role in all and, except where
-   the standby limit counts census entries alone, a standby role. Or stop and read again;
+   leaves its shard unread and names no host for the role it may hold; a lookup that reads and finds no receipt
+   is a read. Where the unread record is the shard under proof's own, stop and read again: this list proves no
+   role on a shard it could not read. Count each other such shard once, as the planner counts a shard its tick
+   left unread: as one role on every host you prove by this list, a role in all and, except for a host the first
+   rule holds to its other census entries and the roles this list gave it alone, a standby role. That role stands
+   on top of every role the records you did read give a host, the unread shard's own record among them: its owner
+   and the standby it names keep their roles. Or stop and read again;
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
    `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every

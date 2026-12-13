@@ -36,6 +36,7 @@
    "in": ["each pending replacement whose created volume's first attach event names it",
           "unless it owns that replacement's shard",
           "A volume record or a replacement receipt that you could not read leaves its shard unread and names no host for the role it may hold",
+          "That role stands on top of every role the records you did read give a host",
           "The host's own census entry of the shard under proof takes no further role",
           "one for each census entry that names it"],
    "out": ["a volume record you could not read holds the role"]},
