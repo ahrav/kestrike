@@ -4815,7 +4815,9 @@ pull request that cites a mutation report, follow
   expiry at most 90 days from the row's date, the reproducer recipe, and the
   first-failure reference. The row's `ticket` member names the work that owns
   the flaky test by what it delivers, in lowercase words joined by hyphens,
-  and holds no tracker number or link; the pull request names the ticket. The recipe opens with
+  and holds no tracker number or link; the pull request names the ticket.
+  Review holds the row to that form and the pull request to that citation;
+  the validator checks neither. The recipe opens with
   `bash scripts/tool.sh reproduce-test`, optionally behind exactly the
   quarantine lane's three words
   `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
@@ -4894,6 +4896,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An escape holds `class` (`safety bug` or `correctness bug`), `property`
   (nonblank `text` and `pointer`, and a `place`: `obligation`, `rule`,
   `spec`, `documentation`, `model` or `pull-request`), `site` and `fix`.
+  The pointer of a `pull-request` place names the merged change by what it
+  delivers, in lowercase words joined by hyphens, and holds no number or
+  link; review reads that form, and `admit` resolves no such pointer.
   `admit` resolves three places: an `obligation` pointer is a record id of
   `verification/obligations.json`, a `rule` property's `text` is a rule text
   (a string literal of an array that `scoped` in `narrate/rules.rs` lists),

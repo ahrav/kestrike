@@ -83,6 +83,17 @@ fn each_form_of_a_reference_is_reported() {
         format!("see [the plan]({}) for it", hash(1193)),
         format!("a heading {}-install in prose", hash(2)),
         format!("{} main /src/main.rs:5:10", hash(123)),
+        format!("{} see (the note) at noon", hash(12)),
+        format!("the {ticket}: 813 unit"),
+        format!("the log\\tblotter {issue} follows"),
+        format!("{review} 144c lists it"),
+        format!("blotter{} holds it", hash(31)),
+        format!(
+            "[setup](kestrike{}-install) and kestrike{}",
+            hash(2),
+            hash(31)
+        ),
+        format!("  \"{issue}\": \"429 Too Many Requests\","),
     ];
     for row in rows {
         assert!(reported(&row), "{row}");
@@ -122,6 +133,12 @@ fn a_number_sign_that_names_no_tracker_item_passes() {
         "Report #12 and PASS #12: both of two digits".to_owned(),
         "\"pr\": 7, \"pr\": 39".to_owned(),
         "Found an issue\\n6 states generated".to_owned(),
+        "#0 main (argc=1, argv=0x7ffc) at main.c:10".to_owned(),
+        "[setup](kestrike#2-install) and [x](blotter#2-install)".to_owned(),
+        format!("{} 14c lists it", word("P", "R")),
+        format!("{} 0144c lists it", word("P", "R")),
+        format!("{} 1446C lists it", word("P", "R")),
+        "kestrike#1446C and owner/repository#1446C and #1446C".to_owned(),
         "takes Report #1 and bumps; Reports #1 and #2 repeat the check".to_owned(),
         "the holder at Report #2;".to_owned(),
         "    \"#0 std::sync::poison::mutex::Mutex::lock\"".to_owned(),
@@ -168,6 +185,22 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         format!("\\* see {issue}\n\\* 1193 holds"),
         format!("Reports {}\n{} repeat", hash(1), hash(2)),
         format!("whose Report\n{} admits", hash(123)),
+        format!("merged with {}:\n12, which", word("P", "R")),
+        format!("merged with {}\n: 12, which", word("P", "R")),
+        format!("the {ticket}:\n813 unit"),
+        format!("the {issue}:\n12 rows"),
+        format!("a row\\t{}:\n    2327,", word("pull_req", "uest")),
+        format!("the {ticket}\n123. names the unit"),
+        format!("the {ticket}\n2.names the unit"),
+        format!("the {ticket}\n2. "),
+        format!("the body of pull\nrequest 2. It names"),
+        format!(
+            "Reports\n{} and {} and {} repeat",
+            hash(1),
+            hash(2),
+            hash(3)
+        ),
+        format!("Reports\n{} and {} repeat", hash(1), hash(123)),
     ];
     for text in split {
         assert_eq!(lines("src/a.rs", &text), [2], "{text}");
@@ -187,6 +220,10 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         format!("# whose Report\n# {} admits", hash(1)),
         format!("the {issue}\nrequests 2 approvals"),
         format!("  \"{issue}\"\n    : \"store-qualification\","),
+        format!("Reports\n{} and {} repeat", hash(1), hash(2)),
+        format!("/// the Reports\n/// {} or {} repeat", hash(1), hash(2)),
+        format!("merged with {}:\n: 12, which", word("P", "R")),
+        "  \"pr\":\n    7,".to_owned(),
     ];
     for text in whole {
         assert!(lines("src/a.rs", &text).is_empty(), "{text}");
@@ -253,7 +290,11 @@ fn a_colour_of_an_svg_file_passes_and_the_same_token_in_its_prose_fails() {
     for prose in [
         format!("<!-- see {long} -->"),
         format!("<!-- see: {long} -->"),
+        format!("<!-- fill: {short} -->"),
+        format!("<!-- <rect fill=\"{short}\"/> -->"),
         format!("<text aria-label=\"{short}\"/>"),
+        format!("<text aria-label=\"fill: {short}\"/>"),
+        format!("<rect data-fill=\"{short}\"/>"),
         format!("<rect fill=\"{}\"/>", hash(12345)),
     ] {
         assert_eq!(lines("docs/assets/logo.svg", &prose), [1], "{prose}");
@@ -279,4 +320,22 @@ fn a_finding_names_its_line_and_its_fragments() {
         found(b"a.md", text.as_bytes()),
         [(2, vec![hash(12), hash(13)])]
     );
+}
+
+#[test]
+fn a_fragment_is_the_reference_alone() {
+    let review = word("P", "R");
+    let found = |text: &str| found(b"a.md", text.as_bytes());
+    let coloned = format!("merged with {review}: 12");
+    assert_eq!(found(&coloned), [(1, vec![format!("{review}: 12")])]);
+    let escaped = format!("the log\\n{review} 12 follows");
+    assert_eq!(found(&escaped), [(1, vec![format!("{review} 12")])]);
+    let labelled = format!("{review} 1446c and {review} 1446C");
+    assert_eq!(found(&labelled), [(1, vec![format!("{review} 1446c")])]);
+    let link = format!(
+        "[setup](kestrike{}-install) and kestrike{}",
+        hash(2),
+        hash(31)
+    );
+    assert_eq!(found(&link), [(1, vec![format!("kestrike{}", hash(31))])]);
 }

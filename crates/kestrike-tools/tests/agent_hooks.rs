@@ -625,6 +625,25 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
             }
             let done = scan(&repo);
             assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
+            // `HEAD` freezes tools/pinned.rs, the index tools/held.rs and the work tree neither:
+            // the index's list decides, so the first is read and the second is not.
+            let index = "frozen_paths:\n  - tools/frozen/\n  - tools/held.rs\n";
+            repo.stage("chaos/project.yaml", index);
+            repo.stage("tools/held.rs", &line);
+            fs::write(repo.path.join("chaos/project.yaml"), "frozen_paths:\n")
+                .expect("the file is written");
+            let done = scan(&repo);
+            let found = format!(
+                "tools/pinned.rs:1: {0}\ntools/pinned.rs:2: {0}\n",
+                reference(297)
+            );
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (Some(1), found.as_str()),
+                "{done}"
+            );
+            repo.stage("chaos/project.yaml", &project);
+            repo.git(&["rm", "-q", "--cached", "tools/held.rs"]);
         }
         // The work tree's project file freezes one path more and one path less than the index's.
         let worktree = "frozen_paths:\n  - tools/other.rs\n";
@@ -644,14 +663,24 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
 #[test]
 fn the_tracker_scan_reads_text_whatever_its_attributes() {
     let line = format!("// see {}\n", reference(7));
+    // A binary file of several times the sniffed prefix stands ahead of the text file, whose
+    // second reference stands behind that prefix and behind a NUL byte.
+    let binary = [b"\0 ".as_slice(), line.as_bytes(), &vec![b'b'; 30_000]].concat();
+    let text = [
+        line.as_bytes(),
+        &vec![b'a'; 8_100],
+        b"\n\0\n",
+        line.as_bytes(),
+    ]
+    .concat();
     for attributes in ["*.rs binary\n", "*.rs -diff\n"] {
         let repo = Repo::new("tracker-attributes");
         repo.stage(".gitattributes", attributes);
-        repo.stage("a.rs", &line);
-        fs::write(repo.path.join("b.bin"), [b"\0 ", line.as_bytes()].concat())
-            .expect("the file is written");
-        repo.git(&["add", "--", "b.bin"]);
-        let found = format!("a.rs:1: {}\n", reference(7));
+        for (name, bytes) in [("a.bin", &binary), ("b.rs", &text)] {
+            fs::write(repo.path.join(name), bytes).expect("the file is written");
+            repo.git(&["add", "--", name]);
+        }
+        let found = format!("b.rs:1: {0}\nb.rs:4: {0}\n", reference(7));
         let done = run(repo.tracker_scan().arg("--staged"));
         assert_eq!(
             (done.code, done.stdout.as_str()),
@@ -731,13 +760,22 @@ fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
     let read = |name: &str| {
         fs::read_to_string(top().join(".github/workflows").join(name)).expect("the workflow reads")
     };
+    // A pin is the text between `STABLE: "` and the next quote on a line that only blanks open,
+    // as the launcher reads it; a comment may follow the closing quote.
     let pins = |text: &str| -> Vec<String> {
         text.lines()
-            .filter_map(|line| line.trim_start().strip_prefix("STABLE: \""))
-            .filter_map(|rest| rest.strip_suffix('"'))
-            .map(str::to_owned)
+            .filter_map(|line| {
+                line.trim_start_matches([' ', '\t'])
+                    .strip_prefix("STABLE: \"")
+            })
+            .filter_map(|rest| rest.split_once('"'))
+            .map(|(pin, _)| pin.to_owned())
             .collect()
     };
+    assert_eq!(
+        pins("  STABLE: \"1.2.3\" # the pin\n# STABLE: \"0\"\n"),
+        ["1.2.3"]
+    );
     let pinned = pins(&read("agent-checks.yml"));
     assert_eq!(
         pinned.len(),
@@ -746,14 +784,31 @@ fn the_tracker_workflow_installs_the_pinned_stable_and_scans_the_head() {
     );
     let workflow = read("tracker-references.yml");
     assert_eq!(pins(&workflow), pinned);
-    let install = workflow
-        .find("rustup toolchain install \"$STABLE\" --profile minimal")
-        .expect("the workflow installs the pin");
-    let scan = workflow
-        .find("run: bash scripts/tool.sh tracker-references --commit HEAD\n")
-        .expect("the workflow starts the tool on the head");
+    // The steps of the one job, each from its `- ` to the next, with comment lines left out.
+    let live: Vec<&str> = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let jobs = live.iter().position(|line| *line == "jobs:").expect("jobs");
+    assert_eq!(live[jobs + 1], "  tracker-references:");
+    let steps = live[jobs..].join("\n");
+    let steps: Vec<&str> = steps.split("\n      - ").skip(1).collect();
+    let install = steps
+        .iter()
+        .position(|step| {
+            step.starts_with("name: Pinned toolchain\n        run: >-\n")
+                && step.ends_with("rustup toolchain install \"$STABLE\" --profile minimal")
+        })
+        .expect("a step installs the pin");
+    let scan = steps
+        .iter()
+        .position(|step| {
+            step.contains("        env:\n          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n")
+                && step
+                    .ends_with("        run: bash scripts/tool.sh tracker-references --commit HEAD")
+        })
+        .expect("a step starts the tool on the head under the pin");
     assert!(install < scan, "the install precedes the scan");
-    assert!(workflow[..scan].contains("RUSTUP_TOOLCHAIN: ${{ env.STABLE }}"));
 }
 
 /// A failure of Git is no verdict: a missing repository, an index Git cannot read and a commit
@@ -793,6 +848,24 @@ fn a_git_failure_of_the_tracker_scan_does_not_pass() {
     refused(done, "an index Git cannot read");
     let done = run(&mut repo.tracker_scan());
     assert_eq!(done.code, Some(2), "no mode: {done}");
+
+    // A branch whose commit object is gone is no unborn branch: the index reads, and the scan
+    // has no verdict.
+    let broken = Repo::new("tracker-headless");
+    broken.stage("a.txt", "clean\n");
+    broken.commit();
+    broken.stage("b.txt", &format!("see {}\n", reference(12)));
+    let head = run(broken.command("git").args(["rev-parse", "HEAD"]));
+    let head = head.stdout.trim_end();
+    let object = broken
+        .path
+        .join(".git/objects")
+        .join(&head[..2])
+        .join(&head[2..]);
+    fs::remove_file(&object).expect("the commit's object is removed");
+    let done = run(broken.tracker_scan().arg("--staged"));
+    assert!(done.stderr.contains("git rev-parse"), "{done}");
+    refused(done, "a branch whose commit is missing");
 
     // Behind a commit, the staged scan gets past the read of `HEAD` and fails in its diff.
     repo.commit();

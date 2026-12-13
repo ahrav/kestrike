@@ -57,7 +57,10 @@ fn help() -> String {
     format!(
         "{USAGE}\n\n\
          Fail a tree that names a tracker item or a code review. A line fails for a number\n\
-         behind a number sign; for a number behind the word issue, ticket, pull request, PR or\n\
+         behind a number sign that opens a word: the sign stands at the line's start, behind\n\
+         an escaped tab or line feed, or behind a character other than a letter, a digit, an\n\
+         underscore, an ampersand, a dollar sign, a number sign and a slash, and no letter,\n\
+         digit or underscore follows the number; for a number behind the word issue, ticket, pull request, PR or\n\
          merge request, with white space, a number sign or, for every word but issue, a colon\n\
          between them; for the word blotter in front of issue, pull request or PR; for\n\
          owner/name joined to a number by a number sign, and for kestrike or blotter joined to\n\
@@ -73,18 +76,22 @@ fn help() -> String {
          each of one or two digits; behind PKCS and element; in front of SMP; in a frame of a\n\
          Rust backtrace, in a sanitizer's or a debugger's frame of one or two digits, and in a\n\
          line of the fuzzer's log; in a numeric character reference; in a version or an\n\
-         address; as the length of a positional parameter; in a Markdown link to a numbered\n\
-         heading; as a colour value of a paint attribute in an SVG file; and in the recorded\n\
-         disassembly of the tag-compare scan.\n\n\
-         The tool leaves these paths unread: chaos/, each path the tree's\n\
-         chaos/project.yaml lists under frozen_paths, and the chaos tools' recorded cases\n\
-         under crates/kestrike-tools/tests/. In the campaign supervisor's known-findings rows\n\
-         the member issue passes. A file with a NUL byte in its first 8000 bytes is unread.\n\n\
+         address; as the length of a positional parameter; in a Markdown link to a heading\n\
+         whose slug starts with the number and a hyphen; as a colour value of a paint\n\
+         attribute, or of a paint property of a style attribute, in an SVG file; and in the\n\
+         recorded disassembly of the tag-compare scan.\n\n\
+         The tool checks no file for references under these paths: chaos/, each path the\n\
+         tree's chaos/project.yaml lists under frozen_paths, and the chaos tools' recorded\n\
+         cases under crates/kestrike-tools/tests/. It reads chaos/project.yaml of the tree it\n\
+         scans for that list, and a tree with no such file freezes no path. In the campaign\n\
+         supervisor's known-findings rows the member issue passes. A file with a NUL byte in\n\
+         its first 8000 bytes is unchecked.\n\n\
          Exit 0 with no output for a tree that passes. Exit 1 with one line on standard output\n\
          for each failing line, as path, line number and the fragments found, and one line on\n\
-         standard error. Exit 2 with one line on standard error where Git fails, where a\n\
-         reply of Git has another form than the tool reads and where COMMIT names no single\n\
-         commit, and with the usage line and the refusal where the command line is refused.\n\n\
+         standard error. Exit 2 with one line on standard error where the tree has no\n\
+         verdict, as where Git fails, where a reply of Git has another form than the tool\n\
+         reads, where chaos/project.yaml is no text and where COMMIT names no single commit,\n\
+         and with the usage line and the refusal where the command line is refused.\n\n\
          optional arguments:\n  \
          -h, --help       show this help message and exit\n  \
          --staged         read each file of the index that differs from HEAD, whole; with no\n                   \
@@ -134,11 +141,8 @@ fn judged(start: Start<'_>, mode: &Mode) -> Result<Vec<String>, String> {
     texts(start, &ids, &mut |at, bytes| {
         let path = &read[at].path;
         for (line, fragments) in found(path, bytes) {
-            lines.push(format!(
-                "{}:{line}: {}\n",
-                shown(path),
-                fragments.join(", ")
-            ));
+            let fragments = escaped(&fragments.join(", "));
+            lines.push(format!("{}:{line}: {fragments}\n", shown(path)));
         }
     })?;
     Ok(lines)
@@ -210,5 +214,23 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     match emit(stdout.as_fd(), &lines.concat()) {
         Ok(()) => fail(&format!("{FOUND}\n"), 1),
         Err(error) => fail(&format!("{NAME}: standard output: {error}\n"), 120),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown;
+
+    /// An ordinary path prints as it is, and two paths print alike only where their bytes are
+    /// alike: a line feed and a backslash with `n`, and two bytes outside UTF-8.
+    #[test]
+    fn a_path_prints_so_that_two_paths_differ_where_their_bytes_do() {
+        assert_eq!(shown("docs/a b/é.md".as_bytes()), "docs/a b/é.md");
+        assert_eq!(shown(b"notes\nchaos"), "notes\\nchaos");
+        assert_eq!(shown(b"notes\\nchaos"), "notes\\\\nchaos");
+        let (one, other) = (shown(b"a\xffb"), shown(b"a\xfeb"));
+        assert_ne!(one, other);
+        assert_ne!(one, shown("a\u{fffd}b".as_bytes()));
+        assert!(one.is_ascii() && !one.contains('\n'), "{one}");
     }
 }

@@ -8,7 +8,8 @@
 //! pull request; and a member named `issue` or `pull_request` whose value starts with a number. A
 //! reference split over two adjacent lines is reported at its second line.
 //!
-//! [`passes`] lists the uses of `#` before a number that are no reference. [`exempt`] names the
+//! [`bare`] states where a `#` before a number opens a token at all, and [`passes`] lists the
+//! tokens that are no reference by what stands around them. [`exempt`] names the
 //! paths the rule leaves unread, [`known`] the paths whose `issue` member passes, and [`listing`]
 //! the recorded disassembly whose `#` tokens pass.
 
@@ -71,7 +72,7 @@ const STARTS: &str = r#"(?:^[\s/!*>]*|["'`;]\s*|\\[nt]\s*|[0-9a-f]{2,}:(?:\s|\\t
 
 /// A number, or a number of three digits or more with one lowercase letter behind it, which the
 /// tracker's labels of one work's parts take.
-const NUMBER: &str = "(?:[1-9][0-9]{2,}[a-z]|[0-9]+)";
+const NUMBER: &str = "(?:[1-9][0-9]{2,}(?-i:[a-z])|[0-9]+)";
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"))
@@ -112,14 +113,14 @@ static MEMBER: LazyLock<Regex> = LazyLock::new(|| {
 
 static WORD_TAIL: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)(?:\b|\\[nt])(issues?|pull[ -]?requests?|pull|prs?|tickets?|merge requests?)[\s\\]*$",
+        r"(?i)(?:\b|\\[nt])(issues?|pull[ -]?requests?|pull|prs?|tickets?|merge requests?)(\s*:)?[\s\\]*$",
     )
 });
 static MEMBER_TAIL: LazyLock<Regex> =
-    LazyLock::new(|| regex(r#"(?i)\b(issue|pull_request)\\*"?\s*([:=]?)\s*$"#));
+    LazyLock::new(|| regex(r#"(?i)(?:\b|\\[nt])(issue|pull_request)\\*"?\s*([:=]?)\s*$"#));
 static WORD_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r"(?i)^[\s/!*#>\\]*((requests?\s+)?#?({NUMBER}))\b"
+        r"(?i)^[\s/!*#>\\]*(:\s*)?((requests?\s+)?#?({NUMBER}))\b"
     ))
 });
 static MEMBER_HEAD: LazyLock<Regex> = LazyLock::new(|| regex(r#"^\s*([:=]?)\s*\\*"?(#?[0-9]+)"#));
@@ -129,6 +130,10 @@ static REPORT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\bReports?\s+(?:#[0-9]{1,2}\s+(?:and|or)\s+)?$"));
 static REPORT_WORD: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\bReports?(?:\s+#[0-9]{1,2}\s+(?:and|or))?\s*$"));
+static REPORT_BARE: LazyLock<Regex> = LazyLock::new(|| regex(r"\bReports?\s*$"));
+/// A first number and its conjunction at a line's start, behind a line that ends in `Report`.
+static PAIRED: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^[\s/!*>]*(?:#\s+)?#[0-9]{1,2}\s+(?:and|or)\s+$"));
 static REPORT_NUMBER: LazyLock<Regex> = LazyLock::new(|| regex(r"\bReports?\s+#[0-9]{1,2}\s*$"));
 /// What may stand in front of a token at a line's start: white space, comment and quote leaders,
 /// and a `#` of a comment behind a space.
@@ -148,7 +153,9 @@ static FRAME: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The rest of a sanitizer's or a debugger's frame: a symbol and where it stands.
 static LOCATED: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"^\s+[A-Za-z_][A-Za-z0-9_:~]*\s+(?:<null>|\(\)\s+at\s|[^\s:]*[/.][^\s:]*:[0-9])")
+    regex(
+        r"^\s+[A-Za-z_][A-Za-z0-9_:~]*\s+(?:<null>|\([^()]*\)\s+at\s+[^\s:]+:[0-9]|[^\s:]*[/.][^\s:]*:[0-9])",
+    )
 });
 /// The rest of a frame that is one symbol in snake case, closed by the quote that opened it.
 static SYMBOL: LazyLock<Regex> =
@@ -168,8 +175,15 @@ static INSTRUCTION: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)(?:^|[\s"'`;(]|\\[nt])(?:(?:{WORDY})(?:\s|\\t)+(?:{OPERAND}\s*,\s*){{2,}}|(?:{MNEMONICS})(?:\s|\\t)+(?:{OPERAND}\s*,\s*)+)$"#
     ))
 });
-static COLOUR: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r#"(?i)(?:fill|stroke|stop-color|flood-color|lighting-color|color)\s*[=:]\s*["']?\s*$"#)
+/// A paint attribute of a tag, its `=` and its opening quote.
+static PAINT: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r#"(?i)\s(?:fill|stroke|stop-color|flood-color|lighting-color|color)\s*=\s*["']\s*$"#)
+});
+/// A paint property and its `:` inside the value of a `style` attribute that the same line opens.
+static STYLED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r#"(?i)\sstyle\s*=\s*["'](?:[^"']*;)?\s*(?:fill|stroke|stop-color|flood-color|lighting-color|color)\s*:\s*$"#,
+    )
 });
 static DESTINATION: LazyLock<Regex> = LazyLock::new(|| regex(r"\]\([^()\s]*$"));
 static LISTING: LazyLock<Regex> = LazyLock::new(|| {
@@ -220,12 +234,14 @@ fn head(text: &str) -> &str {
 /// What the end of one line holds for the start of the next.
 #[derive(Default)]
 struct Tail {
-    /// A tracker word that ends the line.
-    word: Option<String>,
+    /// A tracker word that ends the line, and whether a colon follows it there.
+    word: Option<(String, bool)>,
     /// A member name of [`MEMBER`] that ends the line, and whether its separator follows it there.
     member: Option<(String, bool)>,
     /// `Report` ends the line, alone or behind a number and `and` or `or`.
     report: bool,
+    /// `Report` alone ends the line.
+    bare: bool,
     /// `Report` and its number end the line.
     numbered: bool,
 }
@@ -239,11 +255,14 @@ impl Tail {
 fn ending(line: &str) -> Tail {
     let cut = tail(line);
     Tail {
-        word: WORD_TAIL.captures(cut).map(|found| found[1].to_owned()),
+        word: WORD_TAIL
+            .captures(cut)
+            .map(|found| (found[1].to_owned(), found.get(2).is_some())),
         member: MEMBER_TAIL
             .captures(cut)
             .map(|found| (found[1].to_ascii_lowercase(), !found[2].is_empty())),
         report: REPORT_WORD.is_match(cut),
+        bare: REPORT_BARE.is_match(cut),
         numbered: REPORT_NUMBER.is_match(cut),
     }
 }
@@ -251,7 +270,8 @@ fn ending(line: &str) -> Tail {
 /// `passes` holds where the `#` and `digits` between `before` and `after` are no reference:
 ///
 /// - the number of a protocol Report, of one or two digits, alone or joined to a first by `and`
-///   or `or`, also where the phrase wraps onto this line from `last`;
+///   or `or`, also where the phrase wraps onto this line from `last` behind `Report`, behind the
+///   first number or behind the conjunction;
 /// - a number behind `PKCS` or `element`, and one in front of `SMP`;
 /// - a barrier's option or a checker's count of one or two digits (`DMB #0`, `PASS #0`);
 /// - the number of a frame of a Rust backtrace or of a line of the fuzzer's log, of a sanitizer's
@@ -265,6 +285,7 @@ fn passes(before: &str, after: &str, digits: &str, last: &Tail) -> bool {
     (short && REPORT.is_match(before))
         || (short && last.report && LEADERS.is_match(before))
         || (short && last.numbered && JOINED.is_match(before))
+        || (short && last.bare && PAIRED.is_match(before))
         || NAMED.is_match(before)
         || BUILD.is_match(after)
         || (short && BARRIER.is_match(before))
@@ -277,15 +298,21 @@ fn passes(before: &str, after: &str, digits: &str, last: &Tail) -> bool {
         || INSTRUCTION.is_match(before)
 }
 
-/// `colour` holds where the `#` at `at` opens a colour value of an SVG file: a paint attribute or
-/// declaration stands in front of it, and 3, 4, 6 or 8 hexadecimal digits follow it and end there.
+/// `colour` holds where the `#` at `at` opens a colour value of an SVG file: a paint attribute of
+/// a tag, or a paint property in the value of a `style` attribute, stands in front of it within
+/// [`NEAR`] bytes on the line, with no comment opened there, and 3, 4, 6 or 8 hexadecimal digits
+/// follow it and end there. A colour in a `<style>` element is reported.
 fn colour(line: &str, at: usize) -> bool {
     let run = line[at + 1..]
         .bytes()
         .take_while(u8::is_ascii_hexdigit)
         .count();
     let ends = !line[at + 1 + run..].chars().next().is_some_and(is_word);
-    matches!(run, 3 | 4 | 6 | 8) && ends && COLOUR.is_match(tail(&line[..at]))
+    let before = tail(&line[..at]);
+    matches!(run, 3 | 4 | 6 | 8)
+        && ends
+        && !before.contains("<!--")
+        && (PAINT.is_match(before) || STYLED.is_match(before))
 }
 
 /// `anchored` holds where the number sign at the end of `before` opens the fragment of a Markdown
@@ -357,27 +384,36 @@ fn bare(path: &[u8], line: &str, last: &Tail, found: &mut Vec<String>) {
 }
 
 /// `split` appends the reference that `last`'s end and the start of `line` make: a tracker word
-/// and a number, or a member name, one separator and a number. A bare `pull` takes `request` at
+/// and a number, with one colon between them at either line's edge for a word other than `issue`,
+/// or a member name, one separator and a number. A bare `pull` takes `request` at
 /// the line's start, and `request` completes no other word. A date makes no reference, and neither
 /// does a number of one or two digits that opens a list item: `.` or `)` behind it, then white
 /// space and text. A sentence that wraps in front of such a number reads the same and passes.
 fn split(path: &[u8], last: &Tail, line: &str, found: &mut Vec<String>) {
-    if let Some(word) = &last.word
+    if let Some((word, coloned)) = &last.word
         && let Some(start) = WORD_HEAD.captures(line)
     {
         let whole = start.get(0).map_or(line.len(), |m| m.end());
         let rest = &line[whole..];
-        let number = start.get(3).map_or("", |m| m.as_str());
-        let number_at = start.get(3).map_or(0, |m| m.start());
-        let requested = start.get(2).is_some();
+        let number = start.get(4).map_or("", |m| m.as_str());
+        let number_at = start.get(4).map_or(0, |m| m.start());
+        let requested = start.get(3).is_some();
         let pull = word.eq_ignore_ascii_case("pull");
+        let colons = usize::from(*coloned) + usize::from(start.get(1).is_some());
+        let issue = word.to_ascii_lowercase().starts_with("issue");
         let marker = !requested
+            && colons == 0
             && number.len() <= 2
             && (rest.starts_with('.') || rest.starts_with(')'))
             && rest[1..].starts_with(char::is_whitespace)
             && !rest[1..].trim().is_empty();
-        if pull == requested && !marker && !DATE.is_match(&line[number_at..]) {
-            found.push(format!("{word} {}", &start[1]));
+        let joined = match colons {
+            0 => pull == requested,
+            1 => !pull && !requested && !issue,
+            _ => false,
+        };
+        if joined && !marker && !DATE.is_match(&line[number_at..]) {
+            found.push(format!("{word} {}", &start[2]));
         }
     }
     if let Some((member, separated)) = &last.member
@@ -416,7 +452,9 @@ fn references(path: &[u8], last: &Tail, line: &str) -> Vec<String> {
     }
     for token in PROJECT.find_iter(line) {
         let previous = line[..token.start()].chars().next_back();
-        if previous != Some('/') && !versioned(&line[token.end()..]) {
+        let sign = token.as_str().rfind('#').unwrap_or(0);
+        let fragment = anchored(&line[..token.start() + sign], &line[token.end()..]);
+        if previous != Some('/') && !versioned(&line[token.end()..]) && !fragment {
             found.push(token.as_str().to_owned());
         }
     }
