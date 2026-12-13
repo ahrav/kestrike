@@ -421,7 +421,7 @@ impl LaunchedJava {
     ///
     /// After an accepted signal, `end` retains the first descriptor wait error for which
     /// [`java_ended`] and [`wait_unsupported`] are both false, reaps the killed Java through
-    /// `child` within the original five-second deadline, and returns an error.
+    /// `child` in the same [`REAP`] poll, and returns an error.
     ///
     /// Each reap through `child` waits by Java's process id. The id names Java while this process
     /// is Java's only waiter, the premise [`run_case`] states for its caller; `end` checks no
@@ -429,15 +429,20 @@ impl LaunchedJava {
     ///
     /// # Errors
     ///
-    /// Returns the signal's error when the id names no child of this process, an error of the
-    /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
-    /// The [`REAP`] poll returns `TimedOut` if its final wait finds Java unreaped.
+    /// After a signal failure for which [`java_ended`] is false, `end` returns the signal's
+    /// error when the id names no child of this process, and otherwise an error of the kill or
+    /// the reap by the id. If [`process::polled`] returns `None`, [`reaped_within`] calls `step`
+    /// once more and accepts a reap found after the deadline.
     /// With a retained descriptor wait error, `end` returns that error once `child` reaps Java,
     /// and the error of [`unreaped`] when that reap fails or times out.
     fn end(&mut self) -> io::Result<()> {
         self.end_by(REAP, reap_java)
     }
 
+    /// [`reaped_within`] applies `limit` to the poll after an accepted signal and to the poll
+    /// after a refused one. After a `reap` error for which [`wait_unsupported`] is true, the same
+    /// step waits by Java's id and the next step calls `reap` again. After a retained error,
+    /// each step waits by Java's id alone.
     fn end_by(
         &mut self,
         limit: Duration,
@@ -448,7 +453,7 @@ impl LaunchedJava {
             Err(error) => {
                 return match process::answered(libc::P_PID, self.child.id(), libc::WNOHANG) {
                     Ok(process::Held::Gone) => Err(error),
-                    _ => ended_by_id(&mut self.child),
+                    _ => ended_by_id(&mut self.child, limit),
                 };
             }
             Ok(()) => {}
@@ -476,20 +481,35 @@ impl LaunchedJava {
     }
 }
 
-/// `ended_by_id` sends SIGKILL to `child` by its process id and reaps it. The caller holds `child`
-/// unreaped, which keeps the id bound to it.
+/// `ended_by_id` sends SIGKILL to `child` by its process id and polls that id for the reap under
+/// `limit`. The caller holds `child` unreaped, which keeps the id bound to it.
 ///
 /// # Errors
 ///
-/// Returns an error of the kill or the reap, or `TimedOut` when `child` stays unreaped five
-/// seconds after the SIGKILL.
-fn ended_by_id(child: &mut Child) -> io::Result<()> {
+/// Returns an error of the kill or the reap, or the `TimedOut` of [`reaped_within`].
+fn ended_by_id(child: &mut Child, limit: Duration) -> io::Result<()> {
     child.kill()?;
-    reaped_within(REAP, || reaped_by_id(child.id()))
+    reaped_within(limit, || reaped_by_id(child.id()))
 }
 
-fn reaped_within(limit: Duration, step: impl FnMut() -> io::Result<Option<()>>) -> io::Result<()> {
-    process::polled(limit, process::POLL, &|| false, step)?.ok_or_else(unended)
+/// The poll's bound is `limit` or [`REAP`], whichever is shorter, so a `limit` that the monotonic
+/// clock cannot add to its reading, such as `Duration::MAX`, polls for [`REAP`]. The poll measures
+/// the bound from its start. The last `step` of [`process::polled`] can start before the bound
+/// passes. If [`process::polled`] returns `None`, `reaped_within` calls `step` once more and
+/// accepts a reap found after the bound.
+///
+/// # Errors
+///
+/// Returns an error of `step`, or `TimedOut` when that last call finds no reap.
+fn reaped_within(
+    limit: Duration,
+    mut step: impl FnMut() -> io::Result<Option<()>>,
+) -> io::Result<()> {
+    let polled = process::polled(limit.min(REAP), process::POLL, &|| false, &mut step)?;
+    match polled {
+        Some(()) => Ok(()),
+        None => step()?.ok_or_else(unended),
+    }
 }
 
 /// For a positive `id` that fits `pid_t`, `reaped_by_id` calls `waitpid` once with `WNOHANG` and
@@ -592,7 +612,7 @@ impl Java<'_> {
         let descriptor = match pin(child.id()) {
             Ok(descriptor) => descriptor,
             Err(error) => {
-                ended_by_id(&mut child)?;
+                ended_by_id(&mut child, REAP)?;
                 return Err(at(Path::new("java"))(error));
             }
         };

@@ -1204,11 +1204,14 @@ deadline. It opens a process descriptor after launch
 and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
-second signal. Where the kernel's `waitid` takes no process descriptor, or the descriptor's wait
-fails with an error other than `ESRCH` or `ECHILD`, which count as the child's reap, the
-supervisor polls for the killed child's reap by its process ID within the five seconds the reap
-has from the signal. It reports a failed descriptor wait once the
-child is reaped, and that failure joined to the reap's failure or timeout otherwise. On error, a
+second signal, and the descriptor's wait can fail in three ways. `ESRCH` or `ECHILD` counts as
+the child's reap. `EINVAL` or `ENOSYS`, which a kernel whose `waitid` takes no process descriptor
+returns, makes the supervisor poll for the killed child's reap by its process ID and report the
+result of that reap alone. Every other error is kept: the supervisor makes no further descriptor
+wait, polls for the reap by the process ID, and reports the kept error once the child is reaped,
+and that error joined to the reap's failure or timeout otherwise. Each poll for a reap, the one
+behind a refused signal included, runs for five seconds from its start and then makes one more
+wait, and a reap that wait finds counts. On error, a
 direct-child reap and a bounded worker join can follow the deadline.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
