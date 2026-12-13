@@ -3746,17 +3746,25 @@ workers, one case at a time, on a shared 128-core development host.
 ### Replay of the PUT owner model
 
 `bash scripts/tool.sh put_fixtures --quint QUINT --output DIR` writes
-seventeen traces with `quint run --mbt`: fourteen directed recipes and three
-traces of five, seven and four steps of the model's own `step` under pinned
-seeds. They are committed under `crates/kestrike/src/net/put_replay_fixtures`,
-each naming the model's sha256, and `net::put_replay_tests` replays them
-against the owner of `net/put.rs`, its storage and the simulated disk and
-links, on one thread. After every step the replay requires the PUT frames the
-owner sent each peer, the owner's live upload count, the device's
-outstanding commands and the key's visibility to equal what the model's state
-gives; at a trace's end it reads the key back and requires the bytes of the
-upload the model published. A trace of another model text fails before any
-state replays. The replay is evidence for exactly the schedules these traces
+seventeen traces with `quint run --mbt`: fourteen directed recipes, each run
+with `BOUND` set to its length, and three traces of five, seven and four
+steps of the model's own `step` under pinned seeds, run with `BOUND = 10`.
+They are committed under `crates/kestrike/src/net/put_replay_fixtures`, each
+naming the model's sha256, and `net::put_replay_tests` replays them against
+the owner of `net/put.rs`, its storage and the simulated disk and links, on
+one thread. After every step the replay requires the PUT frames the owner
+sent each peer, the owner's live upload count, the device's outstanding
+commands and the key's visibility to equal what the model's state gives. It
+also requires each range's write command to be outstanding on the device
+exactly while the model's range is `submitted`. At the end of a trace whose
+model published an upload, it reads the key back and requires that upload's
+bytes. Together the traces reach `init`, every choice of `step` and nine
+named outcomes; the test asserts that set. The replay refuses a trace of
+another model text, or one whose state count differs from its recorded steps
+plus one, before any state replays. Controls: a driver that drops a device
+fault, an invalidation or a write hold, a trace whose two ranges exchange
+their recorded states and a trace altered in one recorded field each fail
+the replay. The replay is evidence for exactly the schedules these traces
 record.
 
 ## Request identity model
@@ -4785,18 +4793,31 @@ claimed.
 ### Replay of the buffer pool model
 
 `bash scripts/tool.sh pool_fixtures --quint QUINT --output DIR` writes twelve
-traces with `quint run --mbt`: the five directed runs above and the recipe
-`exhausted`, and six traces of sixteen steps of the model's own `step` under
-pinned seeds. They are committed under
-`crates/kestrike/src/storage/device/pool_replay_fixtures`, each naming the
-model's sha256, and `storage::device::pool_replay_tests` replays them against
-one pool of a heap-backed `BufferArena`, on one thread. Each model step runs
-its production call. After it the replay requires the call's outcome and the
-buffer it names to equal the step's recorded event, and each buffer's
-obligation class, incarnation and device reference count, the free stack, the
-mismatched-return count, the retired count and the ended-hold count to equal
-the model's state. A trace of another model text fails before any state
-replays. The replay is evidence for exactly the schedules these traces record.
+traces with `quint run --mbt`, with `BOUND` set to each trace's length: six
+directed recipes, the five directed runs above and `exhausted`, and six
+traces of sixteen steps of the model's own `step` under pinned seeds. They
+are committed under `crates/kestrike/src/storage/device/pool_replay_fixtures`,
+each naming the model's sha256, and `storage::device::pool_replay_tests`
+replays them against one pool of a heap-backed `BufferArena`, on one thread.
+Each model step runs its production call. After each call the replay
+requires the call's outcome and the buffer it names to equal the step's
+recorded event. It also requires each buffer's obligation class, incarnation
+and device reference count, the free stack, the mismatched-return count, the
+retired count and the ended-hold count to equal the model's state. Model
+incarnation `i` is production incarnation `base + i`: each trace replays with
+both buffers planted so that the model's last incarnation is `u64::MAX`, and
+a trace that retires no buffer also replays from incarnation 0. The model's
+`lent` and `raw` counts are the replay's own holds and raw references, and
+its `issued` history stays inside the model. Together the traces reach
+`init`, every choice of `step` and every outcome of `acquire`, `post`, `ret`
+and `view`; the test asserts that set. The replay refuses a trace of another
+model text, or one whose state count differs from its recorded steps plus
+one, before any state replays. Controls: a driver that drops a return, one
+whose stale return names the current incarnation and one that forgets a
+handle each fail at the step they change; a raw return of a held reference
+fails before its call, and a trace altered in one recorded field fails at
+that state. The replay is evidence for exactly the schedules these traces
+record.
 
 ## Attach gate model
 
@@ -5349,18 +5370,29 @@ refinement mapping to the implementation is claimed.
 ### Replay of the extent allocator model
 
 `bash scripts/tool.sh extent_fixtures --quint QUINT --output DIR` writes ten
-traces with `quint run --mbt`: the four directed runs above and six traces of
-twenty-four steps of the model's own `step` under pinned seeds. They are
-committed under `crates/kestrike/src/storage/extent/replay_fixtures`, each
-naming the model's sha256, and `storage::extent::replay_tests` replays them
-against `ExtentAllocator` over tables of eight units and an index of two
-entries, on one thread. Each model step runs a production reservation or
-return. The replay checks the outcome and the allocated start against the
-recorded event, the reservation's length against the requested units, and the
-maximal free runs, the indexed runs and the drop count against the model's
-state, and it runs the allocator's `check` after every step. A trace of
-another model text fails before any state replays. The replay is evidence for
-exactly the schedules these traces record.
+traces with `quint run --mbt`, with `BOUND` set to each trace's length: the
+four directed runs above and six traces of twenty-four steps of the model's
+own `step` under pinned seeds. They are committed under
+`crates/kestrike/src/storage/extent/replay_fixtures`, each naming the model's
+sha256, and `storage::extent::replay_tests` replays them against
+`ExtentAllocator` over eight units and a run index of two entries, on one
+thread. Each model step runs a production reservation or return. A
+reservation's outcome is `Indexed` when a run the index held before the call
+holds it and `Fallback` otherwise, and a return's is `Joined` when a free
+unit bordered the extent before the call and `Alone` otherwise; the replay
+reads both from the allocator's tables before the call. It checks the
+outcome and the allocated start against the recorded event, the
+reservation's length against the requested units, and the maximal free runs,
+the indexed runs and the drop count against the model's state. The
+allocator's `check` runs after every step. The model's `held` set is the
+replay's premise, and its `misplaced` history stays inside the model.
+Together the traces reach `init` and every outcome of both actions; the test
+asserts that set. The replay refuses a trace of another model text, or one
+whose state count differs from its recorded steps plus one, before any state
+replays. Controls: a driver that drops a return, one that grows a
+reservation and one that shortens a reservation's locator each fail at the
+step they change, and a trace altered in one recorded field fails at that
+state. The replay is evidence for exactly the schedules these traces record.
 
 ## Watermark client model
 
