@@ -233,6 +233,24 @@ pub(crate) enum Arm {
     Control,
 }
 
+impl Arm {
+    pub(crate) fn parse(word: Option<&str>) -> Option<Self> {
+        match word {
+            None | Some("event") => Some(Self::Event),
+            Some("control") => Some(Self::Control),
+            Some(_) => None,
+        }
+    }
+
+    /// `word` returns the `KESTRIKE_CELL_ARM` value for this arm.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Event => "event",
+            Self::Control => "control",
+        }
+    }
+}
+
 /// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
 pub(crate) struct Case<'c> {
     pub(crate) pattern: &'c Pattern,

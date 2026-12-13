@@ -42,8 +42,8 @@ the ledger and reads those keys again, so a later check reads the ledger an earl
 whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
 replace then exits 1.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
-RESULT object and the count of filled keys that missed behind a start with no clean stop on record; a check
-whose report cannot be published exits 1 and prints no RESULT.
+arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
+start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
@@ -329,11 +329,7 @@ impl Exercise {
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
-        let arm = match reader.set("ARM")?.as_deref() {
-            None | Some("event") => Arm::Event,
-            Some("control") => Arm::Control,
-            Some(_) => return Err(Reader::name("ARM")),
-        };
+        let arm = Arm::parse(reader.set("ARM")?.as_deref()).ok_or(Reader::name("ARM"))?;
         let successor = event == Event::Successor;
         let peer = match (
             successor,

@@ -2888,6 +2888,7 @@ pub(crate) fn check_report(
         "run": exercise.base.run,
         "cycle": exercise.base.cycle,
         "ordinal": ordinal,
+        "arm": exercise.arm.word(),
         "result": result,
         "missed_fills": missed_fills,
     });

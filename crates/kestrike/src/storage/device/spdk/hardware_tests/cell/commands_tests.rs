@@ -6173,12 +6173,13 @@ fn ruled_refuses_unicode_noncharacters_before_reading_the_state_directory() {
 
 const OWN: u64 = (3 << 32) + 2;
 
-/// `Mem` models the owner for session `OWN`. A key's stored version and `pattern` determine its hit payload.
+/// `Mem` models the owner identified by `session`. A key's stored version and `pattern` determine its hit payload.
 struct Mem {
     pattern: Pattern,
     held: HashMap<u64, u64>,
     asked: usize,
     granted: usize,
+    session: u64,
 }
 
 impl Mem {
@@ -6188,6 +6189,7 @@ impl Mem {
             held: HashMap::new(),
             asked: 0,
             granted: usize::MAX,
+            session: OWN,
         }
     }
 }
@@ -6218,7 +6220,7 @@ impl Call for &mut Mem {
             },
         };
         Ok(Reply {
-            session: OWN,
+            session: self.session,
             replied,
         })
     }
@@ -14218,12 +14220,14 @@ fn check_publishes_its_report_with_the_result_it_prints_and_under_cut_the_replac
         &report["run"],
         &report["cycle"],
         &report["ordinal"],
+        &report["arm"],
     );
     let expected = (
         &1.into(),
         &base.run.clone().into(),
         &base.cycle.into(),
         &1.into(),
+        &"event".into(),
     );
     assert_eq!(named, expected, "{report}");
     let result: serde_json::Value = serde_json::from_str(printed).unwrap();
@@ -14239,6 +14243,69 @@ fn check_publishes_its_report_with_the_result_it_prints_and_under_cut_the_replac
         replacement.contains("nothing on the cell could start a replacement"),
         "{replacement}"
     );
+}
+
+/// Under `cut`, the `event` arm rejects an open with a raised generation under rule 7. The `control` arm passes
+/// that open with the RESULT of a rule 7 pass, so only the report's `arm` tells the two passes apart.
+#[test]
+fn check_s_report_names_its_arm_so_a_control_pass_of_a_cut_reads_apart_from_a_rule_7_pass() {
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    cell.exercise.event = Event::Cut;
+    let judged = |cell: &Cell, mem: &mut Mem| -> Value {
+        let (exit, out) = cell.check(&seen("b1", true), Some(mem));
+        assert_eq!(exit, 0, "{out}");
+        let text = state::read(cell.dir(), &record_name("check", 1))
+            .unwrap()
+            .unwrap();
+        let report: Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(Some(&report["result"]), tagged(&out, "RESULT").as_ref());
+        report
+    };
+    let plant = |cell: &Cell, mem: &mut Mem, session: u64| {
+        let planted = OpenRecord {
+            generation: Some(session >> 32),
+            session: Some(session),
+            ..opened(Opened::Warm)
+        };
+        let line = open_record(&cell.exercise.base, 1, &planted);
+        state::publish(cell.dir(), &record_name("open", 1), line.as_bytes()).unwrap();
+        mem.session = session;
+    };
+    // A check of a cut refuses a pattern line under the judged open's session, so each judged open is a later
+    // session than the one that filled.
+    plant(&cell, &mut mem, OWN + 2);
+    let passed = judged(&cell, &mut mem);
+    plant(&cell, &mut mem, OWN + 2 + (1 << 32));
+    let failed = judged(&cell, &mut mem);
+    cell.exercise.arm = super::rules::Arm::Control;
+    let control = judged(&cell, &mut mem);
+    let read = |report: &Value| {
+        let result = &report["result"];
+        [&report["arm"], &result["ok"], &result["reason_code"]].map(Value::clone)
+    };
+    let expected: [[Value; 3]; 3] = [
+        ["event".into(), true.into(), "Open".into()],
+        ["event".into(), false.into(), "check:7".into()],
+        ["control".into(), true.into(), "Open".into()],
+    ];
+    assert_eq!([read(&passed), read(&failed), read(&control)], expected);
+    assert_eq!(passed["result"], control["result"], "one RESULT for both");
+    let unarmed = |report: &Value| {
+        let mut report = report.clone();
+        report.as_object_mut().unwrap().remove("arm");
+        report
+    };
+    assert_eq!(unarmed(&passed), unarmed(&control));
+    assert_ne!(passed, control);
+    for report in [&passed, &failed, &control] {
+        let replacement = report["replacement"].as_str().unwrap();
+        assert!(
+            replacement.contains("nothing on the cell could start a replacement"),
+            "{report}"
+        );
+    }
 }
 
 #[test]
