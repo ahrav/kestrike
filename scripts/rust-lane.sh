@@ -2425,7 +2425,7 @@ fis() {
   if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
     [ "$code" -ne 124 ] \
-      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
+      || fail "the platform check reached the builds' deadline of $allowance s"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
