@@ -160,16 +160,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     };
     let ordered = suite.base().join("ordered");
     made(&ordered);
-    let printed_mark = suite.base().join("tmp/printed");
     let (sleep, cat) = (shell_word(&which("sleep")), shell_word(&which("cat")));
-    let mark = shell_word(&printed_mark);
-    executable(
-        &ordered.join("sleep"),
-        &format!(
-            "#!/usr/bin/env bash\n[ \"$1\" = 1line ] || exec {sleep} \"$@\"\n\
-             until [ -e {mark} ]; do {sleep} 0.05; done\n"
-        ),
-    );
     executable(
         &ordered.join("cat"),
         &format!(
@@ -186,13 +177,13 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     ];
     let arranged = Arranged::new(&attempts)
         .bound(128)
-        .watchdog("1line")
+        .watchdog("20s")
         .env("PATH", ahead(&suite, &ordered));
     let ended = suite.run(&arranged);
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
     assert_eq!(
         ended.stderr.lines().last(),
-        Some("deadline: bash passed 1line; stopping it")
+        Some("deadline: bash passed 20s; stopping it")
     );
     let printed = "a line printed ahead of the stop: wrote\n";
     assert_eq!(suite.read("read.txt"), printed);
