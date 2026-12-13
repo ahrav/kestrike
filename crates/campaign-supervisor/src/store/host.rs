@@ -524,7 +524,9 @@ impl NewDir {
     /// # Errors
     ///
     /// If `path` names a different entry, `remove` leaves that entry in
-    /// place.
+    /// place. The comparison and `rmdir` are separate calls. If an empty
+    /// directory takes `path` between them, `rmdir` removes that
+    /// directory.
     pub fn remove(&self, path: &Path) -> io::Result<()> {
         step::call(Step::Unlink, || {
             let flags = libc::O_RDONLY | libc::O_DIRECTORY;
@@ -955,13 +957,25 @@ fn removed(path: &Path) -> io::Result<()> {
         return Ok(());
     };
     let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-    let kind = match sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+    let top = match sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
         Err(error) if absent(&error) => return Ok(()),
-        top => top?.metadata()?.file_type(),
+        top => top?,
     };
+    let status = top.metadata()?;
+    let kind = status.file_type();
     if kind.is_symlink() {
-        return gone(sys::unlink(&parent, &name));
+        // `top` holds the link's inode, so an equal identity at the name
+        // is this link.
+        return match sys::identity(&parent, &name) {
+            Err(error) if absent(&error) => Ok(()),
+            Ok(named) if named == (status.dev(), status.ino()) => gone(sys::unlink(&parent, &name)),
+            Ok(_) => Err(io::Error::other(
+                "another entry took the name of the symlink at the removal's path",
+            )),
+            Err(error) => Err(error),
+        };
     }
+    drop(top);
     if !kind.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }

@@ -461,10 +461,20 @@ fn a_swap_and_a_recovery_replace_no_directory_that_took_a_name_they_rename_to() 
     let root = case.root.join("fuzz");
     let merged = merged_root(&root);
     std::fs::create_dir(root.join("corpus.old")).unwrap();
-    let before = snapshot(&root);
+    std::fs::write(root.join("corpus.old/theirs"), "theirs").unwrap();
     let refused = swapped(&root, &merged).expect_err("the swap replaces `corpus.old`");
     assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists, "{refused}");
-    assert_eq!(snapshot(&root), before);
+    assert_eq!(
+        names(&root),
+        ["corpus", "corpus.new", "corpus.old", "corpus.swap"],
+        "the swap removed its record behind a failed first rename"
+    );
+    let before = snapshot(&root);
+    let kept = recovered(&root).expect_err("the next start removes the directory at `corpus.old`");
+    assert_eq!(kept.kind(), io::ErrorKind::InvalidData, "{kept}");
+    assert_eq!(snapshot(&root), before, "the recovery changed the root");
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("theirs"));
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("merged"));
 
     let merged = merged_root(&root);
     let taken = root.join("corpus");

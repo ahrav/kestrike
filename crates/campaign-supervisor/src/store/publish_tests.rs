@@ -1305,14 +1305,12 @@ fn a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent() {
     let tree = case.root.join("tree");
     fs::create_dir_all(tree.join("sub")).expect("the tree is made");
     fs::write(tree.join("file"), b"file").expect("a file beside the directory");
-    // The probe releases all four descriptors so the removal can reuse
-    // their numbers.
-    let free: Vec<fs::File> = (0..4)
+    let free: Vec<fs::File> = (0..3)
         .map(|_| fs::File::open("/dev/null").expect("premise: a file opens"))
         .collect();
-    let fourth = free[3].as_raw_fd();
+    let third = free[2].as_raw_fd();
     drop(free);
-    sys::tests::listing_is_refused_as_absent(fourth);
+    sys::tests::listing_is_refused_as_absent(third);
     let removal = super::remove_tree(&tree);
     assert_eq!(
         (
@@ -1531,6 +1529,39 @@ fn a_tree_removal_leaves_a_file_that_takes_its_directory_s_name() {
         (removal.is_err(), fs::read(&tree).ok().as_deref()),
         (true, Some(&b"kept"[..])),
         "whether the removal failed, and the file that took its directory's name"
+    );
+}
+
+#[test]
+fn a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name() {
+    const ID: &str =
+        "store::publish_tests::a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name";
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let (link, aside) = (case.root.join("link"), case.root.join("aside"));
+    std::os::unix::fs::symlink(case.root.join("absent"), &link).expect("a link at the path");
+    let (told, swaps) = std::sync::mpsc::channel();
+    let (from, to) = (link.clone(), aside);
+    let mut first = true;
+    sys::tests::reported(libc::SYS_statx, move |_| {
+        if std::mem::take(&mut first) {
+            let swapped = fs::rename(&from, &to).and_then(|()| fs::write(&from, b"kept"));
+            let _ = told.send(swapped.is_ok());
+        }
+    });
+    let removal = super::remove_tree(&link);
+    assert_eq!(
+        swaps.try_recv().ok(),
+        Some(true),
+        "premise: a file takes the name at the removal's read of the link's type"
+    );
+    assert_eq!(
+        (removal.is_err(), fs::read(&link).ok().as_deref()),
+        (true, Some(&b"kept"[..])),
+        "whether the removal failed, and the file that took its symlink's name"
     );
 }
 

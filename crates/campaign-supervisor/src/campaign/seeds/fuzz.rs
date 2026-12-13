@@ -499,12 +499,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let held = crate::store::HeldDir::open(root)?;
     let record = format!("{}\n", merged.identity().1);
     crate::store::replace_host(&root.join(PENDING), record.as_bytes())?;
-    if let Err(error) = held.moved(&current, &old) {
-        if present_host(&corpus)? {
-            settled(root)?;
-        }
-        return Err(error);
-    }
+    held.moved(&current, &old)?;
     let installed = held.moved(&candidate, &current).and_then(|()| {
         if merged.named_by(&corpus)? {
             return Ok(());

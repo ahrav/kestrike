@@ -98,29 +98,31 @@ fn result(code: libc::c_int) -> io::Result<()> {
 /// Descriptor 0 as it stood ahead of a call that returns a new descriptor.
 enum Zero {
     Closed,
-    /// The duplicate keeps descriptor 0's original open file description
-    /// alive for the duplicate's lifetime.
-    Open(File),
-    /// The descriptor limit blocked duplication of open descriptor 0.
-    Unheld,
+    /// The device and inode of the file that descriptor 0 named.
+    Open((u64, u64)),
 }
 
 /// # Safety
 ///
 /// The caller must supply a new, exclusively owned descriptor when `fd`
 /// is positive, or when `fd` is 0 and either `zero` is [`Zero::Closed`]
-/// or descriptor 0 names a different open file description from the
-/// duplicate in [`Zero::Open`]. `zero` is the result of [`zero`] read
-/// ahead of the call that returned `fd`.
+/// or descriptor 0 names a file of another device or inode than
+/// [`Zero::Open`] holds. `zero` is the result of [`zero`] read ahead of
+/// the call that returned `fd`.
 unsafe fn owned(fd: libc::c_long, zero: Zero) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
-    let earlier = match (fd, &zero) {
-        (0, Zero::Open(before)) => same_description(before, fd)?,
-        (0, Zero::Unheld) => true,
+    let earlier = match (fd, zero) {
+        (0, Zero::Open(before)) => {
+            let named = descriptor_identity(fd).map_err(|error| {
+                let reason = format!("an open returned 0, whose status does not read: {error}");
+                io::Error::new(io::ErrorKind::InvalidData, reason)
+            })?;
+            named == before
+        }
         _ => false,
     };
     if earlier {
@@ -185,43 +187,33 @@ fn duplicated(number: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(moved) })
 }
 
-/// Whether descriptor `number` names the open file description that
-/// `held` names.
-///
 /// # Errors
 ///
-/// On `kcmp` failure, `same_description` returns an `io::Error` with the
-/// original error kind and the syscall error in its message.
-fn same_description(held: &File, number: libc::c_int) -> io::Result<bool> {
-    /// `KCMP_FILE` of `linux/kcmp.h`.
-    const FILE: Word = 0;
-    // SAFETY: `getpid` takes no argument and touches no memory.
-    let process = Word::from(unsafe { libc::getpid() });
-    let (held, number) = (Word::from(held.as_raw_fd()), Word::from(number));
-    // SAFETY: `kcmp` takes two process IDs, a type and two descriptor
-    // numbers by value.
-    match unsafe { raw(libc::SYS_kcmp, [process, process, FILE, held, number, 0]) } {
-        0 => Ok(true),
-        order if order > 0 => Ok(false),
-        _ => {
-            let error = io::Error::last_os_error();
-            let reason = format!(
-                "an open returned {number}, and `kcmp` does not tell it from the earlier \
-                 descriptor of that number: {error}"
-            );
-            Err(io::Error::new(error.kind(), reason))
-        }
+/// `identified` returns `InvalidData` when the file-type bits in
+/// `status.st_mode` are zero.
+fn identified(status: &libc::stat) -> io::Result<(u64, u64)> {
+    if status.st_mode & libc::S_IFMT == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a status query returned success and no file type",
+        ));
     }
+    Ok((status.st_dev, status.st_ino))
+}
+
+fn descriptor_identity(number: libc::c_int) -> io::Result<(u64, u64)> {
+    // SAFETY: `stat` is plain integers, for which all zeros is valid.
+    let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
+    // SAFETY: `status` provides writable storage for one `libc::stat`.
+    result(unsafe { libc::fstat(number, &raw mut status) })?;
+    Ok((status.st_dev, status.st_ino))
 }
 
 fn zero() -> io::Result<Zero> {
-    match duplicated(0) {
-        Ok(held) => Ok(Zero::Open(held)),
-        Err(error) => match error.raw_os_error() {
-            Some(libc::EBADF) => Ok(Zero::Closed),
-            Some(libc::EMFILE | libc::EINVAL) => Ok(Zero::Unheld),
-            _ => Err(error),
-        },
+    match descriptor_identity(0) {
+        Ok(named) => Ok(Zero::Open(named)),
+        Err(error) if error.raw_os_error() == Some(libc::EBADF) => Ok(Zero::Closed),
+        Err(error) => Err(error),
     }
 }
 
@@ -394,14 +386,13 @@ pub(crate) fn rmdir(dir: &File, name: &CStr) -> io::Result<()> {
 /// `identity` returns the device and inode for `name` in `dir`. If `name`
 /// is a symlink, the pair identifies the link itself.
 pub(crate) fn identity(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
-    let mut status = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `stat` is plain integers, for which all zeros is valid.
+    let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
     let flags = libc::AT_SYMLINK_NOFOLLOW;
     // SAFETY: `name` outlives the call, and `status` provides writable
     // storage for one `libc::stat`.
-    result(unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), status.as_mut_ptr(), flags) })?;
-    // SAFETY: the successful call filled `status`.
-    let status = unsafe { status.assume_init() };
-    Ok((status.st_dev, status.st_ino))
+    result(unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &raw mut status, flags) })?;
+    identified(&status)
 }
 
 pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
@@ -559,7 +550,17 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             ],
         )
     };
-    usize::try_from(filled).map_err(|_| io::Error::last_os_error())
+    let filled = usize::try_from(filled).map_err(|_| io::Error::last_os_error())?;
+    if filled > buffer.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "a listing returned {filled} bytes for a buffer of {}",
+                buffer.len()
+            ),
+        ));
+    }
+    Ok(filled)
 }
 
 /// Each entry name of the `linux_dirent64` records in `records`, the bytes
@@ -2265,6 +2266,83 @@ pub(crate) mod tests {
         answers(libc::SYS_fcntl, libc::SECCOMP_RET_ERRNO);
         let refused = super::above_stdio(low).map(std::mem::forget);
         let refused = refused.expect_err("a duplication that returns 0 is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_raw_open_succeeds_with_one_free_descriptor_number() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::a_raw_open_succeeds_with_one_free_descriptor_number";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let free = std::fs::File::open("/dev/null")
+            .expect("premise: a file opens")
+            .as_raw_fd();
+        super::restrict_descriptor_limit(u64::try_from(free).unwrap() + 1)
+            .expect("premise: the soft descriptor limit lowers");
+        let opened = super::open_dir_nofollow(c"/").map(|file| file.as_raw_fd());
+        assert_eq!(
+            opened.map_err(|error| error.raw_os_error()),
+            Ok(free),
+            "the open's result with one free number below the limit"
+        );
+    }
+
+    #[test]
+    fn a_raw_open_closes_no_descriptor() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const ID: &str = "sys::tests::a_raw_open_closes_no_descriptor";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let closes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&closes);
+        reported(libc::SYS_close, move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let opened = super::open_dir_nofollow(c"/").map(std::mem::forget);
+        assert!(opened.is_ok(), "premise: the root opens: {opened:?}");
+        assert_eq!(
+            closes.load(Ordering::SeqCst),
+            0,
+            "a raw open closed a descriptor, which releases the process's record locks on \
+             that descriptor's file"
+        );
+    }
+
+    #[test]
+    fn an_identity_answered_with_success_and_no_status_is_refused() {
+        const ID: &str = "sys::tests::an_identity_answered_with_success_and_no_status_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answers(libc::SYS_newfstatat, libc::SECCOMP_RET_ERRNO);
+        let refused = super::identity(&root, c"proc")
+            .expect_err("a status that the call did not write is read as an identity");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_with_more_bytes_than_its_buffer_is_refused() {
+        const ID: &str =
+            "sys::tests::a_listing_answered_with_more_bytes_than_its_buffer_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(4097));
+        let mut buffer = [0; 4096];
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("a count past the buffer's length is returned");
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     }
 
