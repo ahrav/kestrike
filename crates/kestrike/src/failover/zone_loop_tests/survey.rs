@@ -782,13 +782,11 @@ fn a_live_attach_its_report_counts_needs_room_for_its_host_s_debts_alone() {
         !admitted(Gauge::Unavailable, 1),
         "an unavailable gauge holds no slot"
     );
-    let scene = live_on_12(
-        1,
-        Gauge::known(3, 4),
-        vec![role_entry(1, volume(1), Standby)],
-    );
-    let elsewhere = plan_owing(&scene, &bounds, &debts_on(13, 2));
-    assert!(admits_12(&elsewhere), "debts of another host");
+    for listed in [vec![], vec![role_entry(1, volume(1), Standby)]] {
+        let scene = live_on_12(1, Gauge::known(4, 4), listed);
+        let elsewhere = plan_owing(&scene, &bounds, &debts_on(13, 2));
+        assert!(admits_12(&elsewhere), "debts of another host");
+    }
 }
 
 /// ATTACH-DEBT: a candidate whose attach reads `Attach::Live` and whose report does not list the shard in the
