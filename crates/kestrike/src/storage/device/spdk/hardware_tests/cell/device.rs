@@ -12,8 +12,8 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned_at_draw, condemned_at_named_draw,
-    drawn_behind_held_zero, drawn_behind_zero, state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, STATE_REFUSED, Shape, condemned_at_draw,
+    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -224,7 +224,8 @@ fn taken(
     lock: &OwnerLock,
     drawn: Result<super::binding::Draw, Refused>,
 ) -> Result<ServingAuthority, Refused> {
-    Ok(tenancy(lock, drawn?)?.authority)
+    let drawn = drawn.map_err(|_| Refused::new("store"))?;
+    Ok(tenancy(lock, drawn)?.authority)
 }
 
 /// `tenancy` propagates refusals from [`drawable`] before a deferred draw can create or open the store. It maps `drawn.take` errors to `Refused::new("store")`. The caller invokes `tenancy` after [`drawn_behind_zero`] finishes retrying draws, so either refusal ends the open.
@@ -346,9 +347,23 @@ pub(crate) fn authorities(
             admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
-                .map_err(|_| Refused::new("store"))
+                .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
+}
+
+/// The store's opener panics with the text of its state-directory rule where the directory at the lock's state path fails that rule.
+const STATE_RULE: &str = "soak store: the state directory must be";
+
+/// `refused_draw` maps a draw's panic to a `store` refusal. A panic whose message holds [`STATE_RULE`] carries [`STATE_REFUSED`] as the refusal's reason.
+fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    let mut refused = Refused::new("store");
+    if text.is_some_and(|text| text.contains(STATE_RULE)) {
+        refused.reason = Some(STATE_REFUSED.to_owned());
+    }
+    refused
 }
 
 pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
@@ -393,7 +408,7 @@ impl<'b> Sessions<'b> {
 
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if a session is refused.
     ///
-    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself.
+    /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself. A draw whose store opener refuses the state directory returns `Cut::new(STATE_REFUSED)` ahead of the removal.
     pub(crate) fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.drawn.clear();
         let count = opens.checked_mul(2).ok_or_else(|| Cut::new("sessions"))?;

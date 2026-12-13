@@ -2647,6 +2647,38 @@ fn a_named_draw_removes_no_marker_through_a_link_at_the_state_directory_s_path()
     assert_eq!(leftovers(scratch.path()), Vec::<String>::new());
 }
 
+/// The store's opener refuses a state directory that fails its rule, and `Sessions::draw` returns that refusal as a `Cut` ahead of the removal behind a refused draw. With an ancestor of the state directory made writable by every user behind the lock's acquisition, the path still names the locked directory and the directory is private, so the removal would pass its own checks. The draw is cut, reaches no record step, and the healthy store keeps its identity and every byte. With the ancestor's mode back, the next draw gives the same store's next sessions.
+#[test]
+fn a_draw_whose_state_directory_the_store_s_opener_refuses_is_cut_and_removes_no_store() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let aside = BuildScratch::new();
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (mut lock, earlier) = stored(&scratch);
+    let stands = standing(scratch.path());
+    let mode = |mode| {
+        std::fs::set_permissions(aside.path(), PermissionsExt::from_mode(mode)).unwrap();
+    };
+    let mut sessions = Sessions::new(&mut lock);
+    mode(0o777);
+    let draw = || sessions.draw(1);
+    let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), draw);
+    mode(0o700);
+    let queued = sessions.take().len();
+    assert_eq!(drawn, Err(Cut::new(super::owner::STATE_REFUSED)));
+    assert_eq!(reached, [], "a cut draw reached a record step");
+    assert_eq!(queued, 0, "a cut draw left a session");
+    assert_eq!(standing(scratch.path()), stands);
+
+    assert_eq!(sessions.draw(1), Ok(()));
+    let taken = numbers(&sessions.take());
+    assert!(
+        taken.len() == 2 && earlier[2] < taken[0] && taken[0] < taken[1],
+        "{taken:?} behind {earlier:?}"
+    );
+}
+
 /// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.
 #[test]
 fn a_draw_of_no_session_leaves_a_marker_that_names_no_directory_and_reaches_no_record_step() {
