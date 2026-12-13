@@ -51,10 +51,15 @@ fn admit_names_the_tips_merge_base_with_origin_main_at_a_tip_whose_script_takes_
     let bare = fx.commit(&[(ADMISSION, &format!("{ARGUMENTS}// edited\n"))]);
     admits(&fx.push(&[(&bare, &fx.base)]), &[&based]);
     let (first, head) = first_and_head(&fx);
-    let lacked = "2".repeat(40);
-    for remote in [fx.base.as_str(), &first, ZERO, &lacked] {
+    for remote in [fx.base.as_str(), &first, ZERO] {
         admits(&fx.push(&[(&head, remote)]), &[&based]);
     }
+    // The tip holds no chaos ledger, so the plan refuses a remote commit this clone lacks and
+    // the push starts no admission.
+    let lacked = "2".repeat(40);
+    let refused = fx.push(&[(&head, &lacked)]);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert!(refused.admissions().is_empty(), "{}", refused.stderr);
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
 }
 

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Held, TREE, blob_id, entries, sourced, unread, whole};
+use super::{Held, TREE, blob_id, copied, entries, sourced, unread, whole};
 use crate::text::Text;
 
 const COMMIT: &str = "1111111111111111111111111111111111111111";
@@ -45,7 +45,7 @@ fn write(tree: &Path, path: &str, bytes: &[u8]) {
 }
 
 fn compared(tree: &Path, held: &Held) -> Result<(), String> {
-    whole(tree, &Text::from(COMMIT), held)
+    whole(tree, &Text::from(COMMIT), held).map(drop)
 }
 
 fn link(tree: &Path, target: &str, path: &str) {
@@ -412,7 +412,7 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
     let tree = scratch.join("tree");
     let names = [SOURCE.to_owned(), LOCK.to_owned()];
     let commit = held(&[(SOURCE, "100644", b"j\n")]);
-    let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names);
+    let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names).map(drop);
     write(&tree, SOURCE, b"j\n");
     assert_eq!(judged(&commit), Ok(()));
 
@@ -472,7 +472,7 @@ fn a_committed_source_is_a_file_below_directories_by_the_types_git_records() {
     let tree = scratch.join("tree");
     let sources = "crates/kestrike-tools/src/chaos_judges";
     let names = [SOURCE.to_owned(), LOCK.to_owned()];
-    let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names);
+    let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names).map(drop);
     let tree_at = |path: &str| (path.to_owned(), (TREE.to_owned(), id(b"tree")));
     fs::create_dir_all(&tree).expect("made");
 
@@ -547,5 +547,91 @@ fn a_committed_source_is_a_file_below_directories_by_the_types_git_records() {
     fs::remove_file(tree.join(sources)).expect("removed");
     write(&tree, SOURCE, b"j\n");
     assert_eq!(judged(&whole), Ok(()));
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+}
+
+/// `inventory` lists each entry below `directory` by its path from `top`, a directory with a
+/// trailing slash, in ascending order.
+fn inventory(top: &Path, directory: &Path, found: &mut Vec<String>) {
+    for entry in fs::read_dir(directory).expect("the directory lists") {
+        let path = entry.expect("the entry reads").path();
+        let name = path
+            .strip_prefix(top)
+            .expect("the entry lies below the top");
+        let name = name.to_str().expect("the name is UTF-8").to_owned();
+        if path.is_dir() {
+            found.push(format!("{name}/"));
+            inventory(top, &path, found);
+        } else {
+            found.push(name);
+        }
+    }
+    found.sort();
+}
+
+/// The copy of a comparison holds a directory at each tree of the listings, one without a file
+/// below it included, and each compared file with the bytes the comparison hashed, executable
+/// where the commit's mode is, and no further entry. A write to the worktree behind the
+/// comparison leaves the copy at the commit's bytes. The copy is written exclusively: a file
+/// that stands at a path fails the write and keeps its bytes. A path that holds a part other
+/// than a plain name is refused ahead of its creation, so no entry is made outside the copy.
+#[test]
+fn the_copy_holds_the_trees_and_the_bytes_the_comparison_hashed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = scratch();
+    let (tree, copy) = (scratch.join("tree"), scratch.join("copy"));
+    let commit = held(&COMMITTED);
+    filled(&tree);
+    let names = [SOURCE, LOCK, ".cargo/config.toml"].map(str::to_owned);
+    let mut digest = held(&[(SOURCE, "100644", b"j\n")]);
+    digest.insert(".cargo".to_owned(), (TREE.to_owned(), id(b"tree")));
+    write(&tree, SOURCE, b"j\n");
+    fs::create_dir(tree.join(".cargo")).expect("made");
+    let mut files = whole(&tree, &Text::from(COMMIT), &commit).expect("chaos matches");
+    files.extend(sourced(&tree, &Text::from(COMMIT), &digest, &names).expect("sources match"));
+    write(&tree, RUN, b"changed\n");
+    write(&tree, SOURCE, b"changed\n");
+
+    fs::create_dir(&copy).expect("made");
+    let trees = |held: &Held| -> Vec<String> {
+        let trees = held.iter().filter(|(_, (mode, _))| mode == TREE);
+        trees.map(|(path, _)| path.clone()).collect()
+    };
+    let listed = [trees(&commit), trees(&digest)].concat();
+    copied(&copy, listed.iter().map(String::as_str), &files).expect("the copy is written");
+    let mut found = Vec::new();
+    inventory(&copy, &copy, &mut found);
+    let mut expected: Vec<String> = listed.iter().map(|path| format!("{path}/")).collect();
+    expected.extend(COMMITTED.iter().map(|(path, _, _)| (*path).to_owned()));
+    expected.push(SOURCE.to_owned());
+    expected.sort();
+    assert_eq!(found, expected);
+    for (path, mode, bytes) in COMMITTED
+        .into_iter()
+        .chain([(SOURCE, "100644", &b"j\n"[..])])
+    {
+        assert_eq!(fs::read(copy.join(path)).expect("read"), bytes, "{path}");
+        let bits = fs::metadata(copy.join(path)).expect("read").permissions();
+        assert_eq!(bits.mode() & 0o100 != 0, mode == "100755", "{path}");
+    }
+
+    let again = copied(&copy, std::iter::empty(), &files[..1]);
+    let error = again.expect_err("a file of the copy is never replaced");
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{error}");
+    assert!(error.to_string().starts_with(&format!("{}: ", files[0].0)));
+    assert_eq!(fs::read(copy.join(&files[0].0)).expect("read"), files[0].2);
+
+    for path in ["chaos/../../outside", "../outside", "/outside", ""] {
+        let outside = (path.to_owned(), false, b"x".to_vec());
+        for written in [
+            copied(&copy, std::iter::once(path), &[]),
+            copied(&copy, std::iter::empty(), std::slice::from_ref(&outside)),
+        ] {
+            let error = written.expect_err("a path of other parts than names is refused");
+            let expected = format!("{path}: the path holds a part that is no name");
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+    assert!(!scratch.join("outside").exists());
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }

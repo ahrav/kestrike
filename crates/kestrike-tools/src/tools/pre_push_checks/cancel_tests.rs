@@ -2326,6 +2326,92 @@ fn a_kill_or_a_wait_behind_it_that_fails_leaves_the_worktree_in_place() {
     );
 }
 
+/// A replay that could not be stopped may still run in a copy, so the directory of the row's
+/// copies stays: the removal does not run, the replay's line and the directory's line are both
+/// attempted in order, and the row goes on with the stop's exit code, a recorded signal's ahead
+/// of it and 120 for a line that cannot be written. The line carries the path as one word of a
+/// POSIX shell. Every other end removes the directory and keeps its own result: a row that ran,
+/// a row that a signal ended, and a step outside a replay that could not be stopped. A removal
+/// that fails behind a row that ran is the row's fault, and a directory already gone is none.
+#[test]
+fn a_replay_that_could_not_be_stopped_keeps_the_row_s_copies_and_names_them() {
+    use super::super::worktree::{Ended, cleared_copies, kept_copies_line};
+    let _serial = serial();
+    let copies = std::path::Path::new("/tmp/my project/copies");
+    let unstopped = || Err(Ended::Unstopped(137, "a stop that failed".to_owned()));
+    let both = [
+        "pre-push-checks: a stop that failed".to_owned(),
+        kept_copies_line(copies, &tip()),
+    ];
+    assert!(
+        both[1].ends_with(
+            ": the directory /tmp/my project/copies of the replay's copies stays, since a \
+             process of the replay may still run in it; once none does, remove it with rm -r -- \
+             '/tmp/my project/copies'"
+        ),
+        "{}",
+        both[1]
+    );
+    for (unwritten, recorded, code) in [
+        (0, 0, 137),
+        (1, 0, 120),
+        (2, 0, 120),
+        (0, libc::SIGHUP, 129),
+    ] {
+        let lines = RefCell::new(Vec::new());
+        let say = |line: &str| {
+            lines.borrow_mut().push(line.to_owned());
+            if lines.borrow().len() == unwritten {
+                Err(120)
+            } else {
+                Ok(())
+            }
+        };
+        let uncleared = || -> std::io::Result<()> { panic!("the directory's removal runs") };
+        RECORD.store(recorded, Ordering::SeqCst);
+        let result = cleared_copies(unstopped(), copies, &tip(), true, say, uncleared);
+        RECORD.store(0, Ordering::SeqCst);
+        assert!(
+            matches!(result, Err(Ended::Stream(exit)) if exit == code),
+            "the row goes on with exit {code}"
+        );
+        assert_eq!(lines.into_inner().as_slice(), both.as_slice());
+    }
+
+    let unsaid = |line: &str| -> Result<(), u8> { panic!("the line {line:?} is written") };
+    let clears = Cell::new(0);
+    let clear = |result: std::io::Result<()>| {
+        clears.set(clears.get() + 1);
+        result
+    };
+    let busy = || Err(std::io::Error::from_raw_os_error(libc::EBUSY));
+    let gone = || Err(std::io::Error::from_raw_os_error(libc::ENOENT));
+    let failures = || Ok(vec!["a failed check".to_owned()]);
+    let cleared = |ran, replaying, result| {
+        cleared_copies(ran, copies, &tip(), replaying, unsaid, || clear(result))
+    };
+    assert!(matches!(
+        cleared(unstopped(), false, Ok(())),
+        Err(Ended::Unstopped(137, message)) if message == "a stop that failed"
+    ));
+    assert!(matches!(
+        cleared(Err(Ended::Cancelled(143)), true, busy()),
+        Err(Ended::Cancelled(143))
+    ));
+    for removal in [Ok(()), gone()] {
+        assert!(matches!(
+            cleared(failures(), false, removal),
+            Ok(lines) if lines == ["a failed check"]
+        ));
+    }
+    assert!(matches!(
+        cleared(failures(), false, busy()),
+        Err(Ended::Fault(message))
+            if message.starts_with("/tmp/my project/copies: ") && message.contains("os error 16")
+    ));
+    assert_eq!(clears.get(), 5, "every other end removes the directory");
+}
+
 /// The command of the kept worktree's line carries the path as one word of a POSIX shell, behind `--`.
 /// The control is a path of plain letters, which the line writes as it stands.
 #[test]

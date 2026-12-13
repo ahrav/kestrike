@@ -215,8 +215,9 @@ impl Plan {
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
     /// before its pushed commits. A line whose remote commit this clone lacks, at a tip that holds
     /// the ledger, selects the receipt replay, and the row's comparison refuses that commit as its
-    /// base. Every other line with a base, at a tip that holds the ledger, whose
-    /// changed files selected no receipt replay reads the entry at `chaos` of both trees, as
+    /// base. At a tip without the ledger no row compares with the remote commit, so `line` refuses
+    /// such a line itself, ahead of its later reads and of its note. Every other line with a
+    /// base, at a tip that holds the ledger, whose changed files selected no receipt replay reads the entry at `chaos` of both trees, as
     /// [`chaos_differs`] states, and selects the replay where the two differ, as they do in a
     /// directory alone. A line that makes a new ref and still selected no receipt replay asks the
     /// remote `origin` for its `main` before the
@@ -236,8 +237,9 @@ impl Plan {
     /// one, or two
     /// records for one asked path, is [`Failure::Form`] too. A line whose tip has a parent while no bound of its
     /// sent commits names a
-    /// commit, and a line that takes the push's sent commits past [`super::SENT_LIMIT`], each commit
-    /// counted once, is [`Failure::Refused`].
+    /// commit, a line that takes the push's sent commits past [`super::SENT_LIMIT`], each commit
+    /// counted once, and a line whose remote commit this clone lacks while its tip holds no
+    /// `chaos/ledger.json` is [`Failure::Refused`].
     pub fn line(&mut self, line: &OsStr, note: impl FnOnce(Skipped)) -> Result<(), Failure> {
         let Some((local, remote)) = Self::object_ids(line)? else {
             return Ok(());
@@ -248,6 +250,17 @@ impl Plan {
         let reads = self.reads();
         let base = comparison_base(reads, &local, &remote)?;
         let (ledger, frozen) = contract_paths(reads, &local)?;
+        let unread = !null_id(&remote) && base.as_ref() != Some(&remote);
+        if unread && !ledger {
+            // No row of a tip without the ledger compares with the remote commit, so no read
+            // of the push shows what the destination's tree holds there.
+            let reference = &Text::from_os(line).split()[2];
+            return Err(Failure::Refused(format!(
+                "{local}: the commit it replaces at {reference} was not read: this clone lacks \
+                 {remote}, which the destination holds there; fetch {reference} from the \
+                 destination and push again"
+            )));
+        }
         let (mut checks, guard) = match &base {
             None => {
                 let registry = holds_links_registry(reads, &local)?;
@@ -274,13 +287,13 @@ impl Plan {
                 (checks, chaos_change(&paths))
             }
         };
-        if !null_id(&remote) && base.as_ref() != Some(&remote) {
-            // The fallback diff cannot exclude a change to a chaos input at the missing remote tip.
-            if ledger && !checks.contains(&Check::Contract) {
-                checks.push(Check::Contract);
-            }
-            if ledger && !checks.contains(&Check::Replay) {
-                checks.push(Check::Replay);
+        if unread {
+            // The fallback diff cannot exclude a change to a chaos input at the missing remote
+            // tip. The tip holds the ledger here, since a tip without it was refused above.
+            for check in [Check::Contract, Check::Replay] {
+                if !checks.contains(&check) {
+                    checks.push(check);
+                }
             }
             if !checks.contains(&Check::Judges) && holds_check(reads, &local, Check::Judges)? {
                 checks.push(Check::Judges);

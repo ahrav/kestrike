@@ -3289,7 +3289,10 @@ field there.
 For each pushed tip the tool lists the files the push changes against the
 remote commit, or against the tip's merge base with `origin/main` for a new
 branch or a remote commit this clone lacks, and runs the checks those files
-require:
+require. A remote commit this clone lacks is a tree the push replaces unread:
+at a tip that holds `chaos/ledger.json` the contract check's row and the
+receipt replay's are selected and refuse it, and at a tip without the ledger
+the plan refuses the line itself, as the exit codes below state. The checks:
 
 - `bash scripts/tool.sh select-tests check` and
   `bash scripts/tool.sh verify-receipts admit` for a change to the test inventory
@@ -4077,8 +4080,9 @@ one outcome line for each case whatever the pusher's Cargo configuration and
 environment hold.
 
 The receipt replay's row compares too. For each ref that selects it, the hook
-replays the base named above with the image it runs itself, in a detached
-checkout of that base, and keeps each line the replay prints behind
+replays the base named above with the image it runs itself, in a copy of
+the inputs that it checked in a detached checkout of that base, as stated
+below, and keeps each line the replay prints behind
 `chaos-receipt-replay: `, whole. A diagnostic at the tip passes where the
 base's replay prints an equal line. A diagnostic that the base's replay lacks
 refuses the push as `new: `, so a receipt that turns stale or fails at the
@@ -4170,7 +4174,13 @@ remote commit this clone lacks selects the row at every tip that holds the
 ledger, as it selects the contract check. The plan lists that ref's changed
 paths against the tip's merge base with `origin/main`, which shows nothing
 about the tree the destination holds, so equal `chaos` entries there leave
-the row selected, and the row refuses the missing base as above. The row is
+the row selected, and the row refuses the missing base as above. At a tip
+without the ledger the plan selects no replay, whatever the tip's tree keeps
+of `chaos/`, and no read shows that the destination's tree held no ledger
+either. The plan therefore refuses such a ref line itself, with the
+exit and the line the exit codes below give, so every push over a remote
+commit this clone lacks is refused until a fetch brings the commit: by the
+rows at a tip with the ledger, and by the plan at a tip without it. The row is
 also selected by a directory alone. The paths that differ between two commits
 name files, so they leave out a directory that one tree holds with no file
 below it. For a ref with a base, at a tip that holds the ledger, where
@@ -4182,20 +4192,41 @@ at a path the judges' digest covers, it refuses the row where a directory
 above that path is a symbolic link in the tip's worktree or in the base's,
 so each read, removal and write stays inside its worktree.
 
-Each arm of the row replays only a checkout that holds the replay's inputs
-as its commit does, and the row starts no replay until both arms have
+Each arm of the row is replayed only where its checkout holds the replay's
+inputs as its commit does, and the row starts no replay until both arms have
 passed this check. The hook checks the tip's worktree first, and a refusal
 there ends the row. It then makes one worktree at each base and gives it
 the tip's judged sources. A checkout runs the clone's hooks and filters,
 which can write any worktree of the clone, so once the row's last checkout
 has returned the hook checks the tip's worktree again and then each base's.
 A tip or a base that refuses there, or a base that refuses on an earlier
-ground of its checkout, leaves both arms unreplayed. The hook then replays
-the tip, and replays each base in the worktree it checked: it keeps each
+ground of its checkout, leaves both arms unreplayed. The hook keeps each
 base's worktree from the base's checkout to the row's end and makes no
-checkout between the check and a replay. It removes each base's worktree
-at the row's end, and keeps one only where a process of its checkout or of
-its replay may still run in it, as it keeps the tip's. The check reads the worktree
+checkout between the check and a replay. A process that a checkout's hook
+or filter starts can outlive the checkout and write a worktree behind its
+check, so no replay reads a worktree. Behind its last checkout the row makes
+one directory, a `kestrike-pre-push-` directory of mode 0700 beside the
+worktrees, which is no worktree of the clone and which no checkout was
+given. Each check of that second pass that passes writes the arm's copy
+there: a directory at each tree the commits list at `chaos/` and above a
+path of the judges' digest, and at each blob's path a file of the bytes the
+check hashed to that blob in its one read of the file, created exclusively.
+The hook then replays the tip in its copy, and each base in its own, so a
+replay reads the bytes its commits hold whatever a writer does to a
+worktree behind the check. A relative `TMPDIR` therefore resolves in the
+copy, which holds `chaos/` and the judged sources alone. The row trusts the
+pushing account: a process of that account that searches the hook's scratch
+directory for the copies can write them, as it can write the clone's objects
+and the hook's image. The hook removes the copies and each base's worktree
+at the row's end. It keeps a base's worktree only where the `git worktree add`
+that made it could not be stopped. Where a replay could not be stopped, a
+process of it may still run in its copy: the hook keeps the directory of
+the copies, prints the replay's line and
+`pre-push: TIP: the directory PATH of the replay's copies stays, since a process of the replay may still run in it; once none does, remove it with rm -r -- PATH`,
+with the command's PATH written as one word of a POSIX shell, or, for a
+path that is no UTF-8, the command and the words
+`and the directory's path as one argument` in its place, removes every
+worktree and exits with the code of that stop. The check reads the worktree
 in this order. The receipt
 directory `chaos/receipts` stands in the worktree as a directory, and the
 arm's own commit holds a tree at that path. `chaos/` holds no symbolic link
@@ -4642,7 +4673,8 @@ by ownership, a write bit, or a link or a directory on the way, or one that
 the kernel's overflow id leaves unjudged, as stated
 above, an entry in the place of `target/pre-push.d` that the tool
 refuses, a malformed ref
-line, a Git read whose start fails with an error that has no system error
+line, a ref line whose remote commit this clone lacks at a tip that holds no
+`chaos/ledger.json`, a Git read whose start fails with an error that has no system error
 code, as the standard library gives for an argument it refuses, a Git read
 that exits
 nonzero, apart from the remote commit's presence test, a `git cat-file blob`,
@@ -4659,8 +4691,14 @@ installed, named by a `pre-push-checks: ` line. A guarded chaos record that is
 missing or not JSON is a failure listed at the end, and exits 1 with the
 failed checks. The presence test of a line's remote commit,
 `git cat-file -e REMOTE^{commit}`, that exits nonzero reads as a commit this
-clone lacks, the ordinary state of a push over a remote branch that moved, and
-the line then compares against the tip's merge base with `origin/main`; a
+clone lacks, the ordinary state of a push over a remote branch that moved. At
+a tip that holds `chaos/ledger.json` the line then compares against the tip's
+merge base with `origin/main`, and the contract check's row and the receipt
+replay's refuse the missing commit. At a tip without the ledger no row
+compares with that commit, so the plan refuses the line before its later
+reads, with exit 2 and, the tip named by its full id,
+`pre-push: <tip>: the commit it replaces at <remote ref> was not read: this clone lacks <remote commit>, which the destination holds there; fetch <remote ref> from the destination and push again`;
+a
 `git cat-file blob` that exits nonzero ends no push where the listing of the
 commit's tree holds no blob at its path, a `git merge-base`
 of `refs/remotes/origin/main` and a tip that exits 1 with no output is Git's
@@ -4731,7 +4769,9 @@ the check may still run in the worktree: the tool then keeps the worktree,
 prints the check's line and the worktree's path with the command that
 removes it, and exits `128 + n`. For a command compared at a base, the kept
 worktree is the base's, the first line names the comparison in the place of
-`cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
+`cargo`, and the tip's worktree is removed. For the receipt replay, which
+runs in a copy at either arm, the kept directory is that of the row's
+copies, named by its own line, and every worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
 the guard, and the two scans are not interrupted; the record is acted on when each

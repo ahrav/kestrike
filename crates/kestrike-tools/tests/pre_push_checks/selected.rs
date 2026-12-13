@@ -854,14 +854,28 @@ fn the_diff_covers_every_pushed_commit_not_only_the_tip() {
     admitted_alone(&fx, &fx.push(&[(&head, &fx.base)]));
 }
 
-/// A remote commit this clone lacks compares the tip with its merge base with `origin/main`.
+/// A remote commit this clone lacks is a tree the push replaces unread. At a tip without the chaos
+/// ledger no row compares with that commit, so the plan refuses the push before any scan or check
+/// and names the fetch. The same tip over a remote commit the clone holds runs its checks.
 #[test]
-fn an_unknown_remote_commit_compares_against_origin_main() {
+fn an_unknown_remote_commit_at_a_tip_without_the_ledger_refuses_the_push() {
     let fx = Fixture::new();
     let head = fx.commit(&[(VERUS_PACKAGE, "// edited\n")]);
-    let run = fx.push(&[(&head, &"2".repeat(40))]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let lacked = "2".repeat(40);
+    let run = fx.push(&[(&head, &lacked)]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "pre-push: {head}: the commit it replaces at refs/heads/x was not read: this clone \
+             lacks {lacked}, which the destination holds there; fetch refs/heads/x from the \
+             destination and push again\n"
+        )
+    );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+    assert!(!run.reconciled(&head), "{}", run.stderr);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(run.reconciled(&head), "{}", run.stderr);
 }
 

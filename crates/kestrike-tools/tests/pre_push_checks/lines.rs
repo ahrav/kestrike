@@ -5,6 +5,7 @@ use std::ffi::OsString;
 
 use kestrike_tools::hook::{Check, Failure, Plan};
 
+use super::chaos_checks::PROJECT;
 use super::push::{ADMISSION, ARGUMENTS};
 use super::repository::{Repository, STUB, ZERO, child, id};
 use super::sent::tracks_an_unrelated_root;
@@ -145,29 +146,58 @@ fn a_new_branch_compares_against_origin_main() {
     );
 }
 
-/// A remote commit this clone lacks compares the tip with its merge base with `origin/main`.
+/// A remote commit this clone lacks compares the tip with its merge base with `origin/main`, at a
+/// tip that holds the chaos ledger: the Verus source's change runs reconciliation, and the
+/// contract check, the receipt replay and the judges' cases are selected, whose rows refuse the
+/// missing commit. At
+/// a tip without the ledger no row compares with that commit, so the plan refuses the line, gives
+/// no note and stays as it was.
 #[test]
 fn an_unknown_remote_commit_compares_against_origin_main() {
     if let Some(row) = child() {
-        let (base, head) = (row.get("BASE"), row.get("HEAD"));
-        let plan = planned(&[line(&head, &"2".repeat(40))]);
-        assert_eq!(
-            (checks(&plan), scans(&plan)),
-            (
-                vec![(head.clone(), vec![Check::Reconcile])],
-                vec![(base, head)]
-            )
+        let (base, head, bare) = (row.get("BASE"), row.get("HEAD"), row.get("BARE"));
+        let lacked = "2".repeat(40);
+        let mut plan = planned(&[line(&head, &lacked)]);
+        let planned = (
+            vec![(
+                head.clone(),
+                vec![
+                    Check::Reconcile,
+                    Check::Contract,
+                    Check::Replay,
+                    Check::Judges,
+                ],
+            )],
+            vec![(base, head)],
         );
+        assert_eq!((checks(&plan), scans(&plan)), planned);
+        let mut noted = false;
+        let refused = plan.line(&line(&bare, &lacked), |_| noted = true);
+        let reason = format!(
+            "{bare}: the commit it replaces at refs/heads/x was not read: this clone lacks \
+             {lacked}, which the destination holds there; fetch refs/heads/x from the \
+             destination and push again"
+        );
+        assert!(
+            matches!(&refused, Err(Failure::Refused(text)) if *text == reason),
+            "{refused:?}"
+        );
+        assert!(!noted, "a refused line gives no note");
+        assert_eq!((checks(&plan), scans(&plan)), planned);
         return;
     }
     let (repository, base) = diverged("unknown-remote");
-    let head = repository.git(&["rev-parse", "HEAD"]);
+    let bare = repository.git(&["rev-parse", "HEAD"]);
+    let head = repository.commit(&[
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
+    ]);
     repository.in_child(
         &id(
             module_path!(),
             "an_unknown_remote_commit_compares_against_origin_main",
         ),
-        &[("BASE", &base), ("HEAD", &head)],
+        &[("BASE", &base), ("HEAD", &head), ("BARE", &bare)],
     );
 }
 
@@ -955,7 +985,8 @@ fn probed_plan(lines: &[OsString], failing: usize) -> Option<Failure> {
 
 /// A probe that reports `Err` once any read of a plan returns ends the plan as [`Failure::Cancelled`]
 /// with its code and starts no later Git read, for the reads this fixture's plan makes: a line with no
-/// comparison base, a line whose remote commit the clone lacks so the merge base is read, a changed Rust
+/// comparison base, a line whose remote commit the clone lacks, at a tip that holds the chaos ledger, so
+/// the merge base is read, a changed Rust
 /// file whose ignore spans are read in a batch, and the
 /// guard's batch read of a chaos record the pushed tip holds. In the plan with no failing call, each probe
 /// call finds one more Git command in the trace than the call before it, but for the call that follows the
@@ -1010,6 +1041,8 @@ fn a_probe_that_reports_err_at_any_read_ends_the_plan_and_starts_no_later_read()
     let head = repository.commit(&[
         ("crates/plain.rs", "#[test]\n#[ignore]\nfn t() {}\n"),
         ("chaos/runs/r/run.json", "{\"run\": 1}"),
+        ("chaos/ledger.json", "{}\n"),
+        ("chaos/project.yaml", PROJECT),
     ]);
     let unbased = repository.git(&[
         "commit-tree",

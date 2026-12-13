@@ -20,8 +20,9 @@ pub enum Failure {
     /// commit or no shared history,
     /// for a ref name outside the plan's ref listing.
     Form(String),
-    /// A ref line whose sent commits the plan cannot bound, or that takes the push's sent commits past
-    /// [`super::SENT_LIMIT`]; `Display` writes the sentence, which names the line's tip.
+    /// A ref line whose sent commits the plan cannot bound, that takes the push's sent commits past
+    /// [`super::SENT_LIMIT`], or whose remote commit this clone lacks at a tip without the chaos
+    /// ledger; `Display` writes the sentence, which names the line's tip.
     Refused(String),
     /// The plan's probe reported a recorded signal once a Git read returned; the field is the push's exit
     /// code, and `Display` writes `cancelled with exit <code>`.

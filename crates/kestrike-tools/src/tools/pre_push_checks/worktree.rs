@@ -8,7 +8,9 @@
 //! keep the worktree: a `git worktree add` whose stop failed, which may still write it, and a check
 //! whose SIGKILL or the wait behind it failed, or whose `cargo` or compared command had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
-//! so [`cleared`] runs neither removal and prints the worktree's path. An add that ends
+//! so [`cleared`] runs neither removal and prints the worktree's path. The receipt replay runs in a
+//! copy of its inputs beside the worktrees, so where its stop fails the directory of those copies
+//! stays in the worktree's place and [`replay_row`] prints its path. An add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
 //! remove.
@@ -475,6 +477,58 @@ pub(super) fn unadded_line(tree: &Path, tip: &Text) -> String {
         short(tip),
         shown(tree)
     )
+}
+
+/// `kept_copies_line` names the directory `copies` of the receipt replay's copies that
+/// [`cleared_copies`] leaves in place for the row of `tip`, and the command that removes it, with
+/// the path as one word of a POSIX shell. For a path that is no UTF-8 the line names the command
+/// without the path.
+pub(super) fn kept_copies_line(copies: &Path, tip: &Text) -> String {
+    let path = shown(copies);
+    let stays = format!(
+        "pre-push: {}: the directory {path} of the replay's copies stays, since a process of the \
+         replay may still run in it; once none does, remove it with rm -r",
+        short(tip)
+    );
+    match copies.to_str() {
+        Some(_) => format!("{stays} -- {}", crate::shell::join([&path])),
+        None => format!("{stays} and the directory's path as one argument"),
+    }
+}
+
+/// `cleared_copies` reads how the receipt replay's row of `tip` ended before it removes `copies`,
+/// the directory of the row's copies, with `clear`. `replaying` holds where the step that ended
+/// the row is a replay, which runs in a copy. Where such a replay ended the row as
+/// [`Ended::Unstopped`], a process of it may still run there, so `cleared_copies` leaves `clear`
+/// uncalled and writes the replay's line and [`kept_copies_line`] through `say`. It then returns
+/// [`Ended::Stream`] with the exit code [`cleared`] gives for a worktree it keeps, so the row's
+/// worktrees are removed behind it. For every other end it calls `clear` and returns `ran`.
+///
+/// # Errors
+///
+/// `ran`'s own error, and [`Ended::Fault`] with the path and the error where `clear` fails, for
+/// another reason than a missing directory, behind a row that ran.
+pub(super) fn cleared_copies(
+    ran: Result<Vec<String>, Ended>,
+    copies: &Path,
+    tip: &Text,
+    replaying: bool,
+    say: impl Fn(&str) -> Result<(), Exit>,
+    clear: impl FnOnce() -> io::Result<()>,
+) -> Result<Vec<String>, Ended> {
+    match ran {
+        Err(Ended::Unstopped(code, message)) if replaying => {
+            let said = say(&format!("{NAME}: {message}"));
+            let named = say(&kept_copies_line(copies, tip));
+            Err(Ended::Stream(failed(said.and(named), code)))
+        }
+        ran => match clear() {
+            Err(error) if error.kind() != io::ErrorKind::NotFound && ran.is_ok() => {
+                Err(Ended::Fault(format!("{}: {error}", shown(copies))))
+            }
+            _ => ran,
+        },
+    }
 }
 
 /// How the checks of a tip ended where their worktree is removed.

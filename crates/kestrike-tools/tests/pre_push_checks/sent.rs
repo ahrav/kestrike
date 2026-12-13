@@ -643,10 +643,12 @@ fn a_root_tip_that_no_bound_reaches_is_scanned_alone() {
 
 /// The clone holds no ref of `origin`. Where it holds the remote commit of the line, that commit bounds
 /// the range and the commits above it are scanned. The second arm differs in the remote id alone, a
-/// commit the clone lacks: no bound names a commit, and the push is refused before any scan.
+/// commit the clone lacks: no bound names a commit, and the push is refused before any scan. The
+/// tips hold the chaos ledger, so the plan reads the sent commits of the second arm's line.
 #[test]
 fn the_remote_commit_of_a_line_bounds_the_range_where_the_clone_holds_it() {
     let fx = Fixture::new();
+    contract(&fx);
     fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
     let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
     let middle = fx.commit(&[("crates/plain.rs", "edited twice\n")]);

@@ -3,14 +3,16 @@
 //! worktree was made at, and the paths of the judges' digest with the tree of the pushed tip.
 //! Sparse patterns, a checkout filter and a checkout hook of the clone give a worktree other
 //! entries than its commit holds, so each arm of the replay's row starts only behind this
-//! comparison.
+//! comparison. A process that a checkout started can outlive the checkout and write the
+//! worktree behind the comparison, so [`faithful`] also writes a copy of what it compared, from
+//! the bytes it hashed, and the row replays that copy.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Component, Path};
 
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -21,6 +23,7 @@ use crate::json::{self, Value};
 use crate::ownership::ignored;
 use crate::text::Text;
 
+use super::shown;
 use super::worktree::{Ended, git_read, unlinked};
 
 /// The directory the replay copies whole, and the directory of it whose entries are the receipts.
@@ -30,9 +33,16 @@ const RECEIPTS: &str = "chaos/receipts";
 /// The mode Git writes for a tree, a directory of a commit.
 const TREE: &str = "040000";
 
+/// The mode Git writes for a regular file that its owner can execute.
+const EXECUTABLE: &str = "100755";
+
 /// Each listed entry of a commit's tree by its path: its mode as Git writes it, and its object
 /// id. A listing with trees holds each directory at mode [`TREE`] beside the blobs.
 type Held = BTreeMap<String, (String, String)>;
+
+/// A file [`same`] compared with its commit: its path, whether the commit's mode is an
+/// executable's, and the bytes that hashed to the commit's blob.
+type Compared = (String, bool, Vec<u8>);
 
 /// `faithful` returns `Ok(Ok(()))` when the replay's inputs in the worktree `tree` are those of
 /// their commits. `chaos/receipts` is a directory of `records` and of `tree`. The inventory of
@@ -48,18 +58,25 @@ type Held = BTreeMap<String, (String, String)>;
 /// base `records` is the base and `judged` the tip, whose digest entries the hook has given the
 /// base's worktree: that overlay is the one place where an arm's worktree holds other entries
 /// than the arm's own commit. `faithful` opens each file once with symlink following disabled
-/// and hashes its raw bytes, the bytes the replay reads, as a Git blob.
+/// and hashes its raw bytes as a Git blob.
+///
+/// Where `copy` names a directory and the comparison passes, `faithful` writes the replay's
+/// inputs there with [`copied`]: a directory at each tree the two listings hold, and at each
+/// blob's path a file of the bytes it hashed to that blob in the one read. `copy` is an empty
+/// directory of the caller's own that no checkout was given, so a process a checkout started
+/// that writes the clone's worktrees leaves the copy as the commits hold it.
 ///
 /// # Errors
 ///
 /// The inner error is a reason that refuses the row: a listing Git refuses or that [`entries`]
 /// refuses, and each refusal of [`whole`] and of [`sourced`]. The outer errors are those of
-/// [`git_read`].
+/// [`git_read`], and [`Ended::Fault`] for a write of the copy that fails.
 pub(super) fn faithful(
     environ: &Environ,
     tree: &Path,
     records: &Text,
     judged: &Text,
+    copy: Option<&Path>,
 ) -> Result<Result<(), String>, Ended> {
     let held = match listed(environ, tree, records, &[CHAOS.to_owned()], WITH_TREES)? {
         Ok(held) => held,
@@ -89,15 +106,70 @@ pub(super) fn faithful(
             Err(reason) => return Ok(Err(reason)),
         }
     }
-    Ok(whole(tree, records, &held)
-        .and_then(|()| sourced(tree, judged, &digest, &sources))
-        .map_err(|reason| {
-            format!(
+    let read = whole(tree, records, &held).and_then(|mut files| {
+        files.extend(sourced(tree, judged, &digest, &sources)?);
+        Ok(files)
+    });
+    let files = match read {
+        Ok(files) => files,
+        Err(reason) => {
+            return Ok(Err(format!(
                 "the checkout differs from its commit: {reason}; the replay runs only on a \
                  checkout that holds its inputs as the commit does, and sparse patterns or a \
                  checkout filter of this clone change them"
-            )
-        }))
+            )));
+        }
+    };
+    if let Some(copy) = copy {
+        let trees = held.iter().chain(&digest);
+        let trees = trees.filter_map(|(path, (mode, _))| (mode == TREE).then_some(path.as_str()));
+        copied(copy, trees, &files)
+            .map_err(|error| Ended::Fault(format!("{}: {error}", shown(copy))))?;
+    }
+    Ok(Ok(()))
+}
+
+/// `copied` makes below `copy` each directory of `trees` at mode 0700 and each file of `files`,
+/// created exclusively with the file's bytes, under the process umask at mode 0777 for an
+/// executable and 0666 otherwise. `copy` is an empty directory, and each directory above a file
+/// is one of `trees`. Each path is one of plain names, so each entry stands below `copy`.
+///
+/// # Errors
+///
+/// The path and the error of a directory creation or of a file creation or write that fails,
+/// and a path that holds a part that is no plain name, ahead of its creation.
+fn copied<'a>(
+    copy: &Path,
+    trees: impl Iterator<Item = &'a str>,
+    files: &[Compared],
+) -> io::Result<()> {
+    let named =
+        |path: &str, error: io::Error| io::Error::new(error.kind(), format!("{path}: {error}"));
+    let below = |path: &str| {
+        let mut parts = Path::new(path).components();
+        if path.is_empty() || !parts.all(|part| matches!(part, Component::Normal(_))) {
+            let part = io::Error::other("the path holds a part that is no name");
+            return Err(named(path, part));
+        }
+        Ok(copy.join(path))
+    };
+    for path in trees {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(below(path)?)
+            .map_err(|error| named(path, error))?;
+    }
+    for (path, executable, bytes) in files {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(if *executable { 0o777 } else { 0o666 })
+            .open(below(path)?)
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(|error| named(path, error))?;
+    }
+    Ok(())
 }
 
 /// The options with which [`listed`] reads each blob at and below its paths, each tree at and
@@ -204,7 +276,7 @@ fn blob_id(bytes: &[u8], like: &str) -> String {
 }
 
 /// `whole` compares the inventory of `tree` at and below `chaos` with `held`, every tree and
-/// every blob of `commit` there.
+/// every blob of `commit` there, and returns each file it compared.
 ///
 /// # Errors
 ///
@@ -213,7 +285,7 @@ fn blob_id(bytes: &[u8], like: &str) -> String {
 /// refusal of [`walked`]; the first blob of `held` that [`same`] refuses or whose receipt
 /// [`evidenced`] refuses; the first tree of `held` where `tree` holds no directory; and the
 /// first entry of `tree` that `held` lacks, a directory with no entry below it included.
-pub(super) fn whole(tree: &Path, commit: &Text, held: &Held) -> Result<(), String> {
+pub(super) fn whole(tree: &Path, commit: &Text, held: &Held) -> Result<Vec<Compared>, String> {
     unlinked(tree, RECEIPTS)?;
     match fs::symlink_metadata(tree.join(RECEIPTS)) {
         Ok(status) if status.is_dir() => (),
@@ -236,11 +308,13 @@ pub(super) fn whole(tree: &Path, commit: &Text, held: &Held) -> Result<(), Strin
     }
     let mut found = BTreeMap::from([(CHAOS.to_owned(), Kind::Directory)]);
     walked(tree, CHAOS, &mut found)?;
+    let mut files = Vec::new();
     for (path, (mode, id)) in held {
         if mode != TREE {
             let bytes = same(tree, commit, path, mode, id)?;
             evidenced(path, &bytes)?;
             found.remove(path);
+            files.push((path.clone(), mode == EXECUTABLE, bytes));
         }
     }
     for (path, (mode, _)) in held {
@@ -252,7 +326,7 @@ pub(super) fn whole(tree: &Path, commit: &Text, held: &Held) -> Result<(), Strin
         }
     }
     match found.first_key_value() {
-        None => Ok(()),
+        None => Ok(files),
         Some((path, Kind::File)) => Err(extra(commit, path)),
         Some((path, Kind::Directory)) => Err(format!(
             "the checkout holds the directory {path}, and the commit {} holds none there",
@@ -342,7 +416,7 @@ pub(super) fn unread(held: &Held, names: &[String]) -> BTreeSet<String> {
 /// directory of [`unread`]. The commit holds a directory or no entry at each directory above a
 /// name, and a file or no entry at the name. `tree` holds a directory at each directory the
 /// commit holds above a name and no entry at the first one the commit lacks, the commit's blob
-/// at a name, and no entry at a name the commit lacks.
+/// at a name, and no entry at a name the commit lacks. `sourced` returns each file it compared.
 ///
 /// # Errors
 ///
@@ -357,7 +431,7 @@ pub(super) fn sourced(
     commit: &Text,
     held: &Held,
     names: &[String],
-) -> Result<(), String> {
+) -> Result<Vec<Compared>, String> {
     let directories: BTreeSet<&str> = names.iter().flat_map(|name| above(name)).collect();
     let below = held
         .keys()
@@ -368,6 +442,7 @@ pub(super) fn sourced(
             short(commit)
         ));
     }
+    let mut files = Vec::new();
     for name in names {
         unlinked(tree, name)?;
         // The first directory above `name` that one of the commit and the checkout holds and
@@ -429,7 +504,10 @@ pub(super) fn sourced(
                     short(commit)
                 ));
             }
-            Some((mode, id)) => drop(same(tree, commit, name, mode, id)?),
+            Some((mode, id)) => {
+                let bytes = same(tree, commit, name, mode, id)?;
+                files.push((name.clone(), mode == EXECUTABLE, bytes));
+            }
             None => match fs::symlink_metadata(tree.join(name)) {
                 Err(error) if ignored(&error) => (),
                 Err(error) => return Err(format!("{name}: {error}")),
@@ -441,7 +519,7 @@ pub(super) fn sourced(
             return Err(reason);
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 fn extra(commit: &Text, path: &str) -> String {
@@ -506,7 +584,7 @@ fn walked(tree: &Path, directory: &str, found: &mut BTreeMap<String, Kind>) -> R
 /// and the path and the error of a read that fails.
 fn same(tree: &Path, commit: &Text, path: &str, mode: &str, id: &str) -> Result<Vec<u8>, String> {
     match mode {
-        "100644" | "100755" => (),
+        "100644" | EXECUTABLE => (),
         "120000" => return Err(linked(path)),
         _ => {
             return Err(format!(

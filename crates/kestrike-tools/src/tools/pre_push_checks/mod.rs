@@ -56,6 +56,7 @@
 //! end with the failed checks. 2 is every other refusal before the checks, named by a `pre-push: ` line:
 //! a scratch directory that another user can reach by ownership, a write bit or a link, a malformed ref
 //! line, a ref line whose sent commits no bound limits or that takes the push past that count, a
+//! ref line whose remote commit this clone lacks at a tip without the chaos ledger, a
 //! Git read that exits nonzero (subject to the presence-test, `git cat-file blob` and `git merge-base`
 //! rules below, and to the rule above for `git remote get-url origin`), Git output
 //! that is not UTF-8, a tree entry or a raw diff record of a form Git's manual does not give,
@@ -63,8 +64,10 @@
 //! where Git cannot start for the removal; 2 is also signal handlers that cannot be installed and a
 //! checkout's top that cannot be made absolute, each named by a `pre-push-checks: ` line.
 //! The presence test of a line's remote commit, `git cat-file -e`, reads a nonzero exit as a commit
-//! this clone lacks. The tool then compares the
-//! line against the tip's merge base with `origin/main`. The tool reads the Verus inventory and the
+//! this clone lacks. At a tip that holds `chaos/ledger.json` the tool then compares the
+//! line against the tip's merge base with `origin/main`, and the rows that compare with the remote
+//! commit refuse it. At a tip without the ledger no row compares with that commit, so the plan
+//! refuses the line with exit 2 and names the ref to fetch. The tool reads the Verus inventory and the
 //! links registry with `git cat-file blob` and changed Rust files with a batch read. If
 //! `git cat-file blob` exits nonzero or the batch returns no bytes for a file,
 //! the tool lists the file's entry in that commit's tree with `git ls-tree`: a path with no entry and a

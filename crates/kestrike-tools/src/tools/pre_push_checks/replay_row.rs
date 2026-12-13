@@ -1,12 +1,18 @@
 //! The receipt replay's row makes one worktree at each base, gives it the tip's judged sources
 //! and keeps it to the row's end. A checkout runs the clone's hooks and filters, which can write
-//! any worktree of the clone. Once the row's last checkout has returned,
-//! [`fidelity::faithful`] checks the tip's worktree and each base's against their commits. The
-//! row then replays the tip and each base in those worktrees and compares their diagnostics.
+//! any worktree of the clone, and a process one of them starts can write on behind the
+//! checkout. Once the row's last checkout has returned, [`fidelity::faithful`] checks the tip's
+//! worktree and each base's against their commits and writes each arm's copy: the replay's
+//! inputs, from the bytes the check hashed to the commits' blobs. The copies stand in a
+//! directory the row makes behind its last checkout, which is no worktree of the clone and
+//! which no checkout was given. The row then replays the tip and each base in those copies and
+//! compares their diagnostics, so each replay reads what its commits hold whatever a writer
+//! does to a worktree behind the check.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::fd::AsFd;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
@@ -15,10 +21,10 @@ use crate::git;
 use crate::hook::{Check, LAUNCHER, Plan, short};
 use crate::text::Text;
 
-use super::super::{cancel, fidelity, said, say};
+use super::super::{cancel, fidelity, said, say, shown};
 use super::{
-    Ended, SELF_IMAGE, add, cleared, comparison, ended, fresh_base, in_history, judged_alike,
-    labelled, make_tree, remove,
+    Ended, SELF_IMAGE, add, cleared, cleared_copies, comparison, ended, fresh_base, in_history,
+    judged_alike, labelled, make_tree, remove,
 };
 
 /// `label` prefixes the base's output lines and refusal reasons. `tree` is the base's worktree,
@@ -29,20 +35,34 @@ struct Base<'a> {
     tree: PathBuf,
 }
 
-/// `row` runs the receipt replay of `tip` in its worktree `tree` against the base of each ref
-/// line that selected it, and returns the reasons that refuse the push. `command` is the command
-/// the hook announces.
+/// What the row made, and what may still run in it where a step ends the row.
+#[derive(Default)]
+struct Made<'a> {
+    /// Each base whose worktree the row made.
+    bases: Vec<Base<'a>>,
+    /// The index of the base whose `git worktree add` runs, kept where that add ends the row.
+    adding: Option<usize>,
+    /// The directory of the arms' copies, once the row has made it.
+    copies: Option<PathBuf>,
+    /// Whether a replay runs in a copy, kept where that replay ends the row.
+    replaying: bool,
+}
+
+/// `row` runs the receipt replay of `tip`, whose worktree is `tree`, against the base of each
+/// ref line that selected it, and returns the reasons that refuse the push. `command` is the
+/// command the hook announces.
 ///
 /// 1. The row checks the tip's worktree against `tip` before preparing any base and returns the
 ///    refusal reason if the check fails.
 /// 2. For each ref line the row names the base, reads a new ref's base against the remote,
 ///    makes the base's worktree and gives it the tip's judged sources.
-/// 3. The row checks the tip's worktree against `tip` again, and then each base's worktree
-///    against the base's commit and the tip's judged sources. A refusal of step 2 or of this
-///    step ends the row before either arm is replayed.
-/// 4. The row replays the tip, and then each base in the worktree step 3 read.
+/// 3. The row makes the directory of the copies. It checks the tip's worktree against `tip`
+///    again, and then each base's worktree against the base's commit and the tip's judged
+///    sources, and each check that passes writes the arm's copy. A refusal of step 2 or of
+///    this step ends the row before either arm is replayed.
+/// 4. The row replays the tip in its copy, and then each base in the copy step 3 wrote.
 ///
-/// [`removed`] removes each base's worktree on every way out of the row.
+/// [`removed`] removes the copies and each base's worktree on every way out of the row.
 ///
 /// # Errors
 ///
@@ -54,26 +74,23 @@ pub(super) fn row(
     tip: &Text,
     command: &str,
 ) -> Result<Vec<String>, Ended> {
-    let environ = plan.environ();
-    let (mut bases, mut busy) = (Vec::new(), None);
-    let ran = replayed(plan, tree, tip, command, &mut bases, &mut busy);
-    removed(environ, ran, &bases, busy)
+    let mut made = Made::default();
+    let ran = replayed(plan, tree, tip, command, &mut made);
+    removed(plan.environ(), ran, &made, tip)
 }
 
-/// `replayed` leaves the bases' worktrees in place for [`removed`]. It records each base whose
-/// worktree it made in `bases`. While a checkout or a replay runs in the worktree of a base,
-/// `busy` holds that base's index, and `busy` keeps the index where that step ends the row.
+/// `replayed` leaves the copies and the bases' worktrees in place for [`removed`] and records
+/// them in `made`.
 fn replayed<'a>(
     plan: &'a Plan,
     tree: &Path,
     tip: &Text,
     command: &str,
-    bases: &mut Vec<Base<'a>>,
-    busy: &mut Option<usize>,
+    made: &mut Made<'a>,
 ) -> Result<Vec<String>, Ended> {
     let environ = plan.environ();
     let at_tip = |reason: String| format!("{command}: tip {}: {reason}", short(tip));
-    if let Err(reason) = fidelity::faithful(environ, tree, tip, tip)? {
+    if let Err(reason) = fidelity::faithful(environ, tree, tip, tip, None)? {
         return Ok(vec![at_tip(reason)]);
     }
     let pairs = plan.comparisons(tip, Check::Replay);
@@ -96,22 +113,29 @@ fn replayed<'a>(
             unready[line] = Some(format!("{label}: {reason}"));
             continue;
         }
-        match checked_out(environ, tree, tip, base, &label, bases, busy)? {
+        match checked_out(environ, tree, tip, base, &label, made)? {
             Ok(at) => ready.push((line, at)),
             Err(reason) => unready[line] = Some(format!("{label}: {reason}")),
         }
     }
+    if made.bases.is_empty() && !unready.is_empty() {
+        return Ok(unready.into_iter().flatten().collect());
+    }
+    let copies = make_tree(tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
+    made.copies = Some(copies.clone());
+    let tip_copy = arm(copies.join("tip"))?;
+    let base_copy = |at: usize| copies.join(format!("base-{at}"));
     let mut refused = Vec::new();
-    if !bases.is_empty() {
-        match fidelity::faithful(environ, tree, tip, tip)? {
-            Err(reason) => refused.push(at_tip(reason)),
-            Ok(()) => {
-                for &(line, at) in &ready {
-                    let base = &bases[at];
-                    if let Err(reason) = fidelity::faithful(environ, &base.tree, base.commit, tip)?
-                    {
-                        unready[line] = Some(format!("{}: {reason}", base.label));
-                    }
+    match fidelity::faithful(environ, tree, tip, tip, Some(&tip_copy))? {
+        Err(reason) => refused.push(at_tip(reason)),
+        Ok(()) => {
+            for &(line, at) in &ready {
+                let base = &made.bases[at];
+                let copy = arm(base_copy(at))?;
+                let checked =
+                    fidelity::faithful(environ, &base.tree, base.commit, tip, Some(&copy))?;
+                if let Err(reason) = checked {
+                    unready[line] = Some(format!("{}: {reason}", base.label));
                 }
             }
         }
@@ -120,7 +144,9 @@ fn replayed<'a>(
     if !refused.is_empty() {
         return Ok(refused);
     }
-    let (read, code) = replay(environ, tree, command, SELF_IMAGE)?;
+    made.replaying = true;
+    let (read, code) = replay(environ, &tip_copy, command, SELF_IMAGE)?;
+    made.replaying = false;
     let report = read
         .as_ref()
         .map_err(String::clone)
@@ -130,10 +156,10 @@ fn replayed<'a>(
         Ok(report) => {
             for (_, at) in ready {
                 cancel::check().map_err(Ended::Cancelled)?;
-                let base = &bases[at];
-                *busy = Some(at);
-                let (read, code) = replay(environ, &base.tree, &base.label, &base.label)?;
-                *busy = None;
+                let base = &made.bases[at];
+                made.replaying = true;
+                let (read, code) = replay(environ, &base_copy(at), &base.label, &base.label)?;
+                made.replaying = false;
                 let held =
                     read.and_then(|text| comparison::report(Check::Replay, &text, Some(code)));
                 match held {
@@ -162,8 +188,8 @@ fn replayed<'a>(
     Ok(failures)
 }
 
-/// On `Ok(Ok(at))`, `bases[at]` identifies the base worktree that passed `judged_alike`. `busy`
-/// holds that index while `git worktree add` runs.
+/// On `Ok(Ok(at))`, `made.bases[at]` identifies the base worktree that passed `judged_alike`.
+/// `made.adding` holds that index while `git worktree add` runs.
 ///
 /// # Errors
 ///
@@ -177,29 +203,28 @@ fn checked_out<'a>(
     tip: &Text,
     base: &'a Text,
     label: &str,
-    bases: &mut Vec<Base<'a>>,
-    busy: &mut Option<usize>,
+    made: &mut Made<'a>,
 ) -> Result<Result<usize, String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
     if let Err(reason) = in_history(environ, base, tip)? {
         return Ok(Err(reason));
     }
     let tree = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
-    let at = bases.len();
-    bases.push(Base {
+    let at = made.bases.len();
+    made.bases.push(Base {
         label: label.to_owned(),
         commit: base,
         tree: tree.clone(),
     });
-    *busy = Some(at);
+    made.adding = Some(at);
     match add(environ, &tree, base) {
         Err(Ended::Git(error)) => {
-            *busy = None;
+            made.adding = None;
             return Ok(Err(format!("checkout failed: {error}")));
         }
         added => added?,
     }
-    *busy = None;
+    made.adding = None;
     let marker = Check::Replay
         .row()
         .held
@@ -221,20 +246,30 @@ fn checked_out<'a>(
     }
 }
 
+/// `arm` makes `copy`, the directory of one arm's copy, at mode 0700 and returns it.
+fn arm(copy: PathBuf) -> Result<PathBuf, Ended> {
+    match DirBuilder::new().mode(0o700).create(&copy) {
+        Ok(()) => Ok(copy),
+        Err(error) => Err(Ended::Fault(format!("{}: {error}", shown(&copy)))),
+    }
+}
+
+/// `replay` runs the replay in `copy`, one arm's copy, with its standard output on an unlinked
+/// file there, and returns that output and the replay's exit.
 fn replay(
     environ: &Environ,
-    tree: &Path,
+    copy: &Path,
     capture_label: &str,
     start_label: &str,
 ) -> Result<(Result<String, String>, i32), Ended> {
-    let file = comparison::capture(tree)
+    let file = comparison::capture(copy)
         .map_err(|error| Ended::Fault(format!("{capture_label}: {error}")))?;
     let args = &Check::Replay.row().argv[LAUNCHER.len()..];
     let started = git::spawned(environ, SELF_IMAGE, |image| {
         image
-            .arg(tree)
+            .arg(copy)
             .args(args)
-            .current_dir(tree)
+            .current_dir(copy)
             .process_group(0)
             .stdout(file.try_clone()?);
         Ok(())
@@ -244,20 +279,29 @@ fn replay(
     Ok((comparison::text(file), code))
 }
 
-/// `busy` identifies the base whose cleanup receives the `Unstopped` or `Unadded` error. When
-/// `busy` is `None`, `removed` preserves an incoming `Unstopped` or `Unadded` error across all
-/// base cleanup attempts.
+/// `removed` removes the directory of the copies and then each base's worktree, the last made
+/// first, and returns `ran` or the first failure of a removal behind a row that ran.
+///
+/// A replay that ended the row as [`Ended::Unstopped`] may still run in a copy:
+/// [`cleared_copies`] then keeps the copies and gives the exit code, so each worktree is
+/// removed. `made.adding` identifies the base whose cleanup receives the `Unstopped` or
+/// `Unadded` error of its `git worktree add`. For every other base, `removed` preserves an
+/// incoming `Unstopped` or `Unadded` error across the cleanup attempts.
 fn removed(
     environ: &Environ,
     mut ran: Result<Vec<String>, Ended>,
-    bases: &[Base<'_>],
-    busy: Option<usize>,
+    made: &Made<'_>,
+    tip: &Text,
 ) -> Result<Vec<String>, Ended> {
-    for (at, base) in bases.iter().enumerate().rev() {
+    if let Some(copies) = &made.copies {
+        let clear = || fs::remove_dir_all(copies);
+        ran = cleared_copies(ran, copies, tip, made.replaying, say, clear);
+    }
+    for (at, base) in made.bases.iter().enumerate().rev() {
         let remove = || remove(environ, &base.tree);
         let clear = || fs::remove_dir_all(&base.tree);
         let running = matches!(ran, Err(Ended::Unstopped(..) | Ended::Unadded(..)));
-        ran = if running && busy != Some(at) {
+        ran = if running && made.adding != Some(at) {
             // The original `Unstopped` or `Unadded` error takes precedence over a cleanup
             // error for this base.
             let _ = cleared(

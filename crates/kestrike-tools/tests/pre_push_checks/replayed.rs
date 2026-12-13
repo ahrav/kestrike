@@ -105,14 +105,15 @@ fn a_new_stale_or_failed_receipt_refuses_at_an_equal_count() {
 }
 
 /// A replay that exits with a scratch error refuses the push at the tip and at the base. The
-/// replay resolves a relative `TMPDIR` in its own worktree: `chaos` lies inside the replayed tree,
-/// and `scratch` exists in the tip's tree alone.
+/// replay resolves a relative `TMPDIR` in the directory it runs in, its arm's copy: `chaos` lies
+/// inside the replayed tree, and `chaos/scratch/../..` names the copy's own directory where the
+/// copy holds `chaos/scratch`, as the tip's alone does.
 #[test]
 fn an_incomplete_or_erroring_replay_refuses() {
     let mut fx = Fixture::new();
     contract(&fx);
     let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
-    let tip = fx.commit(&[("chaos/survey.md", "s\n\n"), ("scratch/keep", "k\n")]);
+    let tip = fx.commit(&[("chaos/survey.md", "s\n\n"), ("chaos/scratch/keep", "k\n")]);
     for (parent, expected) in [
         (
             "chaos",
@@ -122,7 +123,7 @@ fn an_incomplete_or_erroring_replay_refuses() {
             ),
         ),
         (
-            "scratch",
+            "chaos/scratch/../..",
             format!(
                 "refs/heads/x: remote base {}: incomplete replay output or unexpected exit Some(1)",
                 &stale[..12]
@@ -1492,8 +1493,8 @@ fn a_checkout_that_omits_a_directory_above_a_judged_source_refuses_the_replay() 
     assert_eq!(fx.worktrees(), 1);
 }
 
-/// The pre-push hook checks out each replayed base once, so the worktree it verifies is the
-/// worktree it replays.
+/// The pre-push hook checks out each replayed base once, so the worktree it checks is the
+/// worktree whose copy it replays.
 #[test]
 fn each_base_is_checked_out_once_for_its_check_and_its_replay() {
     let fx = Fixture::new();
@@ -1548,4 +1549,170 @@ fn a_base_checkout_that_rewrites_the_tip_s_inputs_refuses_before_either_replay()
     assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
     assert!(checkouts(&log, &clean).len() > 1, "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
+}
+
+/// `outliving` gives the fixture's clone a `post-checkout` hook that starts a writer at the
+/// replay row's checkout of `base`, the second checkout of that commit, since the contract
+/// check's row makes the first. The writer closes the hook's streams, so the checkout returns
+/// without it, and waits for a gate file. It then runs `write`, a shell text that reads `$log`
+/// and `$base_tree`, the worktree of that checkout, and makes the returned file once `write`
+/// has succeeded. A `git` first on `PATH` makes the gate file where the tool lists the tree of
+/// `gate` at `chaos` with its trees, the first read of the check of that commit's worktree, and
+/// holds that read until the returned file stands, for ten seconds at most. The check of each
+/// arm ahead of `gate` in the row has passed by then, and no replay has started.
+fn outliving(fx: &Fixture, base: &str, gate: &str, write: &str) -> std::path::PathBuf {
+    let (opened, written) = (fx.temp.join("gate"), fx.temp.join("written"));
+    let then = format!(
+        "[ \"$2\" = {base} ] || exit 0\n\
+         [ \"$(grep -c '^{base} ' \"$log\")\" -eq 2 ] || exit 0\n\
+         base_tree=$PWD\n\
+         (\n\
+         n=0\n\
+         until [ -e '{opened}' ]; do\n\
+         n=$((n + 1))\n\
+         [ \"$n\" -le 3000 ] || exit 0\n\
+         sleep 0.01\n\
+         done\n\
+         {write} && : > '{written}'\n\
+         ) < /dev/null > /dev/null 2>&1 &\n",
+        opened = opened.display(),
+        written = written.display(),
+    );
+    hooked(fx, &then);
+    fx.wrap_git_around(&format!(
+        "case \" $* \" in\n\
+         *\" ls-tree \"*\" -r -t {gate} -- chaos \"*)\n\
+         : > '{opened}'\n\
+         n=0\n\
+         until [ -e '{written}' ] || [ \"$n\" -ge 1000 ]; do n=$((n + 1)); sleep 0.01; done\n\
+         ;;\n\
+         esac",
+        opened = opened.display(),
+        written = written.display(),
+    ));
+    written
+}
+
+/// `emptied` holds where the directory of the row's worktrees and copies holds no entry.
+fn emptied(fx: &Fixture) -> bool {
+    let mut entries = fs::read_dir(fx.top.join("target/pre-push.d")).expect("the directory lists");
+    entries.next().is_none()
+}
+
+/// The refusal of the tip's diagnostic as new at `reference` against `base`.
+fn new_at(reference: &str, base: &str) -> String {
+    format!(
+        "refs/heads/{reference}: remote base {}: new: {UNBUILT}",
+        &base[..12]
+    )
+}
+
+/// The line that counts one diagnostic at the tip and none at `base` for `reference`.
+fn one_new(reference: &str, base: &str) -> String {
+    format!(
+        "pre-push: {REPLAY}: refs/heads/{reference}: remote base {}: diagnostics: tip 1, base 0\n",
+        &base[..12]
+    )
+}
+
+/// A `post-checkout` hook starts a writer that outlives the row's checkout of the base. Once
+/// the tip's worktree has passed its check, the writer gives it the base's run record, with
+/// which a replay of that worktree prints no diagnostic. The tip is replayed from the copy its
+/// check wrote, so its replay prints the diagnostic of the tip's commit and the push is refused
+/// for it.
+#[test]
+fn a_writer_that_outlives_a_checkout_changes_no_input_of_the_tip_s_replay() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let write = format!(
+        "tip=$(sed -n 's/^{stale} //p' \"$log\" | head -n 1) && \
+         printf '%s' '{RUN}' > \"$tip/chaos/runs/run/run.json\""
+    );
+    let written = outliving(&fx, &clean, &clean, &write);
+    let run = fx.push(&[(&stale, &clean)]);
+    assert!(written.exists(), "the writer wrote: {}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(refused(&run), [new_at("x", &clean)], "{}", run.stderr);
+    assert!(run.stderr.contains(&one_new("x", &clean)), "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        format!("chaos-receipt-replay: {UNBUILT}\n{}", completion(1)),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(fx.worktrees(), 1);
+    assert!(emptied(&fx), "the copies and the worktrees are removed");
+}
+
+/// A `post-checkout` hook starts a writer that outlives the row's checkout of one ref's base.
+/// Once that base's worktree has passed its check, the writer gives it the tip's run record,
+/// with which a replay of that worktree prints the tip's diagnostic as a line the base holds.
+/// The base is replayed from the copy its check wrote, so its replay prints no diagnostic and
+/// both refs refuse the tip's as new.
+#[test]
+fn a_writer_that_outlives_a_checkout_changes_no_input_of_a_base_s_replay() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let other = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let write = "printf '%s' '{}' > \"$base_tree/chaos/runs/run/run.json\"";
+    let written = outliving(&fx, &clean, &other, write);
+    let input =
+        format!("HEAD {stale} refs/heads/one {clean}\nHEAD {stale} refs/heads/two {other}\n");
+    let run = finished(fx.start(&input));
+    assert!(written.exists(), "the writer wrote: {}", run.stderr);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(
+        refused(&run),
+        [new_at("one", &clean), new_at("two", &other)],
+        "{}",
+        run.stderr
+    );
+    for (reference, base) in [("one", &clean), ("two", &other)] {
+        assert!(
+            run.stderr.contains(&one_new(reference, base)),
+            "{}",
+            run.stderr
+        );
+    }
+    assert_eq!(fx.worktrees(), 1);
+    assert!(emptied(&fx), "the copies and the worktrees are removed");
+}
+
+/// An updated ref whose old tip this clone lacks, at a tip whose tree keeps its receipts and
+/// holds neither the ledger nor the judges' library, selects no row that compares with the old
+/// tip. The plan refuses the push before any scan or check, whichever commit the merge base
+/// with `origin/main` is, and names the fetch. The same tip over an old tip the clone holds,
+/// whose tree holds no ledger either, is planned and runs no replay.
+#[test]
+fn an_old_tip_this_clone_lacks_refuses_a_tip_that_keeps_receipts_without_the_ledger() {
+    let fx = Fixture::new();
+    contract(&fx);
+    fx.git(&["rm", "-q", "--", "chaos/ledger.json", JUDGES]);
+    let bare = fx.commit(&[]);
+    let tip = fx.commit(&[("unrelated", "u\n")]);
+    let held = |path: &str| !fx.git(&["ls-tree", &tip, "--", path]).is_empty();
+    assert!(held("chaos/receipts/fences/row.json") && !held("chaos/ledger.json"));
+    fx.git(&["update-ref", "refs/remotes/origin/main", &bare]);
+    let run = fx.push(&[(&tip, &bare)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(!run.stderr.contains(REPLAY), "{}", run.stderr);
+    let lacked = "1".repeat(40);
+    for main in [&bare, &tip] {
+        fx.git(&["update-ref", "refs/remotes/origin/main", main]);
+        fx.clear();
+        let run = fx.push(&[(&tip, &lacked)]);
+        assert_eq!(run.code, Some(2), "{}", run.stderr);
+        assert_eq!(
+            run.stderr,
+            format!(
+                "pre-push: {tip}: the commit it replaces at refs/heads/x was not read: this \
+                 clone lacks {lacked}, which the destination holds there; fetch refs/heads/x \
+                 from the destination and push again\n"
+            )
+        );
+        assert!(fx.ran().is_empty(), "{:?}", fx.ran());
+        assert_eq!(fx.worktrees(), 1);
+    }
 }
