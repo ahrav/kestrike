@@ -6,6 +6,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::paths::tests::{Scratch, names_in, private_dir};
+use crate::process::tests::{UNSTARTED, sole_waiter};
 use crate::process_support::Pinned;
 use crate::tla_check::recorded_support::{case_of, object_of, rows, text_of};
 
@@ -1459,79 +1460,81 @@ fn eio() -> io::Error {
     io::Error::from_raw_os_error(libc::EIO)
 }
 
-/// The start of a fixture's panic under a SIGCHLD action that has the kernel reap the child.
-const UNWAITED: &str = "the fixture starts no child under the SIGCHLD action of its test process";
+/// A fixture starts its child through a `Spawn`: [`Command::spawn`] in the cases, and a
+/// stand-in that counts its calls in
+/// [`the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn`].
+type Spawn = fn(&mut Command) -> io::Result<Child>;
 
-/// # Panics
-///
-/// `sole_waiter` panics if this process ignores SIGCHLD or carries `SA_NOCLDWAIT`, with
-/// [`UNWAITED`] and the sentence of [`process::refuse_ignored_sigchld`]: the kernel would then
-/// reap a fixture's child, and the child's id could name another process. It panics the same
-/// way if the action cannot be read.
-fn sole_waiter() {
-    if let Err(reason) = process::refuse_ignored_sigchld() {
-        panic!("{UNWAITED}: {reason}");
-    }
+fn sleeper() -> Child {
+    sleeper_by(Command::spawn)
 }
 
-/// `sleeper` calls [`sole_waiter`] ahead of its spawn, so the id of the child it returns names
-/// that child until a wait of the case reaps it.
-fn sleeper() -> Child {
+fn sleeper_by(spawn: Spawn) -> Child {
     sole_waiter();
-    Command::new("/usr/bin/sleep")
+    let mut command = Command::new("/usr/bin/sleep");
+    command
         .arg("30")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("sleep starts")
+        .stderr(Stdio::null());
+    spawn(&mut command).expect("sleep starts")
 }
 
-/// Under an ignored SIGCHLD the kernel reaps each child as it ends, and the child's id can then
-/// name another process. The case reruns itself alone under `env --ignore-signal=CHLD`. There
-/// each of the three fixtures whose child a case pins by its id panics with [`UNWAITED`] and the
-/// sentence of the ignored action, and the rerun then has no child: its wait for any child
-/// answers `ECHILD`. The case holds what a fixture returns through that wait, so a `sleep` that
-/// `sleeper` or `trapped` had started would answer the wait as a child that runs or stands in
-/// its trace stop.
+/// Under an ignored SIGCHLD the kernel reaps each untraced child as it ends, and the child's id
+/// can then name another process.
 #[test]
 fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     const ROLE: &str = "KESTRIKE_TLC_CHILD_FIXTURE_REAP_ROLE";
-    if crate::restart::started_again(ROLE).is_none() {
-        let mut role = Command::new("/usr/bin/env");
-        role.args(["--ignore-signal=CHLD", "--"])
-            .arg(std::env::current_exe().unwrap());
-        crate::restart::rerun(
-            role,
-            module_path!(),
-            "the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn",
-            ROLE,
+    const COUNTED: &str = "the case counts the spawn";
+    static SPAWNS: AtomicUsize = AtomicUsize::new(0);
+    fn counted(_: &mut Command) -> io::Result<Child> {
+        SPAWNS.fetch_add(1, Ordering::Relaxed);
+        Err(io::Error::other(COUNTED))
+    }
+    let fixtures: [(&str, fn()); 3] = [
+        ("sleeper", || drop(sleeper_by(counted))),
+        ("ended_witness", || drop(ended_witness_by(counted))),
+        ("trapped", || drop(trapped_by(counted))),
+    ];
+    let names = fixtures.map(|(name, _)| name);
+    let observed = fixtures.map(|(name, fixture)| {
+        let panic = std::panic::catch_unwind(fixture).err();
+        let text = panic.and_then(|panic| panic.downcast::<String>().ok());
+        let spawns = SPAWNS.swap(0, Ordering::Relaxed);
+        (name, text.map(|text| *text), spawns)
+    });
+    if crate::restart::started_again(ROLE).is_some() {
+        let refused = format!("{UNSTARTED}: {}", process::SIGCHLD_IGNORED);
+        let left = process::answered(libc::P_ALL, 0, libc::WNOHANG);
+        assert_eq!(
+            (observed, left.map_err(|error| error.raw_os_error())),
+            (
+                names.map(|name| (name, Some(refused.clone()), 0)),
+                Ok(process::Held::Gone)
+            ),
+            "each fixture's panic and spawn count under the ignored action, and the wait for any child"
         );
         return;
     }
-    type Fixture = fn() -> Box<dyn std::any::Any>;
-    let fixtures: [(&str, Fixture); 3] = [
-        ("sleeper", || Box::new(sleeper())),
-        ("ended_witness", || Box::new(ended_witness())),
-        ("trapped", || Box::new(trapped())),
-    ];
-    let returned = fixtures.map(|(name, fixture)| (name, std::panic::catch_unwind(fixture)));
-    let mut status = 0;
-    // SAFETY: `waitpid` writes the status through a pointer to a live local.
-    let found = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
-    let childless = found == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
-    let panics = returned.map(|(name, returned)| {
-        let text = returned
-            .err()
-            .and_then(|panic| panic.downcast::<String>().ok());
-        (name, text.map(|text| *text))
+    let reached = observed.map(|(name, text, spawns)| {
+        let counted = text.is_some_and(|text| text.contains(COUNTED));
+        (name, counted, spawns)
     });
-    let refused = format!("{UNWAITED}: {}", process::SIGCHLD_IGNORED);
-    let names = ["sleeper", "ended_witness", "trapped"];
     assert_eq!(
-        (panics, childless),
-        (names.map(|name| (name, Some(refused.clone()))), true),
-        "each fixture's panic, and whether the wait for any child answered ECHILD: it returned {found}"
+        reached,
+        names.map(|name| (name, true, 1)),
+        "whether each fixture panicked on the counted spawn, and its count, under the waitable action"
+    );
+    let mut role = Command::new("/usr/bin/env");
+    role.args(["--ignore-signal=CHLD", "--"])
+        .arg(std::env::current_exe().unwrap());
+    crate::restart::rerun(
+        role,
+        module_path!(),
+        "the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn",
+        ROLE,
     );
 }
 
@@ -1600,14 +1603,13 @@ fn assert_joined(error: &io::Error, later: &io::Error) {
     assert!(text.ends_with(&eio().to_string()), "{text}");
 }
 
-/// `ended_witness` calls [`sole_waiter`] ahead of its spawn of `/usr/bin/true` and returns the
-/// child with its pin once the pin reads it as ended. The child stands unreaped at the return.
 fn ended_witness() -> (Child, Pinned) {
+    ended_witness_by(Command::spawn)
+}
+
+fn ended_witness_by(spawn: Spawn) -> (Child, Pinned) {
     sole_waiter();
-    let witness = Command::new("/usr/bin/true")
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("true starts");
+    let witness = spawn(Command::new("/usr/bin/true").stdin(Stdio::null())).expect("true starts");
     let pin = Pinned::child(&witness);
     let exited = || Ok(pin.ended().then_some(()));
     let exited = process::polled(REAP, process::POLL, &|| false, exited);
@@ -2026,9 +2028,11 @@ fn a_java_unreaped_with_no_kept_error_times_out_at_the_shorter_of_its_limit_and_
     }
 }
 
-/// `trapped` calls [`sole_waiter`] ahead of its spawn, so the id its pin opens names the traced
-/// child until a wait of the case reaps it.
 fn trapped() -> (Child, Pinned) {
+    trapped_by(Command::spawn)
+}
+
+fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
     use std::os::unix::process::CommandExt;
 
     sole_waiter();
@@ -2037,7 +2041,7 @@ fn trapped() -> (Child, Pinned) {
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
     // async-signal-safe.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
-    let child = command.spawn().unwrap();
+    let child = spawn(&mut command).unwrap();
     let pin = Pinned::child(&child);
     let id = child.id();
     process::polled(Duration::from_secs(5), process::POLL, &|| false, || {

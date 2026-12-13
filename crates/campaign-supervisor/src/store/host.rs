@@ -505,12 +505,45 @@ impl NewDir {
         step::call(Step::Unlink, || {
             let flags = libc::O_RDONLY | libc::O_DIRECTORY;
             let listing = sys::open_beneath(&self.held, c".", flags, 0)?;
-            if !emptied(&listing, TREE_DEPTH + 1)? {
-                return Ok(());
-            }
+            let listed = emptied(&listing, TREE_DEPTH + 1)?;
             match held_parent(path)? {
-                Some((parent, name)) => unnamed(&parent, &name, &listing),
+                Some((parent, name)) => unnamed(&parent, &name, listing, listed),
                 None => Ok(()),
+            }
+        })
+    }
+
+    /// `regular_files` counts regular files in the held directory even if
+    /// another entry takes its name. It returns `None` when an entry is a
+    /// directory, symlink, or special file.
+    pub fn regular_files(&self) -> io::Result<Option<u64>> {
+        step::call(Step::List, || {
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+            let listing = sys::open_beneath(&self.held, c".", flags, 0)?;
+            let mut buffer = vec![0; LISTED];
+            let mut files = 0_u64;
+            loop {
+                let filled = sys::entries(&listing, &mut buffer)?;
+                if filled == 0 {
+                    return Ok(Some(files));
+                }
+                for (name, kind) in sys::typed(&buffer[..filled]) {
+                    if name == b"." || name == b".." {
+                        continue;
+                    }
+                    let regular = match kind {
+                        libc::DT_REG => true,
+                        libc::DT_UNKNOWN => {
+                            let name = CString::new(name).map_err(io::Error::other)?;
+                            sys::regular(&listing, &name)?
+                        }
+                        _ => false,
+                    };
+                    if !regular {
+                        return Ok(None);
+                    }
+                    files += 1;
+                }
             }
         })
     }
@@ -949,11 +982,40 @@ fn removed(parent: &fs::File, name: &CStr) -> io::Result<()> {
             Err(error) => Err(error),
         };
     }
-    drop(top);
     if !kind.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
-    remove_dir(parent, name, TREE_DEPTH + 1)
+    let dir = opened_known(parent, name, (status.dev(), status.ino()))?;
+    drop(top);
+    match dir {
+        Some(dir) => {
+            let listed = emptied(&dir, TREE_DEPTH + 1)?;
+            unnamed(parent, name, dir, listed)
+        }
+        None => Ok(()),
+    }
+}
+
+/// `opened_known` opens the directory `name` of `parent` for a removal's
+/// walk, or returns `None` when `parent` has no entry `name`.
+///
+/// # Errors
+///
+/// `opened_known` returns an error of kind `Other` when the directory
+/// it opens at `name` has another identity than `known`.
+fn opened_known(parent: &fs::File, name: &CStr, known: (u64, u64)) -> io::Result<Option<fs::File>> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir = match sys::open_beneath(parent, name, flags, 0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        dir => dir?,
+    };
+    let opened = dir.metadata()?;
+    if (opened.dev(), opened.ino()) != known {
+        return Err(io::Error::other(
+            "another directory took the name of the directory the removal read",
+        ));
+    }
+    Ok(Some(dir))
 }
 
 /// `held_parent` returns an open parent directory and the final
@@ -999,10 +1061,8 @@ fn remove_dir(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         dir => dir?,
     };
-    if !emptied(&dir, depth)? {
-        return Ok(());
-    }
-    unnamed(parent, name, &dir)
+    let listed = emptied(&dir, depth)?;
+    unnamed(parent, name, dir, listed)
 }
 
 /// Removes every entry of the open directory `dir` and returns whether
@@ -1031,9 +1091,16 @@ fn emptied(dir: &fs::File, depth: usize) -> io::Result<bool> {
 }
 
 /// `unnamed` removes `name` from `parent` when `name` identifies the
-/// open, empty directory `dir`.
-fn unnamed(parent: &fs::File, name: &CStr, dir: &fs::File) -> io::Result<()> {
+/// open directory `dir` and `listed` says that `dir` is empty.
+///
+/// # Errors
+///
+/// `unnamed` returns an error of kind `Other` when `listed` is false and
+/// `name` still identifies `dir`.
+fn unnamed(parent: &fs::File, name: &CStr, dir: fs::File, listed: bool) -> io::Result<()> {
     let drained = dir.metadata()?;
+    // The lookup of the name takes the descriptor number `dir` gives up.
+    drop(dir);
     match sys::identity(parent, name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Ok(named) if named == (drained.dev(), drained.ino()) => {}
@@ -1043,6 +1110,11 @@ fn unnamed(parent: &fs::File, name: &CStr, dir: &fs::File) -> io::Result<()> {
             ));
         }
         Err(error) => return Err(error),
+    }
+    if !listed {
+        return Err(io::Error::other(
+            "a directory's listing ended with ENOENT while the directory keeps its name",
+        ));
     }
     gone(sys::rmdir(parent, name))
 }
@@ -1055,6 +1127,25 @@ pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
 /// relative to the open directory.
 #[derive(Debug)]
 pub struct HeldDir(fs::File);
+
+/// `SubDir` holds the directory found by [`HeldDir::directory`] open with
+/// `O_PATH`. The handle keeps the directory's inode from reuse, so an
+/// equal identity at a later read of a name gives this directory.
+#[derive(Debug)]
+pub struct SubDir {
+    held: fs::File,
+    identity: (u64, u64),
+}
+
+impl SubDir {
+    pub fn identity(&self) -> (u64, u64) {
+        self.identity
+    }
+}
+
+fn staged(name: &super::Name) -> io::Result<CString> {
+    CString::new(format!(".{}.tmp", name.as_str())).map_err(io::Error::other)
+}
 
 impl HeldDir {
     /// # Errors
@@ -1105,7 +1196,7 @@ impl HeldDir {
 
     pub fn replace(&self, name: &super::Name, bytes: &[u8]) -> io::Result<()> {
         use std::io::Write;
-        let staged = CString::new(format!("{}.tmp", name.as_str())).map_err(io::Error::other)?;
+        let staged = staged(name)?;
         gone(sys::unlink(&self.0, &staged))?;
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
         let mut file = sys::open_beneath(&self.0, &staged, flags, 0o600)?;
@@ -1115,6 +1206,14 @@ impl HeldDir {
         step::call(Step::Rename, || {
             sys::rename(&self.0, &staged, &self.0, name, false)
         })?;
+        let written = file.metadata()?;
+        let published = step::call(Step::Check, || sys::identity(&self.0, name))?;
+        if published != (written.dev(), written.ino()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "another file took the staged name ahead of its rename",
+            ));
+        }
         self.sync()
     }
 
@@ -1122,31 +1221,49 @@ impl HeldDir {
         step::call(Step::Unlink, || gone(sys::unlink(&self.0, name.as_c_str())))
     }
 
+    pub fn clear_staged(&self, name: &super::Name) -> io::Result<()> {
+        let staged = staged(name)?;
+        step::call(Step::Unlink, || gone(sys::unlink(&self.0, &staged)))
+    }
+
     pub fn sync(&self) -> io::Result<()> {
         step::call(Step::Sync, || self.0.sync_all())
     }
 
-    pub fn identity(&self) -> io::Result<(u64, u64)> {
-        let status = step::call(Step::Stat, || self.0.metadata())?;
-        Ok((status.dev(), status.ino()))
-    }
-
-    pub fn directory(&self, name: &super::Name) -> io::Result<Option<(u64, u64)>> {
-        let found = step::call(Step::Check, || sys::directory(&self.0, name.as_c_str()));
-        match found {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Ok(None) => Err(io::Error::new(
+    /// `directory` resolves `name` beneath the held directory and opens
+    /// the entry with `O_PATH`. It returns `None` when the held directory
+    /// has no entry `name`.
+    ///
+    /// # Errors
+    ///
+    /// `directory` returns `InvalidData` when `name` resolves to a
+    /// non-directory entry.
+    pub fn directory(&self, name: &super::Name) -> io::Result<Option<SubDir>> {
+        let found = step::call(Step::Check, || {
+            let flags = libc::O_PATH | libc::O_NOFOLLOW;
+            let held = match sys::open_beneath(&self.0, name.as_c_str(), flags, 0) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                held => held?,
+            };
+            let status = held.metadata()?;
+            Ok(Some((held, status)))
+        })?;
+        let Some((held, status)) = found else {
+            return Ok(None);
+        };
+        if !status.is_dir() {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{} is no directory", name.as_str()),
-            )),
-            found => found,
+            ));
         }
+        let identity = (status.dev(), status.ino());
+        Ok(Some(SubDir { held, identity }))
     }
 
-    pub fn opened(&self, name: &super::Name) -> io::Result<(u64, u64)> {
-        let dir = step::call(Step::Open, || sys::open_dir_below(&self.0, name.as_c_str()))?;
-        let status = step::call(Step::Stat, || dir.metadata())?;
-        Ok((status.dev(), status.ino()))
+    pub fn readable(&self, dir: &SubDir) -> io::Result<()> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+        step::call(Step::Open, || sys::open_beneath(&dir.held, c".", flags, 0)).map(drop)
     }
 
     pub fn create_dir(&self, name: &super::Name) -> io::Result<()> {
@@ -1154,8 +1271,14 @@ impl HeldDir {
         self.sync()
     }
 
-    pub fn remove_tree(&self, name: &super::Name) -> io::Result<()> {
-        step::call(Step::Unlink, || removed(&self.0, name.as_c_str()))
+    pub fn remove_dir(&self, name: &super::Name, dir: &SubDir) -> io::Result<()> {
+        step::call(Step::Unlink, || {
+            let Some(listing) = opened_known(&self.0, name.as_c_str(), dir.identity)? else {
+                return Ok(());
+            };
+            let listed = emptied(&listing, TREE_DEPTH + 1)?;
+            unnamed(&self.0, name.as_c_str(), listing, listed)
+        })
     }
 }
 

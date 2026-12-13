@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# The lane disables POSIX mode because Bash can lose the timeout on `read -t` in POSIX mode.
+set +o posix
+if shopt -qo posix; then
+  printf 'rust-lane.sh: POSIX mode stays on behind `set +o posix`; a timed read of the lane can lose its timeout there\n' >&2
+  exit 2
+fi
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
@@ -63,6 +69,17 @@ case ${1:-} in
     if [[ $EVIDENCE/ == */../* || -L $EVIDENCE ]]; then
       printf '%s: the evidence path is a symbolic link or holds a `..` step: %s\n' "$1" "$EVIDENCE" >&2
       exit 2
+    fi
+    # Cargo and rustup resolve a relative CARGO_HOME from their working directories. The lane anchors a nonempty
+    # relative CARGO_HOME to its physical starting directory so Cargo and rustup resolve the same home in every
+    # working directory.
+    if [[ -n ${CARGO_HOME:-} && $CARGO_HOME != /* ]]; then
+      CARGO_HOME_ANCHOR=$(pwd -P 2> /dev/null && printf .) && [[ $CARGO_HOME_ANCHOR == /*$'\n.' ]] || {
+        printf '%s: the starting directory does not resolve, so the relative CARGO_HOME has no anchor: %s\n' "$1" "$CARGO_HOME" >&2
+        exit 2
+      }
+      CARGO_HOME_ANCHOR=${CARGO_HOME_ANCHOR%$'\n.'}
+      export CARGO_HOME=${CARGO_HOME_ANCHOR%/}/$CARGO_HOME
     fi
     ;;
 esac
@@ -183,6 +200,7 @@ on_signal() {
     return
   fi
   trap '' TERM INT
+  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$CHILD" ]; then
     record=''
@@ -227,6 +245,8 @@ deadline() {
 
 fail() {
   echo "::error::$1"
+  # Under `noclobber`, `fail` unlinks an earlier failure.txt so the redirect can create the file.
+  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/failure.txt"
   printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   exit 1
@@ -327,19 +347,33 @@ target_dir() {
 # runner class that runs the lane, and these lines are that measure for the runner of the job. A command that
 # fails states its seconds ahead of the last lines of its file.
 step() {
-  local name=$1 code=0 began=$SECONDS limit=
+  local name=$1 code=0 began=$SECONDS limit= log=
   shift
   if [ "$1" = deadline ]; then
     limit=$2
     [ "$limit" != --drain ] || limit=$3
   fi
-  "$@" > "$EVIDENCE/$name.txt" 2>&1 || code=$?
+  if { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null; then
+    "$@" >&"$log" 2>&1 {log}>&- || code=$?
+  else
+    log='' code=1
+  fi
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
-    [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
-    tail -n 40 "$EVIDENCE/$name.txt"
+    if [ "$code" -eq 124 ]; then
+      [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
+      printf '124\n' > "$EVIDENCE/exit.txt"
+    fi
+    if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
+      echo "$name: $name.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines"
+    elif [ ! -f "/proc/self/fd/$log" ]; then
+      echo "$name: the log this step opened is not a regular file; the lane prints none of its lines"
+    else
+      tail -n 40 "/proc/self/fd/$log" || echo "$name: the lane could not read the log it opened"
+    fi
     fail "$name failed; see $name.txt in the evidence"
   }
+  exec {log}>&-
 }
 
 # Records the selected install's identities: the compilers its archives name,
@@ -1090,6 +1124,10 @@ tsan() {
     [ -f "$report" ] && grep -qF -- "$TSAN_FRAME" "$report" && grep -qE -- "$TSAN_ACCESS" "$report" && found=found
   done
   printf '%s\t%s\t%s\n' "$TSAN_CONTROL" "$code" "$found" > "$EVIDENCE/controls.txt"
+  if [ "$code" -eq 125 ]; then
+    printf '125\n' > "$EVIDENCE/exit.txt"
+    fail "the exit of the ThreadSanitizer control $TSAN_CONTROL was not read (125) with its report $found; a control passes on its own nonzero exit alone; see control.txt and tsan-control/"
+  fi
   if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
     [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
     fail "the ThreadSanitizer control $TSAN_CONTROL exited $code with its report $found; it must exit nonzero inside its deadline with '$TSAN_RACE' in $TSAN_FRAME at storage/gate.rs in a report file; see control.txt and tsan-control/"
@@ -1370,6 +1408,10 @@ miri_controls() {
     found=absent
     ! grep -qF -- "$diagnostic" "$EVIDENCE/control-$n.txt" || found=found
     printf '%s\t%s\t%s\n' "$id" "$code" "$found" >> "$EVIDENCE/controls.txt"
+    if [ "$code" -eq 125 ]; then
+      printf '125\n' > "$EVIDENCE/exit.txt"
+      fail "the exit of the Miri control $id was not read (125); a control passes on its own nonzero exit alone; see control-$n.txt"
+    fi
     if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$found" != found ]; then
       [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
       fail "the Miri control $id exited $code without the diagnostic '$diagnostic'; see control-$n.txt"
@@ -1489,8 +1531,9 @@ kani_setup() {
   # environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
     CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}"
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
+    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_HOST_@}" "${!CARGO_PROFILE_@}" \
+    "${!CARGO_ALIAS_@}"
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_HOST_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | cut -d= -f1 | sort | tr '\n' ' ')
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
@@ -1520,7 +1563,10 @@ kani() {
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
-    "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock"
+    "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
+    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
+  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+  set -o noclobber
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1571,15 +1617,19 @@ kani() {
     --evidence "$EVIDENCE"
   judged recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
     --output "$EVIDENCE/cargo-config.json"
+  # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
+  bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
   # `cargo kani list` builds the package under Kani and writes kani-list.json in its directory. The lane removes that
   # file first, so the listing it judges is the one this step wrote.
-  rm -f crates/kestrike/kani-list.json
-  step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
-  [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
-  mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
+  [ "$listed" -eq 0 ] || rm -f crates/kestrike/kani-list.json
+  [ "$listed" -eq 0 ] \
+    || step list deadline 20m env -C crates/kestrike CARGO_TARGET_DIR="$KANI_TARGET" cargo kani list --format json
+  [ "$listed" -eq 0 ] || [ -f crates/kestrike/kani-list.json ] || fail "cargo kani list wrote no kani-list.json"
+  [ "$listed" -eq 0 ] || mv crates/kestrike/kani-list.json "$EVIDENCE/kani-list.json"
   # A listing whose harnesses differ from the declaration credits no batch, so the run goes to the judgment, which
   # refuses it by name.
-  bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
+  [ "$listed" -eq 0 ] \
+    || bash scripts/tool.sh judge-kani inventory --evidence "$EVIDENCE" > "$EVIDENCE/inventory.txt" 2>&1 || listed=0
   # The declaration's CBMC arguments close each command: Kani passes everything
   # after --cbmc-args through, so no Kani option may follow them.
   judged cbmc bash scripts/tool.sh judge-kani arguments
@@ -1636,7 +1686,7 @@ kani() {
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
   lock_check
-  cp Cargo.lock "$EVIDENCE/Cargo.lock"
+  cat Cargo.lock > "$EVIDENCE/Cargo.lock"
   code=0
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
@@ -1674,9 +1724,6 @@ kani_compare() {
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
 
-# The patched checker is built once per nightly, recipe and patch set (each
-# patch's name and digest, since the identity records patches by name) under
-# the runner's cache, then checked against its identity before each run.
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and
 # links every bitcode file under its target/*/deps, so each case runs in its
 # own copy beside the package: kernels/ holds no build state and the manifest
@@ -1691,7 +1738,7 @@ genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
   rm -f "$EVIDENCE/cargo-config.json"
-  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
+  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
@@ -2138,6 +2185,9 @@ campaign_fuzz() {
   deadline 10m "$exe" --fuzz planted --artifacts "$EVIDENCE/campaign-control" -- \
     "$EVIDENCE/campaign-seeds/upload.input" > "$EVIDENCE/campaign-control.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  if [ "$code" -eq 124 ] || [ "$code" -eq 125 ]; then
+    fail "the wrong-byte control ended with $code, the deadline's stop (124) or an exit that was not read (125); a control passes on its own nonzero exit alone; see campaign-control.txt"
+  fi
   bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \
     || fail "the wrong-byte control did not audit before it aborted nonzero"
   target_run campaign "$exe" "$CAMPAIGN_SECONDS" 65536
