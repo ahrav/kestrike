@@ -29,10 +29,15 @@ pub const SNIFFED: usize = 8000;
 /// The bytes of a line that [`passes`] reads on either side of a token.
 const NEAR: usize = 120;
 
-/// The directories the rule leaves unread beside the tree's own frozen list: the chaos tree and
-/// the chaos tools' recorded cases, which a chaos receipt binds by digest.
-const HELD: [&str; 3] = [
-    "chaos/",
+/// The paths the rule leaves unread beside the tree's own frozen list, which a chaos receipt binds
+/// by digest: the readiness claim, the ledger, the receipts, the run evidence, the judges' cases
+/// and the chaos tools' recorded cases.
+const HELD: [&str; 7] = [
+    "chaos/READINESS.md",
+    "chaos/ledger.json",
+    "chaos/receipts/",
+    "chaos/runs/",
+    "chaos/tests/",
     "crates/kestrike-tools/tests/chaos_recorded/",
     "crates/kestrike-tools/tests/chaos_contract_streams/",
 ];
@@ -194,8 +199,10 @@ static LISTING: LazyLock<Regex> = LazyLock::new(|| {
 /// covers as [`under`] reads it: the entry without its trailing slashes names the path or a
 /// directory above it.
 pub fn exempt(path: &[u8], frozen: &[Text]) -> bool {
-    HELD.iter().any(|held| path.starts_with(held.as_bytes()))
-        || under(&Text::from_os(OsStr::from_bytes(path)), frozen)
+    HELD.iter().any(|held| match held.as_bytes() {
+        [.., b'/'] => path.starts_with(held.as_bytes()),
+        file => path == file,
+    }) || under(&Text::from_os(OsStr::from_bytes(path)), frozen)
 }
 
 /// `known` holds for a path whose `issue` member passes.

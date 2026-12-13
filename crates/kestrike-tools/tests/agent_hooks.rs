@@ -560,18 +560,18 @@ fn the_staged_scan_reads_the_changed_files_of_the_index() {
 fn the_staged_scan_reads_a_file_moved_out_of_an_unread_path() {
     let repo = Repo::new("tracker-moved");
     let reference = reference(297);
-    fs::create_dir_all(repo.path.join("chaos/loop")).expect("the directory is made");
+    fs::create_dir_all(repo.path.join("chaos/runs")).expect("the directory is made");
     repo.stage(
-        "chaos/loop/log.md",
+        "chaos/runs/log.md",
         &format!("a long first line of the log\nset at {reference}\n"),
     );
     repo.commit();
     repo.git(&["config", "diff.renames", "true"]);
-    repo.git(&["mv", "chaos/loop/log.md", "log.md"]);
+    repo.git(&["mv", "chaos/runs/log.md", "log.md"]);
     let done = run(repo.tracker_scan().arg("--staged"));
     assert_eq!(done.code, Some(1), "{done}");
     assert_eq!(done.stdout, format!("log.md:2: {reference}\n"), "{done}");
-    repo.git(&["mv", "log.md", "chaos/loop/log.md"]);
+    repo.git(&["mv", "log.md", "chaos/runs/log.md"]);
     let done = run(repo.tracker_scan().arg("--staged"));
     assert_eq!((done.code, done.stdout.as_str()), (Some(0), ""), "{done}");
 }
@@ -599,15 +599,15 @@ fn the_tracker_scan_skips_the_chaos_tree_and_the_frozen_paths() {
             run(&mut command)
         };
         let line = format!("set at {}\n", reference(297));
-        for name in ["chaos/loop", "tools/frozen"] {
+        for name in ["chaos/runs", "tools/frozen"] {
             fs::create_dir_all(repo.path.join(name)).expect("the directory is made");
         }
         let project = format!(
-            "frozen_paths:\n  - tools/frozen/\n\n  # a later entry\n  - tools/pinned.rs\nnote: {line}"
+            "frozen_paths:\n  - chaos/project.yaml\n  - tools/frozen/\n\n  # a later entry\n  - tools/pinned.rs\nnote: {line}"
         );
         repo.stage("chaos/project.yaml", &project);
         for name in [
-            "chaos/loop/log.md",
+            "chaos/runs/log.md",
             "chaos/READINESS.md",
             "tools/frozen/run.rs",
             "tools/pinned.rs",

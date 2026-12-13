@@ -1,6 +1,6 @@
 # Chaos finding audit: ks-escape-2075, record-loop-1
 
-Note of 2026-11-24T20:00Z, added after the review of pull request blotter pull request 2126 and no part of
+Note of 2026-11-24T20:00Z, added after the review of the escape-chaos-scenario-rehearsal change and no part of
 the auditor's report: the run figures, digests and receipts in this record are those of
 build `3b9e5e9f1598`, which stand at commit `caded992b`. `chaos/runs/` and
 `chaos/receipts/` then held runs of build `7899890b4d5f` under the same ids, with the same
@@ -105,11 +105,11 @@ record shows the hold reading the open cutoff. The break keeps its verdict witho
   its violation, and 500 passing runs once the listing declares a pass
   (`chaos/judges/core/common.py`, `witnessed`). At a build where the defect is gone and the
   history still declares the violation, each run of the scenario would be invalid, never
-  held. How a fix of #298 is shown `fixed` under this row, with or without a change of the
+  held. How a fix of several-extent-fill-promised is shown `fixed` under this row, with or without a change of the
   history's declaration, is the owner's question for rule 8; it does not affect this break.
 - The class of the finding is the owner's: the row's sources include
   `storage::readiness` ALLOCATION-READY, which the history's own documentation says reads the
-  other way for this history (OQ-12 of #297, as `keyops.rs` and the earlier finding quote it).
+  other way for this history (OQ-12 of chaos-contract, as `keyops.rs` and the earlier finding quote it).
 
 ## Not checked
 

@@ -243,7 +243,11 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
     ]
     .map(Text::from);
     for path in [
-        "chaos/loop/log.md",
+        "chaos/READINESS.md",
+        "chaos/ledger.json",
+        "chaos/receipts/fences/a.json",
+        "chaos/runs/upload-live/run.json",
+        "chaos/tests/README.md",
         "crates/kestrike-tools/tests/chaos_recorded/ledger.json",
         "crates/kestrike-tools/tests/chaos_contract_streams/a.rs",
         "tools/frozen/run.rs",
@@ -257,6 +261,9 @@ fn the_paths_the_rule_leaves_unread_and_the_members_it_passes() {
         "tools/other.rs",
         "tools/pinned.rs.bak",
         "notes/chaos/a.md",
+        "chaos/loop/log.md",
+        "chaos/interview.md",
+        "chaos/ledger.json.bak",
         "tools/bare-old/run.rs",
     ] {
         assert!(!exempt(path.as_bytes(), &frozen), "{path}");

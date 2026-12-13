@@ -2,7 +2,7 @@
 
 Receipts of record on the branch that makes the runs again
 (`chaos/loop/stops/scenario-rows-1210.md`). Request: say how the three run and receipt
-pairs of `ks-escape-2075` leave the tree, and which record of the fix of #298 replaces
+pairs of `ks-escape-2075` leave the tree, and which record of the fix of several-extent-fill-promised replaces
 them. Written with the commit that retires the other twelve pairs. The amendment of
 20:02 UTC to the answer of the owner's delegate of 11 December 2026 at 18:36 UTC, both
 recorded outside the repository and relayed by the maintainers, keeps the four receipts
@@ -15,7 +15,7 @@ stop.
 Three runs of `ks-escape-2075` stand in the tree with six receipts that read stale.
 The rows those receipts record match the rows of `chaos/ledger.json` at no tree read
 for this note, the import `bf21339884be` among them, and the row change of 10 December
-2026 (`951725f4c226`, on `main` in the merge of #2402) changed those rows again.
+2026 (`951725f4c226`, on `main` in the merge of judges-tests-move-rust) changed those rows again.
 `chaos/loop/stops/scenario-rows-1210.md` states the measurement under "The finding":
 
 | Run id | Mode, defect | Build | Receipts and outcomes |
@@ -35,7 +35,7 @@ each push whose range changes a path under `chaos/`. The five `stale-probe` line
 fences hold the render as well, under `chaos/loop/stops/app-identity-1212.md`, so an
 answer to this stop alone renders no claim.
 
-The pairs cannot be made again as the other twelve were. The fix of #298 is on `main`:
+The pairs cannot be made again as the other twelve were. The fix of several-extent-fill-promised is on `main`:
 the history `k9-placement-across-close` expects a pass
 (`crates/kestrike/src/net/world_tests/histories/keyops.rs`), so a live run on an archive
 of the head is expected to hold `ks-no-fill-admitted-after-close`, where both live runs
@@ -105,7 +105,7 @@ texts that note names change at the next freeze.
 This section holds
 the answer of the owner's delegate, the side session, of 13 December 2026 at 04:28 UTC, recorded outside the repository, under the overseer's ruling of 03:13.
 The overseer is the campaign's maintainer who rules in the owner's place for this run.
-The maintainers relayed its text to the helper session of #1613 that wrote this
+The maintainers relayed its text to the helper session of cells-start-scan-parses that wrote this
 section, and the owner did not write it. The answer names
 `record-escape-live-1125b`, `record-escape-judged-open-1125b` and
 `record-loop-1-1125b`, with their receipt directories, for retirement, set down for
@@ -126,11 +126,11 @@ their receipts record. `chaos/loop/findings/retired-evidence-digests.md` holds t
 finding with each digest. It stays open, and this retirement does not close it.
 
 The answer takes none of the three options as written. No run is made, no status
-changes and no record of the fix of #298 replaces the pairs. The second half of this
+changes and no record of the fix of several-extent-fill-promised replaces the pairs. The second half of this
 stop's request, which record of the fix replaces them, has no answer here, and
 `chaos/loop/stops/2075-fix-record.md` still asks it.
 
-**The fix of #298 is unmeasured.** No run of `ks-escape-2075` was made on an archive of
+**The fix of several-extent-fill-promised is unmeasured.** No run of `ks-escape-2075` was made on an archive of
 the head, in the remake of the other twelve pairs or since. So no record under this
 contract shows what the fixed build gives: the tree holds no receipt that reads
 `ks-no-fill-admitted-after-close` held for a build with the fix, and none that reads it
