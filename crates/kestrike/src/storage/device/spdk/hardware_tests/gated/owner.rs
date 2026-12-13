@@ -39,6 +39,7 @@ use super::super::cell::owner::{CellRig, Cut, FORM, Opened, Refused, Shape, vari
 use super::super::cell::shape::Planner;
 use super::super::cell::state;
 use super::ops::{Memory, Wire};
+use super::relay::Relayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
@@ -128,7 +129,7 @@ pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
 /// `Inside` adapts the rig's capped driver for the cache and reports the reservation pair, volume binding, and stop
 /// status.
 pub(crate) trait Inside<'a, R: CellRig<'a>> {
-    type Disk: Disk;
+    type Inner: Disk;
 
     /// Both timeouts are microseconds of the turn clock.
     fn limits(&self) -> ReservationLimits;
@@ -144,9 +145,9 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     /// `unproven` returns true when `rig` records a driver stop it could not prove.
     fn unproven(&self, rig: &R) -> bool;
 
-    fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Self::Disk;
+    fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner>;
 
-    fn unwrap(&mut self, disk: Self::Disk) -> R::Disk;
+    fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk;
 }
 
 /// The device rig's adapter hands the rig's capped driver to the cache unchanged.
@@ -162,7 +163,7 @@ impl Direct {
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
-    type Disk = Capped<SpdkDisk<'l>>;
+    type Inner = SpdkDisk<'l>;
 
     fn limits(&self) -> ReservationLimits {
         self.limits
@@ -193,11 +194,11 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
         rig.unstopped || rig.registration.is_some()
     }
 
-    fn wrap(&mut self, capped: Self::Disk, _: Pair) -> Self::Disk {
+    fn wrap(&mut self, capped: Capped<SpdkDisk<'l>>, _: Pair) -> Capped<SpdkDisk<'l>> {
         capped
     }
 
-    fn unwrap(&mut self, disk: Self::Disk) -> Self::Disk {
+    fn unwrap(&mut self, disk: Capped<SpdkDisk<'l>>) -> Capped<SpdkDisk<'l>> {
         disk
     }
 }
@@ -1067,7 +1068,10 @@ where
             return Err(ConnectError::Attach(refused));
         }
         match rig.borrow_mut().driver() {
-            Ok(capped) => Ok((inside.borrow_mut().wrap(capped, pair), pair)),
+            Ok(capped) => {
+                let capped = inside.borrow_mut().wrap(capped, pair);
+                Ok((Relayed::over(capped), pair))
+            }
             Err(refused) => {
                 let stop = match (refused.unproven, refused.stop) {
                     (true, what) => {
@@ -1108,8 +1112,8 @@ where
         Box::new(BootClock::default()),
         (&mut status, started),
     );
-    let stop = |disk| {
-        let capped = inside.borrow_mut().unwrap(disk);
+    let stop = |disk: Relayed<W::Inner>| {
+        let capped = inside.borrow_mut().unwrap(disk.into_capped());
         rig.borrow_mut().stop_driver(capped)
     };
     let tenure = match recovered {

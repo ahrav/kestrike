@@ -611,6 +611,7 @@ struct Core {
     gone: bool,
     latch: bool,
     latch_pick: bool,
+    latch_read: Option<usize>,
     quiesce: QuiesceMode,
     /// The block size the geometry reports.
     block_size: u32,
@@ -903,6 +904,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         gone: false,
         latch: false,
         latch_pick: false,
+        latch_read: None,
         // EBS's block size, so reads end at a record's last sector rather than its last unit.
         block_size: SECTOR as u32,
         quiesce: QuiesceMode::AllReturned,
@@ -1930,6 +1932,11 @@ unsafe impl Disk for SimDisk {
             match posted.provenance {
                 Provenance::Device { op, .. } => {
                     core.delivered[slot(op)] += 1;
+                    let reads = core.delivered[slot(Operation::Read)];
+                    let latched = |nth: &mut usize| op == Operation::Read && *nth == reads;
+                    if core.latch_read.take_if(latched).is_some() {
+                        core.gone = true;
+                    }
                     core.capture(Captured::Delivered {
                         token: posted.completion.token,
                         status: posted.completion.status,
@@ -2613,6 +2620,11 @@ impl SimControl {
 
     pub(crate) fn latch_gone_at_pick(&self) {
         self.0.borrow_mut().latch_pick = true;
+    }
+
+    /// The device latches loss while delivering the `nth` read completion.
+    pub(crate) fn latch_gone_at_read(&self, nth: usize) {
+        self.0.borrow_mut().latch_read = Some(nth);
     }
 
     /// While the device is present, `Reach::Withheld` makes each submit fail with `NotVerified` before it consumes

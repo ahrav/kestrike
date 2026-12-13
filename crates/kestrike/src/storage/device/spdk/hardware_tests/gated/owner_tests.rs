@@ -68,7 +68,7 @@ impl Doubled {
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Doubled {
-    type Disk = Capped<Reserving>;
+    type Inner = Reserving;
 
     fn limits(&self) -> ReservationLimits {
         self.limits
@@ -2051,7 +2051,7 @@ struct Shifting {
 }
 
 impl<'a> Inside<'a, Sim<'a>> for Shifting {
-    type Disk = Capped<Reserving>;
+    type Inner = Reserving;
 
     fn limits(&self) -> ReservationLimits {
         match self.reads.replace(self.reads.get() + 1) {
@@ -3068,7 +3068,7 @@ impl<'a> CellRig<'a> for Replanned<'a> {
 }
 
 impl<'a> Inside<'a, Replanned<'a>> for Doubled {
-    type Disk = Capped<Reserving>;
+    type Inner = Reserving;
 
     fn limits(&self) -> ReservationLimits {
         Inside::<Sim<'a>>::limits(self)
@@ -3568,4 +3568,91 @@ fn control_a_gated_tenure_over_the_recorded_suffix_or_an_unread_device_keeps_its
         Opened::Warm,
         "the next tenure loads the checkpoint the held one kept: {successor:?}"
     );
+}
+
+/// When the inner driver latches loss during delivery of a bring-up read, the tenure must preserve the named checkpoint. Restart `n` latches the loss at its `n`th read, and the first restart that delivers fewer reads than `n` is the control with no loss.
+#[test]
+fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_keeps_the_checkpoint_named()
+ {
+    use crate::storage::device::sim::SimControl;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _drivers) = rig(&arena);
+    let latch = Rc::new(Cell::new(None::<usize>));
+    let driver = Rc::new(std::cell::RefCell::new(None::<SimControl>));
+    let (armed, handed) = (Rc::clone(&latch), Rc::clone(&driver));
+    rig.watch = Some(Box::new(move |control| {
+        let Some(control) = control else { return };
+        if let Some(nth) = armed.get() {
+            control.latch_gone_at_read(nth);
+        }
+        *handed.borrow_mut() = Some(control.clone());
+    }));
+    let mut doubled = Doubled::new();
+    let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    assert_eq!(fresh.open, Opened::Cold, "{fresh:?}");
+    let mut prior = certified_to_its_end(&setup);
+    assert!(prior.checkpoint.is_some(), "premise: {prior:?}");
+    let read = Operation::Read;
+    let mut held = Vec::new();
+    let (dropping, reads, cleared, ordinal) = loop {
+        let nth = held.len() + 1;
+        assert!(nth < 4096, "premise: a bring-up ends within 4096 reads");
+        latch.set(Some(nth));
+        let ordinal = nth as u64 + 1;
+        let tenured = tenure_of(&mut rig, &mut doubled, &setup, ordinal);
+        let delivered = (driver.borrow().as_ref()).map_or(0, |control| control.delivered(read));
+        let behind = shard_record(&setup);
+        if delivered < nth {
+            break (tenured, delivered, behind, ordinal);
+        }
+        let bumped = ShardRecord {
+            attempts: prior.attempts + 1,
+            ..prior
+        };
+        assert_eq!(
+            (tenured.open, behind),
+            (Opened::Refused, bumped),
+            "a loss latched while read {nth} is delivered leaves the tenure's bump alone: {tenured:?}"
+        );
+        let open = record(&setup, &format!("cell-open.{ordinal}"));
+        held.push((tenured.code, open["fallback"].clone()));
+        prior = behind;
+    };
+    assert_eq!(
+        (held.len(), dropping.open, dropping.code.as_str()),
+        (
+            reads,
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved"
+        ),
+        "control: the restart whose reads end below its latch refuses the load: {dropping:?}"
+    );
+    let dropped = ShardRecord {
+        attempts: prior.attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..prior
+    };
+    assert_eq!(
+        (
+            cleared,
+            &record(&setup, &format!("cell-open.{ordinal}"))["fallback"]
+        ),
+        (dropped, &serde_json::json!("dropped")),
+        "control: with no loss the same bring-up clears the checkpoint by its one write"
+    );
+    let last = held.last().expect("a bring-up delivers a read");
+    assert_eq!(
+        last,
+        &(
+            "MetadataOutcome::Bootstrapping".to_owned(),
+            serde_json::json!("held")
+        ),
+        "the loss latched while the last of {reads} reads is delivered stops the bootstrap with no outcome, and the fallback holds"
+    );
+    latch.set(None);
+    let successor = tenure_of(&mut rig, &mut doubled, &setup, ordinal + 1);
+    assert_eq!(successor.open, Opened::Cold, "{successor:?}");
 }
