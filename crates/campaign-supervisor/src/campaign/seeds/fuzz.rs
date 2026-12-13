@@ -388,13 +388,17 @@ const PENDING: &str = "corpus.swap";
 
 /// The record [`PENDING`] holds, by the inodes of the directories it
 /// names. `Earlier` is the record of an earlier build, which names the
-/// merged directory and leaves the replaced corpus unrecorded.
+/// merged directory and leaves the replaced corpus unrecorded. `Kept`
+/// names the directory that stays at `corpus` while a start or a swap
+/// removes the other corpus directories, and the one it removes at
+/// `corpus.old`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Swap {
     Full { merged: u64, original: u64 },
     Merged(u64),
     Original(u64),
     Earlier(u64),
+    Kept { kept: u64, backup: Option<u64> },
 }
 
 impl Swap {
@@ -404,11 +408,17 @@ impl Swap {
             Self::Merged(merged) => format!("merged {merged}\n"),
             Self::Original(original) => format!("original {original}\n"),
             Self::Earlier(merged) => format!("{merged}\n"),
+            Self::Kept { kept, backup: None } => format!("kept {kept}\n"),
+            Self::Kept {
+                kept,
+                backup: Some(backup),
+            } => format!("kept {kept}\nbackup {backup}\n"),
         }
     }
 
     /// `parsed` reads the lines `merged <inode>` and `original <inode>`,
-    /// either line alone, `<inode>` alone and `<device> <inode>`, each
+    /// either line alone, `kept <inode>` with or without a line
+    /// `backup <inode>`, `<inode>` alone and `<device> <inode>`, each
     /// line ended by one newline. The last two forms give `Earlier`.
     /// Each number must match its parsed `u64`'s `to_string()` output.
     fn parsed(text: &str) -> Option<Self> {
@@ -418,12 +428,23 @@ impl Swap {
         };
         let lines: Vec<&str> = text.strip_suffix('\n')?.split('\n').collect();
         Some(match lines.as_slice() {
-            [merged, original] => Self::Full {
-                merged: number(merged.strip_prefix("merged ")?)?,
-                original: number(original.strip_prefix("original ")?)?,
+            [first, second] => match first.split_once(' ')? {
+                ("merged", merged) => Self::Full {
+                    merged: number(merged)?,
+                    original: number(second.strip_prefix("original ")?)?,
+                },
+                ("kept", kept) => Self::Kept {
+                    kept: number(kept)?,
+                    backup: Some(number(second.strip_prefix("backup ")?)?),
+                },
+                _ => return None,
             },
             [line] => match line.split_once(' ') {
                 Some(("merged", merged)) => Self::Merged(number(merged)?),
+                Some(("kept", kept)) => Self::Kept {
+                    kept: number(kept)?,
+                    backup: None,
+                },
                 Some(("original", original)) => Self::Original(number(original)?),
                 Some((device, inode)) => {
                     number(device)?;
@@ -452,6 +473,9 @@ impl Swap {
             }
             (Self::Merged(named) | Self::Original(named), Some(here), None) => named == here,
             (Self::Earlier(merged), Some(here), _) => merged == here,
+            (Self::Kept { kept, backup }, Some(here), there) => {
+                kept == here && (there.is_none() || there == backup)
+            }
             _ => false,
         }
     }
@@ -514,6 +538,20 @@ fn settled(root: &crate::store::HeldDir) -> io::Result<()> {
     root.sync()
 }
 
+/// `settled_behind` syncs `root` and removes [`PENDING`] where `corpus`
+/// then gives `corpus` and `corpus.old` gives `old`, `None` being a
+/// vacant name.
+fn settled_behind(
+    root: &crate::store::HeldDir,
+    corpus: Option<(u64, u64)>,
+    old: Option<(u64, u64)>,
+) -> io::Result<()> {
+    root.sync()?;
+    unmoved(root, &entry("corpus"), corpus)?;
+    unmoved(root, &entry("corpus.old"), old)?;
+    settled(root)
+}
+
 /// On success, `root` contains `corpus/`. When [`PENDING`] exists,
 /// recovery checks the observed directory inodes against the swap
 /// record.
@@ -532,11 +570,13 @@ fn recovered(root: &Path) -> io::Result<()> {
     };
     let recorded = pending(&held)?;
     let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
+    let stale = held.directory(&new)?;
     let named = |dir: &Option<crate::store::SubDir>| dir.as_ref().map(|dir| dir.identity());
     let inode = |dir: &Option<crate::store::SubDir>| named(dir).map(|(_, inode)| inode);
-    let (here, there) = (inode(&current), inode(&backup));
-    if here.is_some() && here == there {
-        let reason = "corpus and corpus.old name one directory: both names are kept";
+    let (here, there, spare) = (inode(&current), inode(&backup), inode(&stale));
+    let twice = |one: Option<u64>, other: Option<u64>| one.is_some() && one == other;
+    if twice(here, there) || twice(here, spare) || twice(there, spare) {
+        let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
     if recorded.is_some_and(|swap| !swap.names(here, there)) {
@@ -544,42 +584,46 @@ fn recovered(root: &Path) -> io::Result<()> {
             "the corpus directories are other directories than the recorded ones",
         ));
     }
-    let kept = current.as_ref().or(backup.as_ref());
-    if let Some(kept) = kept {
-        held.readable(kept)?;
-    }
-    let restored = current.is_none() && backup.is_some();
-    if restored {
-        if let (None, Some(original)) = (recorded, there) {
-            let restore = Swap::Original(original);
-            held.replace(&entry(PENDING), restore.text().as_bytes())?;
-            unmoved(&held, &old, named(&backup))?;
-        }
-        held.moved(&old, &corpus)?;
-        unmoved(&held, &corpus, named(&backup))?;
-    } else if kept.is_none() {
-        held.create_dir(&corpus)?;
-    }
-    if recorded.is_some() || restored {
-        held.sync()?;
-        unmoved(&held, &corpus, kept.map(|kept| kept.identity()))?;
-        if !restored {
-            unmoved(&held, &old, named(&backup))?;
-        }
-        settled(&held)?;
-    }
-    held.clear_staged(&entry(PENDING))?;
-    if let Some(stale) = held.directory(&new)? {
-        if Some(stale.identity()) == kept.map(|kept| kept.identity()) {
-            let reason = "corpus.new names the corpus the start keeps";
+    let Some(kept) = current.as_ref().or(backup.as_ref()) else {
+        if stale.is_some() {
+            let reason = "the root holds corpus.new and no corpus: corpus.new is kept";
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
-        held.remove_dir(&new, &stale)?;
+        held.create_dir(&corpus)?;
+        return held.clear_staged(&entry(PENDING));
+    };
+    held.readable(kept)?;
+    let restored = current.is_none();
+    if restored {
+        if recorded.is_none() {
+            let restore = Swap::Original(kept.identity().1);
+            held.replace(&entry(PENDING), restore.text().as_bytes())?;
+        }
+        unmoved(&held, &old, Some(kept.identity()))?;
+        held.moved(&old, &corpus)?;
+        unmoved(&held, &corpus, Some(kept.identity()))?;
     }
-    match (&current, &backup) {
-        (Some(_), Some(backup)) => held.remove_dir(&old, backup),
-        _ => Ok(()),
+    let removal = backup.as_ref().filter(|_| !restored);
+    if recorded.is_some() || restored || removal.is_some() || stale.is_some() {
+        let cleanup = Swap::Kept {
+            kept: kept.identity().1,
+            backup: removal.map(|removal| removal.identity().1),
+        };
+        match recorded == Some(cleanup) {
+            true => held.sync()?,
+            false => held.replace(&entry(PENDING), cleanup.text().as_bytes())?,
+        }
+        unmoved(&held, &corpus, Some(kept.identity()))?;
+        unmoved(&held, &old, removal.map(|removal| removal.identity()))?;
+        if let Some(stale) = &stale {
+            held.remove_dir(&new, stale)?;
+        }
+        if let Some(removal) = removal {
+            held.remove_dir(&old, removal)?;
+        }
+        settled_behind(&held, Some(kept.identity()), None)?;
     }
+    held.clear_staged(&entry(PENDING))
 }
 
 fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
@@ -609,6 +653,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let stood = Some(original.identity());
     unmoved(&held, &current, stood)?;
     if named(&candidate)? != install {
+        unmoved(&held, &old, None)?;
         settled(&held)?;
         return Err(foreign("corpus.new"));
     }
@@ -617,9 +662,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     if let Err(failed) = held.moved(&candidate, &current) {
         if held.moved(&old, &current).is_ok() {
             unmoved(&held, &current, stood)?;
-            held.sync()?;
-            unmoved(&held, &current, stood)?;
-            settled(&held)?;
+            settled_behind(&held, stood, None)?;
         }
         return Err(failed);
     }
@@ -630,9 +673,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
             moved => {
                 moved?;
-                held.sync()?;
-                unmoved(&held, &current, stood)?;
-                settled(&held)?;
+                settled_behind(&held, stood, None)?;
             }
         }
         return Err(foreign("corpus"));
@@ -640,8 +681,14 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     held.sync()?;
     unmoved(&held, &current, install)?;
     unmoved(&held, &old, stood)?;
-    settled(&held)?;
-    held.remove_dir(&old, &original)
+    let cleanup = Swap::Kept {
+        kept: merged.identity().1,
+        backup: Some(original.identity().1),
+    };
+    held.replace(&entry(PENDING), cleanup.text().as_bytes())?;
+    unmoved(&held, &current, install)?;
+    held.remove_dir(&old, &original)?;
+    settled_behind(&held, install, None)
 }
 
 /// `unfilled` returns the cause that keeps the output of a merge that

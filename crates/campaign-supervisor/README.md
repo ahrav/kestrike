@@ -1223,9 +1223,9 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
-ROOT/corpus.swap      from a merge's swap or a restore of corpus.old/ until
-                      it settles: the inodes of the merged directory and
-                      of the corpus it replaces
+ROOT/corpus.swap      from a merge's swap, a restore of corpus.old/ or a
+                      start's removals until they settle: the inodes of
+                      the directories they act on
 ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
@@ -1239,32 +1239,47 @@ A run goes through these steps:
    probes the archived worker with `-merge=1` and `-help=1`: a worker that
    refuses a merge exits 2, and a probe that cannot run or passes 60
    seconds exits 4. It restores the corpus when a kill or a failed
-   rename cut a merge's swap. `corpus.swap` names the merged directory
-   and the corpus it replaced by inode, and the start reads it and the
-   directories at `corpus` and `corpus.old` first. With the record:
-   the merged directory at `corpus/` is kept and the replaced corpus at
-   `corpus.old/` removed; the merged or the replaced directory alone at
-   `corpus/` is kept; with no `corpus/`, the replaced corpus at
-   `corpus.old/` comes back by rename; every other root, such as another
-   directory at either name or a root with neither, ends the run with
-   exit 4 and every corpus directory and the record as they stand. A
-   record that does not parse ends the run with exit 4 the same way. A
-   record of an earlier build names the merged directory alone: that
-   directory at `corpus/` is kept, and another directory alone at either
-   name ends the run with exit 4. With no record: `corpus/` is kept and
-   a directory at `corpus.old/` removed; with no `corpus/`, the start
-   writes a record of `corpus.old/`, renames it back and removes the
-   record; a root with neither gets an empty `corpus/`. An entry at
-   `corpus`, `corpus.old` or `corpus.new` that is no directory, a mount
-   point at one of those names, one directory at both `corpus` and
-   `corpus.old`, a name that changes between two of the start's reads,
-   a symlink in the root's path, or a kept corpus directory that does
-   not open for reading ends the run with exit 4; a start that goes on
-   then removes the directory it read at `corpus.new`. To release a root
-   held on its record, move the directory to keep to `corpus/` and every
-   other corpus directory out of the root, then remove `corpus.swap`: a
-   start with no record removes a directory at `corpus.old/` beside
-   `corpus/`. It makes `findings.jsonl`
+   rename cut a merge's swap. `corpus.swap` names by inode the
+   directories the swap or an earlier start acted on, and the start reads
+   it and the directories at `corpus`, `corpus.old` and `corpus.new`
+   first. Under a record of the merged directory and the corpus it
+   replaced: the merged directory at `corpus/` is kept and the replaced
+   corpus at `corpus.old/` removed; the merged or the replaced directory
+   alone at `corpus/` is kept; with no `corpus/`, the replaced corpus at
+   `corpus.old/` comes back by rename. Under a record of the merged
+   directory alone, which a swap writes where it finds no `corpus/`,
+   that directory alone at `corpus/` is kept. Under a record of a
+   restore, the recorded directory alone at `corpus/` is kept, and alone
+   at `corpus.old/` it comes back by rename. Under a record of a start's
+   or a swap's removals, the recorded directory at `corpus/` is kept
+   and the recorded backup at `corpus.old/` removed. A record of an
+   earlier build names the merged directory and leaves the replaced
+   corpus unrecorded: that directory at `corpus/` is kept, and a
+   directory beside it at `corpus.old/` is removed though the record
+   does not name it; `corpus.old/` alone, or another directory alone at
+   `corpus/`, ends the run with exit 4. Every other root under a record,
+   such as another directory at either name or a root with neither, ends
+   the run with exit 4 and every corpus directory and the record as they
+   stand, and so does a record that does not parse. With no record:
+   `corpus/` is kept and a directory at `corpus.old/` removed; with no
+   `corpus/`, the start writes a record of `corpus.old/` and renames it
+   back; a root with neither gets an empty `corpus/`, and ends the run
+   with exit 4 where `corpus.new/` stands. Before it removes a directory
+   at `corpus.old/` or `corpus.new/`, the start writes a record of the
+   corpus it keeps, and it removes the record only behind those
+   removals, where `corpus/` is still that corpus and `corpus.old/` is
+   gone; a removal that finds another directory at the name ends the run
+   with exit 4 and keeps the record. An entry at `corpus`, `corpus.old`
+   or `corpus.new` that is no directory, a mount point at one of those
+   names, one directory at two of them, a name that changes between two
+   of the start's reads, or a kept corpus directory that does not open
+   for reading ends the run with exit 4. A symlink in the root's path
+   that admission did not refuse with exit 2, because it took a
+   component's place behind the claim, ends the run with exit 4 at the
+   start's open of the root. To release a root held on its record, move
+   the directory to keep to `corpus/` and every other corpus directory
+   out of the root, then remove `corpus.swap`: a start with no record
+   removes a directory at `corpus.old/` beside `corpus/`. It makes `findings.jsonl`
    and the key counts agree with the
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.
