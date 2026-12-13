@@ -2092,7 +2092,7 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
 /// [`redrawn`] treats a first-draw refusal with reason [`STATE_REFUSED`] as a terminal error.
 pub(crate) const STATE_REFUSED: &str = "the store's opener refuses the state directory";
 
-/// `redrawn` returns the first draw if every session succeeds. If any first-draw refusal has reason [`STATE_REFUSED`], `redrawn` returns that reason immediately. For other first-draw refusals, `redrawn` calls `reset` once and propagates any reset error. After a successful reset, `redrawn` returns the second draw if every session succeeds, or `Err("the soak store refuses a session")` if any session is refused.
+/// `redrawn` returns the first draw if every session succeeds. If any first-draw refusal has reason [`STATE_REFUSED`], `redrawn` returns that reason immediately. For other first-draw refusals, `redrawn` calls `reset` once and propagates any reset error. After a successful reset, `redrawn` returns the second draw if every session succeeds. A second-draw refusal with reason [`STATE_REFUSED`] returns that reason, and any other second-draw refusal returns `Err("the soak store refuses a session")`.
 pub(crate) fn redrawn<T>(
     mut draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
     reset: impl FnOnce() -> Result<(), String>,
@@ -2113,6 +2113,9 @@ pub(crate) fn redrawn<T>(
     }
     reset()?;
     let second = draw();
+    if second.iter().any(state_refused) {
+        return Err(STATE_REFUSED.to_owned());
+    }
     match second.iter().all(Result::is_ok) {
         true => Ok(second),
         false => Err("the soak store refuses a session".to_owned()),

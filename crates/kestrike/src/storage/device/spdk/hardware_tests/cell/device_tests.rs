@@ -2679,6 +2679,37 @@ fn a_draw_whose_state_directory_the_store_s_opener_refuses_is_cut_and_removes_no
     );
 }
 
+/// `redrawn` names the state directory's refusal in either draw. In the first draw it returns ahead of the reset; in the second draw, behind a reset that a plain store refusal earned, it returns the same reason in place of the plain store's.
+#[test]
+fn a_redraw_names_a_state_directory_refusal_of_its_first_and_of_its_second_draw() {
+    let plain = || Err::<(), _>(Refused::new("store"));
+    let state = || {
+        let mut refused = Refused::new("store");
+        refused.reason = Some(super::owner::STATE_REFUSED.to_owned());
+        Err::<(), _>(refused)
+    };
+    type Batch = fn() -> Result<(), Refused>;
+    let rows: [(Batch, Batch, usize, usize, &str); 3] = [
+        (state, plain, 1, 0, super::owner::STATE_REFUSED),
+        (plain, state, 2, 1, super::owner::STATE_REFUSED),
+        (plain, plain, 2, 1, "the soak store refuses a session"),
+    ];
+    for (first, second, draws, resets, why) in rows {
+        let (mut drawn, mut reset) = (0, 0);
+        let draw = || {
+            drawn += 1;
+            let batch = if drawn == 1 { first } else { second };
+            VecDeque::from([Ok(()), batch()])
+        };
+        let redrawn = super::owner::redrawn(draw, || {
+            reset += 1;
+            Ok(())
+        });
+        assert_eq!(redrawn, Err(why.to_owned()));
+        assert_eq!((drawn, reset), (draws, resets), "{why}");
+    }
+}
+
 /// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.
 #[test]
 fn a_draw_of_no_session_leaves_a_marker_that_names_no_directory_and_reaches_no_record_step() {
