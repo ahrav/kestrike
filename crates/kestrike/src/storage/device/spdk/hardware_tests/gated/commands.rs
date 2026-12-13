@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use super::super::AbortOnUnwind;
+use super::super::PATIENCE;
 use super::super::cell::binding::{
     Binder, HeldLog, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
@@ -11,6 +13,7 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
 use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
 };
@@ -19,7 +22,7 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Systemd, pending_ready_record, ready_name};
+use super::super::cell::units::Systemd;
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::record::Binding;
@@ -334,8 +337,8 @@ fn tenure(
     };
     let guard = AbortOnUnwind;
     let parting = hand.looked();
-    let unready = std::cell::Cell::new(None);
-    let (requested, stop) = (AtomicBool::new(false), AtomicBool::new(false));
+    let readying = std::cell::RefCell::new(None);
+    let (requested, stop) = (AtomicBool::new(false), Arc::new(AtomicBool::new(false)));
     let ticks = || {
         if hand.asked(&parting) {
             requested.store(true, Ordering::Release);
@@ -343,14 +346,9 @@ fn tenure(
         boot_ticks()
     };
     let opened = || {
-        let pending = pending_ready_record(base, ordinal, workload_sha256);
-        let name = ready_name(ordinal);
-        let readied = (state::publish(&base.state, &name, pending.as_bytes()))
-            .and_then(|()| commands::readied(base, ordinal, workload_sha256));
-        if let Err(error) = readied {
-            unready.set(Some(error.kind()));
-            stop.store(true, Ordering::Release);
-        }
+        let published = (base, ordinal, workload_sha256);
+        let started = Readying::start(published, Box::new(state::publish), Arc::clone(&stop));
+        *readying.borrow_mut() = Some(started);
     };
     let timed = || in_host_time(Path::new("/proc")).unwrap_or(false);
     let mut rig = Spdk {
@@ -388,7 +386,7 @@ fn tenure(
         pattern,
         seed: exercise.seed,
         requested: &requested,
-        stop: &stop,
+        stop: &*stop,
         limit_s: base.limit_s,
         patience_us: u64::try_from(super::super::PATIENCE.as_micros()).unwrap_or(u64::MAX),
         opened: &opened,
@@ -416,16 +414,86 @@ fn tenure(
             }
         }
     };
-    let served = ended_clean(&tenured) && stopped == Stopped::Clean && unready.get().is_none();
+    let unready = (readying.into_inner()).and_then(|readying| readying.finished(PATIENCE).err());
+    let served = ended_clean(&tenured) && stopped == Stopped::Clean && unready.is_none();
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
-    if let Some(kind) = unready.get() {
-        told(format_args!("the ready record: {kind:?}"));
+    for note in unready.iter().flatten() {
+        told(format_args!("{note}"));
     }
     parted && served
+}
+
+pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + Send>;
+
+pub(crate) struct Readying {
+    done: mpsc::Receiver<Result<(), Vec<String>>>,
+    unstarted: Option<Vec<String>>,
+}
+
+impl Readying {
+    pub(crate) fn start(
+        (base, ordinal, workload_sha256): (&Base, u64, &str),
+        mut publish: Publishing,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        let (report, done) = mpsc::channel();
+        let (base, digest) = (base.clone(), workload_sha256.to_owned());
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(&base.state);
+        let raised = Arc::clone(&stop);
+        let writer = move |held: std::fs::File| {
+            move || {
+                let within = commands::pinned(&held);
+                let mut notes = Vec::new();
+                let published = (&base, ordinal, digest.as_str());
+                let write =
+                    || commands::ready_confirmed(&within, published, &mut *publish, &mut notes);
+                let confirmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
+                if !matches!(confirmed, Ok(true)) {
+                    raised.store(true, Ordering::Release);
+                }
+                let result = match confirmed {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(notes),
+                    Err(_) => Err(vec!["the ready record's writer panicked".to_owned()]),
+                };
+                drop(report.send(result));
+            }
+        };
+        let spawned = (held.map_err(|error| format!("the ready record: {:?}", error.kind())))
+            .and_then(|held| {
+                let thread = std::thread::Builder::new().name("ready-record-writer".to_owned());
+                (thread.spawn(writer(held)).map(drop))
+                    .map_err(|error| format!("the ready record's writer: {:?}", error.kind()))
+            });
+        let unstarted = spawned.err().map(|why| {
+            stop.store(true, Ordering::Release);
+            vec![why]
+        });
+        Self { done, unstarted }
+    }
+
+    pub(crate) fn finished(self, wait: std::time::Duration) -> Result<(), Vec<String>> {
+        if let Some(notes) = self.unstarted {
+            return Err(notes);
+        }
+        match self.done.recv_timeout(wait) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(vec![format!(
+                "the ready record's writer gave no answer within {wait:?}"
+            )]),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(vec![
+                "the ready record's writer ended with no answer".to_owned(),
+            ]),
+        }
+    }
 }
 
 pub(crate) fn ended_clean(tenured: &Tenured) -> bool {

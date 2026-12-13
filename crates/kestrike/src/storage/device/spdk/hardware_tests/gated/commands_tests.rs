@@ -797,6 +797,78 @@ fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_b
     assert_eq!(resolved(&word, &[1, 2], 0, &[0x5a; 8]), Ok(0));
 }
 
+fn readied(
+    setup: &Setup,
+    publish: super::commands::Publishing,
+) -> (Result<(), Vec<String>>, bool, Option<String>) {
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start((&base, 2, &digest), publish, Arc::clone(&stop));
+    let finished = started.finished(Duration::from_secs(20));
+    let name = super::super::cell::units::ready_name(2);
+    let stands = state::read(&setup.state, &name).unwrap();
+    (finished, stop.load(Ordering::Acquire), stands)
+}
+
+#[test]
+fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed_and_raises_no_stop()
+ {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &"ab".repeat(32));
+    let line = confirmed.clone();
+    let synced = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        state::publish(dir, name, bytes)?;
+        match bytes == line.as_bytes() {
+            true => Err(std::io::ErrorKind::Other.into()),
+            false => Ok(()),
+        }
+    });
+    let (finished, stopped, stands) = readied(&setup, synced);
+    assert_eq!(finished, Ok(()));
+    assert!(!stopped, "a confirmed line that stands raises no stop");
+    assert_eq!(stands, Some(confirmed));
+
+    let setup = owner_setup();
+    let refused = Box::new(
+        |_: &std::path::Path, _: &str, _: &[u8]| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Other.into())
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, refused);
+    assert!(finished.is_err() && stopped, "{finished:?}");
+    assert_eq!(stands, None);
+}
+
+#[test]
+fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let blocking = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        drop(held.lock().unwrap().recv_timeout(Duration::from_secs(10)));
+        state::publish(dir, name, bytes)
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let begun = std::time::Instant::now();
+    let started =
+        super::commands::Readying::start((&base, 2, &digest), blocking, Arc::clone(&stop));
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "the start waits for no write"
+    );
+    let name = super::super::cell::units::ready_name(2);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), None);
+    drop(release);
+    assert_eq!(started.finished(Duration::from_secs(20)), Ok(()));
+    assert!(!stop.load(Ordering::Acquire));
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+}
+
 mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;

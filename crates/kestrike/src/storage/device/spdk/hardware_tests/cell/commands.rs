@@ -2392,28 +2392,42 @@ pub(crate) fn announced(
     if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
         return Err(Deferred(notes));
     }
-    let (dir, name) = (&base.state, ready_name(ordinal));
+    let dir = &base.state;
     let open = (
         record_name("open", ordinal),
         open_record(base, ordinal, record),
     );
     let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
+    let published = (base, ordinal, workload_sha256);
+    match ready_confirmed(&within, published, &mut state::publish, &mut notes) {
+        true => Ok(Deferred(notes)),
+        false => Err(Deferred(notes)),
+    }
+}
+
+pub(crate) fn ready_confirmed(
+    within: &Path,
+    (base, ordinal, workload_sha256): (&Base, u64, &str),
+    publish: Publish<'_>,
+    notes: &mut Vec<String>,
+) -> bool {
+    let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
-    if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
-        let removed = state::remove(&within, &name);
+    if let Err(error) = publish(within, &name, pending.as_bytes()) {
+        let removed = state::remove(within, &name);
         notes.push(format!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
             notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
-        return Err(Deferred(notes));
+        return false;
     }
     let line = ready_record(base, ordinal, workload_sha256);
     let lines = (pending.as_str(), line.as_str(), None);
-    let read = confirmed(&within, &name, lines, &mut state::publish, &mut notes);
+    let read = confirmed(within, &name, lines, publish, notes);
     match read {
-        Held::Confirmed => Ok(Deferred(notes)),
-        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(Deferred(notes)),
+        Held::Confirmed => true,
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => false,
     }
 }
 
