@@ -14,6 +14,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::executable;
 use crate::rust_lane::fixture::{INIT, copy_with_cpu, git, git_env, stop_at};
 use crate::rust_lane::scan::{field, string};
+use crate::rust_lane::tool::supervising;
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree, child_access};
 use crate::rust_lane::{Lane, marker};
 use crate::rust_lane_hosts::{AARCH64_CPUINFO, new_file};
@@ -61,7 +62,10 @@ impl Plants {
         let lane = Lane::new();
         let root = lane.path("root");
         copy_with_cpu(&lane, &root, AARCH64_CPUINFO, swaps);
-        new_file(&root.join("scripts/tool.sh"), LAUNCHER.as_bytes());
+        new_file(
+            &root.join("scripts/tool.sh"),
+            supervising(LAUNCHER).as_bytes(),
+        );
         let tree = lane.tree().directory(Path::new("root")).unwrap();
         let path = expected_cache().join("debug/campaign");
         let (parent, leaf) = lane.tree().parent(&path, true).unwrap();

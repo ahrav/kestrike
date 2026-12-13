@@ -159,173 +159,12 @@ mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 CHILD=
-TIMER=
-# REAPED holds `<leader PID>:<cutoff>` when `drain_group` or `stop_group` finds the leader reaped. The cutoff is a
-# start time in clock ticks. `stop_group` reuses the cutoff when the leader PID matches.
-REAPED=
-# Non-empty while `deadline` starts its command and its timer, and `stopped` once a stop arrived meanwhile.
+# The launcher by the lane's starting directory: a lane can change directory ahead of a `deadline`.
+LAUNCHER=$PWD/scripts/tool.sh
+# Non-empty while `deadline` starts the tool that runs its command, and `stopped` once a stop arrived meanwhile.
 STARTING=
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
-
-# Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
-# that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
-# group that does not exist yet goes to the leader's own process ID. The wait is for a leader this shell has not
-# reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
-# a finished background job in its table until it next reads a command string, a trap's among them, or ends its
-# wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
-# `stop_group` skips the grace wait if the shell has already reaped the leader.
-#
-# Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
-# a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
-# reads the process table ahead of the TERM, the wait and the KILL. A parent ID of `$BASHPID` in
-# `/proc/$leader/stat` shows a child of this shell at the leader's number: the leader, unless a later child of the
-# shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
-# `stop_group` reads each record whole because a process name can contain a newline.
-stop_group() {
-  local leader=$1 grace now record='' entry fields held='' seen='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) " IFS=' '
-  # A `/proc` of another PID namespace numbers other processes, so its records say nothing of this leader. Where
-  # `/proc` does not show this shell under its own ID, or cannot be read, `stop_group` prints a line and sends
-  # no signal.
-  read -r -d '' record 2>/dev/null < /proc/self/stat || true
-  if [ "${record%% *}" != "$BASHPID" ]; then
-    echo "stop_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
-    return 0
-  fi
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
-    # A live child at the number shows that a cutoff REAPED holds for that number is an earlier leader's.
-    [[ ${REAPED-} != "$leader":* ]] || REAPED=''
-    kill -TERM -- "-$leader" 2>/dev/null || kill -TERM "$leader" 2>/dev/null || true
-  fi
-  sleep 30 &
-  grace=$!
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
-    while :; do
-      for entry in "$leader" "$grace"; do
-        record=''
-        builtin read -r -d '' record 2>/dev/null < "/proc/$entry/stat" || true
-        record=${record##*) }
-        [[ $record != [!Z]" $BASHPID "* ]] || continue
-        if [[ $record =~ $threads ]]; then
-          [ "${BASH_REMATCH[2]}" = 1 ] || continue
-        elif [ -z "$record" ] && builtin kill -0 "$entry" 2>/dev/null; then
-          continue
-        fi
-        seen=$entry
-        break 2
-      done
-      now=0
-      builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
-      [ "$now" -gt 128 ] || break
-    done
-    if [ -n "$seen" ]; then
-      wait "$seen" 2>/dev/null || true
-    else
-      wait -n "$leader" "$grace" || true
-    fi
-  fi
-  # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
-  # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
-  # any process that reuses the leader PID after the check. A matching parent ID qualifies the group for KILL. A
-  # record with another parent shows a later process at the number, and the group gets nothing. With no record at
-  # the number, the leader is reaped, and a process of its group that it left behind keeps the number from reuse.
-  # `stop_group` then uses the cutoff REAPED holds for this leader, or the one taken here, and sends the KILL only
-  # if a process has the leader's number as its group and session IDs and started at or before the cutoff. The scan
-  # misses a live group whose members all started after the cutoff.
-  record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
-  fields=(${record##*) })
-  now=${fields[19]-}
-  [[ $now =~ ^[0-9]+$ ]] || now=''
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-  if [ -n "$record" ]; then
-    [[ ${record##*) } != ?" $BASHPID "* ]] || held=child
-  else
-    [[ ${REAPED-} == "$leader":* ]] || REAPED=$leader:$now
-    for entry in /proc/[0-9]*/stat; do
-      record=''
-      read -r -d '' record < "$entry" || true
-      fields=(${record##*) })
-      if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "${REAPED#*:}" ]; then
-        held=member
-        break
-      fi
-    done 2>/dev/null
-  fi
-  [ -z "$held" ] || kill -KILL -- "-$leader" 2>/dev/null || true
-  # `stop_group` sends KILL only if the timer's recorded parent is this shell. If the wait reaped the timer, the
-  # kernel can reuse its PID.
-  record=''
-  read -r -d '' record 2>/dev/null < "/proc/$grace/stat" || true
-  [[ ${record##*) } != ?" $BASHPID "* ]] || kill -KILL "$grace" 2>/dev/null || true
-  wait "$grace" 2>/dev/null || true
-  # The wait is for a leader the child check matched. A leader the scan stood in for is reaped, and Bash can hold
-  # such a job as running, where a wait would block.
-  [ "$held" != child ] || wait "$leader" 2>/dev/null || true
-}
-
-# After the batch leader exits, `drain_group` sends its group TERM, makes up to 300 sleeps of 0.1 seconds while the
-# group stays, and then sends KILL. `deadline` has reaped the leader, and a process of its group that it left behind
-# keeps the number from reuse. `drain_group` takes its cutoff before its first process-table scan, as `stop_group`
-# takes its own, and publishes it in REAPED for a stop of the same leader. Before each signal, `drain_group`
-# requires an empty read of `/proc/$leader/stat` and a process whose group and session IDs equal `$leader` and
-# whose start time is at or before the cutoff. A table scan reads each entry that `/proc/[0-9]*/stat` names, and a
-# drain makes up to 302 turns, so a turn scans the table only when `members` lists no record that still matches. A
-# turn reads the listed records from the front, drops each that fails the match and stops at the first that
-# matches. A scan keeps in `members` each record that matches. The turn's signal follows the read of its first
-# matching record, in a scan as in a read of the listed records. A scan reads the table to its end on a turn that
-# sends TERM or waits, and the KILL ends the drain at that first match. A turn whose scan finds no match ends the
-# drain. The scan misses a live group whose members all started after the cutoff, and the kernel can reuse the
-# number between the read of a matching record and the `kill` behind it. Where `/proc` does not show this shell
-# under its own ID, or cannot be read, `drain_group` prints a line and sends no signal.
-drain_group() {
-  local leader=$1 waited=0 now record='' index fields pass held members=() IFS=' '
-  read -r -d '' record 2>/dev/null < /proc/self/stat || true
-  if [ "${record%% *}" != "$BASHPID" ]; then
-    echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
-    return 0
-  fi
-  record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
-  fields=(${record##*) })
-  now=${fields[19]-}
-  [[ $now =~ ^[0-9]+$ ]] || now=''
-  REAPED=$leader:$now
-  while :; do
-    held=''
-    record=''
-    read -r -d '' record 2>/dev/null < "/proc/$leader/stat" || true
-    [ -z "$record" ] || break
-    for pass in listed table; do
-      [ "$pass" = listed ] || members=(/proc/[0-9]*/stat)
-      for index in "${!members[@]}"; do
-        record=''
-        read -r -d '' record < "${members[index]}" || true
-        fields=(${record##*) })
-        if [ "${fields[2]-}" = "$leader" ] && [ "${fields[3]-}" = "$leader" ] && [ "${fields[19]-}" -le "$now" ]; then
-          if [ -z "$held" ]; then
-            held=1
-            if [ "$waited" -eq 0 ]; then
-              kill -TERM -- "-$leader" 2>/dev/null || true
-            elif [ "$waited" -gt 300 ]; then
-              kill -KILL -- "-$leader" 2>/dev/null || true
-              break 3
-            fi
-            [ "$pass" = table ] || break 2
-          fi
-        else
-          unset 'members[index]'
-        fi
-      done 2>/dev/null
-    done
-    [ -n "$held" ] || break
-    [ "$waited" -eq 0 ] || sleep 0.1
-    waited=$((waited + 1))
-  done
-}
 
 # Background children inherit ignored SIGINT, so shutdown sends SIGTERM. The
 # exit record marks the lane interrupted, whatever a judged run wrote before.
@@ -334,23 +173,29 @@ drain_group() {
 # outside that group may never do, so the stop kills the copier: run.txt then
 # holds what was copied until the stop. Bash unsets COPY_PID when it reaps the
 # copier, so the kill goes to no process ID this shell has reaped. Bash runs a
-# trap between two commands, so a stop can arrive behind the start of a
-# command and ahead of the line that names it in CHILD or TIMER. While STARTING
-# is set the handler stops nothing: it leaves `stopped` there and returns, and
-# `deadline` runs the stop once both are named. The handler waits for the
-# timer it ends, so the lane exits with no child of its own left to list. It
-# waits only where its `kill` found the timer. Bash leaves a `wait` for a
-# trapped signal by a jump out of its signal handler, and where the kernel
-# had just ended that `wait` with the timer's exit, the jump drops the exit:
-# one TERM to the shell's process group reaches the timer too, and the timer
-# can exit first. The kernel has then reaped the timer, the shell's job table
-# holds it as running, and a `wait` for it would last until the command ends,
-# which the handler has not stopped yet. A `kill` that finds no process at
-# the timer's ID names a timer the shell has reaped, with no exit to wait for.
-# Where `/proc` shows this shell under its own ID, the handler signals the
-# timer only if the timer's record names this shell as its parent.
+# trap between two commands, so a stop can arrive behind the start of the tool
+# that runs a command and ahead of the line that names it in CHILD. While
+# STARTING is set the handler stops nothing: it leaves `stopped` there and
+# returns, and `deadline` runs the stop once CHILD names the tool. CHILD is the
+# launcher that becomes the tool `lane-supervise`, a child of this shell: the
+# handler sends it TERM, the tool stops the process group of its command and
+# exits, and the handler waits for it, so the lane exits with no child of its
+# own left to list. A TERM that reaches the launcher ahead of its `exec` ends
+# the launcher's shell alone: the build check it started runs on to its end,
+# outside the lane, and no command starts. The
+# tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
+# bounds that wait. The handler waits only where its `kill` found the tool.
+# The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
+# Bash leaves a `wait` for a trapped signal by a jump out of its signal
+# handler, and where the kernel had just ended that `wait` with the tool's
+# exit, the jump drops the exit: the kernel has then reaped the tool, the
+# shell's job table holds it as running, and a `wait` for it would last until
+# another child of the shell ends. A `kill` that finds no process at the tool's
+# ID names a tool the shell has reaped, with no exit to wait for. Where `/proc`
+# shows this shell under its own ID, the handler signals the tool only if the
+# tool's record names this shell as its parent.
 on_signal() {
-  local copier record
+  local copier record code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
@@ -358,112 +203,47 @@ on_signal() {
   trap '' TERM INT
   [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
   printf '143\n' > "$EVIDENCE/exit.txt"
-  if [ -n "$TIMER" ]; then
+  if [ -n "$CHILD" ]; then
     record=''
     builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
     if [ "${record%% *}" = "$BASHPID" ]; then
       record=''
-      builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
-      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+      builtin read -r -d '' record 2>/dev/null < "/proc/$CHILD/stat" || true
+      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
     else
-      ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+      ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
     fi
   fi
-  # `stop_group` sends TERM and waits only if the leader's recorded parent PID equals `$BASHPID`.
-  if [ -n "$CHILD" ]; then
-    stop_group "$CHILD"
-  fi
+  [ "$code" -eq 125 ] || code=143
   copier=${COPY_PID-}
   if [ -n "$copier" ]; then
     kill -KILL "$copier" 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
   fi
-  exit 143
+  exit "$code"
 }
 trap on_signal TERM INT
 
-# Runs a command as the leader of its own process group and stops the group with `stop_group` when the limit
-# passes. With --drain, `drain_group` stops what remains of the group after the leader exits, and CHILD names the
-# group to the lane's stop handler until `drain_group` returns. On a timeout, TIMER stays empty throughout
-# `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
-# timer, and a stop the handler put off in between runs on the line behind.
-#
-# Where `/proc` shows this shell under its own ID, `deadline` reads the timer's record and then the command's every
-# 50 milliseconds. For a child in state `Z`, `deadline` treats a thread count of 1 as an unreaped exit and
-# continues polling at higher counts. `deadline` treats the child as reaped if its record names another parent or
-# if the record is missing and `kill -0` finds no process at the child's PID. `deadline` waits for the child
-# whose exit it observed. For the timer, `deadline` reports a timeout; for the command, `deadline` returns the
-# command's exit status. The first observed exit fixes `deadline`'s result. `deadline` reads the timer first, so
-# a command and a timer that both end inside one pause count as a timeout. With SIGCHLD blocked during `read`,
-# `stop_group` can observe an unreaped child in state `Z`; a later `deadline` poll can observe that the shell has
-# reaped it. The pause between two looks is a `read` with a timeout on a new pseudoterminal: the shell builtin
-# handles the polling delay within the shell process. Where `/proc` shows another process under this shell's ID,
-# or `/dev/ptmx` cannot be opened, `deadline` calls `wait -n` for both IDs. If the command exits between the
-# job-table scan and the `waitpid` call, `wait -n` can remain blocked until the timer exits. A `wait -n` that
-# names no job returns Bash's 127 and tells nothing of the command's exit: `deadline` then prints one line and
-# returns 125, the lane's code for a command whose exit `deadline` could not read, as 124 is its code for a
-# timeout. After the command exits, `deadline` signals the timer only if the timer's record names this shell as
-# its parent. `deadline` uses Bash's builtin `read` even when the caller defines a `read` function.
+# Runs a command under a limit through the tool `lane-supervise`, which starts the command as the leader of its own
+# session and process group and is the command's only waiter. The tool stops the group when the limit passes and
+# exits 124. With --drain, the tool stops what remains of the group after the leader exits. The tool exits with
+# the command's status and with 125 for a limit it refuses, a command whose exit it could not read, or a stop or a
+# drain that did not complete. The limit
+# counts on the monotonic clock from the command's start, behind the launcher's build of the tool, which stands
+# under no limit of the lane: a cold build or a wait for Cargo's lock lengthens the step by its own time. The tool
+# takes the lane's TERM, stops the group and exits, so CHILD names the tool to the lane's stop handler. STARTING is
+# set from ahead of the tool's start until CHILD names it, and a stop the handler put off in between runs on the
+# line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
+# the command's limit, the tool's grace of 30 seconds and the tool's reap of 10 seconds. The tool's drain wait
+# has a 30-second timeout.
 deadline() {
-  local limit code=0 ended='' drain= started id record pause polled='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
-  [ "$1" != --drain ] || { drain=1; shift; }
-  limit=$1
-  shift
+  local code=0 started
   STARTING=1
-  setsid "$@" &
-  CHILD=$!
-  sleep "$limit" &
-  TIMER=$! started=$STARTING STARTING=''
+  bash "$LAUNCHER" lane-supervise "$@" &
+  CHILD=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
-  record=''
-  builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
-  [ "${record%% *}" != "$BASHPID" ] || polled=1
-  while [ -n "$polled" ]; do
-    for id in "$TIMER" "$CHILD"; do
-      record=''
-      builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
-      record=${record##*) }
-      [[ $record != [!Z]" $BASHPID "* ]] || continue
-      if [[ $record =~ $threads ]]; then
-        [ "${BASH_REMATCH[2]}" = 1 ] || continue
-      elif [ -z "$record" ] && builtin kill -0 "$id" 2>/dev/null; then
-        continue
-      fi
-      ended=$id
-      break 2
-    done
-    pause=0
-    builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
-    [ "$pause" -gt 128 ] || break
-  done
-  if [ "$ended" = "$CHILD" ]; then
-    wait "$CHILD" || code=$?
-  elif [ -z "$ended" ]; then
-    wait -n -p ended "$CHILD" "$TIMER" || code=$?
-    ended=${ended-}
-    if [ -z "$ended" ]; then
-      echo "deadline: the wait for $1 named no job; its exit is unknown" >&2
-      code=125
-    fi
-  fi
-  if [ "$ended" = "$TIMER" ]; then
-    TIMER=''
-    wait "$ended" 2>/dev/null || true
-    echo "deadline: $1 passed $limit; stopping it" >&2
-    stop_group "$CHILD"
-    code=124
-  else
-    record=''
-    [ -z "$polled" ] || builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
-    if [ -z "$polled" ] || [[ ${record##*) } == ?" $BASHPID "* ]]; then
-      kill "$TIMER" 2>/dev/null || true
-    fi
-    if [ -n "$drain" ]; then
-      TIMER=''
-      drain_group "$CHILD"
-    fi
-  fi
-  CHILD='' TIMER=''
+  wait "$CHILD" || code=$?
+  CHILD=''
   return "$code"
 }
 
@@ -923,8 +703,11 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
-  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
+  # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
+  # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
+  # built tool and the tool's start, so the one-minute census step holds the same check and the census check.
+  # The step's line in the lane's output matches `step`'s timing format.
   began=$SECONDS
   deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
@@ -932,10 +715,9 @@ workspace() {
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
-  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
-  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
-  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
-  # 52 s and 54 s, and the deadline holds twice that.
+  # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
+  # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
+  # `true` ended with 0.
   step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
@@ -1862,7 +1644,7 @@ kani() {
   # seconds on an aarch64 host. They share one total on the run record's
   # monotonic clock: each gets the whole seconds that remain. A batch that fails
   # is judged with the rest, so the run goes on to the next; the total running
-  # out, or an interrupt, stops it. The judge reads each batch's argv, so the
+  # out, an interrupt, or a batch that exits 125 stops it. The judge reads each batch's argv, so the
   # record and the run share one array, and reads kani-run.json, which records
   # each batch as its child exits. Behind each batch the lane writes the line a
   # step writes, under the batch's stem, with the seconds the total left it as
@@ -1902,7 +1684,7 @@ kani() {
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
-    [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
+    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
@@ -1938,6 +1720,7 @@ kani_compare() {
     code=0
     deadline "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
+    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   code=0
   bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?
@@ -2613,7 +2396,7 @@ hardware() {
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
 # 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
-# build and the tool's build each get what the timer has left of it. The
+# build gets what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2636,7 +2419,9 @@ fis() {
   fi
   local refusal begun=$SECONDS budget left
   local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
-  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  # `deadline` starts the check through the launcher, which builds the tools binary ahead of the check's limit.
+  # The build's seconds count from `begun`, so the campaign's budget holds them, and the workflow step's
+  # `timeout` alone bounds a compile that hangs.
   deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
     || code=$?
   refusal=$(cat "$EVIDENCE/fis-platform.txt")
@@ -2644,7 +2429,7 @@ fis() {
   if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
     [ "$code" -ne 124 ] \
-      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
+      || fail "the platform check reached the builds' deadline of $allowance s"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
@@ -2706,7 +2491,7 @@ PLANTS_RUN_MINUTES=210
 
 # The plant store's run: the tool `plant-runner` (scripts/tool.sh) over every plant of verification/plants/, or
 # over the plants named as arguments, with the head's `campaign`, built here under the pinned stable. The
-# launcher's build of the tools crate falls inside the runner's deadline. The target cache is one a
+# launcher's build of the tools crate runs at the lane's first `deadline`, ahead of that step's limit. The target cache is one a
 # user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
 # run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
 # the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each
