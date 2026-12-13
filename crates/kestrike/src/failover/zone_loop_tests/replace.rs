@@ -4018,20 +4018,23 @@ fn a_retired_replacement_holds_no_handoff_of_another_shard() {
     }
 }
 
-/// The gate admits shard 2's handoff when either condition blocks shard 1's hosted replacement step: a receipt
-/// past the next generation, or a loss short of its run of complete views.
+/// The gate admits shard 2's handoff when one condition of the survey blocks shard 1's hosted replacement step: a
+/// receipt past the next generation, a loss short of its run of complete views, or an attaching host the view
+/// refuses.
 #[test]
 fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
     use crate::failover::rollout::{Decision, Reason as Hold};
-    use crate::failover::zone_loop::evidence::loss_run;
+    use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
     use crate::failover::zone_loop::plan::{complete_loss, next_generation};
+    use crate::failover::zone_loop::replace::admits;
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Row {
         Acts,
         Ahead,
         Unconfirmed,
+        Attacher,
     }
-    for row in [Row::Acts, Row::Ahead, Row::Unconfirmed] {
+    for row in [Row::Acts, Row::Ahead, Row::Unconfirmed, Row::Attacher] {
         let case = format!("{row:?}");
         let (mut cell, lost) = lost_zone();
         let replacement = created(&mut cell);
@@ -4056,6 +4059,14 @@ fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
             records.receipt.as_mut().unwrap().request.generation =
                 crate::net::ownership::ShardGeneration::new(ahead).unwrap();
         }
+        if row == Row::Attacher {
+            let view = survey.edit().observation.zone.as_mut().unwrap();
+            let owner = view
+                .hosts
+                .iter_mut()
+                .find(|seen| seen.entry.host == lost.owner);
+            owner.unwrap().verdict = HostEvidence::Lost;
+        }
         assert_eq!(replace_hosts(&survey), [(1, Some(lost.owner))], "{case}");
         let view = survey.observation().zone.as_ref().unwrap();
         let held = records(view, shard(1)).unwrap();
@@ -4063,8 +4074,13 @@ fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
         let stops = (
             !next_generation(&held.record, held.receipt.as_ref().unwrap()),
             !complete_loss(&held.judgement, needed),
+            admits(view, &held.record, lost.owner).is_some(),
         );
-        let expected = (row == Row::Ahead, row == Row::Unconfirmed);
+        let expected = (
+            row == Row::Ahead,
+            row == Row::Unconfirmed,
+            row == Row::Attacher,
+        );
         assert_eq!(stops, expected, "{case}: one stop a row");
         assert_eq!(cell.zone.designates(&survey), row == Row::Acts, "{case}");
         let outcomes = cell.actuate(&survey);
@@ -4077,6 +4093,7 @@ fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
             }
             Row::Ahead => Verdict::Alarm(Reason::Step(ReconcileError::Conflict)),
             Row::Unconfirmed => Verdict::Wait(Reason::Unconfirmed),
+            Row::Attacher => Verdict::Alarm(Reason::Attacher),
         };
         assert_eq!(
             replace_step(&outcomes, 1),

@@ -92,9 +92,10 @@
 //!   replacement's record reads `Retired` or `Deleted`, whose step raises `Foreign`. A hosted step counts where
 //!   the survey lacks its shard's records; a created volume whose record the survey lacks reads short of retired.
 //!   A hosted step also counts as none where the survey's records stop it ahead of its attach, naming and flip:
-//!   its receipt names a generation past the shard record's next (`plan::next_generation`), or
-//!   `plan::complete_loss` refuses the survey's judgement under the configured loss run. Every other hosted step
-//!   counts, also one that the checks of its attaching host or the step's own reads stop.
+//!   its receipt names a generation past the shard record's next (`plan::next_generation`),
+//!   `plan::complete_loss` refuses the survey's judgement under the configured loss run, or `replace::admits`
+//!   refuses the step's host on the survey's view. Every other hosted step counts, also one that the history of
+//!   its replacement's record or the step's own reads stop.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -121,6 +122,7 @@ use crate::failover::zone_loop::plan::{
     Moves, Plan, Step, Survey, complete_loss, hold_due, inert, need_of, next_generation,
     owner_hold, pending,
 };
+use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -629,14 +631,18 @@ pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 fn designating(survey: &Survey, needed: u32) -> bool {
     let view = survey.observation().zone.as_ref().ok();
     let stopped = |shard: Shard, host: Host| {
-        let records = view.and_then(|view| records(view, shard));
-        records.is_some_and(|records| {
-            let waits = pending(records).is_some_and(|receipt| {
-                !next_generation(&records.record, receipt)
-                    || !complete_loss(&records.judgement, needed)
-            });
-            inert(records, host) || waits
-        })
+        let Some(view) = view else {
+            return false;
+        };
+        let Some(records) = records(view, shard) else {
+            return false;
+        };
+        let waits = pending(records).is_some_and(|receipt| {
+            !next_generation(&records.record, receipt)
+                || !complete_loss(&records.judgement, needed)
+                || admits(view, &records.record, host).is_some()
+        });
+        inert(records, host) || waits
     };
     (survey.plan().steps.iter()).any(|step| match *step {
         Step::Designate { .. } => true,

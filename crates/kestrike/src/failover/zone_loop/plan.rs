@@ -2120,7 +2120,8 @@ pub(crate) fn retired(records: &ShardRecords) -> bool {
     volume.is_some_and(|volume| volume.state >= VolumeState::Retired)
 }
 
-/// Whether the survey's records stop the created replacement's `Replace` step ahead of every effect on `host`.
+/// Whether another spare or a retired record stops the created replacement's `Replace` step ahead of every effect
+/// on `host`.
 pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
     let named = |made| names_other_spare(&records.record, made, host);
     made(records).is_some_and(named) || retired(records)
