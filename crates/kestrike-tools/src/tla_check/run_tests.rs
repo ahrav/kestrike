@@ -1459,7 +1459,25 @@ fn eio() -> io::Error {
     io::Error::from_raw_os_error(libc::EIO)
 }
 
+/// The start of a fixture's panic under a SIGCHLD action that has the kernel reap the child.
+const UNWAITED: &str = "the fixture starts no child under the SIGCHLD action of its test process";
+
+/// # Panics
+///
+/// `sole_waiter` panics if this process ignores SIGCHLD or carries `SA_NOCLDWAIT`, with
+/// [`UNWAITED`] and the sentence of [`process::refuse_ignored_sigchld`]: the kernel would then
+/// reap a fixture's child, and the child's id could name another process. It panics the same
+/// way if the action cannot be read.
+fn sole_waiter() {
+    if let Err(reason) = process::refuse_ignored_sigchld() {
+        panic!("{UNWAITED}: {reason}");
+    }
+}
+
+/// `sleeper` calls [`sole_waiter`] ahead of its spawn, so the id of the child it returns names
+/// that child until a wait of the case reaps it.
 fn sleeper() -> Child {
+    sole_waiter();
     Command::new("/usr/bin/sleep")
         .arg("30")
         .stdin(Stdio::null())
@@ -1467,6 +1485,49 @@ fn sleeper() -> Child {
         .stderr(Stdio::null())
         .spawn()
         .expect("sleep starts")
+}
+
+/// Under an ignored SIGCHLD the kernel reaps each child as it ends, and the child's id can then
+/// name another process. The case reruns itself alone under `env --ignore-signal=CHLD`. There
+/// each of the three fixtures whose child a case pins by its id panics with [`UNWAITED`] and the
+/// sentence of the ignored action. The rerun then holds no running child: a `sleep` that
+/// `sleeper` or `trapped` had started would run for 30 seconds and answer the wait with 0.
+#[test]
+fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
+    const ROLE: &str = "KESTRIKE_TLC_CHILD_FIXTURE_REAP_ROLE";
+    if crate::restart::started_again(ROLE).is_none() {
+        let mut role = Command::new("/usr/bin/env");
+        role.args(["--ignore-signal=CHLD", "--"])
+            .arg(std::env::current_exe().unwrap());
+        crate::restart::rerun(
+            role,
+            module_path!(),
+            "the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn",
+            ROLE,
+        );
+        return;
+    }
+    let fixtures: [(&str, fn()); 3] = [
+        ("sleeper", || drop(sleeper())),
+        ("ended_witness", || drop(ended_witness())),
+        ("trapped", || drop(trapped())),
+    ];
+    let panics = fixtures.map(|(name, fixture)| {
+        let panic = std::panic::catch_unwind(fixture).err();
+        let text = panic.and_then(|panic| panic.downcast::<String>().ok());
+        (name, text.map(|text| *text))
+    });
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status through a pointer to a live local.
+    let found = unsafe { libc::waitpid(-1, &raw mut status, libc::WNOHANG) };
+    let childless = found == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD);
+    let refused = format!("{UNWAITED}: {}", process::SIGCHLD_IGNORED);
+    let names = ["sleeper", "ended_witness", "trapped"];
+    assert_eq!(panics, names.map(|name| (name, Some(refused.clone()))));
+    assert!(
+        childless,
+        "a fixture's child runs: waitpid returned {found}"
+    );
 }
 
 fn sleeping_java() -> (LaunchedJava, Pinned) {
@@ -1534,6 +1595,21 @@ fn assert_joined(error: &io::Error, later: &io::Error) {
     assert!(text.ends_with(&eio().to_string()), "{text}");
 }
 
+/// `ended_witness` calls [`sole_waiter`] ahead of its spawn of `/usr/bin/true` and returns the
+/// child with its pin once the pin reads it as ended. The child stands unreaped at the return.
+fn ended_witness() -> (Child, Pinned) {
+    sole_waiter();
+    let witness = Command::new("/usr/bin/true")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("true starts");
+    let pin = Pinned::child(&witness);
+    let exited = || Ok(pin.ended().then_some(()));
+    let exited = process::polled(REAP, process::POLL, &|| false, exited);
+    assert!(matches!(exited, Ok(Some(()))), "premise: the witness ends");
+    (witness, pin)
+}
+
 /// The handle names a witness that has ended and stands unreaped, and the descriptor names Java.
 /// The stand-in descriptor wait reaps the killed Java by its id and then returns `ESRCH` or
 /// `ECHILD`. A wait by the handle's id would reap the witness. `Ok` and the unreaped witness show
@@ -1543,14 +1619,7 @@ fn assert_joined(error: &io::Error, later: &io::Error) {
 fn a_descriptor_wait_that_finds_java_gone_ends_with_no_wait_through_the_child() {
     for code in [libc::ESRCH, libc::ECHILD] {
         let (_java, pin, descriptor) = sleeper_behind_another_descriptor();
-        let witness = Command::new("/usr/bin/true")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("true starts");
-        let witness_pin = Pinned::child(&witness);
-        let exited = || Ok(witness_pin.ended().then_some(()));
-        let exited = process::polled(REAP, process::POLL, &|| false, exited);
-        assert!(matches!(exited, Ok(Some(()))), "premise: the witness ends");
+        let (witness, witness_pin) = ended_witness();
         let mut java = LaunchedJava {
             child: witness,
             descriptor,
@@ -1952,9 +2021,12 @@ fn a_java_unreaped_with_no_kept_error_times_out_at_the_shorter_of_its_limit_and_
     }
 }
 
+/// `trapped` calls [`sole_waiter`] ahead of its spawn, so the id its pin opens names the traced
+/// child until a wait of the case reaps it.
 fn trapped() -> (Child, Pinned) {
     use std::os::unix::process::CommandExt;
 
+    sole_waiter();
     let mut command = std::process::Command::new("/usr/bin/sleep");
     command.arg("30").env_clear();
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
