@@ -655,6 +655,88 @@ fn the_starts_streams_reach_the_record_and_standard_error() {
     hold_each(STREAMS);
 }
 
+#[test]
+fn the_record_s_dirty_list_reads_the_top_under_a_core_worktree_that_names_a_clean_second_tree() {
+    let row = row("git-reads-the-source");
+    let (scratch, top, model) = laid_out(row);
+    fs::remove_file(scratch.0.join("bin/git")).unwrap();
+    let mut path = scratch.0.join("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    let above = top.0.parent().expect("a scratch top has a parent");
+    let environ: Environ = [
+        ("PATH", path),
+        ("HOME", scratch.0.clone().into_os_string()),
+        ("GIT_CEILING_DIRECTORIES", above.into()),
+        ("GIT_CONFIG_NOSYSTEM", OsString::from("1")),
+        ("GIT_CONFIG_GLOBAL", OsString::from("/dev/null")),
+        ("LC_ALL", OsString::from("en_US.UTF-8")),
+    ]
+    .map(|(name, value)| (OsString::from(name), value))
+    .to_vec();
+    let git = |directory: &Path, args: &[&str]| {
+        let output = std::process::Command::new("/usr/bin/git")
+            .args([
+                "-c",
+                "user.name=case",
+                "-c",
+                "user.email=case@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(directory)
+            .args(args)
+            .env_clear()
+            .envs(environ.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .output()
+            .expect("git starts");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("git prints UTF-8")
+    };
+    let other = top.0.join("quint/other.qnt");
+    fs::write(&other, "one\n").unwrap();
+    git(&top.0, &["init", "--quiet", "--template="]);
+    git(&top.0, &["add", "--", "quint"]);
+    git(&top.0, &["commit", "--quiet", "-m", "one"]);
+    let head = git(&top.0, &["rev-parse", "HEAD"]);
+    let clone = scratch.0.join("clone");
+    let second = clone.to_str().expect("the scratch path is UTF-8");
+    git(&top.0, &["clone", "--quiet", "--template=", ".", second]);
+    git(&top.0, &["config", "core.worktree", second]);
+    fs::write(&other, "two\n").unwrap();
+    let status = ["status", "--porcelain", "--untracked-files=no"];
+    assert_eq!(
+        git(&top.0.join("quint"), &status),
+        "",
+        "a status without a pinned work tree reads the second tree"
+    );
+    let interrupt = Interrupt::new();
+    let setting = Setting {
+        dispatch: &MADE_DISPATCH,
+        environ: &environ,
+        bound: START_BOUND,
+        now: reading,
+        interrupt: &interrupt,
+    };
+    let calls = RefCell::new(Vec::new());
+    let mut run = made_run(object(member(row, "ends")), &model, &calls);
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let args = args_of(row, &scratch);
+    let exit = command(&setting, &top.0, &args, &mut run, &mut stdout, &mut stderr);
+    drop(run);
+    let ran = Ran {
+        exit,
+        stdout,
+        stderr,
+        calls: calls.take(),
+        scratch,
+        top,
+    };
+    assert_eq!(ran.exit, 0, "{}", String::from_utf8_lossy(&ran.stderr));
+    let record = record(&ran);
+    assert_eq!(text(record.get("revision").unwrap()), head.trim_end());
+    assert_eq!(texts(record.get("dirty").unwrap()), [" M quint/other.qnt"]);
+}
+
 const FAILING_GIT: &[&str] = &["a-failing-git"];
 
 #[test]

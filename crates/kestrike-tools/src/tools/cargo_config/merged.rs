@@ -125,7 +125,8 @@ fn reading(stdout: Option<impl Read + Send + 'static>) -> io::Result<Reading> {
 /// prints on standard output. The caller starts `child` with standard output on a pipe and
 /// standard error on the null device, and holds the rights [`Control`] asks of its holder.
 /// `printed` starts the reader of [`reading`] and supervises Cargo as [`supervised`] does, under
-/// `limit` and a grace of [`GRACE`].
+/// `limit` and a grace of [`GRACE`]. When this process traces Cargo, `Child::try_wait` returns a
+/// ptrace stop as a status, and `supervised` reads that status as the child's end.
 ///
 /// # Errors
 ///

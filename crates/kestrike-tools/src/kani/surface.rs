@@ -43,10 +43,12 @@ pub const COMPILED: [&str; 2] = ["crates/kestrike", "crates/spdk-sys"];
 /// The bound on the run of `git ls-files`, counted on the monotonic clock from the capture's start.
 pub const GIT_SECONDS: u64 = 60;
 
-/// `compiled_sources` returns [`MANIFESTS`], then each name that `git -C <top> ls-files -z --` lists
+/// `compiled_sources` returns [`MANIFESTS`], then each name that
+/// `git -C <top> --work-tree=. ls-files -z --` lists
 /// for the pathspecs `<top>/crates/kestrike`, `<top>/crates/spdk-sys` and `top.join(root)` for each
 /// `root` in `extra`, sorted component by component; every
-/// path is relative to `top`. For a nonempty relative `top`, `listed` first joins `top` to the
+/// path is relative to `top`. `--work-tree=.` pins Git's work tree to `top`, overriding
+/// `core.worktree`. For a nonempty relative `top`, `listed` first joins `top` to the
 /// working directory, so Git resolves the package paths under the directory named by `-C`. Git
 /// starts in `environ`, with this process's standard input and both output streams captured under
 /// [`GIT_SECONDS`]; when polling detects a timeout, the capture kills and reaps the child if it is
@@ -111,6 +113,7 @@ pub(super) fn listed(
     let mut child = git_spawned(environ, |git| {
         git.arg("-C")
             .arg(&top)
+            .arg("--work-tree=.")
             .args(["ls-files", "-z", "--"])
             .args(COMPILED.iter().chain(extra).map(|root| top.join(root)))
             .stdin(Stdio::inherit())

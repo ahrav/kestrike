@@ -315,7 +315,7 @@ fn run(
         .into_os_string();
     let evidence = [b"Evidence: ", output.as_os_str().as_bytes(), b"\n"].concat();
     written(out, &evidence).map_err(Stop::Output)?;
-    let mut record = heading(setting, err, &quint, &source)?;
+    let mut record = heading(setting, err, &quint, &source, top)?;
     let mut results = Vec::new();
     let mut ended = None;
     let mut progress_fault = None;
@@ -500,22 +500,26 @@ fn selected<'a>(
         .collect())
 }
 
+/// Both Git probes set `GIT_WORK_TREE` to the resolved `top` to override `core.worktree`.
 fn heading(
     setting: &Setting<'_>,
     err: &mut dyn Write,
     quint: &OsStr,
     source: &Path,
+    top: &Path,
 ) -> Result<Object, Stop> {
     process::refuse_ignored_sigchld().map_err(|sentence| Stop::Failed(Text::from(sentence)))?;
     let version = probe(setting, err, quint, &["--version".as_ref()], Streams::Apart)?;
     let java = OsStr::new("java");
     let runtime = probe(setting, err, java, &["-version".as_ref()], Streams::Joined)?;
     let git = OsStr::new("git");
+    let tree = paths::resolve(top).map_err(|error| failed(top, &error))?;
+    let pinned = Streams::Git(&tree);
     let at = ["-C".as_ref(), source.as_os_str()];
     let head = [&at[..], &["rev-parse".as_ref(), "HEAD".as_ref()]].concat();
-    let revision = probe(setting, err, git, &head, Streams::Git)?;
+    let revision = probe(setting, err, git, &head, pinned)?;
     let flags = ["status", "--porcelain", "--untracked-files=no"].map(OsStr::new);
-    let dirty = probe(setting, err, git, &[&at[..], &flags].concat(), Streams::Git)?;
+    let dirty = probe(setting, err, git, &[&at[..], &flags].concat(), pinned)?;
     let lines = Text::from(dirty).splitlines();
     let mut record = Object::new();
     record.insert(
@@ -533,10 +537,11 @@ fn heading(
 }
 
 #[derive(Clone, Copy)]
-enum Streams {
+enum Streams<'a> {
     Apart,
     Joined,
-    Git,
+    /// The Git child uses this path as `GIT_WORK_TREE`.
+    Git(&'a Path),
 }
 
 type Launch<'a> =
@@ -547,10 +552,14 @@ fn probe(
     err: &mut dyn Write,
     program: &OsStr,
     args: &[&OsStr],
-    streams: Streams,
+    streams: Streams<'_>,
 ) -> Result<String, Stop> {
     let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| match streams {
-        Streams::Git => crate::git::spawned(setting.environ, program, set),
+        Streams::Git(tree) => crate::git::spawned(setting.environ, program, |git: &mut Command| {
+            set(git)?;
+            git.env("GIT_WORK_TREE", tree);
+            Ok(())
+        }),
         Streams::Apart | Streams::Joined => {
             process::spawned(program, setting.environ, Overlong::Refused, set)
         }
@@ -563,7 +572,7 @@ fn probed(
     err: &mut dyn Write,
     program: &OsStr,
     args: &[&OsStr],
-    streams: Streams,
+    streams: Streams<'_>,
     launch: &mut Launch<'_>,
 ) -> Result<String, Stop> {
     unsignalled(setting.interrupt)?;
@@ -589,7 +598,7 @@ fn probed(
     };
     let (bytes, forwarded) = match streams {
         Streams::Joined => ([output.stdout, output.stderr].concat(), Ok(())),
-        Streams::Apart | Streams::Git => (output.stdout, written(err, &output.stderr)),
+        Streams::Apart | Streams::Git(_) => (output.stdout, written(err, &output.stderr)),
     };
     // A recorded signal outranks a failed forward.
     unsignalled(setting.interrupt)?;
@@ -603,7 +612,7 @@ fn probed(
         ))
     })?;
     match streams {
-        Streams::Git => Ok(newlines(decoded)),
+        Streams::Git(_) => Ok(newlines(decoded)),
         Streams::Apart | Streams::Joined => {
             succeeded(&described, output.status).map(|()| newlines(decoded))
         }
