@@ -1910,7 +1910,7 @@ fn settled_and_recovered_under(
 struct Batched {
     batch: usize,
     position: usize,
-    drawn: Option<super::binding::Draw>,
+    drawn: Option<super::device::Queued>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2001,7 +2001,7 @@ fn a_store_refused_behind_a_zeroing_is_removed_before_the_second_draw_and_no_lat
         assert_eq!(places, of_the_second, "{case}");
         let mut taken = VecDeque::new();
         for drawn in drawn.into_iter().filter_map(|drawn| drawn.drawn) {
-            taken.push_back(Ok(drawn.take(&lock.0).unwrap().authority));
+            taken.push_back(Ok(drawn.take(&lock).unwrap().authority));
         }
         if second == Second::Deferred {
             assert_eq!(leftovers(dir), Vec::<String>::new());
@@ -3023,14 +3023,7 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
         authorities(lock, count)
             .into_iter()
-            .map(|draw| {
-                draw.unwrap()
-                    .take(&lock.0)
-                    .unwrap()
-                    .authority
-                    .session()
-                    .get()
-            })
+            .map(|draw| draw.unwrap().take(lock).unwrap().authority.session().get())
             .collect()
     };
     let ahead = sessions(&mut lock, 6);
@@ -3675,7 +3668,7 @@ pub(crate) fn rig_under<'a, 'l>(
     arena: &'a BufferArena<TestPlatform>,
     plan: &Plan,
     pair: Pair,
-    authorities: VecDeque<Result<super::binding::Draw, Refused>>,
+    authorities: VecDeque<Result<super::device::Queued, Refused>>,
 ) -> Spdk<'a, 'l> {
     Spdk {
         lock,
@@ -3862,6 +3855,50 @@ fn the_device_rig_takes_no_queued_session_of_a_store_that_left_the_live_name() {
 }
 
 #[test]
+fn a_later_draw_under_the_lock_ends_the_sessions_an_earlier_draw_queued() {
+    for cut in [true, false] {
+        let (plan, scratch) = (plan(), BuildScratch::new());
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = crate::native::Environment::detached();
+        let own = crate::storage::gate_fixture::own();
+        let queued = authorities(&mut lock, 2);
+        assert!(
+            queued.iter().all(Result::is_ok),
+            "premise: the earlier draw gives its sessions: {cut}"
+        );
+        if cut {
+            let failed = Cut::new("soak-store InputOutputError");
+            assert_eq!(cut_removal(dir, SYNC_BEHIND_STAGING), Err(failed));
+        }
+        let later = numbers(&taken_authorities(&mut lock, 1));
+        let standing = if cut {
+            assert_eq!(later, [earlier[0]], "the later draw made a store");
+            vec!["soak-store", "soak-store.removed", RETIRING]
+        } else {
+            assert!(later[0] > earlier[2], "{later:?} behind {earlier:?}");
+            vec!["soak-store"]
+        };
+        assert_eq!(leftovers(dir), standing, "{cut}");
+
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        for _ in 0..2 {
+            let taken = rig.authority().map(|authority| authority.session().get());
+            assert_eq!(taken, Err(Refused::new("store")), "{cut}");
+        }
+        assert!(rig.authorities.is_empty());
+        drop(rig);
+        assert_eq!(leftovers(dir), standing, "{cut}");
+
+        let queued = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        let taken = numbers(&VecDeque::from([rig.authority()]));
+        assert!(taken[0] > later[0], "{cut}: {taken:?} behind {later:?}");
+    }
+}
+
+#[test]
 fn a_draw_whose_opener_fails_a_directory_sync_is_cut_and_leaves_the_store_in_place() {
     let scratch = BuildScratch::new();
     let dir = scratch.path();
@@ -4028,7 +4065,7 @@ fn a_store_whose_records_give_no_session_is_removed_behind_its_draw_and_drawn_ag
         assert_eq!(calls, 2, "{row}");
         let taken: VecDeque<_> = drawn
             .into_iter()
-            .map(|drawn| drawn.map(|drawn| drawn.take(&lock.0).unwrap().authority))
+            .map(|drawn| drawn.map(|drawn| drawn.take(&lock).unwrap().authority))
             .collect();
         assert_eq!(numbers(&taken), &earlier[..2], "{row}");
         assert_eq!(leftovers(dir), ["soak-store"], "{row}");

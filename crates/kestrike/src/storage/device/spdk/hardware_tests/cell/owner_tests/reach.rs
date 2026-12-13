@@ -967,7 +967,7 @@ fn single_reach_lock(dir: &std::path::Path) -> OwnerLock {
     OwnerLock::acquire(dir).unwrap()
 }
 
-type Deferred = std::collections::VecDeque<Result<super::super::binding::Draw, Refused>>;
+type Deferred = std::collections::VecDeque<Result<super::super::device::Queued, Refused>>;
 
 /// `deferred_behind_an_orphan_marker` enrolls a store under `lock`, queues `count` deferred draws and then cuts the store's removal at the marker's unlink. It returns the draws and the removed store's identity, which the marker left in `dir` holds with no entry at the live name.
 fn deferred_behind_an_orphan_marker(
