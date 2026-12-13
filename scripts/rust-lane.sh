@@ -431,6 +431,7 @@ on_signal() {
     return
   fi
   trap '' TERM INT
+  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$TIMER" ]; then
     record=''
@@ -575,6 +576,8 @@ deadline() {
 
 fail() {
   echo "::error::$1"
+  # Under `noclobber`, `fail` unlinks an earlier failure.txt so the redirect can create the file.
+  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/failure.txt"
   printf '%s\n' "$1" > "$EVIDENCE/failure.txt"
   printf -- '- red: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   exit 1
@@ -684,7 +687,10 @@ step() {
   "$@" > "$EVIDENCE/$name.txt" 2>&1 || code=$?
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
-    [ "$code" -ne 124 ] || printf '124\n' > "$EVIDENCE/exit.txt"
+    if [ "$code" -eq 124 ]; then
+      [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
+      printf '124\n' > "$EVIDENCE/exit.txt"
+    fi
     tail -n 40 "$EVIDENCE/$name.txt"
     fail "$name failed; see $name.txt in the evidence"
   }
@@ -1874,7 +1880,10 @@ kani() {
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
   rm -f "$EVIDENCE"/kani.{argv,txt,exit} "$EVIDENCE"/kani-*.{argv,txt,exit} "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
-    "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock"
+    "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
+    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
+  # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
+  set -o noclobber
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1994,7 +2003,7 @@ kani() {
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
   lock_check
-  cp Cargo.lock "$EVIDENCE/Cargo.lock"
+  cat Cargo.lock > "$EVIDENCE/Cargo.lock"
   code=0
   bash scripts/tool.sh judge-kani judge --profile "$profile" --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE" > /dev/null || code=$?
@@ -2496,6 +2505,9 @@ campaign_fuzz() {
   deadline 10m "$exe" --fuzz planted --artifacts "$EVIDENCE/campaign-control" -- \
     "$EVIDENCE/campaign-seeds/upload.input" > "$EVIDENCE/campaign-control.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
+  if [ "$code" -eq 124 ] || [ "$code" -eq 125 ]; then
+    fail "the wrong-byte control ended with $code, the deadline's stop (124) or an exit that was not read (125); a control passes on its own nonzero exit alone; see campaign-control.txt"
+  fi
   bash scripts/tool.sh fuzz-credit control "$EVIDENCE/campaign-control.txt" "$code" \
     || fail "the wrong-byte control did not audit before it aborted nonzero"
   target_run campaign "$exe" "$CAMPAIGN_SECONDS" 65536
