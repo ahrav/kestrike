@@ -426,7 +426,10 @@ fn a_genmc_case_list_runs_only_its_cases_and_leaves_no_receipt() {
 #[test]
 fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     let chain = genmc_toolchain(&key());
-    let ambient: [(&str, &str); 14] = [
+    // The launcher builds the tools ahead of the lane's clearing, so the variable names the lock
+    // file that build resolves from without it.
+    let lock = top().join("Cargo.lock").display().to_string();
+    let ambient: [(&str, &str); 15] = [
         ("RUSTC", "/elsewhere/rustc"),
         ("RUSTC_WRAPPER", "sccache"),
         ("RUSTC_WORKSPACE_WRAPPER", "sccache"),
@@ -444,6 +447,7 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
         ),
         ("CARGO_TARGET_DIR", "/elsewhere/target"),
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", &lock),
     ];
     let run = run_file(&chain.lane, "    Checking kernels v0.0.0\n");
     let dump = chain.lane.path("cargo-env-dump.txt");
@@ -458,12 +462,8 @@ fn the_genmc_lane_builds_its_cases_under_the_pinned_compiler_only() {
     ]);
     let step = chain.run(&["genmc", "pr"], &env);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    assert!(
-        chain
-            .lane
-            .read("evidence/failure.txt")
-            .contains("the GenMC judgment refused")
-    );
+    let failure = chain.lane.read("evidence/failure.txt");
+    assert!(failure.contains("the GenMC judgment refused"), "{failure}");
     let received = env_dump(&dump);
     let rustc = chain.rustc.display().to_string();
     let pinned: [(&str, &str); 5] = [
