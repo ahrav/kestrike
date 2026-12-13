@@ -261,7 +261,9 @@ pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(
         |file: &str| fs::File::create_new(scratch.0.join(file)).expect("the stream's file is made");
     let streams = [stream("stdout"), stream("stderr")];
     let executable = std::env::current_exe().expect("the test executable's path");
-    let environ: crate::environ::Environ = std::env::vars_os().collect();
+    let environ: crate::environ::Environ = std::env::vars_os()
+        .filter(|(name, _)| name != "RUST_TEST_NOCAPTURE")
+        .collect();
     // The start calls its settings once for each command it builds, so each call hands the
     // command a duplicate of the two files.
     let mut second = crate::git::spawned(&environ, executable, |second| {
