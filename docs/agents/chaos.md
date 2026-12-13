@@ -376,7 +376,7 @@ flags, no `alarm` and no missed run, the records that `trusted` checks with the 
 set aside, and each profile of the scenario with runs, a replay and suspects of class
 violation only. The row's reach minimums and the covered-pass floor are the invariant
 judge's to read, and neither reach judge asks for a caught control. A valid reach run can
-therefore record a sweep exit of 1, as the control run `reach-control-1212b` does. The
+therefore record a sweep exit of 1, as the control run `reach-control-1213c` does. The
 invariant judge reads the two flags and each profile's `covered` and `reached` counts. It
 reports broken when the sweep lists a profile of the scenario under `unreached` or
 `no_pass`; held when the sweep exited 0 with neither flag and each profile has the row's

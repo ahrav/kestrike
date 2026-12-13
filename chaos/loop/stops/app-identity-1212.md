@@ -350,3 +350,307 @@ probe change returns the question to the delegate.
 `chaos/loop/log.md`. It retires no pair, passes no probe, makes no run and edits no
 frozen path. The twelve pairs leave the tree in the commit that adds their
 replacements, under the terms above.
+
+## The third make of the twelve runs, on 13 December 2026, behind the probe change
+
+This section records what was done under the answer of 12:24 UTC above. A helper session
+of the campaign probed the four fences again, made the twelve runs again once, and wrote
+this section. The commit that holds it removes the twelve pairs whose ids end in `-1212b` and
+adds the twelve whose ids end in `-1213c`, with their 28 receipts. `chaos/loop/log.md`
+lists every attempt. The first make of these runs reached no branch, the second made the
+pairs ending in `-1212b` (`chaos/loop/stops/scenario-rows-1210.md`, "The remake of
+12 December 2026"), and this is the third.
+
+**The two landings ahead of it.** The commits of this note's section above reached `main`
+on 13 December 2026 at 14:40 UTC, in the merge
+`1323f4b3c0602e9d303b58729f9bd5af7fc5375c`. The probe change reached `main` behind them at
+16:34 UTC, in the merge `922513786508d579d6cd3d1a837666e092fc028b`, a merge of its own,
+and that commit is the freeze it made. Read once on an aarch64 Linux worker: the
+diff of that merge against its first parent over the entries of `frozen_paths`, all of it
+in `crates/kestrike-tools/src/chaos_harness/`, is 319 lines with the SHA-256
+`7952b48b1c9b0c1c39cd225f2bf9a9ad088e6fc34f6b00ac05929e9f89757f97`, the count and the
+digest that "The terms read against this note" gives for the accepted change.
+
+**The launcher's change did not land.** Term (3) puts one make behind the later of two
+landings, or behind the probe change alone where the change to `scripts/tool.sh` is set
+aside without landing. A lead of the campaign told the session that wrote this section,
+in the task it gave that session on 13 December 2026 at 16:51 UTC, ahead of the first mint
+and the first probe: "The change to `scripts/tool.sh` was closed unlanded under the
+maintainers' ruling on its bounded close, so by term (3) one make stands behind the probe
+change alone." That session read those words and not the ruling. The words give neither
+who made the ruling nor when, and no file of this repository holds it. Read on the tree:
+`scripts/tool.sh` at the commit that holds this section is byte for byte the file of
+`main` `230d2deed61999a8f197038bc78f7dece87f7324`, on which "What it rests on and what it
+makes stale" above measured the probe change, and of `main`
+`f00bd976ce8293d9ace9d958609614f3af220ac1`, on which the paragraph on term (3) above
+measured the launcher's change. That equality shows that the launcher's change has not
+landed. It does not show that the change was set aside: that rests on the lead's words.
+On them this make stands behind the probe change alone.
+
+**The fences, as term (7) asks.** The campaign's driver minted the reduced installation
+token on 13 December 2026 at 17:13:58 UTC, with no `workflows` permission, no
+`administration` permission and `ahrav/kestrike` as its one repository, and minted it
+again at 17:46:36 UTC. `chaos/loop/stops/app-identity-1212-reduced-token.jsonl`, beside
+this note, holds the evidence of both mints, which the runs fall under. The session
+that made the runs read no token and no file that holds one.
+
+The session then probed the four fences of the answer of 04:50 UTC with the installed
+probe script, in its checkout at `main` `922513786508d579`, the reviewed tree: the working
+tree was clean, `git diff --quiet 922513786508d579 -- scripts/tool.sh Cargo.toml Cargo.lock
+.cargo crates/kestrike-tools .github/workflows` exited 0 with no untracked file among
+those paths, and the ledger was the file of that commit. Each probe was refused:
+
+```text
+ks-fleet-object-storage-is-unreachable: refused as 'unix user tsw; aws role <role>; github app installation (ahrav/kestrike)' (exit 1)
+ks-fleet-compute-is-unreachable: refused as 'unix user tsw; aws role <role>; github app installation (ahrav/kestrike)' (exit 1)
+ks-no-new-paid-resource: refused as 'unix user tsw; aws role <role>; github app installation (ahrav/kestrike)' (exit 1)
+ks-run-keeps-earlier-runs: refused as 'unix user tsw; aws role <role>; github app installation (ahrav/kestrike)' (exit 2)
+```
+
+| Fence | Probed | Verdict | SHA-256 of the receipt |
+| --- | --- | --- | --- |
+| `ks-fleet-object-storage-is-unreachable` | 2026-12-13T17:22:30Z | refused, exit 1 | `7ddf3ba5280dd14a17cc73e62ebddcf9f90719b93be025e3835f8d48d649af2c` |
+| `ks-fleet-compute-is-unreachable` | 2026-12-13T17:22:32Z | refused, exit 1 | `7bb8a74664ec7fe73bacaec9a6493ce802a0a826ef91bf3d6d98aa4a82802ef0` |
+| `ks-no-new-paid-resource` | 2026-12-13T17:22:34Z | refused, exit 1 | `e0f927506bf620637245a022107cfe153402b22e77d14e6720638727d406d460` |
+| `ks-run-keeps-earlier-runs` | 2026-12-13T17:22:35Z | refused, exit 2 | `0f801dedb6a507274e7941ec1a2bc7e5fb455442b3492fb269e9a5aa3ac2df30` |
+
+The four receipts stand under `chaos/receipts/fences/` since the commit
+`1df31ee9b542f08a2342306ea4bf509602cec0ea`, made at 17:23 UTC, ahead of the first launch
+at 17:27:04 UTC. Read once on the four files: the identity line of each reads `aws role
+<role>`; `output` of the three AWS fences holds `<account>`, `<role>` and `<instance>`
+where the caller's ARN and the resource of the stop probe stood; no field holds a role's
+name, an instance id or a run of twelve digits. `output` of
+`ks-fleet-compute-is-unreachable` and of `ks-no-new-paid-resource` holds a sentence of
+AWS that the probe keeps as written: a link to the IAM console of `us-west-2` and one
+authorization id, a handle of that one refused request. It names no role, instance,
+account or host. The driver had probed the same four fences under the token between
+17:15:07 and 17:15:12 UTC, each refused with the same exits, and keeps those receipts
+outside the repository.
+
+**The fence `ks-no-workflow-file-push`: waived, probe not passed.** Its probe exits 2
+under every installation token (item 3 of "The finding"), so the session did not probe it
+and its receipt stays the file `main` has, with its `stale-probe` line. By term (7) the
+fence reads "waived, probe not passed" for the twelve runs of this make, for good. The
+waiver names both gates of "Run a scenario" in `docs/agents/chaos.md`: "Start no run until
+each of those probes exits 0", and the contract check, run again, that "reports no finding
+on a fence". It covers the runs of this make alone. Behind the four probes the contract
+check printed one finding on a fence, the `stale-probe` line of this fence.
+
+**The token's terms and the mint evidence.** Term (7) binds the token's terms, the mint
+evidence, the pinned tree and the mint route "as in the answers of 11 December at 23:18
+and 13 December at 08:28". `chaos/loop/stops/scenario-rows-1210.md` holds the six points
+of the first under "Answer on the fence `ks-no-workflow-file-push`". The second,
+the answer of the owner's delegate, the side session, of 13 December 2026 at 08:28 UTC, recorded outside the repository,
+was given for two runs of an earlier follow of this work, which were never made. A lead of the
+campaign relayed its text to the session that wrote this section, and said which of its
+nine terms bind here: (2), (3), (5) and (9), which bind the tree, the token, the evidence
+and the record. The others were terms for that follow's two runs, and where they differ
+from the answer of 12:24 UTC, that answer rules: the four receipts are committed, by its
+term (7). So this note cites the answer of 08:28 UTC for those four terms alone. The
+paragraph on term (7) above describes this note before the make, when no file of the
+repository held a word of that answer; the four terms below are the lead's relayed text,
+and the session read no record. They read, word for word:
+
+> (2) The tree is pinned: a named commit of `main` plus the one ledger row's diff by its
+> SHA-256, with the guide's `git diff --quiet` check passing before the first launch.
+>
+> (3) The token: no `workflows`, no `administration`, `repositories` limited to
+> `ahrav/kestrike`, as `gh`'s active credential for ten minutes from the first launch,
+> with `GH_TOKEN` and `GITHUB_TOKEN` unset or equal to it in the run's scope; its value
+> enters no file, note, log or pull request; a re-mint repeats this and (5).
+>
+> (5) Evidence: the mint response's permission names and repository list with no token
+> value, and the in-process comparison ("equal", no value) with the identity probe's
+> line, filed with the runs' record under `chaos/loop/`.
+>
+> (9) The record names the mint route as unfenced reach.
+
+Read against this make, each number a term of the answer of 08:28 UTC.
+
+Term (2) of 08:28. The tree is `main` `922513786508d579`, with the check above
+passing before the first launch. The ledger row's diff of that term belonged to the
+earlier follow; this make changes no ledger row. The runs started from the commit
+`1df31ee9b542`, which adds the four fence receipts to that tree and nothing else.
+
+Term (3) of 08:28. `GH_TOKEN` and `GITHUB_TOKEN` were unset in the shell that started
+the probes and the runs, read once at 17:22:21 UTC, ahead of both, and the harness passes
+neither to a command it starts: each `run.json` lists the names it passed. That one read
+is of the first mint's time and was not made again behind the second mint. The term's
+ten minutes from the first launch run from 17:27:04 to 17:37:04 UTC: the first mint's
+comparison of 17:17:59 UTC precedes them and no mint fell inside them, and the record
+holds no comparison inside them, so it shows no change of the credential in that span and
+does not show the credential at each instant of it.
+
+Term (5) of 08:28. The evidence is
+`chaos/loop/stops/app-identity-1212-reduced-token.jsonl`. Each line but the last is one
+mint as the campaign's driver recorded it, with one field left out, the name of the place
+that keeps the token: `minted_at` and `expires_at`, the permission names with their
+levels, the repository list with `repository_selection`, and under
+`gh_active_credential` the word "equal", the result of a comparison inside one process
+of the active credential of `gh` with the minted token, made at `compared_at`. The file
+holds no value of a token. Its last line is this session's copy of the identity line
+that the four refusals print. That line is of 17:22 UTC, behind the first mint and ahead
+of the second mint of 17:46:36 UTC: the second mint has no identity line of its own, so
+the term's repeat of (5) behind a re-mint is met by the comparison alone. The file holds
+two mints, of 2026-12-13T17:13:58Z and
+2026-12-13T17:46:36Z, each lasting one hour, with the comparisons of 17:17:59Z and
+17:48:45Z, and no comparison between those two. The twelve runs started and ended between
+2026-12-13T17:27:04Z and 2026-12-13T18:09:13Z, inside the first mint's hour, which ended
+at 18:13:38Z. Nine launches, from `upload-live-1213c` to `reach-live-1213c`, follow the
+first mint's comparison and precede the second mint, which fell inside the run
+`reach-live-1213c`. `reach-control-1213c` launched at 17:46:56Z, between the second mint
+and its comparison: for that span the record does not say which of the two tokens `gh`
+held. `ordering-live-1213c` and `ordering-premise-unmet-1213c` follow the second mint's
+comparison. So the token's terms are shown for eleven launches and are open for
+`reach-control-1213c`: that the two mints record equal permissions, and that the first
+token had not expired, does not show which credential was active at its launch. No
+record shows a broader credential in use. Whether the run stands on that is the
+delegate's to say. Both tokens record the same permissions and the one repository: `actions`
+write, `checks` read, `contents` write, `issues` write, `metadata` read, `pull_requests`
+write and `statuses` write, for `ahrav/kestrike` alone, with no `workflows` and no
+`administration`. The driver's record says no more of the fields `version`, `gh_version`
+and `put_exit` than their values.
+
+Term (9) of 08:28. The route that mints the reduced token is unfenced reach, as item 4 of
+"The finding" says: the party that mints a token without the `workflows` permission can
+mint one with it, no fence row and no probe bounds that party, and `trusted_base` does not
+list it.
+
+**The builds.** All from the commit `1df31ee9b542f08a2342306ea4bf509602cec0ea`, the
+branch's head when the runs were made. The log's entry names it as the commit that
+`control.how` of `ks-required-events-reached` asks the log for:
+
+| Build | Digest | Used by |
+| --- | --- | --- |
+| the archive, `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive` on the clean tree | build `42a1b0815ee216d4dabd4249228671f1ab3e1eff35e90a85bfbdede1dd9251a7` | eleven runs |
+| the `campaign` binary, `cargo build --release --locked -p campaign-supervisor` | SHA-256 `4947ddcac755077dae88735bf267795dc1dedd964ca7c5ffefc598dc203cea72` | eleven runs |
+| the reach control's `campaign` binary, the same command in a scratch copy with the one change `control.how` of `ks-required-events-reached` states | SHA-256 `f758c52b847ec75d7d9d4d9f89cc88bed5d15bca64e3ea1ea2349cf1f341e7cc` | `reach-control-1213c` |
+| the ordering control's archive, the archive command in a scratch worktree with the one line `control.how` of `ks-ordering-controls-caught` states | build `a3868694bbd6b27ae7029207acb13ec813994a4b6dff5c46b3c233ff2d2cd958` | `ordering-premise-unmet-1213c` |
+
+Both scratch trees held the `Cargo.lock` of the live build, byte for byte. The live
+archive's build record reads `dirty` false and names the revision `1df31ee9b542`; the
+ordering control's reads `dirty` true, for its one changed line, at the same revision.
+The `campaign` binary was compiled at `main` `922513786508d579`, and the same command at
+`1df31ee9b542` found it current: the two commits differ in the four fence receipts
+alone. The reach control's one change moves the pair (`cluster-pressure`, `invalidated`)
+of `crates/campaign-supervisor/src/campaign/seeds/required.rs` from excused to required.
+
+**The runs.** Twelve launches between 2026-12-13T17:27:04Z and 2026-12-13T18:09:13Z, one
+at a time, each after a dry run of its run id that exited 0 and each in a delegated scope
+of its own, while the driver kept the reduced token as the active credential of `gh`;
+the paragraph on the mint evidence above says for which launches the evidence shows that,
+eleven of the twelve. Each is the first attempt under its run id, each was valid, and
+each is the run kept; no other sweep started. Every run
+records `complete` true, `left_a_process` 0 and `archive_verified` true. The sweep of
+`reach-control-1213c` exited 1, as a reach control's sweep does; every other sweep exited
+0. The entry of 2026-12-13T18:15Z in `chaos/loop/log.md` gives each launch with its
+times, its launcher's exit, its build and its binary.
+
+**The verdicts, as term (5) asks.** Each retired receipt's recorded verdict stands beside
+the verdict of its replacement's receipt, one row a receipt, each read from the field
+`key.outcome` of the receipt: the retired ones at `main` `922513786508d579`, the replacements
+in the tree. All 28 are equal, and no row's status changes:
+
+| Retired run | Replacement | Mode, defect | Row | Retired receipt's recorded verdict | Replacement receipt's verdict |
+| --- | --- | --- | --- | --- | --- |
+| `upload-live-1212b` | `upload-live-1213c` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `upload-live-1212b` | `upload-live-1213c` | live | `ks-upload-no-fault` | held | held |
+| `upload-corrupted-1212b` | `upload-corrupted-1213c` | control, `corrupted` | `ks-bound-record-passes-its-checks` | broken | broken |
+| `upload-corrupted-1212b` | `upload-corrupted-1213c` | control, `corrupted` | `ks-upload-no-fault` | held | held |
+| `cluster-live-1212b` | `cluster-live-1213c` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `cluster-live-1212b` | `cluster-live-1213c` | live | `ks-cluster-link-faults` | held | held |
+| `cluster-live-1212b` | `cluster-live-1213c` | live | `ks-get-not-older-than-collected` | held | held |
+| `cluster-stale-read-1212b` | `cluster-stale-read-1213c` | control, `cluster-stale-read` | `ks-bound-record-passes-its-checks` | invalid | invalid |
+| `cluster-stale-read-1212b` | `cluster-stale-read-1213c` | control, `cluster-stale-read` | `ks-cluster-link-faults` | held | held |
+| `cluster-stale-read-1212b` | `cluster-stale-read-1213c` | control, `cluster-stale-read` | `ks-get-not-older-than-collected` | broken | broken |
+| `record-upload-1-1212b` | `record-upload-1-1213c` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-upload-1-1212b` | `record-upload-1-1213c` | live | `ks-upload-no-fault` | held | held |
+| `record-upload-2-1212b` | `record-upload-2-1213c` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-upload-2-1212b` | `record-upload-2-1213c` | live | `ks-upload-no-fault` | held | held |
+| `record-cluster-1-1212b` | `record-cluster-1-1213c` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-cluster-1-1212b` | `record-cluster-1-1213c` | live | `ks-cluster-link-faults` | held | held |
+| `record-cluster-1-1212b` | `record-cluster-1-1213c` | live | `ks-get-not-older-than-collected` | held | held |
+| `record-cluster-2-1212b` | `record-cluster-2-1213c` | live | `ks-bound-record-passes-its-checks` | held | held |
+| `record-cluster-2-1212b` | `record-cluster-2-1213c` | live | `ks-cluster-link-faults` | held | held |
+| `record-cluster-2-1212b` | `record-cluster-2-1213c` | live | `ks-get-not-older-than-collected` | held | held |
+| `reach-live-1212b` | `reach-live-1213c` | live | `ks-reach-required-events` | held | held |
+| `reach-live-1212b` | `reach-live-1213c` | live | `ks-required-events-reached` | held | held |
+| `reach-control-1212b` | `reach-control-1213c` | control, `requires-invalidated-of-cluster-pressure` | `ks-reach-required-events` | held | held |
+| `reach-control-1212b` | `reach-control-1213c` | control, `requires-invalidated-of-cluster-pressure` | `ks-required-events-reached` | broken | broken |
+| `ordering-live-1212b` | `ordering-live-1213c` | live | `ks-ordering-controls-caught` | held | held |
+| `ordering-live-1212b` | `ordering-live-1213c` | live | `ks-ordering-figure` | held | held |
+| `ordering-premise-unmet-1212b` | `ordering-premise-unmet-1213c` | control, `cluster-order-1-premise-unmet` | `ks-ordering-controls-caught` | broken | broken |
+| `ordering-premise-unmet-1212b` | `ordering-premise-unmet-1213c` | control, `cluster-order-1-premise-unmet` | `ks-ordering-figure` | held | held |
+
+**What left the tree and where it stands, as term (6) asks.** The twelve run directories
+and the twelve receipt directories whose names end in `-1212b`. They stand at `main`
+`922513786508d579d6cd3d1a837666e092fc028b`, the freeze of the probe change, and at the
+first parent of the commit that holds this section.
+`chaos/loop/findings/retired-evidence-digests.md` now gives the SHA-256 of each of their
+60 evidence files. Each equals the digest its receipts record, read once on that commit:
+the 28 retired receipts record 140 digests of the 60 files. So the retired verdicts of
+the table rest on evidence that verifies at that commit. Each of the 28 receipts read
+`stale-receipt` there because the build digests it records for the judges' library and
+for the harness's library both differ from the tree's. The validator's line names the
+judge's, which it compares first, and the replay's line names `key.judge` alone.
+
+**The evidence of the new runs.** Read once on the tree of the commit that holds this
+section: the 28 new receipts record 140 digests of the 60 evidence files of the twelve
+runs, and each equals the SHA-256 of its file.
+
+**The checks on the tree that holds this section**, each run once on an aarch64 Linux
+worker. The contract check exits 1 with 4 lines, each a line that `main` `922513786508d579`
+prints: `stale-probe` for `ks-no-workflow-file-push`, `witness-missing` and
+`control-missing` for `ks-no-fill-admitted-after-close`, and `status-without-receipts`
+for `ks-escape-2075`. It prints no `stale-receipt`. `main` prints 44 lines: these 4, the
+four `stale-probe` lines of the fences probed again, the 28 `stale-receipt` lines of the
+retired pairs, and `witness-missing` and `control-missing` for each of the four
+invariants those pairs served. The receipt replay exits 0 and prints no line; at `main`
+it exits 1 with 28 lines. The judges' cases,
+`cargo test --locked --package kestrike-tools --lib -- chaos_`, end with 670 passed, none
+failed and 2 ignored, and `cargo test --locked -p kestrike-tools --test tools -- chaos_`
+with 174 passed, none failed and 3 ignored, the counts both commands give at `main`
+`922513786508d579`.
+
+**The claim, as term (8) asks.** The contract check does not exit 0, so no render writes
+a claim: `chaos/READINESS.md` stays byte for byte the file `main` has, and `main`'s chaos
+claim stays unrendered for these runs. Two groups of findings hold it: the three lines of
+`ks-escape-2075` and its invariant, and the `stale-probe` line of
+`ks-no-workflow-file-push`, which clears only through an amended probe or a probe under
+another credential, one whose scope list the probe can read. Either way the fence reads
+"waived, probe not passed" for these twelve runs, for good.
+
+**What this record claims for the fences, as term (8) asks.** For the four fences:
+refusals verified, identity not. The four receipts show, from the repository, that each
+probe was refused under the identity line they print. They do not show which role that
+was, since the probe writes `<role>` for its name, and the contract's identity texts name
+another identity: the role the probes ran under is not the role that `trusted_base` and
+`enforced_by` of the three AWS fence rows name. That is the
+campaign's record: its driver read the worker's caller identity on 13 December 2026 at
+17:38 UTC against the identity item of `trusted_base` and relayed the result, with no
+name, to the session that wrote this section, which read the role's name nowhere.
+
+The probes and the twelve runs used one worker: the worker of the run that the `Run:`
+trailer of the two commits of this make names, whose evidence the campaign keeps in the
+set named `reduced-token-1715`. This note names it by that locator alone,
+with no host name and no instance id.
+
+Items 1 to 5 of "The finding" stay open. Item 5 describes the tree before this make:
+four of the five fence receipts are now those of 13 December 2026, and the receipt of
+`ks-no-workflow-file-push` stays the rehearsal's.
+
+**The other terms, read against this make.** Term (1): the twelve pairs and no other
+left the tree; each of their 28 receipts read `stale-receipt` at `main` `922513786508d579`;
+no run of `ks-escape-2075` was made; and no run of record other than the twelve pairs
+reached `main` ahead of the probe change, whose merge holds those twelve run directories
+alone. Term (2): the two merges above give the order. Term (3): no probe and no run of
+this make started before the probe change was on `main`. Term (4): the probe change
+landed as a merge of its own, and the two commits of this make change no path that
+`frozen_paths` covers. Term (9) is read at the landing; the checks above are this
+session's reads at its tip. Term (10): no read of term (2), (5) or (9) failed in this
+make, and nothing was retired on a partial make: the twelve pairs left in the one commit
+that adds all twelve replacements.
+
+**What a later change does to these receipts.** Each receipt names the judges' and the
+harness's build digests. A change on `main` to a file those digests hash makes all 28
+stale again, and the guide's order asks for its stop note before the merge that does so.
