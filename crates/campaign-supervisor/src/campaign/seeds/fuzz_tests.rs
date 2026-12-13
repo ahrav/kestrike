@@ -3676,24 +3676,22 @@ fn read_at_two_names(root: &Path) -> io::Error {
 fn a_start_that_refuses_keeps_a_record_that_admits_no_directory_it_read_or_names_one() {
     let case = Case::new();
     let root = case.root.join("fuzz");
-    let stranger = |root: &Path| {
-        let merged = filled(root, "aside", "merged");
-        filled(root, "corpus", "theirs");
-        let original = filled(root, "corpus.old", "old");
-        Swap::Full { merged, original }
-    };
-    let emptied = |root: &Path| {
-        let kept = filled(root, "corpus", "kept");
-        let backup = Some(Backup::Emptied(filled(root, "corpus.old", "old")));
-        Swap::Kept { kept, backup }
-    };
-    let records: [(&str, &dyn Fn(&Path) -> Swap); 2] = [
-        ("a swap's record and another directory", &stranger),
-        ("a record of an emptied backup", &emptied),
-    ];
-    for (label, record) in records {
+    for label in [
+        "a swap's record and another directory",
+        "a record of an emptied backup",
+    ] {
         std::fs::remove_dir_all(&root).ok();
-        let record = record(&root).text();
+        let record = if label.starts_with("a swap") {
+            let merged = filled(&root, "aside", "merged");
+            filled(&root, "corpus", "theirs");
+            let original = filled(&root, "corpus.old", "old");
+            Swap::Full { merged, original }
+        } else {
+            let kept = filled(&root, "corpus", "kept");
+            let backup = Some(Backup::Emptied(filled(&root, "corpus.old", "old")));
+            Swap::Kept { kept, backup }
+        };
+        let record = record.text();
         std::fs::write(root.join("corpus.swap"), &record).unwrap();
         read_at_two_names(&root);
         assert_eq!(
