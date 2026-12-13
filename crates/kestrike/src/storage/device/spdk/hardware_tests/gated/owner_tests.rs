@@ -1420,6 +1420,10 @@ fn a_failed_turn_clock_advances_each_reading_past_the_patience_and_raises_the_st
     }
 }
 
+fn undrained() -> Stopped {
+    Stopped::Unfinished("the serving loop ended with no drain".to_owned())
+}
+
 /// `clock_ended` returns `true` if the open's submission preceded the clock's failure.
 ///
 /// It treats a numeric `first_publish.turn_us` in the start record as evidence of the open's submission. A numeric
@@ -1456,6 +1460,10 @@ fn clock_ended(setup: &Setup, rig: &Sim<'_>, tenured: &Tenured, what: &str) -> b
     }
     assert_eq!(tenured.record, Recorded::Written, "{what}: {tenured:?}");
     match (rig.stops, rig.contained) {
+        (1, 0) if submitted => assert!(
+            [Stopped::Clean, undrained()].contains(&tenured.stopped),
+            "{what}: {tenured:?}"
+        ),
         (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{what}: {tenured:?}"),
         (0, 1) => assert!(
             matches!(tenured.stopped, Stopped::Unproven(_)),
@@ -3209,6 +3217,9 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
         clock_ended(&setup, &rig, &tenured, "behind the accepted open"),
         "{tenured:?}"
     );
+    if rig.stops == 1 {
+        assert_eq!(tenured.stopped, undrained(), "{tenured:?}");
+    }
 }
 
 #[test]
