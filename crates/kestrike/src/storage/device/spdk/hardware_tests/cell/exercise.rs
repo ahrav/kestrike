@@ -27,6 +27,7 @@ the open record; where the last start left none, fill and check name the owner o
 cell-gated.<ordinal>.
 Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
@@ -34,6 +35,9 @@ check refills each key that missed and whose last ledger line is a fill, appends
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
 whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
 replace then exits 1.
+check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
+RESULT object and the count of filled keys that missed behind a start with no clean stop on record; a check
+whose report cannot be published exits 1 and prints no RESULT.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
@@ -635,8 +639,8 @@ thread_local! {
     static COMPOSED: std::cell::Cell<Composition> = const { std::cell::Cell::new(Composition::Fixture) };
 }
 
-pub(crate) fn composing(composition: Composition) {
-    COMPOSED.set(composition);
+pub(crate) fn composing(composition: Composition) -> Composition {
+    COMPOSED.replace(composition)
 }
 
 pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> String {
@@ -780,7 +784,11 @@ pub(crate) fn composed(
         return Ok(opening);
     };
     let name = record_name("gated", ordinal);
-    let value = held(dir, "gated", ordinal, base)?.ok_or(format!("{name} stands nowhere"))?;
+    let value = match held(dir, "gated", ordinal, base)? {
+        Some(value) => value,
+        None if opening.open == Opened::Refused => return Ok(opening),
+        None => return Err(format!("{name} stands nowhere")),
+    };
     let named = match (value["owner"].as_str(), value["checkpoint_named"].as_bool()) {
         (Some(owner), Some(named)) if owner == opening.composition.words().0 => named,
         _ => {
@@ -1166,13 +1174,12 @@ pub(crate) fn check(
     judged(scene, held, call, clock).map(|(result, _)| result)
 }
 
-fn issued(pattern: &Pattern, ledger: &Ledger) -> Vec<Vec<u64>> {
+fn issued(pattern: &Pattern, ledger: &Ledger, peer: Option<Peer<'_>>) -> Vec<Vec<u64>> {
     let mut issued = vec![Vec::new(); pattern.keys as usize];
-    let fills = (ledger
-        .lines
-        .iter()
-        .map(|line| (line.op, line.key, line.version)))
-    .chain(pattern.steps().map(|act| (act.op, act.key, act.version)));
+    let former = peer.into_iter().flat_map(|peer| &peer.ledger.lines);
+    let fills = (ledger.lines.iter().chain(former))
+        .map(|line| (line.op, line.key, line.version))
+        .chain(pattern.steps().map(|act| (act.op, act.key, act.version)));
     for (op, key, version) in fills {
         if let Some(own) = issued.get_mut(key as usize)
             && op == Op::Fill
@@ -1214,8 +1221,8 @@ pub(crate) fn judged(
     }
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
-    let matched =
-        matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
+    let matched = matches!(open.composition, Composition::Cache { .. })
+        .then(|| issued(pattern, &ledger, scene.peer));
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),

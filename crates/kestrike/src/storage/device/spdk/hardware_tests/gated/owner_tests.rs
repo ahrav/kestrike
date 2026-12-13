@@ -193,6 +193,7 @@ pub(super) struct Run<'r> {
     pub(super) requested: Option<&'r AtomicBool>,
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
+    pub(super) launch: Option<String>,
 }
 
 pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
@@ -217,6 +218,7 @@ impl Run<'_> {
             requested: None,
             local: None,
             stops_at_open: true,
+            launch: None,
         }
     }
 }
@@ -275,7 +277,7 @@ where
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 publish: run.publish,
-                launch: None,
+                launch: run.launch.clone(),
             },
         );
         done.store(true, Ordering::Release);

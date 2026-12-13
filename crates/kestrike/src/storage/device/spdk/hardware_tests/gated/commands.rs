@@ -19,7 +19,7 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::Systemd;
+use super::super::cell::units::{Systemd, pending_ready_record, ready_name};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks};
 use super::sizing::{self, Pattern};
 use crate::failover::record::Binding;
@@ -150,20 +150,26 @@ impl crate::bind::Metadata for Unanswered {
 }
 
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
-    if let Ok(record) = LocalSource::local(lock) {
-        return record.binding().clone();
-    }
     let mappings = lock.mappings().ok();
     let volume = (mappings
         .as_ref()
         .and_then(|mappings| mappings.nvme.as_ref()))
     .map(|nvme| nvme.volume.clone());
-    Binding {
-        instance: mappings
-            .map(|mappings| mappings.instance)
-            .unwrap_or_default(),
+    let mapped = Binding {
+        instance: (mappings.map(|mappings| mappings.instance)).unwrap_or_default(),
         volume: volume.unwrap_or_default(),
         attachment: String::new(),
+    };
+    match LocalSource::local(lock) {
+        Ok(record)
+            if (
+                record.binding().instance.as_str(),
+                record.binding().volume.as_str(),
+            ) == (mapped.instance.as_str(), mapped.volume.as_str()) =>
+        {
+            record.binding().clone()
+        }
+        _ => mapped,
     }
 }
 
@@ -200,7 +206,10 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     let imds = crate::bind::Imds::connect(60);
     let metadata: &dyn crate::bind::Metadata = match &imds {
         Ok(imds) => imds,
-        Err(_) => &Unanswered,
+        Err(error) => {
+            told(format_args!("the instance metadata: {:?}", error.kind()));
+            &Unanswered
+        }
     };
     let records = Records {
         host: &host,
@@ -227,11 +236,11 @@ pub(crate) fn served(
     binder: &dyn Owner,
     records: &Records<'_>,
 ) -> i32 {
-    composing(Composition::Cache { named: false });
     let pattern = match carried(exercise, loaded.1) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
+    let composed = composing(Composition::Cache { named: false });
     let held = unsafe { HeldLog::begin() };
     let serving = Serving::start(std::time::Duration::MAX);
     let exit = commands::owned(&exercise.base, ordinal, |lock| {
@@ -246,6 +255,7 @@ pub(crate) fn served(
     });
     drop(held);
     drop(serving);
+    composing(composed);
     exit
 }
 
@@ -325,8 +335,13 @@ fn tenure(
         boot_ticks()
     };
     let opened = || {
-        if let Err(error) = commands::readied(base, ordinal, workload_sha256) {
+        let pending = pending_ready_record(base, ordinal, workload_sha256);
+        let name = ready_name(ordinal);
+        let readied = (state::publish(&base.state, &name, pending.as_bytes()))
+            .and_then(|()| commands::readied(base, ordinal, workload_sha256));
+        if let Err(error) = readied {
             unready.set(Some(error.kind()));
+            stop.store(true, Ordering::Release);
         }
     };
     let timed = || in_host_time(Path::new("/proc")).unwrap_or(false);
@@ -392,7 +407,7 @@ fn tenure(
             }
         }
     };
-    let served = ended_clean(&tenured) && stopped == Stopped::Clean;
+    let served = ended_clean(&tenured) && stopped == Stopped::Clean && unready.get().is_none();
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     for why in tenured.reason.iter().chain(&tenured.ended) {

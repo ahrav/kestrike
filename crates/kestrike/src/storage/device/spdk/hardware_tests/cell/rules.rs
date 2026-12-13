@@ -37,6 +37,7 @@ const MEMBERS: usize = 13;
 pub(crate) const OPENED_WARM: &str = "opened warm";
 pub(crate) const OPENED_COLD: &str = "opened cold";
 pub(crate) const OPENED_FRESH: &str = "opened fresh";
+const CACHE_OPENED: [&str; 3] = [OPENED_WARM, OPENED_COLD, OPENED_FRESH];
 
 /// `Composition` is the owner an open record names by its pair of words, `authority` and `coverage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,12 +94,11 @@ impl Opening {
         }
         let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
         let word = |key: &str| object.get(key).and_then(|value| value.as_str());
-        let composition = Composition::of((word("authority"), word("coverage")));
+        let composition = Composition::of((word("authority"), word("coverage")))?;
         let launch = match object.get("launch") {
             None => Some(0),
             Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
         };
-        let composition = composition?;
         if launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
             return None;
         }
@@ -161,10 +161,7 @@ impl Opening {
                 let reasoned = match self.open {
                     Opened::Warm => code == OPENED_WARM,
                     Opened::Cold => [OPENED_COLD, OPENED_FRESH].contains(&code),
-                    Opened::Refused => {
-                        !code.is_empty()
-                            && ![OPENED_WARM, OPENED_COLD, OPENED_FRESH].contains(&code)
-                    }
+                    Opened::Refused => !code.is_empty() && !CACHE_OPENED.contains(&code),
                 };
                 (!self.owner_file, reasoned)
             }
@@ -418,7 +415,7 @@ fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
 
 fn warm_owed(open: &Opening, clean: bool, event: Event) -> bool {
     let named = open.composition == Composition::Cache { named: true };
-    demanded(open, clean, event) || (named && !clean && event != Event::Replace)
+    (clean || open.owner_file || named) && event != Event::Replace
 }
 
 pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {

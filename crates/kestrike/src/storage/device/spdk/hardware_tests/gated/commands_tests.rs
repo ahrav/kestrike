@@ -29,6 +29,7 @@ const SPAN: Duration = Duration::from_secs(20);
 const KEYS: u64 = 12;
 const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
 const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
+const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
 
 fn acts() -> Acts {
     Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
@@ -58,16 +59,38 @@ fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
     Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
 }
 
+fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
+    let state = dir.to_str().unwrap().to_owned();
+    let cycle = CYCLE.to_string();
+    let var = |name: &str| {
+        let value = match name {
+            "KESTRIKE_CELL_RUN" => RUN,
+            "KESTRIKE_CELL_CYCLE" => cycle.as_str(),
+            "KESTRIKE_CELL_DEVICE" => "/dev/nvme1n1",
+            "KESTRIKE_CELL_BYTES" => "1073741824",
+            "KESTRIKE_CELL_STATE" => state.as_str(),
+            "KESTRIKE_CELL_LIMIT_S" => "160",
+            "KESTRIKE_CELL_WC_MANIFEST" => "/etc/kestrike/wc.json",
+            _ => return None,
+        };
+        Some(std::ffi::OsString::from(value))
+    };
+    super::super::cell::inputs::Reader(&var).base().unwrap()
+}
+
 fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
     let name = format!("cell-open.{ordinal}");
     let text = state::read(dir, &name).unwrap().expect("the open record");
-    let mut opening = Opening::parse(&text).expect("a gated open record parses");
-    let gated = state::read(dir, &format!("cell-gated.{ordinal}"));
-    let gated: serde_json::Value =
-        serde_json::from_str(gated.unwrap().unwrap().trim_end()).unwrap();
-    let named = gated["checkpoint_named"].as_bool().unwrap();
-    opening.composition = Composition::Cache { named };
-    opening
+    let opening = Opening::parse(&text).expect("a gated open record parses");
+    super::super::cell::exercise::composed(dir, ordinal, opening, &based(dir)).unwrap()
+}
+
+struct Raised<'a>(&'a AtomicBool);
+
+impl Drop for Raised<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -174,6 +197,7 @@ fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool
     let dir = setup.state.clone();
     let (tenured, filled) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
+            let _stop = Raised(&stop);
             let mut remote = remote(&dir)?;
             let session = opening(&dir, 1).session.ok_or("no session")?;
             fill(&mut remote, &dir, (&header(), session), &acts)
@@ -215,14 +239,14 @@ fn served<T: Send>(
     let dir = setup.state.clone();
     std::thread::scope(|threads| {
         let client = threads.spawn(|| {
-            let judged = remote(&dir).map(|mut remote| judge(&mut remote, &opening(&dir, 2)));
-            requested.store(true, Ordering::Release);
-            judged
+            let _requested = Raised(&requested);
+            remote(&dir).map(|mut remote| judge(&mut remote, &opening(&dir, 2)))
         });
         let run = Run {
             pattern,
             requested: Some(&requested),
             stops_at_open: false,
+            launch: Some(LAUNCH.to_owned()),
             ..Run::of(2)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -232,14 +256,14 @@ fn served<T: Send>(
     })
 }
 
-fn judge(
-    dir: &std::path::Path,
-    call: &mut dyn Call,
-    open: &Opening,
-    event: Event,
-) -> Result<serde_json::Value, String> {
+type Judged = Result<(serde_json::Value, u64), String>;
+
+fn judge(dir: &std::path::Path, call: &mut dyn Call, open: &Opening, event: Event) -> Judged {
     let acts = acts();
-    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    let copy = crate::scratch::own_dir(dir, "judged", 0o700);
+    let ledger = super::super::cell::ledger::LEDGER;
+    std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+    let (ledger, mut book) = Book::open(&copy, &header()).unwrap().unwrap();
     let scene = Scene {
         pattern: &acts,
         open,
@@ -248,7 +272,7 @@ fn judge(
         peer: None,
         start_us: None,
     };
-    judged(&scene, (ledger, &mut book), Some(call), &mut clock_us).map(|(result, _)| result)
+    judged(&scene, (ledger, &mut book), Some(call), &mut clock_us)
 }
 
 fn ledger(dir: &std::path::Path) -> Ledger {
@@ -323,6 +347,7 @@ fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passe
     let written = ledger(&dir);
     assert_eq!(written.lines.len() + 1, acts().steps().count());
     let in_flight = acts().steps().last().unwrap();
+    assert_eq!(in_flight.op, Op::Invalidate, "the seed's last act");
     assert_eq!(unjudged(&acts(), &written), Some(in_flight.key));
     let refused = super::super::cell::measure::marked(&dir, FIRST_BOOT).unwrap_err();
     assert!(refused.contains("reboot the host"), "{refused}");
@@ -343,7 +368,9 @@ fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passe
             (open.clone(), judge(&dir, &mut planted, &open, event))
         })
     });
-    let results = results.map(|(open, judged)| (open, judged.unwrap()));
+    let results = results.map(|(open, judged)| (open, judged.unwrap().0));
+    let recorded = super::owner_tests::record(&setup, "cell-open.2");
+    assert_eq!(recorded["launch"], LAUNCH, "{recorded}");
     assert_eq!(
         (second.open, second.code.as_str(), &second.stopped),
         (Opened::Warm, OPENED_WARM, &Stopped::Clean),
@@ -394,7 +421,7 @@ fn a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_
         let (second, result) = served(&setup, &mut rig, &mut doubled, |call, open| {
             judge(&dir, call, open, Event::Plain)
         });
-        let result = result.unwrap();
+        let result = result.unwrap().0;
         assert_eq!(second.open, Opened::Warm, "{second:?}");
         match shrinks {
             false => assert!(result["ok"].as_bool().unwrap(), "{result}"),
@@ -467,6 +494,8 @@ fn the_parse_admits_the_gated_words_with_the_cache_s_codes_alone() {
         ("refused", OPENED_WARM, plain),
         ("refused", OPENED_FRESH, plain),
         ("refused", "", plain),
+        ("warm", OPENED_FRESH, plain),
+        ("refused", OPENED_COLD, plain),
         ("warm", OPENED_WARM, (true, None)),
         ("cold", OPENED_COLD, (true, Some("harness"))),
         ("cold", OPENED_COLD, (false, Some("harness"))),
@@ -511,16 +540,18 @@ fn warm() -> Opening {
     open
 }
 
-fn answered(change: impl FnOnce(&Acts, &mut [Replied])) -> serde_json::Value {
-    answered_under(&warm(), change)
-}
+type Answered = (serde_json::Value, u64);
 
-fn answered_under(open: &Opening, change: impl FnOnce(&Acts, &mut [Replied])) -> serde_json::Value {
+fn answered_under(
+    open: &Opening,
+    recorded: usize,
+    change: &dyn Fn(&Acts, &mut [Replied]),
+) -> Answered {
     let setup = owner_setup();
     let acts = acts();
     let mut book = Book::create(&setup.state, &header()).unwrap();
     let steps: Vec<Act> = acts.steps().collect();
-    for act in &steps[..steps.len() - 1] {
+    for act in &steps[..recorded] {
         book.append(act.op, act.key, act.version, SESSION).unwrap();
     }
     drop(book);
@@ -536,62 +567,124 @@ fn answered_under(open: &Opening, change: impl FnOnce(&Acts, &mut [Replied])) ->
     judge(&setup.state, &mut call, open, Event::Plain).unwrap()
 }
 
+fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {
+    assert_eq!((reason(result), *missed), expected, "{row}: {result}");
+}
+
 #[test]
 fn a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check_1() {
-    let passed = answered(|_, _| {});
-    assert!(passed["ok"].as_bool().unwrap(), "{passed}");
-    let last = acts().steps().last().unwrap();
+    let steps: Vec<Act> = acts().steps().collect();
+    let (last, before) = (steps[steps.len() - 1], steps[steps.len() - 2]);
+    assert_eq!(
+        (last.op, before.op),
+        (Op::Invalidate, Op::Fill),
+        "the seed's last two acts"
+    );
     let twice = (0..KEYS)
         .find(|&key| acts().fate(key) == Fate::Twice)
         .unwrap();
-    let rows: [(&str, Changed); 4] = [
+    let gone = (0..KEYS)
+        .find(|&key| key != last.key && acts().fate(key) == Fate::Invalidated)
+        .unwrap();
+    assert_ne!(twice, last.key);
+    let junk = |key: u64| {
+        move |acts: &Acts, replies: &mut [Replied]| {
+            replies[key as usize] = hit(vec![0x5a; acts.length(key)]);
+        }
+    };
+    let at = |key: u64, version: u64| {
+        move |acts: &Acts, replies: &mut [Replied]| {
+            replies[key as usize] = hit(acts.content(key, version));
+        }
+    };
+    let missed =
+        |key: u64| move |_: &Acts, replies: &mut [Replied]| replies[key as usize] = Replied::Miss;
+    let warm = warm();
+    let invalidation_in_flight: [(&str, Changed, (&str, u64)); 7] = [
+        (
+            "the answers of the ledger",
+            Box::new(|_, _| {}),
+            (OPENED_WARM, 0),
+        ),
         (
             "a hit of the act in flight at its version",
-            Box::new(move |acts, replies| {
-                replies[last.key as usize] = hit(acts.content(last.key, last.version));
-            }),
+            Box::new(at(last.key, last.version)),
+            (OPENED_WARM, 0),
         ),
         (
             "a miss of the act in flight",
-            Box::new(move |_, replies| {
-                replies[last.key as usize] = Replied::Miss;
-            }),
+            Box::new(missed(last.key)),
+            (OPENED_WARM, 1),
+        ),
+        (
+            "bytes of no issued version for the key in flight",
+            Box::new(junk(last.key)),
+            ("check:1", 0),
+        ),
+        (
+            "a key acknowledged invalidated answers its covered version",
+            Box::new(at(gone, 1)),
+            ("check:2", 0),
         ),
         (
             "bytes of no issued version",
-            Box::new(move |acts, replies| {
-                replies[twice as usize] = hit(vec![0x5a; acts.length(twice)]);
-            }),
+            Box::new(junk(twice)),
+            ("check:1", 0),
         ),
         (
             "bytes below the key's last fill",
-            Box::new(move |acts, replies| {
-                replies[twice as usize] = hit(acts.content(twice, 1));
-            }),
+            Box::new(at(twice, 1)),
+            ("check:1", 0),
         ),
     ];
-    for (row, change) in rows {
-        let result = answered(change);
-        let expected = match row {
-            "a hit of the act in flight at its version" | "a miss of the act in flight" => {
-                OPENED_WARM
-            }
-            _ => "check:1",
-        };
-        assert_eq!(reason(&result), expected, "{row}: {result}");
+    for (row, change, expected) in invalidation_in_flight {
+        reads(
+            row,
+            &answered_under(&warm, steps.len() - 1, &change),
+            expected,
+        );
+    }
+    let fill_in_flight: [(&str, Changed, (&str, u64)); 4] = [
+        (
+            "the answers of the ledger",
+            Box::new(|_, _| {}),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "a hit of the fill in flight at its version",
+            Box::new(at(before.key, before.version)),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "a miss of the fill in flight",
+            Box::new(missed(before.key)),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "the fill in flight's key answers its covered version",
+            Box::new(at(before.key, 1)),
+            ("check:2", 0),
+        ),
+    ];
+    for (row, change, expected) in fill_in_flight {
+        reads(
+            row,
+            &answered_under(&warm, steps.len() - 2, &change),
+            expected,
+        );
     }
     let fixture = Opening {
         reason_code: "Open".to_owned(),
         owner_file: true,
         composition: Composition::Fixture,
-        ..warm()
+        ..warm
     };
     assert!(fixture.consistent());
-    let unmatched = answered_under(&fixture, |_, _| {});
-    assert_eq!(
-        reason(&unmatched),
-        "check:1",
-        "the fixture's words match no bytes: {unmatched}"
+    let unmatched = answered_under(&fixture, steps.len() - 1, &|_, _| {});
+    reads(
+        "the fixture's words match no bytes",
+        &unmatched,
+        ("check:1", 0),
     );
 }
 
@@ -648,21 +741,6 @@ mod custody {
     use super::super::super::cell::state;
     use super::super::commands::Records;
     use crate::native::Environment;
-
-    const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-    pub(super) fn free(state: &Path) -> OwnerLock {
-        let started = std::time::Instant::now();
-        loop {
-            match OwnerLock::acquire(state) {
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(started.elapsed() < LOCK_WAIT, "the owner lock stayed held");
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                acquired => break acquired.unwrap(),
-            }
-        }
-    }
 
     pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
@@ -728,7 +806,7 @@ mod custody {
             _: Option<Cpus>,
         ) -> Result<(OwnerLock, Environment), Untenured> {
             self.noted("bound");
-            Ok((free(state), Environment::detached()))
+            Ok((OwnerLock::acquire(state).unwrap(), Environment::detached()))
         }
 
         fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
@@ -789,10 +867,11 @@ mod custody {
 
     impl Cycle {
         pub(super) fn new() -> Self {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
-            let states = home.join(".tmp/kestrike-gated-commands-tests");
-            std::fs::create_dir_all(&states).unwrap();
-            std::fs::set_permissions(&states, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let owner = std::fs::metadata("/proc/self").unwrap().uid();
+            let states = std::env::var_os("HOME")
+                .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+                .join(".tmp/kestrike-gated-commands-tests");
+            crate::bind::prepare_state_dir(&states, owner).unwrap();
             let root = crate::scratch::own_dir(&states, "cycle", 0o700);
             let state = root.join("state");
             std::fs::create_dir(&state).unwrap();
@@ -909,7 +988,7 @@ mod custody {
     }
 }
 
-fn custody_calls(source: &str) -> Vec<&'static str> {
+fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let calls = [
@@ -923,12 +1002,29 @@ fn custody_calls(source: &str) -> Vec<&'static str> {
         "hand.looked()",
         "hand.until(",
         "hand.parted(",
+        "drop(lock)",
+        "noted(&refusal(",
     ];
     let mut found: Vec<(usize, &'static str)> = (calls.iter())
         .flat_map(|call| body.match_indices(call).map(move |(at, _)| (at, *call)))
         .collect();
     found.sort_unstable();
-    found.into_iter().map(|(_, call)| call).collect()
+    let statement = |at: usize, call: &str| {
+        let from = body[..at].rfind('\n').map_or(0, |line| line + 1);
+        let to = body[at..].find('\n').map_or(body.len(), |line| at + line);
+        let line = body[from..to]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        match call {
+            "arena(" => call.to_owned(),
+            _ => line.replace("mut ", ""),
+        }
+    };
+    found
+        .into_iter()
+        .map(|(at, call)| (call, statement(at, call)))
+        .collect()
 }
 
 #[test]
@@ -936,22 +1032,31 @@ fn the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_orde
     let fixture = custody_calls(include_str!("../cell/commands.rs"));
     let gated = custody_calls(include_str!("commands.rs"));
     assert_eq!(gated, fixture);
-    assert_eq!(fixture.first(), Some(&"binder.admitted("));
-    assert_eq!(fixture.last(), Some(&"hand.parted("));
+    assert_eq!(
+        fixture.first().map(|(call, _)| *call),
+        Some("binder.admitted(")
+    );
+    assert_eq!(fixture.last().map(|(call, _)| *call), Some("hand.parted("));
     let host = super::super::cell::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_order",
+        std::time::Duration::from_secs(120),
+        || both_owners_take_one_custody_sequence(&host),
+    );
+}
+
+fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
     let mut cycle = custody::Cycle::new();
-    let caller = (super::super::cell::commands::own_euid(), (0, &host));
+    let caller = (super::super::cell::commands::own_euid(), (0, host));
     let logs = [custody::Log::default(), custody::Log::default()];
     cycle.started(1);
-    drop(custody::free(&cycle.state));
     let fixture =
         super::super::cell::commands::owner_with(&cycle.var(), caller, &cycle.kind(&logs[0]));
     cycle.started(2);
-    drop(custody::free(&cycle.state));
     let records = cycle.records(&cycle.host.0);
     let gated = super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&logs[1]), &records);
     super::super::cell::exercise::composing(Composition::Fixture);
@@ -978,6 +1083,11 @@ fn the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_orde
     assert_eq!(
         first["reason_code"], second["reason_code"],
         "{first} {second}"
+    );
+    let code = first["reason_code"].as_str().unwrap();
+    assert!(
+        code.starts_with("arena "),
+        "both refuse at the arena: {code}"
     );
     for ordinal in [1, 2] {
         let end = custody::ended(&cycle.state, ordinal).expect("an end record");
@@ -1137,8 +1247,9 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
                 stopped: Vec::new(),
                 unit: String::new(),
             },
-            |_, _, _, _, _, _| {
+            |_, _, _, _, binder, _| {
                 launched.set(launched.get() + 1);
+                assert_eq!(binder.case(), super::commands::OWNER_CASE);
                 7
             },
         );
@@ -1147,5 +1258,126 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             (exit, u32::from(exit == 7)),
             "{row}"
         );
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest =
+            super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
+        let carried = super::commands::carried(&exercise, &digest);
+        match exit {
+            7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
+            _ => {
+                let refused = carried.unwrap_err();
+                assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
+            }
+        }
+    }
+}
+
+#[test]
+fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal() {
+    use super::super::cell::exercise::{composed, unopened};
+    let setup = owner_setup();
+    let dir = setup.state.as_path();
+    let base = based(dir);
+    let line = |value: serde_json::Value| format!("{value}\n");
+    let record = |owner: &str, named: serde_json::Value| {
+        line(serde_json::json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "why": "", "checkpoint_named": named, "seeded": [], "played": [], "first_publish": null,
+        }))
+    };
+    let parsed =
+        |open: &str, code: &str| Opening::parse(&gated_line(open, code, (false, None))).unwrap();
+    let warm = parsed("warm", OPENED_WARM);
+    let refused = parsed("refused", "Exit::Stopped");
+    let missing = composed(dir, 2, warm.clone(), &base).unwrap_err();
+    assert!(missing.contains("cell-gated.2 stands nowhere"), "{missing}");
+    let unrecorded = composed(dir, 2, refused.clone(), &base);
+    assert_eq!(
+        unrecorded,
+        Ok(refused.clone()),
+        "a refusal ahead of the record is judged as refused"
+    );
+    for (named, read) in [
+        (true, Composition::Cache { named: true }),
+        (false, Composition::Cache { named: false }),
+    ] {
+        state::publish(
+            dir,
+            "cell-gated.2",
+            record("gated", named.into()).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            composed(dir, 2, warm.clone(), &base).unwrap().composition,
+            read
+        );
+    }
+    for (owner, named) in [
+        ("fixture", true.into()),
+        ("gated", serde_json::Value::Null),
+        ("gated", "true".into()),
+    ] {
+        state::publish(dir, "cell-gated.2", record(owner, named).as_bytes()).unwrap();
+        for open in [&warm, &refused] {
+            assert!(composed(dir, 2, open.clone(), &base).is_err(), "{owner}");
+        }
+    }
+    let fixture = Opening {
+        composition: Composition::Fixture,
+        reason_code: "Open".to_owned(),
+        owner_file: true,
+        ..warm.clone()
+    };
+    assert_eq!(composed(dir, 2, fixture.clone(), &base), Ok(fixture));
+    std::fs::remove_file(dir.join("cell-gated.2")).unwrap();
+    assert_eq!(
+        unopened(dir, 2, &base),
+        "the last start left no open record"
+    );
+    state::publish(dir, "cell-gated.2", record("gated", true.into()).as_bytes()).unwrap();
+    let named = unopened(dir, 2, &base);
+    assert_eq!(
+        named,
+        "the last start left no open record; cell-gated.2 names the owner gated"
+    );
+}
+
+#[test]
+fn a_cold_open_is_admitted_unless_a_clean_stop_an_owner_file_or_a_named_checkpoint_owes_a_warm_one()
+{
+    use super::super::cell::rules::admitted;
+    let compositions = [
+        (Composition::Fixture, false),
+        (Composition::Fixture, true),
+        (Composition::Cache { named: false }, false),
+        (Composition::Cache { named: true }, false),
+    ];
+    for (composition, owner_file) in compositions {
+        for open in [Opened::Warm, Opened::Cold, Opened::Refused] {
+            for clean in [false, true] {
+                for event in [
+                    Event::Plain,
+                    Event::Replace,
+                    Event::Return,
+                    Event::Successor,
+                    Event::Cut,
+                ] {
+                    let opening = Opening {
+                        open,
+                        owner_file,
+                        composition,
+                        ..warm()
+                    };
+                    let named = composition == Composition::Cache { named: true };
+                    let owed = match event {
+                        Event::Replace => false,
+                        _ => clean || owner_file || named,
+                    };
+                    let expected = open == Opened::Cold && !owed;
+                    let row = format!("{composition:?} {owner_file} {open:?} {clean} {event:?}");
+                    assert_eq!(admitted(&opening, clean, event), expected, "{row}");
+                }
+            }
+        }
     }
 }

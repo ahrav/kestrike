@@ -78,6 +78,7 @@ const START_FORM: u64 = 1;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
+const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
@@ -431,7 +432,7 @@ impl Scope<'_> {
             "run": self.run,
             "cycle": self.cycle,
             "ordinal": self.ordinal,
-            "owner": "gated",
+            "owner": WORDS.0,
             "why": WHY,
             "checkpoint_named": named,
             "seeded": seeded,
@@ -456,8 +457,8 @@ impl Scope<'_> {
             "session": session.map(|(_, session)| session),
             "owner_file": false,
             "fallback": Value::Null,
-            "authority": "gated",
-            "coverage": "store",
+            "authority": WORDS.0,
+            "coverage": WORDS.1,
             "form": FORM,
             "run": self.run,
             "cycle": self.cycle,
