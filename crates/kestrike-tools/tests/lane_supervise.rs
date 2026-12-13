@@ -9,15 +9,16 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::tools::lane_supervise::{GRACE, REAP, TIMED_OUT, UNREAD, USAGE};
 
-use crate::process_support::Stat;
+use crate::process_support::{Pinned, Stat};
 use crate::restart::own_proc;
+use crate::rust_lane::scanned;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -30,7 +31,61 @@ struct Case(PathBuf);
 
 impl Drop for Case {
     fn drop(&mut self) {
+        let marker = self.0.as_os_str();
+        let carriers = marker.to_str().map(scanned).and_then(Result::ok);
+        for pid in carriers.unwrap_or_default() {
+            if let Ok(held) = Pinned::carrying(pid, "RUNNER_TRACKING_ID", marker) {
+                let _ = held.signal(libc::SIGKILL);
+            }
+        }
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Dropping a `Tool` enters child cleanup when `try_wait()` returns `Ok(None)`.
+struct Tool(Child);
+
+impl Tool {
+    fn started(mut command: Command) -> Self {
+        Self(command.spawn().expect("the binary starts"))
+    }
+
+    fn id(&self) -> libc::pid_t {
+        libc::pid_t::try_from(self.0.id()).expect("a process id fits pid_t")
+    }
+
+    fn signal(&mut self, signal: libc::c_int) {
+        let running = self.0.try_wait().expect("the tool is polled").is_none();
+        assert!(running, "the tool ended ahead of its signal {signal}");
+        // SAFETY: `kill` takes two integers, and the poll above found the tool unreaped.
+        assert_eq!(unsafe { libc::kill(self.id(), signal) }, 0);
+    }
+
+    fn reaped(&mut self) -> Option<ExitStatus> {
+        let began = Instant::now();
+        loop {
+            match self.0.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if began.elapsed() < HANG => thread::sleep(LOOK),
+                _ => return None,
+            }
+        }
+    }
+
+    fn ended(&mut self) -> ExitStatus {
+        let status = self.reaped();
+        status.unwrap_or_else(|| panic!("the tool {} runs on {HANG:?}", self.id()))
+    }
+}
+
+impl Drop for Tool {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            // SAFETY: `kill` takes two integers, and the poll above found the tool unreaped.
+            unsafe { libc::kill(self.id(), libc::SIGCONT) };
+            let _ = self.0.kill();
+            let _ = self.reaped();
+        }
     }
 }
 
@@ -64,9 +119,14 @@ impl Case {
             .arg("lane-supervise")
             .args(args)
             .env("SCRATCH", &self.0)
+            .env("RUNNER_TRACKING_ID", &self.0)
             .current_dir(&self.0)
             .stdin(Stdio::null());
         command
+    }
+
+    fn log(&self) -> File {
+        File::create(self.path("err")).expect("the log is made")
     }
 
     fn ran(&self, args: &[&str]) -> Ran {
@@ -217,23 +277,16 @@ fn a_command_that_ignores_term_gets_kill_at_the_end_of_the_grace() {
 #[test]
 fn a_term_to_the_tool_stops_the_group_and_the_tool_exits_143() {
     let case = Case::new();
-    let tool = case
-        .tool(&["600", "bash", "-c", TRAPPING])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary starts");
+    let mut command = case.tool(&["600", "bash", "-c", TRAPPING]);
+    command.stdout(Stdio::null()).stderr(case.log());
+    let mut tool = Tool::started(command);
     let leader = case.awaited("leader");
     let began = Instant::now();
-    signalled(&tool, libc::SIGTERM);
-    let output = tool.wait_with_output().expect("the tool is waited for");
+    tool.signal(libc::SIGTERM);
+    let status = tool.ended();
     assert_eq!(
-        (
-            output.status.code(),
-            output.status.signal(),
-            output.stderr.as_slice()
-        ),
-        (Some(128 + libc::SIGTERM), None, &b""[..])
+        (status.code(), status.signal(), case.text("err").as_deref()),
+        (Some(128 + libc::SIGTERM), None, Some(""))
     );
     assert!(began.elapsed() < GRACE, "the leader's exit ends the grace");
     assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
@@ -442,12 +495,6 @@ fn until(what: &str, holds: impl Fn() -> bool) {
     }
 }
 
-fn signalled(tool: &std::process::Child, signal: libc::c_int) {
-    let pid = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
-    // SAFETY: `pid` identifies the unreaped child, so the kernel cannot reuse that PID before the call.
-    assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
-}
-
 #[test]
 fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
     let case = Case::new();
@@ -480,7 +527,7 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
         });
     }
     let began = Instant::now();
-    let status = command.status().expect("the binary starts");
+    let status = Tool::started(command).ended();
     assert_eq!(
         (status.code(), status.signal()),
         (Some(i32::from(TIMED_OUT)), None)
@@ -497,29 +544,26 @@ fn a_signal_recorded_while_the_leader_ends_still_reaches_the_group() {
     let leaving = "sleep 600 > /dev/null 2>&1 &\necho $! > \"$SCRATCH/member\"\n\
                    echo $$ > \"$SCRATCH/leader\"\n\
                    until [ -e \"$SCRATCH/go\" ]; do sleep 0.05; done\nexit 5\n";
-    let tool = case
-        .tool(&["600", "bash", "-c", leaving])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the binary starts");
+    let mut command = case.tool(&["600", "bash", "-c", leaving]);
+    command.stdout(Stdio::null()).stderr(case.log());
+    let mut tool = Tool::started(command);
     let (leader, member) = (case.awaited("leader"), case.awaited("member"));
-    let own = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
-    signalled(&tool, libc::SIGSTOP);
+    let own = tool.id();
+    tool.signal(libc::SIGSTOP);
     until("the tool stops", || {
         stat(own).is_some_and(|stat| stat.state == b'T')
     });
-    signalled(&tool, libc::SIGTERM);
+    tool.signal(libc::SIGTERM);
     fs::write(case.path("go"), "").expect("the leader is released");
     until("the leader ends unreaped", || {
         stat(id(&leader)).is_some_and(|stat| stat.state == b'Z')
     });
     assert!(running(&member), "the member ended ahead of the stop");
-    signalled(&tool, libc::SIGCONT);
-    let output = tool.wait_with_output().expect("the tool is waited for");
+    tool.signal(libc::SIGCONT);
+    let status = tool.ended();
     assert_eq!(
-        (output.status.code(), output.stderr.as_slice()),
-        (Some(128 + libc::SIGTERM), &b""[..])
+        (status.code(), case.text("err").as_deref()),
+        (Some(128 + libc::SIGTERM), Some(""))
     );
     assert!(!running(&member), "the member runs on");
 }
@@ -536,17 +580,14 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
                    until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
                    echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
-    let mut tool = case
-        .tool(&["--drain", "600", "bash", "-c", leaving])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the binary starts");
+    let mut command = case.tool(&["--drain", "600", "bash", "-c", leaving]);
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut tool = Tool::started(command);
     let (leader, member) = (case.awaited("leader"), case.awaited("member"));
     until("the drain's TERM reaches the member", || {
         case.path("termed").exists()
     });
-    let own = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    let own = tool.id();
     let group = id(&leader);
     assert_eq!(
         stat(group).map(|stat| (stat.state, stat.parent, stat.group)),
@@ -555,11 +596,35 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     );
     assert!(running(&member), "the member ended at the TERM");
     let began = Instant::now();
-    signalled(&tool, libc::SIGTERM);
-    let status = tool.wait().expect("the tool is waited for");
+    tool.signal(libc::SIGTERM);
+    let status = tool.ended();
     assert_eq!(status.code(), Some(6));
     assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
     ended(&member);
+}
+
+#[test]
+fn a_case_that_unwinds_with_its_tool_stopped_leaves_no_process_of_its_marker() {
+    let mut started = Vec::new();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let case = Case::new();
+        let mut command = case.tool(&["600", "bash", "-c", TRAPPING]);
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        let mut tool = Tool::started(command);
+        let own = tool.id();
+        started.extend([own, id(&case.awaited("leader"))]);
+        started.push(id(&case.awaited("member")));
+        tool.signal(libc::SIGSTOP);
+        until("the tool stops", || {
+            stat(own).is_some_and(|stat| stat.state == b'T')
+        });
+        panic!("the case fails with its tool stopped");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(started.len(), 3, "the tool, the leader and the member");
+    for pid in started {
+        until(&format!("the process {pid} ends"), || stat(pid).is_none());
+    }
 }
 
 #[test]
