@@ -1304,8 +1304,10 @@ A run goes through these steps:
    writes the record of its removals once it has read the merged
    directory at `corpus/` behind its second rename, ahead of its further
    reads, and reads `corpus/` last ahead of emptying the backup. A swap
-   that puts the corpus it replaced back writes `original <inode>` once
-   it reads that corpus at `corpus/`. A symlink in the
+   that puts the corpus it replaced back, or that ends on a failed
+   rename or on a read of `corpus/` that gives another directory than
+   the merged one, writes `original <inode>` once it reads that corpus
+   at `corpus/`. A symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
    at the start's open of the root. To release a root held on its

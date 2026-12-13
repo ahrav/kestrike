@@ -463,10 +463,7 @@ fn a_swap_and_a_recovery_replace_no_directory_that_took_a_name_they_rename_to() 
     std::fs::create_dir(root.join("corpus.old")).unwrap();
     std::fs::write(root.join("corpus.old/theirs"), "theirs").unwrap();
     let mut before = snapshot(&root);
-    let record = Swap::Full {
-        merged: merged.identity().1,
-        original: std::fs::metadata(root.join("corpus")).unwrap().ino(),
-    };
+    let record = Swap::Original(std::fs::metadata(root.join("corpus")).unwrap().ino());
     before.insert("corpus.swap".into(), Some(record.text().into_bytes()));
     let refused = swapped(&root, &merged).expect_err("the swap replaces `corpus.old`");
     assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists, "{refused}");
@@ -3904,4 +3901,128 @@ fn a_settling_removes_no_record_where_the_original_left_corpus_at_one_of_its_loo
         );
         held_beside_the_original_at_the_merge_s_name(&root, &label);
     }
+}
+
+/// A script under which a swap on `root` reads the original at `corpus`
+/// behind the failure `exit` names. `first rename`: the first rename
+/// fails. `installed read`: another party exchanges `corpus` and
+/// `corpus.old` ahead of the read behind the second rename.
+/// `move back`: the lookup of `corpus.new` behind the first rename fails
+/// and another party moves the original back as the swap's own move
+/// starts. `exchange`: another party moves the refused directory out and
+/// the original back as the swap's exchange starts.
+fn leaving(root: &Path, exit: &'static str) -> crate::step::Script {
+    let eio = Outcome::Errno(libc::EIO);
+    let (current, old) = (root.join("corpus"), root.join("corpus.old"));
+    let (held, refused) = (root.join("held"), root.join("refused"));
+    let mut substitute = substituted(root);
+    let mut renames = 0;
+    let observe = move |step| {
+        renames += usize::from(step == Step::Rename);
+        let installed = step == Step::Check && current.join("merged").exists() && old.exists();
+        match exit {
+            "installed read" if installed => {
+                std::fs::rename(&current, &held).unwrap();
+                std::fs::rename(&old, &current).unwrap();
+                std::fs::rename(&held, &old).unwrap();
+            }
+            "move back" if step == Step::Rename && renames == 3 => {
+                std::fs::rename(&old, &current).unwrap();
+            }
+            "exchange" => {
+                substitute(step);
+                if step == Step::Rename && current.join("theirs").exists() {
+                    std::fs::rename(&current, &refused).unwrap();
+                    std::fs::rename(&old, &current).unwrap();
+                }
+            }
+            _ => {}
+        }
+    };
+    crate::step::Script {
+        at: match exit {
+            "first rename" => vec![(10, eio)],
+            "move back" => vec![(12, eio)],
+            _ => Vec::new(),
+        },
+        observe: Some(Box::new(observe)),
+        ..Default::default()
+    }
+}
+
+/// The kind of an `EIO` error.
+fn eio() -> io::ErrorKind {
+    io::Error::from_raw_os_error(libc::EIO).kind()
+}
+
+/// Requires that a swap under [`leaving`] for `exit` returns an error of
+/// kind `first` and leaves the `original` record, and that the next
+/// start holds once the merged directory at `merged_at` stands at
+/// `corpus` and the original at `corpus.new`.
+fn names_the_original(exit: &'static str, first: io::ErrorKind, merged_at: &str) {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
+    let failed = swapped_under(leaving(&root, exit), &root, &merged)
+        .expect("the swap returns")
+        .expect_err(exit);
+    assert_eq!(failed.kind(), first, "{exit}: {failed}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("corpus.swap")).ok(),
+        Some(Swap::Original(original).text()),
+        "{exit}: the record behind a swap that read its original at `corpus`"
+    );
+    displaced(&root, merged_at);
+    held_beside_the_original_at_the_merge_s_name(&root, exit);
+}
+
+#[test]
+fn a_swap_whose_first_rename_fails_names_the_original_it_reads_at_corpus() {
+    names_the_original("first rename", eio(), "corpus.new");
+}
+
+#[test]
+fn a_swap_that_reads_the_original_at_corpus_behind_its_second_rename_names_it() {
+    names_the_original("installed read", io::ErrorKind::InvalidData, "corpus.old");
+}
+
+#[test]
+fn a_swap_whose_move_back_fails_names_the_original_it_reads_at_corpus() {
+    names_the_original("move back", eio(), "corpus.new");
+}
+
+#[test]
+fn a_swap_whose_exchange_fails_names_the_original_it_reads_at_corpus() {
+    names_the_original("exchange", io::ErrorKind::NotFound, "aside");
+}
+
+#[test]
+fn a_swap_whose_first_rename_fails_keeps_its_record_where_its_read_of_corpus_fails() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
+    let script = crate::step::Script {
+        at: vec![
+            (10, Outcome::Errno(libc::EIO)),
+            (11, Outcome::Errno(libc::EACCES)),
+        ],
+        ..Default::default()
+    };
+    let failed = swapped_under(script, &root, &merged)
+        .expect("the swap returns")
+        .expect_err("premise: the first rename fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO), "{failed}");
+    let record = Swap::Full {
+        merged: merged.identity().1,
+        original,
+    };
+    assert_eq!(
+        std::fs::read_to_string(root.join("corpus.swap")).ok(),
+        Some(record.text()),
+        "the record behind a failed read of `corpus`"
+    );
 }

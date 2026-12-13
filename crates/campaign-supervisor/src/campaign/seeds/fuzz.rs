@@ -583,6 +583,19 @@ fn written(root: &crate::store::HeldDir, record: Swap) -> io::Result<()> {
     root.replace(&entry(PENDING), record.text().as_bytes())
 }
 
+/// `beside` returns `first` when the record write `pin` succeeded. If the
+/// write failed, `beside` preserves `first.kind()` and reports both
+/// errors.
+fn beside(first: io::Error, pin: io::Result<()>) -> io::Error {
+    match pin {
+        Ok(()) => first,
+        Err(unwritten) => {
+            let reason = format!("{first}; the write of {PENDING} failed as well: {unwritten}");
+            io::Error::new(first.kind(), reason)
+        }
+    }
+}
+
 fn pinned(root: &crate::store::HeldDir, recorded: Option<Swap>, kept: Swap) -> io::Result<()> {
     match recorded {
         None | Some(Swap::Full { .. }) => written(root, kept),
@@ -745,6 +758,10 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     };
     let stood = Some(original.identity());
     let restored = Swap::Original(original.identity().1);
+    let left = |failed: io::Error| match named(&current) {
+        Ok(found) if found == stood => beside(failed, written(&held, restored)),
+        _ => failed,
+    };
     unmoved(&held, &current, stood)?;
     let offered = named(&candidate);
     if !offered.as_ref().is_ok_and(|found| *found == install) {
@@ -753,7 +770,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         settled_behind(&held, stood, None)?;
         return Err(foreign("corpus.new"));
     }
-    held.moved(&current, &old)?;
+    held.moved(&current, &old).map_err(left)?;
     unmoved(&held, &old, stood)?;
     let install_moved = match named(&candidate) {
         Ok(found) if found == install => held.moved(&candidate, &current),
@@ -762,11 +779,12 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     };
     if let Err(failed) = install_moved {
         unmoved(&held, &old, stood)?;
-        if held.moved(&old, &current).is_ok() {
-            unmoved(&held, &current, stood)?;
-            written(&held, restored)?;
-            settled_behind(&held, stood, None)?;
+        if held.moved(&old, &current).is_err() {
+            return Err(left(failed));
         }
+        unmoved(&held, &current, stood)?;
+        written(&held, restored)?;
+        settled_behind(&held, stood, None)?;
         return Err(failed);
     }
     // The open handle keeps the inode of the directory read at `corpus`
@@ -774,13 +792,16 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     // exchange, the read of `corpus.old` and the move to `corpus.new`.
     let installed = held.directory(&current)?;
     let found = installed.as_ref().map(|dir| dir.identity());
+    if found == stood {
+        return Err(beside(foreign("corpus"), written(&held, restored)));
+    }
     if found != install {
         if found.is_none() {
             let reason = "corpus is vacant behind the swap's second rename";
             return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
         }
         unmoved(&held, &old, stood)?;
-        held.exchanged(&current, &old)?;
+        held.exchanged(&current, &old).map_err(left)?;
         unmoved(&held, &current, stood)?;
         written(&held, restored)?;
         unmoved(&held, &old, found)?;
