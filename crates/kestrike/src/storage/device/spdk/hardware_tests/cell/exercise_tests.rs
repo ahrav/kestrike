@@ -4143,7 +4143,7 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
         "cell-tenure.1",
     ];
     assert_eq!(left, kept, "the entries a clean tenure leaves");
-    let handed = "let dir = lock.0.state_dir().join(HANDOFF);";
+    let handed = "let dir = held_state(lock).join(HANDOFF);";
     let release = include_str!("binding.rs").matches(handed).count();
     assert_eq!(release, 1, "the release's handoff directory");
     let store = drawn_names();

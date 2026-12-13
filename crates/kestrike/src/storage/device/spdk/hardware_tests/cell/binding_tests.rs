@@ -8081,9 +8081,9 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         "let lock = OwnerLock::acquire(&self.state_dir)",
         "self.release_under(lock, serial, whole)",
         "pub(crate) fn release_under(\n        &self,\n        lock: OwnerLock,",
-        "let state = lock.0.state_dir();",
-        "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {",
-        "marked(state, &boot)",
+        "let state = held_state(&lock);",
+        "if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == lock.0.state_dir()) {",
+        "marked(&state, &boot)",
         "admitted_record(&lock, (&instance, &boot), serial, whole)",
         "let live = (self.host.shown(serial))",
         "if live.is_some_and(|live| !live.sits_at(&admitted)) {",
@@ -8117,7 +8117,7 @@ fn the_release_of_either_form_runs_the_product_s_release_on_the_handoff_under_on
         for writer in writers {
             assert_eq!(helpers.matches(writer).count(), 1, "{writer}");
         }
-        assert!(helpers.contains("lock.0.state_dir().join(HANDOFF)"));
+        assert!(helpers.contains("held_state(lock).join(HANDOFF)"));
         assert_eq!(
             source
                 .matches("nvme.original_driver != KERNEL_DRIVER")
@@ -8387,6 +8387,38 @@ fn a_release_reads_the_stop_mark_of_the_directory_its_lock_holds_and_refuses_a_l
     let record = std::fs::read(mappings_path(&aside)).ok();
     assert_eq!(record, before.0, "the record in the held directory");
     assert_eq!(bound.overrides(), before.2);
+}
+
+/// After the configured state path is replaced, a current-boot `cell-unstopped` mark in the locked directory causes `release_under` to reject the release and leave the replacement directory empty.
+#[test]
+fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_locked_directory_s_mark()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form reads the mark by the lock's state path");
+        return;
+    }
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (_, boot) = bound.mappings.pair();
+    let (record, overrides) = (bound.record(), bound.overrides());
+    let lock = locked(&bound.state);
+    let aside = bound.state.with_file_name("aside");
+    std::fs::rename(&bound.state, &aside).unwrap();
+    super::owner_tests::private(&bound.state);
+    std::fs::write(aside.join("cell-unstopped"), boot).unwrap();
+    let released = bound
+        .binder()
+        .release_under(lock, SERIAL, Some(&bound.recorded));
+    let marked = released.unwrap_err();
+    let unproven = "release: a driver's stop was unproven in this boot";
+    assert!(marked.starts_with(unproven), "{marked}");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
+    assert_eq!(
+        listing(&bound.state),
+        names(&[]),
+        "the directory at the path"
+    );
+    assert_eq!(bound.overrides(), overrides);
 }
 
 #[test]
