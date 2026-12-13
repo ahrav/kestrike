@@ -4358,6 +4358,193 @@ fn no_debt_charges_its_host_past_debt_max_us_whatever_the_loop_reads() {
     assert_eq!(attach_requests(&cell, first), 0);
 }
 
+/// A restarted loop's warm-up surveys hold empty plans, so a host's debt first shows in the plan this returns.
+fn first_planned(cell: &mut Cell) -> Survey {
+    for _ in 0..20 {
+        let survey = cell.survey();
+        if !survey.plan().steps.is_empty() {
+            return survey;
+        }
+        cell.now_us += TICK;
+    }
+    panic!("the restarted loop plans no step within 20 surveys");
+}
+
+/// If the directory omits shard 1 at a restart, the new loop charges the owner's last free slot to shard 1's
+/// recorded replacement, and shard 3's replacement waits `NoCandidate` with its record empty.
+#[test]
+fn a_restarted_loop_owes_the_slot_of_a_recorded_replacement_whose_shard_the_directory_omits() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        second,
+        ..
+    } = one_slot_recorded();
+    assert_eq!(attachers(&cell, first), [owner]);
+    list_shard_1(&mut cell, false);
+    cell.restart();
+    let restarted_us = cell.now_us;
+    let planned = first_planned(&mut cell);
+    assert_eq!(replace_hosts(&planned), [(3, None)], "the restart's debt");
+    let outcomes = cell.actuate(&planned);
+    assert_eq!(
+        replace_step(&outcomes, 3),
+        (None, Verdict::Wait(Reason::NoCandidate), None)
+    );
+    assert!(record_of(&cell, second).events.is_empty());
+    cell.fixture.headroom.attachments = gauge(61);
+    let roomier = cell.survey();
+    assert_eq!(
+        replace_hosts(&roomier),
+        [(3, Some(owner))],
+        "the debt takes one slot"
+    );
+    cell.fixture.headroom.attachments = gauge(62);
+    surveys_until_free(&mut cell, owner);
+    let settle_us = cell.bounds.config().detach_settle_us;
+    assert_eq!(cell.now_us, restarted_us + settle_us, "the listings' end");
+}
+
+#[test]
+fn a_failed_restart_read_is_repeated_and_its_debt_counts_its_bound_from_the_first_survey() {
+    for failing in ["listing", "observation", "volume", "shard", "receipt"] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let instance = super::directory::instance(owner.get());
+        cell.fixture.world.attach(first, instance);
+        list_shard_1(&mut cell, false);
+        cell.restart();
+        let restarted_us = cell.now_us;
+        let unread = match failing {
+            "observation" => Some(Key::Shard(shard(3))),
+            "volume" => Some(Key::Volume(first)),
+            "shard" => Some(Key::Shard(shard(1))),
+            "receipt" => Some(Key::Replacement(shard(1))),
+            _ => None,
+        };
+        cell.faults.borrow_mut().unread = unread;
+        cell.fixture.world.faults.volumes = unread.is_none();
+        let mut failed = Vec::new();
+        for _ in 0..6 {
+            failed = replace_hosts(&cell.survey());
+            cell.now_us += TICK;
+        }
+        let free: &[(u32, Option<Host>)] = match failing {
+            "listing" | "observation" => &[],
+            _ => &[(3, Some(owner))],
+        };
+        assert_eq!(failed, free, "{failing}: a failed read starts no debt");
+        cell.faults.borrow_mut().unread = None;
+        cell.fixture.world.faults.volumes = false;
+        let repeated = cell.survey();
+        assert_eq!(replace_hosts(&repeated), [(3, None)], "{failing}");
+        let max_us = cell.bounds.config().debt_max_us;
+        while cell.now_us < restarted_us + max_us {
+            assert_eq!(replace_host_of(&cell.survey(), 3), None, "{failing}");
+            cell.now_us += TICK;
+        }
+        let behind = replace_host_of(&cell.survey(), 3);
+        assert_eq!(behind, Some(owner), "{failing}: the bound's end");
+    }
+}
+
+fn reads_since(cell: &Cell, from: usize) -> Vec<Key> {
+    use super::world::Event;
+    let events = cell.fixture.world.events();
+    let read = |event: &Event| match *event {
+        Event::Read(key) => Some(key),
+        _ => None,
+    };
+    events[from..].iter().filter_map(read).collect()
+}
+
+fn survey_reads(cell: &mut Cell) -> (Survey, Vec<Key>) {
+    let from = cell.fixture.world.events().len();
+    let survey = cell.survey();
+    (survey, reads_since(cell, from))
+}
+
+#[test]
+fn the_restart_read_costs_one_read_a_listed_replacement_and_one_shard_s_records_on_one_survey() {
+    for history in ["recorded", "unanswered", "detached", "listed"] {
+        let OneSlot {
+            mut cell,
+            owner,
+            first,
+            ..
+        } = one_slot_recorded();
+        let active = cell.shard(1).active;
+        let receipt = Key::Replacement(shard(1));
+        match history {
+            "detached" => detach_event(&cell, first, owner),
+            "listed" => super::loss::garble(cell.store(), receipt),
+            _ => {}
+        }
+        list_shard_1(&mut cell, history == "listed");
+        cell.restart();
+        if history == "unanswered" {
+            cell.faults.borrow_mut().unread = Some(Key::Shard(shard(3)));
+            let (_, unanswered) = survey_reads(&mut cell);
+            assert!(!unanswered.contains(&Key::Volume(first)), "{unanswered:?}");
+            cell.faults.borrow_mut().unread = None;
+            cell.now_us += TICK;
+        }
+        let (_, restart) = survey_reads(&mut cell);
+        cell.now_us += TICK;
+        let (_, later) = survey_reads(&mut cell);
+        let records = [
+            Key::Shard(shard(1)),
+            Key::Volume(active),
+            receipt,
+            Key::Volume(first),
+        ];
+        let read: Vec<Key> = match history {
+            "recorded" | "unanswered" => [&[Key::Volume(first)], &records[..]].concat(),
+            _ => vec![Key::Volume(first)],
+        };
+        assert_eq!(restart, [later, read].concat(), "{history}");
+        let planned = first_planned(&mut cell);
+        let host = match history {
+            "recorded" | "unanswered" => None,
+            _ => Some(owner),
+        };
+        assert_eq!(replace_hosts(&planned), [(3, host)], "{history}");
+    }
+}
+
+#[test]
+fn a_failing_restart_read_is_made_on_no_survey_debt_max_us_behind_the_loop_s_first() {
+    let OneSlot {
+        mut cell, owner, ..
+    } = one_slot_recorded();
+    list_shard_1(&mut cell, false);
+    cell.restart();
+    let restarted_us = cell.now_us;
+    let max_us = cell.bounds.config().debt_max_us;
+    cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+    let attempts = |reads: &[Key]| {
+        let of_shard_1 = reads.iter().filter(|key| **key == Key::Shard(shard(1)));
+        of_shard_1.count()
+    };
+    while cell.now_us < restarted_us + max_us {
+        let (_, reads) = survey_reads(&mut cell);
+        assert_eq!(attempts(&reads), 1, "{}", cell.now_us - restarted_us);
+        cell.now_us += TICK;
+    }
+    cell.faults.borrow_mut().unread = None;
+    for _ in 0..3 {
+        let (late, reads) = survey_reads(&mut cell);
+        assert_eq!(attempts(&reads), 0, "{}", cell.now_us - restarted_us);
+        assert_eq!(replace_hosts(&late), [(3, Some(owner))]);
+        cell.now_us += TICK;
+    }
+}
+
 #[test]
 fn an_attach_record_whose_debt_ended_on_absent_listings_starts_no_second_debt() {
     for history in ["unrequested", "superseded", "named"] {

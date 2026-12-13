@@ -599,7 +599,7 @@ fn warm_up_waits_for_a_tick_whose_lookups_read() {
 }
 
 /// Commits bytes under `key` that decode as no record, as the key's first version or its next.
-fn garble(store: &Shared, key: Key) {
+pub(super) fn garble(store: &Shared, key: Key) {
     let mut store = store.clone();
     let held = store.0.borrow().current(&key).map(|item| item.version);
     let value = vec![0xff; 8];

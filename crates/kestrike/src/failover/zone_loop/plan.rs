@@ -182,9 +182,10 @@
 //!   for a volume.
 //!   Start: a debt starts when this loop writes an attach record, at the write of `ZoneLoop::record_replacement`
 //!   that returns `Ok`, and when a survey reads a pending receipt whose created volume's record
-//!   `reconcile::unused` admits under the host of its one attach event (`Debts::observe`). Nothing else starts
-//!   one. One attach record starts one debt: an ended debt's entry stays in the memory while a survey reads the
-//!   record so, or leaves the shard's records unread.
+//!   `reconcile::unused` admits under the host of its one attach event: each survey reads the receipts of the
+//!   shards the directory lists (`Debts::observe`), and a new loop's restart read those of the shards it omits
+//!   (Restart). Nothing else starts one. One attach record starts one debt: an ended debt's entry stays in the
+//!   memory while a survey reads the record so, or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
 //!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
 //!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
@@ -204,8 +205,22 @@
 //!   and both attachments land, the later request is refused `AttachRefused(Limit)` and its step repeats it, as
 //!   for an attachment that holds no debt.
 //!   Omission: a debt whose shard the directory omits, or whose shard's records the survey left unread, stands
-//!   until its evidence or its bound ends it, and the loop reads no record by key for it. A new loop holds no
-//!   debt until a survey reads the records that start one.
+//!   until its evidence or its bound ends it, and the loop reads no record by key for it.
+//!   Restart: a new loop holds no debt until a survey reads the records that start one, and a survey reads the
+//!   records of the shards its directory lists. For the shards the directory omits, the loop's first survey
+//!   makes the restart read (`ZoneLoop::recall`), which rests on the volume listing: it reads the record of
+//!   each listed volume whose row states a layout (LAYOUT-LISTED in `zone_loop::replace`) and that no shard
+//!   record of the survey names and, where that record names an omitted shard and holds one attach event
+//!   `reconcile::unused` admits, that shard's records as a survey reads a listed shard's. A debt those records
+//!   start is dated to the loop's first survey, so its bound counts from the restart, and its evidence or its
+//!   bound ends it as every other debt. The read costs the first survey one store read for each such volume
+//!   and three to five for each such shard: its shard record, its active volume's record and its receipt,
+//!   then its spare's record where it names one and the record of the receipt's created volume where the
+//!   shard record names that volume in no role. A survey whose observation the store left unanswered
+//!   (`Observation::answered`) or whose listing failed makes no restart read, and a failed record read starts
+//!   no debt for the shard it left unread; the next survey then repeats the read, until one survey's reads all
+//!   return or `debt_max_us` has passed since the loop's first survey, when a debt of the restart would charge
+//!   nothing.
 //!   Every shard's plan counts every debt. `Census::pending` excludes one shard's census entry when its caller
 //!   names that shard. Only standby admission requests this exclusion (`Zone::headroom`, `Population::admit`): the
 //!   census entry reserves the attachment being admitted. `Zone::attachable` counts every entry: the replacement
@@ -2309,12 +2324,10 @@ impl Debt {
 pub struct Debts(BTreeMap<VolumeId, Debt>);
 
 impl Debts {
-    /// Starts at `now_us` the debt of the attach record this loop wrote for `volume` of `shard` on `host`. An entry
-    /// the volume holds under that host stays as it is, ended or standing, so a second write of the record starts
-    /// no second debt.
-    pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), now_us: u64) {
+    /// Repeated `owe` calls for the same `volume` and `host` preserve the debt's start time and end state.
+    pub(super) fn owe(&mut self, volume: VolumeId, (shard, host): (Shard, Host), started_us: u64) {
         if (self.0.get(&volume)).is_none_or(|debt| debt.host != host) {
-            self.0.insert(volume, Debt::new(shard, host, now_us));
+            self.0.insert(volume, Debt::new(shard, host, started_us));
         }
     }
 
@@ -2686,6 +2699,8 @@ pub(crate) struct Memory {
     /// ATTACH-DEBT: written by each survey and by `ZoneLoop::replace` at an attach record it writes, and read as
     /// [`Context::debts`].
     pub(super) debts: Debts,
+    /// ATTACH-DEBT: `ZoneLoop::recall` sets this when a survey completes the restart read.
+    recalled: bool,
 }
 
 /// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
@@ -2815,6 +2830,28 @@ impl Memory {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
+    /// `recall` attempts the restart read of ATTACH-DEBT only while `Memory::recalled` is false, less than
+    /// `debt_max_us` has passed since the loop's first survey, and the store answered every read of
+    /// `observation` (`Observation::answered`). It dates each debt it starts to that first survey, so time
+    /// spent before the read succeeds counts toward `debt_max_us`.
+    fn recall(&mut self, observation: &Observation, now_us: u64) {
+        let started_us = self.survey.started_us.unwrap_or(now_us);
+        let spent = now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us;
+        if self.survey.recalled || spent || !observation.answered {
+            return;
+        }
+        let view = observation.zone.as_ref().ok();
+        let Some((omitted, whole)) = view.and_then(|view| self.omitted(view)) else {
+            return;
+        };
+        for held in &omitted {
+            if let Some((volume, host)) = recorded(held) {
+                (self.survey.debts).owe(volume, (held.shard, host), started_us);
+            }
+        }
+        self.survey.recalled = whole;
+    }
+
     /// One survey of the zone at `now_us`: the observation, its plan and the zone's status. The survey keeps the
     /// in-flight limit across surveys (UNITS): it hands the plan the slots that held a unit behind the loop's last
     /// survey that read a census, and keeps the slots this plan counted, so a slot is counted on a later survey
@@ -2827,6 +2864,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Survey {
         self.returned(now_us);
         let observation = self.observe(directory, sources, now_us);
+        self.recall(&observation, now_us);
         self.forget_sighted(&observation);
         let stuck = self.stuck(&observation, now_us);
         let overdue = self.overdue(&observation, now_us);

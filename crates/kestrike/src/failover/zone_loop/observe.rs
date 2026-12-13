@@ -14,7 +14,8 @@
 //!   records already read and the loop's `uncounted` set.
 //!   Each read is its own request, so the observation is advisory: every `Reconciler` step rereads the records its
 //!   write depends on.
-//! - READ-ONLY: [`ZoneLoop::observe`] issues only read requests to the store.
+//! - READ-ONLY: [`ZoneLoop::observe`] and `ZoneLoop::omitted`, the restart read of a survey, issue only read
+//!   requests to the store.
 //! - REPORT-AUTHENTICATED: `report::Reader::accept` verifies each host's report bytes under that host's own report
 //!   key from the directory's reconciler projection. A repeat of the host's last accepted report keeps the held
 //!   report and its advance stamp. Any other authenticated duplicate counts as an unanswered read, once for each
@@ -55,6 +56,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Health, Phase, Receipt};
+use crate::failover::reconcile::unused;
 use crate::failover::records::{Host, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
 use crate::failover::standbys::{ActiveVolume, Census};
@@ -918,5 +920,50 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             issuers,
             read: answered,
         }
+    }
+
+    /// The restart read of ATTACH-DEBT (`zone_loop::plan`): the records of each shard `view`'s directory omits
+    /// whose replacement holds an attach record, read as [`Self::shard_records`] reads a listed shard's, with
+    /// whether every read of the call returned. `None` when `view` holds no volume listing.
+    ///
+    /// The read rests on the zone's volume listing and on the shard a volume record names. It reads the record
+    /// of each listed volume whose row states a layout, as the row of a created replacement does ahead of its
+    /// attach record (LAYOUT-LISTED in `zone_loop::replace`), and that no shard record of `view` names: one read
+    /// a volume, ascending. A record that names a shard the directory omits and holds one attach event
+    /// `reconcile::unused` admits selects that shard, and each selected shard costs the three to five reads of
+    /// its records. A failed read leaves its shard unselected or unread and clears the flag.
+    pub(super) fn omitted(&mut self, view: &ZoneView) -> Option<(Vec<ShardView>, bool)> {
+        let listed = view.volumes.as_ref().ok()?;
+        let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
+        let (named, settled) = Lookup::named(read, |_| true);
+        let unnamed: BTreeSet<VolumeId> = (listed.iter())
+            .filter(|row| row.layout.is_some())
+            .map(|row| row.volume)
+            .filter(|volume| !named.contains(volume) && !settled.contains(volume))
+            .collect();
+        let directory = view.directory.shards();
+        let omits = |shard: &Shard| {
+            directory
+                .binary_search_by_key(shard, |entry| entry.shard)
+                .is_err()
+        };
+        let mut whole = true;
+        let mut shards = BTreeSet::new();
+        for volume in unnamed {
+            let held = present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume)));
+            whole &= held.is_ok();
+            let Ok(Some(held)) = held else {
+                continue;
+            };
+            let attached = (held.events.first()).is_some_and(|event| unused(&held, event.host));
+            shards.extend(held.shard.filter(|shard| attached && omits(shard)));
+        }
+        let mut views = Vec::with_capacity(shards.len());
+        for shard in shards {
+            let records = self.shard_records(shard, &[], &BTreeSet::new());
+            whole &= records.is_ok();
+            views.push(ShardView { shard, records });
+        }
+        Some((views, whole))
     }
 }
