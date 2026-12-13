@@ -215,15 +215,27 @@ const LIMIT: u64 = 128;
 
 const DEEP: usize = 300;
 
-fn chain(src: &Path) -> Vec<PathBuf> {
+/// A file system chooses the order of a directory's listing, and a level counts toward the
+/// descriptors a walk holds only where a later entry follows it. Each level therefore continues
+/// in the directory that its own listing gives first.
+fn chain(src: &Path) -> Vec<[PathBuf; 2]> {
     let mut levels = Vec::with_capacity(DEEP);
     let mut at = src.to_path_buf();
     for _ in 0..DEEP {
-        fs::write(at.join("a"), "").expect("the file is written");
-        fs::create_dir(at.join("d")).expect("the directory is made");
-        fs::write(at.join("z"), "").expect("the file is written");
-        at.push("d");
-        levels.push(at.clone());
+        let mut pair = ["d", "e"].map(|name| at.join(name));
+        for directory in &pair {
+            fs::create_dir(directory).expect("the directory is made");
+        }
+        let first = fs::read_dir(&at)
+            .expect("the directory lists")
+            .map(|entry| entry.expect("the directory lists").path())
+            .find(|path| pair.contains(path))
+            .expect("the listing holds the two directories");
+        if first == pair[1] {
+            pair.swap(0, 1);
+        }
+        at.clone_from(&pair[0]);
+        levels.push(pair);
     }
     levels
 }
@@ -253,12 +265,11 @@ fn a_chain_of_directories_with_later_siblings_is_summarized() {
             let src = row.dir.join("crates/kestrike/src");
             fs::write(src.join("word_model.rs"), MODEL).expect("the model is written");
             let levels = chain(&src);
-            let held = levels.iter().filter(|level| followed(level)).count();
+            let held = levels.iter().filter(|[level, _]| followed(level)).count();
             let ended = ended(row);
-            for level in levels.iter().rev() {
-                fs::remove_dir(level).expect("the directory is removed");
-                for name in ["a", "z"] {
-                    fs::remove_file(level.with_file_name(name)).expect("the file is removed");
+            for pair in levels.iter().rev() {
+                for directory in pair {
+                    fs::remove_dir(directory).expect("the directory is removed");
                 }
             }
             assert!(
