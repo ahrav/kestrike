@@ -239,10 +239,29 @@ fn reported(words: &[u8]) -> Option<String> {
     lines.lines().find(told).map(str::to_owned)
 }
 
+/// `output` runs Git with `args` and returns Git's standard output on success.
+///
+/// # Errors
+///
+/// `output` prefixes errors with the Git command. It reports errors when Git fails to start,
+/// when a stream read fails, when Git exits with a failure, when Git writes an `error:` or
+/// `fatal:` line on standard error despite a successful exit, and when a wait for a stream
+/// result or Git's exit times out after [`STALL`].
 pub fn output(start: Start<'_>, args: &[&str]) -> Result<Vec<u8>, String> {
     output_within(start, args, STALL)
 }
 
+/// `output_within` runs Git with `args` and returns Git's standard output on success. `limit`
+/// bounds each wait for a stream result and the wait for Git's exit.
+///
+/// # Errors
+///
+/// `output_within` prefixes errors with the Git command. It reports the system's error when
+/// Git or a reader thread fails to start and when a stream read fails, the exit status and
+/// standard error when Git exits with a failure, the line that `reported` selects from
+/// standard error when Git writes one despite a successful exit, and a timeout when a wait
+/// exceeds `limit`. After Git starts, `Git::refused` attempts to stop the child and appends
+/// the reason of a failed attempt to the error.
 pub fn output_within(start: Start<'_>, args: &[&str], limit: Duration) -> Result<Vec<u8>, String> {
     let name = command(args);
     let failed = |error: io::Error| format!("{name}: {error}");
@@ -637,10 +656,39 @@ fn answered(git: &mut Git, listed: Vec<Entry>, limit: Duration) -> Result<Held, 
     }
 }
 
+/// `read` returns findings for the entries in `tree`. When `tree` contains [`LEFT_PATH`],
+/// `read` also returns the port-list bytes.
+///
+/// # Errors
+///
+/// `read` returns an error in each case that [`read_within`] lists, with [`STALL`] as `limit`.
 pub fn read(start: Start<'_>, tree: Tree<'_>) -> Result<Held, String> {
     read_within(start, tree, STALL)
 }
 
+/// `read_within` lists the entries of `tree` and reads each regular file from one
+/// `git cat-file --batch` child. It returns the entries' findings and, when [`LEFT_PATH`] is
+/// present, the port-list bytes. `limit` bounds each wait for a stream result, for a batch
+/// reply and for a child's exit.
+///
+/// # Errors
+///
+/// `read_within` returns an error when:
+///
+/// - `tree` is a `Tree::Commit` whose name fails [`is_object_id`].
+/// - A Git child fails to start or exits with a failure.
+/// - Git's standard error holds a line that starts with `error:` or `fatal:`.
+/// - A read or a write of a child's stream fails.
+/// - A wait for a stream result, a batch reply or a child's exit exceeds `limit`.
+/// - A listing record is malformed or repeats a stage-0 path.
+/// - Listed paths, or the stages of an unmerged path, appear out of ascending order.
+/// - A listed path holds an empty, `.` or `..` component.
+/// - A listed id differs in length from the commit id that `tree` names.
+/// - The entry at [`LEFT_PATH`] is a link or a submodule.
+/// - A file read whole, or a first line, exceeds [`WHOLE`] bytes, or its allocation fails.
+/// - The charges for the findings exceed [`FOUND`] bytes.
+/// - The batch's reply for an id departs from that blob's header and bytes.
+/// - The batch writes a byte after its last reply.
 pub fn read_within(start: Start<'_>, tree: Tree<'_>, limit: Duration) -> Result<Held, String> {
     let args = listing(tree)?;
     let listed = {
