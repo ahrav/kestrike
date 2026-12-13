@@ -884,9 +884,11 @@ fn the_loom_summary_reads_the_sources_of_the_modules_own_crate() {
 fn a_summary_whose_inventory_read_fails_is_red_with_the_launcher_s_reason() {
     let lane = Lane::new();
     let root = committed_checkout(&lane, &[]);
+    let refusing =
+        "if [ \"$1\" = select-tests ]; then echo 'the launcher failed' >&2; exit 127; fi\n";
     write(
         &root.join("scripts/tool.sh"),
-        "echo 'the launcher failed' >&2\nexit 127\n",
+        &format!("{refusing}{}", launcher(&root)),
     );
     evidence_dir(&lane);
     let step = started(&lane, &root, &["workspace"]);
