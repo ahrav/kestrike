@@ -3703,6 +3703,7 @@ pub(crate) fn rig_under<'a, 'l>(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     }
 }
 
@@ -4169,6 +4170,40 @@ fn an_admitted_authority_s_pair_and_the_device_limits_reach_the_bind_step_throug
     assert_eq!(refused.as_deref(), Some("Config"));
     assert!(rig.registration.is_none() && rig.io.is_none() && !rig.unstopped);
     assert!(rig.started.is_empty());
+    drop(rig);
+    let released = arena.release().map_err(|blocked| blocked.registrations);
+    assert!(released.is_ok(), "{released:?}");
+}
+
+#[test]
+fn a_rig_s_own_limits_reach_the_bind_step_in_place_of_the_device_limits() {
+    let (plan, scratch) = (plan(), BuildScratch::new());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let own = crate::storage::gate_fixture::own();
+    let gated = super::super::gated::owner::limits().unwrap();
+    assert_ne!(
+        Ok(gated),
+        limits(),
+        "premise: the gated rig's limits differ"
+    );
+    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+    rig.limits = Some(gated);
+    let handed = Cell::new(None);
+    let refused = rig.start_by(
+        (own, super::device::Medium::Canary),
+        |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+        |_, _, _, _, _, reserved| {
+            handed.set(Some(reserved));
+            Err(crate::storage::SpdkAttachError::Config)
+        },
+    );
+    assert_eq!(handed.get(), Some(gated), "the bind step's limits");
+    assert_eq!(
+        refused.err().map(|refused| refused.code).as_deref(),
+        Some("Config")
+    );
     drop(rig);
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");

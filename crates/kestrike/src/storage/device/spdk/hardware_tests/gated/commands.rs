@@ -20,7 +20,7 @@ use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, pending_ready_record, ready_name};
-use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks};
+use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
 use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
@@ -320,8 +320,8 @@ fn tenure(
         return false;
     }
     let placed = arena(shape, TestPlatform::linux())
-        .and_then(|arena| Direct::new().map(|direct| (arena, direct)));
-    let (arena, mut direct) = match placed {
+        .and_then(|arena| limits().map(|limits| (arena, (Direct::new(limits), limits))));
+    let (arena, (mut direct, limits)) = match placed {
         Ok(placed) => placed,
         Err(refused) => {
             noted(&refusal(&refused.code));
@@ -372,6 +372,7 @@ fn tenure(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: Some(limits),
     };
     let gated = Gated {
         ordinal,

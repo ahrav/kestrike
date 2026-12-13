@@ -1025,11 +1025,12 @@ fn device<'a, 'l>(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     }
 }
 
 fn direct() -> Direct {
-    Direct::new().unwrap()
+    Direct::new(super::owner::limits().unwrap())
 }
 
 fn untouched(rig: &Spdk<'_, '_>) -> bool {
@@ -1139,11 +1140,12 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
     }
 
     let mut rig = device(&held, &env, &arena, own());
-    let mut shipped = direct();
-    assert_eq!(
-        Inside::<Spdk<'_, '_>>::limits(&shipped),
-        super::super::cell::device::limits().unwrap()
-    );
+    let shipped = Inside::<Spdk<'_, '_>>::limits(&direct());
+    let (report, preempt) = (shipped.report_timeout(), shipped.preempt_timeout());
+    let floor = super::owner::DEADLINE_FLOOR_US;
+    assert!(report.min(preempt) >= floor, "{shipped:?}");
+    assert!(preempt <= super::owner::WINDOW_US, "{shipped:?}");
+    let mut shipped = Direct::new(super::super::cell::device::limits().unwrap());
     let tenured = on_device(&mut rig, &mut shipped, 4);
     assert_eq!(
         (tenured.open, tenured.code.as_str(), &tenured.stopped),

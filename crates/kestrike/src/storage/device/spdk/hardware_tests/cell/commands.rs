@@ -1434,6 +1434,7 @@ fn tenure(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
