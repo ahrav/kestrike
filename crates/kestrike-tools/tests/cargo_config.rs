@@ -1,13 +1,16 @@
 #![cfg(target_os = "linux")]
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use kestrike_tools::json;
 use kestrike_tools::temp_dir::make_temp_dir;
-use kestrike_tools::tools::cargo_config::USAGE;
+use kestrike_tools::tools::cargo_config::{USAGE, answer};
+use kestrike_tools::tools::json_field::document::Stop;
 
 use crate::plant_runner::roots::pinned_cargo;
 use crate::planted_support::{WORD, note, token, url};
@@ -22,6 +25,7 @@ printf '%s\n' "$PWD" "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP-unset}" "$@" > "$state/s
 printf 'note: The following environment variables may affect the loaded values.\n' >&2
 printf '%s\n' "$(< "$state/note")" >&2
 if [ /proc/self/fd/2 -ef /dev/null ]; then echo null; else echo other; fi > "$state/stderr"
+[ ! -e "$state/stall" ] || { echo "$$" > "$state/pid"; exec sleep 600; }
 [ ! -e "$state/padding" ] || printf '%*s' "$(< "$state/padding")" ''
 while IFS= read -r -d '' -n 1 byte || [ -n "$byte" ]; do printf '%s' "$byte"; done < "$state/printed"
 exit "$(< "$state/code")"
@@ -558,6 +562,32 @@ fn a_command_line_outside_the_usage_ends_with_the_usage_and_starts_no_cargo() {
     }
     assert_eq!(case.started(), None);
     assert_eq!(listed(&case.path("out")), Vec::<String>::new());
+}
+
+#[test]
+fn a_cargo_that_runs_past_the_limit_is_killed_and_reaped_and_the_refusal_names_the_limit() {
+    let case = Case::new(b"{}", 0);
+    fs::write(case.path("state/stall"), "").expect("the stall is asked for");
+    let work = case.text("work");
+    let mut path = case.path("bin").into_os_string();
+    path.push(":/usr/bin:/bin");
+    let environ = vec![("PATH".into(), path)];
+    let args = ["check", "--directory", &work].map(OsString::from);
+    let began = Instant::now();
+    let ended = answer(&args, &environ, Duration::from_millis(300));
+    let took = began.elapsed();
+    assert_eq!(
+        ended,
+        Err(Stop::refused(format!(
+            "cargo config get in '{work}' did not end within 0.3 seconds"
+        )))
+    );
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let pid = fs::read_to_string(case.path("state/pid")).expect("the stand-in wrote its id");
+    assert!(
+        !Path::new("/proc").join(pid.trim()).exists(),
+        "the stand-in {pid} is reaped"
+    );
 }
 
 #[test]

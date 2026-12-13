@@ -2204,8 +2204,10 @@ writes what `cargo config get` prints. Both words start
 that child and the null device as its standard error, and read its standard output in the tool's own
 process: `printed` of `crates/kestrike-tools/src/tools/cargo_config/merged.rs` gives Cargo 60 seconds to
 exit and to end that output, and takes at most 1 MiB of it. An output past either bound ends the tool
-with exit 1 and one line. The tool `weaken-orderings` gives the Cargo it starts in its copy to the same
-`printed` and records the projection in its own evidence directory. The
+with exit 1 and one line. A Cargo that still runs at the 60 seconds gets SIGKILL and 10 seconds to be
+reaped; where that reap does not come, the line ends with
+`it stayed unreaped for 10 seconds after SIGKILL`. The tool `weaken-orderings` gives the Cargo it starts
+in its copy to the same `printed` and records the projection in its own evidence directory. The
 configuration holds every value Cargo merged from the files above `DIR` and under `CARGO_HOME`, a
 registry token and a proxy URL with credentials included, and Cargo's standard error lists the
 `CARGO_*` variables with their values. The tool writes none of it: a Cargo that fails ends the tool with
@@ -2233,8 +2235,10 @@ names its two profile variables and `CARGO_TARGET_DIR`. A command line of anothe
 usage.
 
 The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary over a stand-in `cargo`,
-and one case over the host's Cargo with a configuration file above the directory and one under a
-scratch `CARGO_HOME`. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
+two cases over the host's Cargo with a configuration file above the directory and a scratch
+`CARGO_HOME`, and one case the tool's `answer` under a limit of 0.3 seconds over a stand-in that stalls.
+The cases of `crates/kestrike-tools/src/tools/cargo_config/merged_tests.rs` hold the read to its limit
+and to the grace behind SIGKILL, over a scripted child and over a child of the host. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
 `crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
 `STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error. The cases of
 `crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the
