@@ -82,7 +82,7 @@ jobs:
     # Only a provisioned hardware host carries this label; it never carries kestrike-ci-heavy, so no other job
     # lands beside a case group the lane may have left held.
     runs-on: [self-hosted, linux, "${{ matrix.arch }}", kestrike-hardware]
-    timeout-minutes: 260
+    timeout-minutes: 275
     env:
       EVIDENCE: ${{ github.workspace }}/revision/evidence
     steps:
@@ -114,6 +114,7 @@ jobs:
       - name: Pins and workflow shape of the checked-out revision
         id: revision
         working-directory: revision
+        timeout-minutes: 15
         env:
           NATIVE_SPDK: ${{ matrix.spdk }}
         # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain, and the tool reads the
@@ -168,7 +169,7 @@ jobs:
     # runs one registration carrying both labels, so the two device jobs, which start together, never share a host.
     runs-on: [self-hosted, linux, x64, kestrike-fis]
     # The toolchains step with its grace, the campaign step with its grace, the checkout and the upload fit the job.
-    timeout-minutes: 265
+    timeout-minutes: 280
     env:
       EVIDENCE: ${{ github.workspace }}/revision/evidence
     steps:
@@ -198,6 +199,7 @@ jobs:
       - name: Pins and workflow shape of the checked-out revision
         id: revision
         working-directory: revision
+        timeout-minutes: 15
         # The launcher builds `hardware-gate` with the default branch's `STABLE` toolchain.
         run: |
           case ${CARGO_HOME:-/} in /*) ;; *) echo "CARGO_HOME is a relative path" >&2; exit 1 ;; esac

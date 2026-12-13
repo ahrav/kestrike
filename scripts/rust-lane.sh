@@ -1912,7 +1912,7 @@ genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
   rm -f "$EVIDENCE/cargo-config.json"
-  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
+  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"

@@ -733,9 +733,19 @@ fn hardware_deadline_covers_close(hardware: &str) {
         "hardware kill grace {kill_grace} s covers {close_seconds} s of close work"
     );
     let limit = matched(r"(?m)^    timeout-minutes: (\d+)$", hardware);
+    let toolchains = matched(
+        r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains",
+        hardware,
+    );
+    let occupied = number(&deadline[2]) * 60
+        + number(&deadline[1])
+        + number(&toolchains[2]) * 60
+        + number(&toolchains[1])
+        + crate::rust_lane_workflows::revision_bound(hardware) * 60;
     assert!(
-        number(&deadline[2]) * 60 + number(&deadline[1]) <= number(&limit[1]) * 60,
-        "hardware budget and kill grace fit in its job timeout"
+        occupied <= number(&limit[1]) * 60,
+        "the revision step's limit and the toolchains and lane steps with their kill graces \
+         take {occupied} s of the hardware job's timeout"
     );
 }
 

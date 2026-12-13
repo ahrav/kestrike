@@ -336,6 +336,23 @@ fn named_step(job: &str, name: &str) -> (String, String) {
     )
 }
 
+/// `revision_bound` returns `timeout-minutes` from `job`'s revision step.
+///
+/// # Panics
+///
+/// `revision_bound` panics when `job` has no revision step or the step has no `timeout-minutes`.
+pub(crate) fn revision_bound(job: &str) -> i128 {
+    let steps = workflow::steps(job).expect("the job's steps read");
+    let step = steps
+        .iter()
+        .find(|step| step.find("name") == Some(REVISION_STEP))
+        .unwrap_or_else(|| panic!("the job has no step {REVISION_STEP}"));
+    number(
+        step.find("timeout-minutes")
+            .expect("the revision step has a timeout-minutes key"),
+    )
+}
+
 /// A stand-in `rustup`: it records an install's words in the file `INSTALLS` names and gives every
 /// other command line to the `rustup` of `REAL_PATH`.
 #[cfg(target_os = "linux")]
@@ -931,13 +948,14 @@ fn only_the_tlc_run_step_receives_the_repository_token() {
 
 /// Each lane's job has two `--kill-after` budgets plus one per `scripts/rust-lane.sh` call of a step of its
 /// [`ADDED_STEPS`], one per step that installs the pinned stable with `rustup` and one per step that starts
-/// `bash scripts/tool.sh` under `exec timeout`, and one `timeout-minutes` at least [`MARGIN_MINUTES`] above
-/// their sum.
+/// `bash scripts/tool.sh` under `exec timeout`. The job's `timeout-minutes` is at least
+/// [`MARGIN_MINUTES`] above the sum of those budgets and of its steps' `timeout-minutes`.
 #[test]
 fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
     let jobs = both_workflow_jobs();
     let budget = compiled(r"--kill-after=\d+s (\d+)m");
-    let timeout = compiled(r"timeout-minutes: (\d+)");
+    let timeout = compiled(r"(?m)^    timeout-minutes: (\d+)$");
+    let bound = compiled(r"(?m)^        timeout-minutes: (\d+)$");
     for lane in LANES {
         let body = jobs.get(runner(lane));
         let budgets: Vec<i128> = groups(&budget, body).into_iter().map(number).collect();
@@ -961,7 +979,15 @@ fn every_lane_keeps_its_prerequisite_and_run_deadlines() {
         );
         let timeouts = groups(&timeout, body);
         assert_eq!(timeouts.len(), 1, "lane {lane}: {body}");
-        let margin = number(timeouts[0]) - budgets.iter().sum::<i128>();
+        let bounds = groups(&bound, body);
+        assert_eq!(
+            find_all(r"timeout-minutes: (\d+)", body).len(),
+            1 + bounds.len(),
+            "lane {lane}: a timeout-minutes key stands at another depth than the job's or a step's"
+        );
+        let margin = number(timeouts[0])
+            - budgets.iter().sum::<i128>()
+            - bounds.into_iter().map(number).sum::<i128>();
         assert!(
             margin >= MARGIN_MINUTES,
             "lane {lane}: {margin} minutes of margin"

@@ -3,11 +3,13 @@ use std::path::Path;
 
 use super::{USAGE, answer};
 use crate::tools::json_field::document::Stop;
+#[cfg(target_os = "linux")]
 use crate::tools::json_field::replay_support::replay;
 
 /// Each recorded row holds how an inline program of the hardware workflow ended under Python
 /// 3.9.25 over a run's jobs or a revision's workflow and lane script, with the `GITHUB_ENV` and
 /// `GITHUB_OUTPUT` files it left, and the tool's word ends alike and leaves the same bytes.
+#[cfg(target_os = "linux")]
 #[test]
 fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
     replay(include_str!("recorded.json"), |row| {
@@ -33,6 +35,7 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_revision_file_behind_a_link_is_refused_with_its_target_unread() {
     use std::fs;

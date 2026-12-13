@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Object, Value};
+use crate::paths::pure_os;
 use crate::python::{equal, int_text, repr_3_9, str_3_9};
 use crate::text::Text;
 use crate::tools::genmc_record::listing::listed;
@@ -37,26 +38,6 @@ fn integer(operand: &OsStr, what: &str) -> Result<i64, Stop> {
     let refuse = || Stop::refused(format!("{what} {} is no integer", backslashed(&text)));
     let read = int_text(text.to_str().ok_or_else(refuse)?).map_err(|_| refuse())?;
     read.to_string().parse().map_err(|_| refuse())
-}
-
-/// `path` in the form Python's `pathlib` writes, as text.
-fn pure(path: &OsStr) -> Text {
-    let bytes = path.as_bytes();
-    let root: &[u8] = match bytes.iter().take_while(|&&byte| byte == b'/').count() {
-        0 => b"",
-        2 => b"//",
-        _ => b"/",
-    };
-    let parts: Vec<&[u8]> = bytes
-        .split(|&byte| byte == b'/')
-        .filter(|part| !part.is_empty() && *part != b".")
-        .collect();
-    let mut pure = root.to_vec();
-    pure.extend_from_slice(&parts.join(&b'/'));
-    if pure.is_empty() {
-        pure.push(b'.');
-    }
-    Text::from_os(OsStr::from_bytes(&pure))
 }
 
 /// The roots a batch that starts at `first` holds, as texts.
@@ -158,7 +139,7 @@ pub fn batches(top: &Path, operands: &[OsString; 10]) -> Result<String, Stop> {
         width,
         build,
     ] = operands;
-    let scratch_text = pure(scratch);
+    let scratch_text = Text::from_os(OsStr::from_bytes(&pure_os(scratch.as_bytes())));
     let scratch_text = utf8(&scratch_text)?;
     let scratch = top.join(scratch);
     let (profiles, recovery) = (

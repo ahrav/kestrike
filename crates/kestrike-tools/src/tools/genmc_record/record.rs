@@ -11,6 +11,7 @@ use super::NAME;
 use super::listing::listed;
 use crate::genmc::identity::tree;
 use crate::json::{self, Object, Value};
+use crate::paths::{join, pure_os};
 use crate::python::{hexdigest, returncode};
 use crate::text::{Text, newlines};
 use crate::tools::json_field::document::{Stop, backslashed, finish};
@@ -46,22 +47,7 @@ pub fn started(top: &Path, words: &[&OsStr]) -> Ended {
 
 /// `path` in the form Python's `pathlib` writes, with `below` joined behind it.
 fn joined(path: &OsStr, below: &str) -> PathBuf {
-    let bytes = path.as_bytes();
-    let root: &[u8] = match bytes.iter().take_while(|&&byte| byte == b'/').count() {
-        0 => b"",
-        2 => b"//",
-        _ => b"/",
-    };
-    let parts: Vec<&[u8]> = bytes
-        .split(|&byte| byte == b'/')
-        .chain(below.as_bytes().split(|&byte| byte == b'/'))
-        .filter(|part| !part.is_empty() && *part != b".")
-        .collect();
-    let mut pure = root.to_vec();
-    pure.extend_from_slice(&parts.join(&b'/'));
-    if pure.is_empty() {
-        pure.push(b'.');
-    }
+    let pure = pure_os(&join(path.as_bytes(), below.as_bytes()));
     PathBuf::from(OsStr::from_bytes(&pure))
 }
 

@@ -92,6 +92,7 @@ fn appended(path: &OsString, text: &str) -> Result<(), Stop> {
     file.write_all(text.as_bytes()).map_err(failed)
 }
 
+#[cfg(target_os = "linux")]
 fn held(top: &Path, name: &str) -> Result<String, Stop> {
     use std::io::Read;
 
@@ -116,6 +117,11 @@ fn held(top: &Path, name: &str) -> Result<String, Stop> {
              stands on its path"
         ))),
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held(_top: &Path, _name: &str) -> Result<String, Stop> {
+    Err(Stop::refused("a revision is read on a Linux host"))
 }
 
 /// `revision` appends each pin of the revision under `top` as `NAME=VALUE` to the file the
