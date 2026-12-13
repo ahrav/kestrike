@@ -6868,6 +6868,85 @@ fn a_replacement_host_is_chosen_by_era_device_hold_roles_and_attachment_slots() 
     assert_eq!(replace_host(&scene.plan(), 2), Some(Some(host(12))));
 }
 
+/// REPLACE: a replacement whose record reads `Retired` or `Deleted` keeps its step's host and frees that host's
+/// role and attachment for the next shard's replacement.
+#[test]
+fn a_retired_replacement_charges_its_host_no_role_and_no_attachment() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Held {
+        Eventless,
+        Recorded,
+        Named,
+        Superseded,
+    }
+    let scene_of = |state: Option<VolumeState>, held: Held| {
+        let mut scene = Scene::standby_needs(2);
+        for records in &mut scene.shards {
+            created_receipt(records);
+        }
+        for entry in &mut scene.listing.hosts {
+            if entry.host == host(OWNER) {
+                entry.state = DirectoryState::Draining;
+            }
+        }
+        scene.listing.host_roles_max = 1;
+        let numbers: Vec<u64> = scene.reports.keys().copied().collect();
+        for n in numbers.into_iter().filter(|&n| n != 12) {
+            let full = report_of(host(n), Gauge::known(64, 64), Gauge::known(0, 2));
+            scene.reports.insert(n, full);
+        }
+        let made = scene.shards[0].receipt.as_ref().unwrap().phase.volume();
+        let mut replacement = volume_record();
+        replacement.volume = made.unwrap();
+        replacement.events.clear();
+        if held != Held::Eventless {
+            replacement.push(EventKind::Attach, host(12), ERA).unwrap();
+        }
+        if let Some(state) = state {
+            replacement.state = state;
+        }
+        let first = &mut scene.shards[0];
+        match held {
+            Held::Eventless | Held::Recorded => first.replacement = Some(replacement),
+            Held::Named => {
+                first.record.spare = Some((replacement.volume, host(12)));
+                first.spare = Some(replacement);
+            }
+            Held::Superseded => {
+                let mut other = volume_record();
+                other.volume = VolumeId::new("vol-0f").unwrap();
+                first.record.spare = Some((other.volume, host(12)));
+                first.spare = Some(other);
+                first.replacement = Some(replacement);
+            }
+        }
+        scene.shards[1].receipt.as_mut().unwrap().phase =
+            crate::failover::loss::Phase::Created(VolumeId::new("vol-0d").unwrap());
+        scene
+    };
+    let rows = [
+        (None, None),
+        (Some(VolumeState::Retired), Some(host(12))),
+        (Some(VolumeState::Deleted), Some(host(12))),
+    ];
+    for held in [Held::Recorded, Held::Eventless, Held::Named] {
+        for (state, second) in rows {
+            let plan = scene_of(state, held).plan();
+            assert_eq!(
+                (replace_host(&plan, 1), replace_host(&plan, 2)),
+                (Some(Some(host(12))), Some(second)),
+                "{held:?}, state {state:?}"
+            );
+        }
+    }
+    let plan = scene_of(None, Held::Superseded).plan();
+    assert_eq!(
+        (replace_host(&plan, 1), replace_host(&plan, 2)),
+        (Some(Some(host(12))), Some(None)),
+        "a superseded replacement short of retired keeps its host's role"
+    );
+}
+
 /// A lost slot host and a slot at a stale target hold no in-flight unit, so the end of the slot host's attach
 /// exchanges none: under an in-flight limit of one, the plan reserves one shard's replacement.
 #[test]

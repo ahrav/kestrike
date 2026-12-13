@@ -290,7 +290,8 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 /// directory must first pass the owner lock's state-directory rule, the one attach applies to the authority files: a
 /// 0700 directory of this user, under ancestors only root or this user can write, with a canonical path outside
 /// `/run` and `/var/run`, whose contents survive a reboot. The state directory is then opened once and that
-/// descriptor must be a 0700 directory of this user; the store directory's create, its open and the state
+/// descriptor must identify the directory held by the owner lock, with a matching device and inode, and be a 0700
+/// directory of this user; the store directory's create, its open and the state
 /// directory's sync go through it. The store directory is created with mode `0o700` when absent and opened once;
 /// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
 /// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
@@ -307,7 +308,11 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
     #[cfg(test)]
     behind(Admission::Open);
     let meta = state.0.metadata().map_err(failed)?;
-    if meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
+    let locked = lock
+        .directory()
+        .is(&meta)
+        .map_err(|error| format!("{rule}: {error}"))?;
+    if !locked || meta.uid() != owner || meta.mode() & 0o777 != 0o700 {
         return Err(format!("{rule}: the opened directory differs"));
     }
     #[cfg(test)]
@@ -347,7 +352,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
     Rule,
-    /// The state directory is open, and the check of its owner and mode comes next.
+    /// The state directory is open, and the check of its identity, owner and mode comes next.
     Open,
     State,
     Store,
@@ -433,8 +438,7 @@ pub(super) fn reach(nvme: &NvmeBinding) -> Reach {
 /// created and before any store file is opened. A first run creates the shard record
 /// with the [`reach`] of `nvme`; every run compares the record's reach with it ahead of the bump.
 pub(super) fn open(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, String> {
-    attachable(nvme)?;
-    volume_open(lock, &nvme.volume, reach(nvme))
+    opened(lock, nvme).map_err(Unopened::text)
 }
 
 fn attachable(nvme: &NvmeBinding) -> Result<(), String> {
@@ -486,14 +490,71 @@ pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Sessio
 /// record is; a watermark or record that does not load; a mappings volume ID that does not parse, or a shard
 /// record naming another volume or another host as owner; a shard record the codec refuses, as one of another format
 /// version is; a refused or unknown store result; an exhausted session.
+#[cfg(test)]
 fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opened, String> {
     let volume = VolumeId::new(volume).ok_or("soak store: the mappings' volume ID")?;
     let (dir, owner) = store_dir(lock)?;
     open_in(dir, owner, &volume, reach)
 }
 
+/// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
+/// [`RESTORE`]. Every other kind is an I/O error of the reload and keeps the plain text.
+fn unopened(error: io::Error) -> Unopened {
+    match error.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => {
+            Unopened::Records(format!("soak watermark: {error}; {RESTORE}"))
+        }
+        _ => Unopened::other(format!("soak watermark: {error}")),
+    }
+}
+
+/// `Records` identifies a refusal based on the store's own records.
+enum Unopened {
+    Records(String),
+    Other(String),
+}
+
+impl Unopened {
+    fn text(self) -> String {
+        match self {
+            Self::Records(text) | Self::Other(text) => text,
+        }
+    }
+
+    fn other(text: impl Into<String>) -> Self {
+        Self::Other(text.into())
+    }
+
+    fn unread(what: &str, error: &io::Error) -> Self {
+        let text = format!("{what}: {error}");
+        match error.kind() {
+            io::ErrorKind::InvalidData => Self::Records(text),
+            _ => Self::Other(text),
+        }
+    }
+}
+
+fn opened(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Opened, Unopened> {
+    attachable(nvme).map_err(Unopened::other)?;
+    let volume = VolumeId::new(&nvme.volume)
+        .ok_or_else(|| Unopened::other("soak store: the mappings' volume ID"))?;
+    let (dir, owner) = store_dir(lock).map_err(Unopened::other)?;
+    open_typed(dir, owner, &volume, reach(nvme))
+}
+
+#[cfg(test)]
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
-    let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
+    open_typed(dir, owner, volume, reach).map_err(Unopened::text)
+}
+
+fn open_typed(
+    dir: HeldDir,
+    owner: u32,
+    volume: &VolumeId,
+    reach: Reach,
+) -> Result<Opened, Unopened> {
+    let mut log = HeldLog::in_dir(&dir)
+        .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?;
     let store = LocalStore { dir, owner };
     let shard = Shard::new(SHARD).expect("nonzero shard");
     let host = Host::new(HOST).expect("nonzero host");
@@ -501,29 +562,28 @@ fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
     // always means a lost log, which the client refuses.
     let first = store
         .load(&store.path(&Key::Shard(shard)))
-        .map_err(|error| format!("soak store: {error}"))?
+        .map_err(|error| Unopened::unread("soak store", &error))?
         .is_none();
     if first {
         match log.load() {
             Err(error) if error.kind() == io::ErrorKind::NotFound => log
                 .record(&Watermark::default())
-                .map_err(|error| format!("soak watermark: {error}"))?,
+                .map_err(|error| Unopened::other(format!("soak watermark: {error}")))?,
             Ok(mark) if mark.shard_mark(shard).is_some() => {
-                return Err(format!(
+                return Err(Unopened::Records(format!(
                     "soak store: shard {SHARD} is absent while the watermark holds its mark; {RESTORE}"
-                ));
+                )));
             }
             Ok(_) => {}
-            Err(error) => return Err(format!("soak watermark: {error}")),
+            Err(error) => return Err(Unopened::unread("soak watermark", &error)),
         }
     }
-    let mut client =
-        Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    let mut client = Client::open(store, log).map_err(unopened)?;
     #[cfg(test)]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
     }
-    let failed = |error: StoreError| format!("soak store: {error:?}");
+    let failed = |error: StoreError| Unopened::other(format!("soak store: {error:?}"));
     let read = if first {
         client
             .create_shard(ShardRecord {
@@ -549,35 +609,36 @@ fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
         client
             .read::<ShardRecord>(Key::Shard(shard))
             .map_err(|error| match error {
-                StoreError::Codec(codec) => {
-                    format!("soak store: shard {SHARD} does not decode ({codec:?}); {FORMAT}")
-                }
+                StoreError::Codec(codec) => Unopened::Records(format!(
+                    "soak store: shard {SHARD} does not decode ({codec:?}); {FORMAT}"
+                )),
                 error => failed(error),
             })?
     };
     if read.value().active != *volume {
-        return Err(format!(
+        return Err(Unopened::Records(format!(
             "soak store: shard {SHARD} names {:?}, not {}; {RESTORE}",
             read.value().active,
             volume.as_str()
-        ));
+        )));
     }
     if read.value().owner != host {
-        return Err(format!(
+        return Err(Unopened::Records(format!(
             "soak store: shard {SHARD} names host {} as owner, not host {HOST}; {RESTORE}",
             read.value().owner.get()
-        ));
+        )));
     }
     let recorded = read.value().reach;
     if recorded != reach {
         let code = OpenReason::SingleReach(SingleReachCheck::Reach(recorded));
-        return Err(format!(
+        return Err(Unopened::Records(format!(
             "soak store: shard {SHARD} states {recorded:?} reach over a device of {reach:?} reach, {code}; {FORMAT}"
-        ));
+        )));
     }
     let bumped = client.bump(&read).map_err(failed)?;
     let read = crate::host::recover::Enrollment::of(bumped.enrolled());
-    let session = Session::activate(bumped).map_err(|error| format!("soak session: {error:?}"))?;
+    let session = Session::activate(bumped)
+        .map_err(|error| Unopened::other(format!("soak session: {error:?}")))?;
     Ok(Opened {
         session,
         client,
@@ -632,8 +693,7 @@ pub(crate) fn gated_client(
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
-    let client =
-        Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    let client = Client::open(store, log).map_err(|error| unopened(error).text())?;
     Ok((client, (shard, host, NAMESPACE)))
 }
 
@@ -657,6 +717,9 @@ pub(crate) struct Tenancy {
 const TENANCY_WINDOW_US: u64 = 10_000_000;
 #[cfg(test)]
 const TENANCY_PERIOD_US: u64 = 100_000;
+
+#[cfg(test)]
+pub(crate) struct RecordsRefused;
 
 #[cfg(test)]
 pub(crate) enum Draw {
@@ -723,7 +786,14 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
     let reach = reach(&nvme);
     if reach == Reach::Shared {
         let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
-        let session = open(lock, &nvme).unwrap().session;
+        let session = match opened(lock, &nvme) {
+            Ok(opened) => opened.session,
+            Err(Unopened::Records(text)) => {
+                eprintln!("{text}");
+                std::panic::panic_any(RecordsRefused)
+            }
+            Err(Unopened::Other(text)) => panic!("{text}"),
+        };
         let authority = crate::storage::ServingAuthority::fixture_limits_under(limits, session);
         return Draw::Drawn(Box::new(Tenancy {
             authority,

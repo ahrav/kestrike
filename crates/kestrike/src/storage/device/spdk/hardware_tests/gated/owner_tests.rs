@@ -1309,6 +1309,94 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
     );
 }
 
+/// A retirement marker beside no store names no directory, and the tenure removes it ahead of the store's making. The store the first tenure makes repeats the identity the marker held, as a filesystem can give a directory made behind a removal the removed directory's inode number and birth time, and the second tenure opens it. With the marker put back beside the store, a tenure ends as `store` while the identity repeats and opens the store once it reads its own.
+#[test]
+fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_repeats_the_marker_s_identity()
+ {
+    use super::super::cell::owner::Repeating;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let marker = "7 11\n";
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let repeating = Repeating::of(marker);
+    let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
+    let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
+    assert_eq!(
+        (first.open, second.open),
+        (Opened::Cold, Opened::Warm),
+        "{first:?} {second:?}"
+    );
+    assert!(absent(&setup.state.join("soak-store.retiring")));
+
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let named = refused_with_no_driver(&setup, Run::of(3), "store");
+    assert!(
+        (named.reason.as_deref()).is_some_and(|why| why.contains("retirement marker")),
+        "premise: a tenure reads the store as the one the marker names: {named:?}"
+    );
+    drop(repeating);
+    let own = tenure_of(&mut rig, &mut doubled, &setup, 4);
+    assert_eq!(
+        own.open,
+        Opened::Warm,
+        "premise: the store's own identity differs from the marker's: {own:?}"
+    );
+}
+
+/// The tenure removes a marker that names no directory ahead of the store's making. A tenure whose unlink of that marker fails ends as `store` with the marker standing, no store made and no driver started. The next tenure reaches the marker's unlink and the sync behind it with the live name absent at both, the marker standing at the first and gone at the second, and opens a new store.
+#[test]
+fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_store_with_none_made()
+ {
+    let setup = owner_setup();
+    let retiring = setup.state.join("soak-store.retiring");
+    let live = setup.state.join(crate::soak::STORE_DIR);
+    let marker = "7 11\n";
+    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    assert!(no_store(&setup), "premise: the marker names no directory");
+
+    let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+    script(vec![unlink], Box::new(|_| {}));
+    let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
+    unscripted();
+    assert_eq!(
+        tenured.reason.as_deref(),
+        Some("soak-store InputOutputError")
+    );
+    assert!(
+        no_store(&setup),
+        "a tenure that ended as store made a store"
+    );
+    let stands = state::read(&setup.state, "soak-store.retiring").unwrap();
+    assert_eq!(stands.as_deref(), Some(marker));
+
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let noted = Rc::clone(&seen);
+    let observe = Box::new(move |step| {
+        if matches!(step, RecordStep::Unlink | RecordStep::DirectorySync) {
+            let standing = (absent(&retiring), absent(&live));
+            noted.borrow_mut().push((step, standing.0, standing.1));
+        }
+    });
+    script(Vec::new(), observe);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let second = tenure_of(&mut rig, &mut Doubled::new(), &setup, 2);
+    unscripted();
+    assert_eq!(second.open, Opened::Cold, "{second:?}");
+    let removal = [
+        (RecordStep::Unlink, false, true),
+        (RecordStep::DirectorySync, true, true),
+    ];
+    let seen = seen.borrow();
+    assert!(
+        seen.windows(2).any(|pair| pair == removal),
+        "the marker's removal ahead of the store: {seen:?}"
+    );
+    assert!(absent(&setup.state.join("soak-store.retiring")));
+}
+
 #[test]
 fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_then_opens_fresh() {
     let setup = owner_setup();

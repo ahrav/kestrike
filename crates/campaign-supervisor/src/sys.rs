@@ -97,9 +97,9 @@ fn result(code: libc::c_int) -> io::Result<()> {
 
 /// # Safety
 ///
-/// A positive `fd`, and a zero `fd` when `vacant` is set, must be a new
-/// descriptor that nothing else owns. `vacant` is the result of
-/// [`zero_closed`] read ahead of the call that returned `fd`.
+/// The caller must supply a new, exclusively owned descriptor when `fd`
+/// is positive, or when `fd` is 0 and `vacant` is true. `vacant` is the
+/// result of [`zero_closed`] read ahead of the call that returned `fd`.
 unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -124,6 +124,62 @@ unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     }
     // SAFETY: the caller's contract.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// A close-on-exec duplicate of descriptor `number`, numbered 3 or above.
+///
+/// # Errors
+///
+/// The `fcntl` error of the duplication. `InvalidData` for a result in
+/// `0..=libc::STDERR_FILENO` and for a result whose flags `F_GETFD`
+/// fails to read; the reported number's ownership stays unchanged.
+fn duplicated(number: libc::c_int) -> io::Result<File> {
+    let words = [
+        Word::from(number),
+        Word::from(libc::F_DUPFD_CLOEXEC),
+        3,
+        0,
+        0,
+        0,
+    ];
+    // SAFETY: `fcntl` takes the number, `F_DUPFD_CLOEXEC` and the least
+    // number of the duplicate by value.
+    let moved = unsafe { raw(libc::SYS_fcntl, words) };
+    if moved < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let refused = |reason: String| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let moved = libc::c_int::try_from(moved).map_err(io::Error::other)?;
+    if moved <= libc::STDERR_FILENO {
+        return Err(refused(format!(
+            "a duplication above standard error returned {moved}, which is refused"
+        )));
+    }
+    let words = [Word::from(moved), Word::from(libc::F_GETFD), 0, 0, 0, 0];
+    // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
+    if unsafe { raw(libc::SYS_fcntl, words) } < 0 {
+        let error = io::Error::last_os_error();
+        return Err(refused(format!(
+            "a duplication returned {moved}, which names no open descriptor: {error}"
+        )));
+    }
+    // SAFETY: `F_DUPFD_CLOEXEC` returned `moved`, an open descriptor above
+    // standard error that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(moved) })
+}
+
+/// # Errors
+///
+/// `identified` returns `InvalidData` when the file-type bits in
+/// `status.st_mode` are zero.
+fn identified(status: &libc::stat) -> io::Result<(u64, u64)> {
+    if status.st_mode & libc::S_IFMT == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a status query returned success and no file type",
+        ));
+    }
+    Ok((status.st_dev, status.st_ino))
 }
 
 fn zero_closed() -> io::Result<bool> {
@@ -190,9 +246,18 @@ pub(crate) fn xattr(file: &File, name: &CStr, value: Option<&[u8]>) -> io::Resul
 /// component, so a symlink anywhere in `path` fails with `ELOOP`; the open
 /// is read-only with `O_DIRECTORY` and `O_CLOEXEC`.
 pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    open_nofollow(path, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+
+pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File> {
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
     openat2(libc::AT_FDCWD, path, flags, 0, resolve)
+}
+
+pub(crate) fn open_dir_below(dir: &File, name: &CStr) -> io::Result<File> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    openat2(dir.as_raw_fd(), name, flags, 0, resolve)
 }
 
 type Word = libc::c_long;
@@ -304,6 +369,30 @@ pub(crate) fn rmdir(dir: &File, name: &CStr) -> io::Result<()> {
     result(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) })
 }
 
+/// `identity` returns the device and inode for `name` in `dir`. If `name`
+/// is a symlink, the pair identifies the link itself.
+pub(crate) fn identity(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
+    status(dir, name).and_then(|status| identified(&status))
+}
+
+/// `directory` returns the pair [`identity`] returns when `name` in `dir`
+/// is a directory, and `None` for an entry of another type.
+pub(crate) fn directory(dir: &File, name: &CStr) -> io::Result<Option<(u64, u64)>> {
+    let status = status(dir, name)?;
+    let named = identified(&status)?;
+    Ok((status.st_mode & libc::S_IFMT == libc::S_IFDIR).then_some(named))
+}
+
+fn status(dir: &File, name: &CStr) -> io::Result<libc::stat> {
+    // SAFETY: `stat` is plain integers, for which all zeros is valid.
+    let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
+    let flags = libc::AT_SYMLINK_NOFOLLOW;
+    // SAFETY: `name` outlives the call, and `status` provides writable
+    // storage for one `libc::stat`.
+    result(unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &raw mut status, flags) })?;
+    Ok(status)
+}
+
 pub(crate) fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     // SAFETY: the descriptor reference remains borrowed throughout both calls.
     let flags = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL) };
@@ -329,21 +418,7 @@ pub(crate) fn above_stdio(file: File) -> io::Result<File> {
     if file.as_raw_fd() > libc::STDERR_FILENO {
         return Ok(file);
     }
-    // SAFETY: F_DUPFD_CLOEXEC takes integers and touches no memory, and
-    // `file` owns its descriptor throughout the call.
-    let moved = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
-    if moved < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if moved <= libc::STDERR_FILENO {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("a duplication above standard error returned {moved}, which is refused"),
-        ));
-    }
-    // SAFETY: the call returned `moved`, a new open descriptor that
-    // nothing else owns.
-    Ok(unsafe { File::from_raw_fd(moved) })
+    duplicated(file.as_raw_fd())
 }
 
 /// Sets up `command` so the process it starts holds `file`'s descriptor at
@@ -473,7 +548,17 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             ],
         )
     };
-    usize::try_from(filled).map_err(|_| io::Error::last_os_error())
+    let filled = usize::try_from(filled).map_err(|_| io::Error::last_os_error())?;
+    if filled > buffer.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "a listing returned {filled} bytes for a buffer of {}",
+                buffer.len()
+            ),
+        ));
+    }
+    Ok(filled)
 }
 
 /// Each entry name of the `linux_dirent64` records in `records`, the bytes
@@ -1455,7 +1540,7 @@ pub(crate) mod tests {
         const ID: &str = "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent";
         let _processes = processes();
         assert_eq!(std::thread::current().name(), Some(ID));
-        if child::is_child(ID) {
+        if crate::store::fixture::is_child_alone(ID) {
             child::report(&child::entered(ID));
             let mut program = Command::new("/bin/sh");
             program.args(["-c", "echo gate $$; exit 7"]);
@@ -1508,7 +1593,7 @@ pub(crate) mod tests {
     fn a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent() {
         const ID: &str = "sys::tests::a_command_run_in_place_returns_esrch_to_a_caller_that_reads_another_parent";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let refused = super::start_contained(
@@ -1526,7 +1611,7 @@ pub(crate) mod tests {
     fn a_failed_setup_comes_ahead_of_esrch_in_the_arming_process() {
         const ID: &str = "sys::tests::a_failed_setup_comes_ahead_of_esrch_in_the_arming_process";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let mut entered = false;
@@ -1616,7 +1701,16 @@ pub(crate) mod tests {
         install(filter);
     }
 
-    fn install<const N: usize>(mut filter: [libc::sock_filter; N]) {
+    fn install<const N: usize>(filter: [libc::sock_filter; N]) {
+        assert_eq!(installed(filter, 0), 0, "{}", io::Error::last_os_error());
+    }
+
+    /// Installs `filter` on this thread with `flags` and returns the
+    /// result of `seccomp`.
+    fn installed<const N: usize>(
+        mut filter: [libc::sock_filter; N],
+        flags: libc::c_long,
+    ) -> libc::c_long {
         let program = libc::sock_fprog {
             len: u16::try_from(filter.len()).unwrap(),
             filter: filter.as_mut_ptr(),
@@ -1626,14 +1720,115 @@ pub(crate) mod tests {
         let unprivileged =
             unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
         assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
-        let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
+        let mode: libc::c_long = libc::SECCOMP_SET_MODE_FILTER.into();
         // SAFETY: `seccomp` reads `program` and the statements of `filter`,
         // which both live through the call.
-        let installed = unsafe {
+        unsafe {
             let program = (&raw const program) as usize as super::Word;
             super::raw(libc::SYS_seccomp, [mode, flags, program, 0, 0, 0])
+        }
+    }
+
+    /// A seccomp filter on this thread reports each system call `call` to
+    /// a listener. A thread started ahead of the filter gives each
+    /// report's data to `act` and then has the kernel run the call.
+    pub(crate) fn reported(
+        call: libc::c_long,
+        mut act: impl FnMut(&libc::seccomp_data) + Send + 'static,
+    ) {
+        answered(call, move |data| {
+            act(data);
+            None
+        });
+    }
+
+    /// As in [`reported`], the listener passes each report's data to a
+    /// callback, `answer`. A value that `answer` returns is the call's
+    /// result in the kernel's place, and `None` has the kernel run the
+    /// call.
+    fn answered(
+        call: libc::c_long,
+        mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
+    ) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let (given, taken) = std::sync::mpsc::channel::<OwnedFd>();
+        std::thread::spawn(move || {
+            let Ok(listener) = taken.recv() else {
+                return;
+            };
+            loop {
+                // SAFETY: every field of `seccomp_notif` admits an
+                // all-zero bit pattern.
+                let mut notice: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+                let receive = libc::SECCOMP_IOCTL_NOTIF_RECV;
+                // SAFETY: `notice` is writable storage for one
+                // `seccomp_notif`.
+                if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
+                    return;
+                }
+                let value = answer(&notice.data);
+                let mut response = libc::seccomp_notif_resp {
+                    id: notice.id,
+                    val: value.unwrap_or(0),
+                    error: 0,
+                    flags: match value {
+                        Some(_) => 0,
+                        None => libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+                    },
+                };
+                let send = libc::SECCOMP_IOCTL_NOTIF_SEND;
+                // SAFETY: `response` lives through the call, which reads it.
+                if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
+                    return;
+                }
+            }
+        });
+        let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+            code: u16::try_from(code).unwrap(),
+            jt,
+            jf: 0,
+            k,
         };
-        assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+        let filter = [
+            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+            statement(
+                libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+                1,
+                u32::try_from(call).unwrap(),
+            ),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_USER_NOTIF),
+        ];
+        let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).unwrap();
+        let listener = libc::c_int::try_from(installed(filter, flags)).unwrap_or(-1);
+        assert!(
+            listener > libc::STDERR_FILENO,
+            "premise: the installation returns a listener: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: `seccomp` returned `listener`, a new descriptor that
+        // this value alone owns.
+        let listener = unsafe { OwnedFd::from_raw_fd(listener) };
+        given.send(listener).expect("premise: the thread waits");
+    }
+
+    fn enters(id: &str) -> bool {
+        crate::store::fixture::enters_alone(id, CHILD_DEADLINE)
+    }
+
+    fn zero_closed() -> bool {
+        // SAFETY: `F_GETFD` takes the number by value.
+        unsafe { libc::fcntl(0, libc::F_GETFD) < 0 }
+    }
+
+    /// The peak resident set size of this process, in KiB.
+    pub(crate) fn peak_resident() -> i64 {
+        // SAFETY: `rusage` is plain integers, for which all zeros is valid.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` is writable storage for one `rusage`.
+        let code = unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
+        assert_eq!(code, 0, "premise: the process reads its resource usage");
+        usage.ru_maxrss
     }
 
     /// Each subsequent `pidfd_open` on this thread returns 0 because the
@@ -1648,7 +1843,7 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::an_open_answered_with_zero_is_refused_and_leaves_descriptor_zero_open";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
@@ -1670,10 +1865,10 @@ pub(crate) mod tests {
         use std::os::fd::AsRawFd;
         const ID: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
-        let closed = || super::zero_closed().expect("premise: descriptor 0's state reads");
+        let closed = zero_closed;
         // SAFETY: the case runs alone in its process and is the one user
         // of descriptor 0 there.
         let shut = unsafe { libc::close(0) };
@@ -1686,6 +1881,145 @@ pub(crate) mod tests {
             (Some(0), true),
             "the number the open owned, and descriptor 0 closed by its drop"
         );
+        let above = std::fs::File::open("/").expect("premise: the root opens");
+        let above = super::above_stdio(above).expect("premise: the root moves above 2");
+        assert!(closed(), "premise: descriptor 0 is closed");
+        let opened = super::open_parent(&above);
+        let number = opened.as_ref().map(|file| file.as_raw_fd()).ok();
+        drop(opened);
+        assert_eq!(
+            (number, closed()),
+            (Some(0), true),
+            "the number the parent's open owned, and descriptor 0 closed by its drop"
+        );
+        let opened = super::Signals::open();
+        let number = opened.as_ref().map(|signals| signals.file.as_raw_fd()).ok();
+        drop(opened);
+        assert_eq!(
+            (number, closed()),
+            (Some(0), true),
+            "the number the signal descriptor owned, and descriptor 0 closed by its drop"
+        );
+    }
+
+    /// Runs `open` on a thread with descriptor 0 initially open. The
+    /// listener closes descriptor 0 before the kernel executes each
+    /// `call`. Returns the descriptor number and whether dropping
+    /// `open`'s result closed descriptor 0.
+    fn zero_closing_at(
+        call: libc::c_long,
+        open: impl FnOnce() -> io::Result<libc::c_int>,
+    ) -> (Option<libc::c_int>, bool) {
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        reported(call, |_| {
+            // SAFETY: the case runs alone in its process and is the one
+            // user of descriptor 0 there.
+            unsafe { libc::close(0) };
+        });
+        let number = open().ok();
+        (number, zero_closed())
+    }
+
+    #[test]
+    fn an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::\
+            an_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let owned = zero_closing_at(libc::SYS_openat2, || {
+            super::open_dir_nofollow(c"/").map(|file| file.as_raw_fd())
+        });
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
+    }
+
+    #[test]
+    fn a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::\
+            a_parent_s_open_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let below = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let owned = zero_closing_at(libc::SYS_openat, || {
+            super::open_parent(&below).map(|file| file.as_raw_fd())
+        });
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
+    }
+
+    #[test]
+    fn a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::\
+            a_signal_descriptor_refuses_a_zero_behind_a_descriptor_zero_that_closes_during_the_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let owned = zero_closing_at(libc::SYS_signalfd4, || {
+            super::Signals::open().map(|signals| signals.file.as_raw_fd())
+        });
+        assert_eq!(
+            owned,
+            (None, false),
+            "the number owned, and whether descriptor 0 reads closed behind the refusal"
+        );
+    }
+
+    #[test]
+    fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_body_that_closes_descriptor_zero() {
+        const CASE: &str = "sys::tests::an_open_owns_the_descriptor_zero_that_the_kernel_opens";
+        let _processes = processes();
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let output = Command::new(exe)
+            .args([CASE, "--test-threads=1", "--nocapture"])
+            .env("EXACT_CHILD", CASE)
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: the test executable starts");
+        let refused = String::from_utf8_lossy(&output.stderr).contains(&format!(
+            "the marker names {CASE} in a process that runs other cases"
+        ));
+        assert!(
+            !output.status.success() && refused,
+            "the case's body ran in the process that inherited its marker: {output:?}"
+        );
+    }
+
+    #[test]
+    fn a_marker_inherited_by_a_run_of_other_arguments_runs_no_gate_and_no_orphan_body() {
+        let _processes = processes();
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        for case in [
+            "sys::tests::the_gate_runs_its_program_in_place_under_its_living_parent",
+            "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error",
+        ] {
+            let output = Command::new(&exe)
+                .args([case, "--test-threads=1", "--nocapture"])
+                .env("EXACT_CHILD", case)
+                .stdin(Stdio::null())
+                .output()
+                .expect("premise: the test executable starts");
+            let refused = String::from_utf8_lossy(&output.stderr).contains(&format!(
+                "the marker names {case} in a process that runs other cases"
+            ));
+            assert!(
+                !output.status.success() && refused,
+                "the case's body ran in the process that inherited its marker: {output:?}"
+            );
+        }
     }
 
     #[test]
@@ -1694,7 +2028,7 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::a_number_that_names_no_descriptor_is_refused_ahead_of_its_adoption";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let held = std::fs::File::open("/dev/null").expect("premise: a file opens");
@@ -1732,7 +2066,7 @@ pub(crate) mod tests {
         use std::os::unix::fs::MetadataExt;
         const ID: &str = "sys::tests::a_process_descriptor_is_owned_only_once_it_names_the_child";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let zero = || std::fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
@@ -1761,7 +2095,7 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::a_checked_root_opens_the_gate_where_a_second_open_of_proc_is_refused";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let mut gate = quiet("/bin/sleep")
@@ -1799,7 +2133,7 @@ pub(crate) mod tests {
     fn a_gate_whose_descriptor_is_refused_is_reaped() {
         const ID: &str = "sys::tests::a_gate_whose_descriptor_is_refused_is_reaped";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let mut gate = quiet("/bin/sleep")
@@ -1834,7 +2168,7 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::a_gate_that_outlives_its_kill_is_left_at_the_bound_and_reaped_later";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let mut gate = quiet("/bin/sleep")
@@ -1900,7 +2234,7 @@ pub(crate) mod tests {
         const ID: &str = "sys::tests::\
             a_descriptor_at_a_standard_stream_s_number_moves_above_them_and_passes_to_a_child";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let file = |file: &std::fs::File| {
@@ -1954,7 +2288,7 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::a_duplication_answered_with_a_standard_stream_s_number_is_refused";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         // SAFETY: The isolated test child has finished using standard
@@ -1969,6 +2303,116 @@ pub(crate) mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     }
 
+    #[test]
+    fn a_raw_open_succeeds_with_one_free_descriptor_number() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::a_raw_open_succeeds_with_one_free_descriptor_number";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let free = std::fs::File::open("/dev/null")
+            .expect("premise: a file opens")
+            .as_raw_fd();
+        super::restrict_descriptor_limit(u64::try_from(free).unwrap() + 1)
+            .expect("premise: the soft descriptor limit lowers");
+        let opened = super::open_dir_nofollow(c"/").map(|file| file.as_raw_fd());
+        assert_eq!(
+            opened.map_err(|error| error.raw_os_error()),
+            Ok(free),
+            "the open's result with one free number below the limit"
+        );
+    }
+
+    #[test]
+    fn a_raw_open_closes_no_descriptor() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const ID: &str = "sys::tests::a_raw_open_closes_no_descriptor";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let closes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&closes);
+        reported(libc::SYS_close, move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let opened = super::open_dir_nofollow(c"/").map(std::mem::forget);
+        assert!(opened.is_ok(), "premise: the root opens: {opened:?}");
+        assert_eq!(
+            closes.load(Ordering::SeqCst),
+            0,
+            "a raw open closed a descriptor, which releases the process's record locks on \
+             that descriptor's file"
+        );
+    }
+
+    #[test]
+    fn an_identity_answered_with_success_and_no_status_is_refused() {
+        const ID: &str = "sys::tests::an_identity_answered_with_success_and_no_status_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answers(libc::SYS_newfstatat, libc::SECCOMP_RET_ERRNO);
+        let refused = super::identity(&root, c"proc")
+            .expect_err("a status that the call did not write is read as an identity");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_with_more_bytes_than_its_buffer_is_refused() {
+        const ID: &str =
+            "sys::tests::a_listing_answered_with_more_bytes_than_its_buffer_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(4097));
+        let mut buffer = [0; 4096];
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("a count past the buffer's length is returned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_duplication_answered_with_a_closed_number_is_refused() {
+        use std::os::fd::AsRawFd;
+        const ID: &str = "sys::tests::a_duplication_answered_with_a_closed_number_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let held = std::fs::File::open("/dev/null").expect("premise: a file opens");
+        // SAFETY: `F_DUPFD_CLOEXEC` takes the descriptor and the least
+        // number by value.
+        let dead = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 1000) };
+        // SAFETY: `dead` is the descriptor the duplication just returned,
+        // which this case alone holds.
+        let shut = unsafe { libc::close(dead) };
+        assert!(dead >= 1000 && shut == 0, "premise: a closed number");
+        // SAFETY: The isolated test child has finished using standard
+        // input.
+        assert_eq!(unsafe { libc::close(libc::STDIN_FILENO) }, 0);
+        let low = std::fs::File::open("/bin/true").unwrap();
+        let premise = "premise: the open took the stream's number";
+        assert_eq!(low.as_raw_fd(), libc::STDIN_FILENO, "{premise}");
+        let duplication = u64::try_from(libc::F_DUPFD_CLOEXEC).unwrap();
+        answered(libc::SYS_fcntl, move |data| {
+            (data.args[1] == duplication).then_some(dead.into())
+        });
+        let refused = super::above_stdio(low).map(std::mem::forget);
+        let refused = refused.expect_err("a duplication that returns a closed number is owned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+        let told = format!("returned {dead}, which names no open descriptor");
+        assert!(refused.to_string().contains(&told), "{refused}");
+    }
+
     /// An `exec` in place of the process that called `pass` fails with
     /// `EINVAL` from the hook, ahead of the program's lookup, and leaves
     /// that process's descriptor close-on-exec.
@@ -1979,7 +2423,7 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::a_passed_descriptor_refuses_an_exec_in_place_and_keeps_its_flag";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let file = std::sync::Arc::new(std::fs::File::open("/bin/true").unwrap());
@@ -2002,7 +2446,7 @@ pub(crate) mod tests {
     fn a_gate_whose_exec_fails_reads_the_error() {
         const ID: &str = "sys::tests::a_gate_whose_exec_fails_reads_the_error";
         let _processes = processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         let failed = super::exec_gated(Command::new("/nonexistent/program"));
@@ -2018,7 +2462,7 @@ pub(crate) mod tests {
             return;
         }
         assert_eq!(std::thread::current().name(), Some(ID));
-        if !child::is_child(ID) {
+        if !crate::store::fixture::is_child_alone(ID) {
             let lowered = ["-c", "ulimit -f 1 && exec \"$0\" \"$@\""];
             let outcome =
                 ExactChild::spawn_under_through(Launch::spawn, "/bin/sh", &lowered, ID, &[])
@@ -2080,7 +2524,7 @@ pub(crate) mod tests {
     fn signals_keep_the_mask_and_queued_interruptions_after_drop() {
         const ID: &str = "sys::tests::signals_keep_the_mask_and_queued_interruptions_after_drop";
         let _processes = crate::store::fixture::processes();
-        if !child::enters(ID, CHILD_DEADLINE) {
+        if !enters(ID) {
             return;
         }
         assert_eq!(

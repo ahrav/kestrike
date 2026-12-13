@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -308,8 +308,9 @@ For the shard of each role, the named host:
    the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry that
    names it, one for each shard record that names it owner, one for each record that names it standby while the
    shard has no census entry or its entry names another host, and one for each pending replacement whose created
-   volume's first attach event names it (read the zone's replacement receipts and the replacement or spare volume
-   record each names);
+   volume's first attach event names it, unless it owns that replacement's shard or that volume's record reads
+   `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record each
+   names; a volume record you could not read holds the role);
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
    `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every

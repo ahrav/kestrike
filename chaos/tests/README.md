@@ -107,8 +107,10 @@ The campaign binary, SHA-256
 `cargo build --release -p campaign-supervisor` at commit
 `bba1b428a08134793e08527ec28810560cc90e2f`. The archive, build digest
 `c948fcfa86a0408965ecccda9755efeb50cad7c417e9d750215a04c958b0a3fe`, is
-`CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive` at the same commit, the archive of the
-contract's runs `reach-live-1125b` and `reach-control-1125b`. The sweep ran 28
+`CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive` at the same commit, the archive of
+`reach-live-1125b` and `reach-control-1125b`. Those two were the contract's reach runs until
+12 December 2026 and stand at `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69`, where
+`reach-live-1212b` and `reach-control-1212b` replaced them. The sweep ran 28
 workers, `--batch 30` and `--for 120` at default counts and took 123 s of wall clock: cluster-swarm
 14,111 runs and 10,903 covered passes, cluster-broad 84,395 and 70,955, cluster-pressure 33,889 and
 33,478. Both judges held it. Its receipts were removed and the directory moved here, as for the
@@ -152,14 +154,19 @@ against 0.4.3: `U` differs from `O` by that resolution as well as by the one lin
 records name a dirty tree, so the text above rebuilds neither digest; a replay uses the retained
 archives under `/data/tsw/campaigns/2092/`.
 
-The contract's runs of record, `chaos/runs/ordering-live-1125b` and
-`chaos/runs/ordering-premise-unmet-1125b`, sweep two archives of commit
+The contract's ordering runs of record until 12 December 2026, `ordering-live-1125b` and
+`ordering-premise-unmet-1125b`, swept two archives of commit
 `bba1b428a08134793e08527ec28810560cc90e2f`, which holds the harness, the core and the ordering
 judges each receipt names, through `python3 -I -B chaos/harness/run_scenario.py
 ks-ordering-figure` in that commit's checkout, each in a delegated scope of its own, with a new
-root under `/data/tsw/campaigns/2082t/roots/`. They replace `ordering-live-r7` and
+root under `/data/tsw/campaigns/2082t/roots/`. They replaced `ordering-live-r7` and
 `ordering-premise-unmet-r7`, which stand at commit `5755aacea`
-(`chaos/loop/stops/escape-restoration-text.md`):
+(`chaos/loop/stops/escape-restoration-text.md`). They stand at `main`
+`d05a6694032da241f4e1bc9c7f2b60374734ea69`, where `ordering-live-1212b` and
+`ordering-premise-unmet-1212b` replaced them (`chaos/loop/stops/scenario-rows-1210.md`); the
+note of 2026-12-12T23:30Z in `chaos/loop/log.md` names the archives and the binary of the
+replacements. The archives, the counts and the times below are those of the runs of
+25 November:
 
 | Archive | Tree | Build digest | `Cargo.lock` SHA-256 |
 | --- | --- | --- | --- |

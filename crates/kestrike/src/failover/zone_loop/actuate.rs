@@ -208,7 +208,8 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
 use crate::failover::zone_loop::plan::{
-    Step, Survey, complete_loss, displaced, drained, hold_due, listed_layout, pending, unissuable,
+    Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
+    next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -241,7 +242,8 @@ pub enum Reason {
     /// census, shard record or volume record that refuses the step. After a step stops its shard, the loop skips
     /// the shard's steps that follow it in plan order for the rest of the tick and assigns each `Wait(Moved)`. A
     /// `Replace` step also waits `Moved` where the survey's row showed its replacement attached to the attaching
-    /// host's instance and the step's own listing omits that instance.
+    /// host's instance and the step's own listing omits that instance. A `Replace` step whose replacement's attach
+    /// event names a host other than the step's waits `Moved` too.
     Moved,
     /// A store read failed.
     Store,
@@ -618,13 +620,6 @@ impl Staged {
     }
 }
 
-/// The record the survey read of `made`, the volume a shard's pending receipt records as created.
-fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
-    let read = [held.replacement.as_ref(), held.spare.as_ref()];
-    let mut read = read.into_iter().flatten();
-    read.find(|volume| volume.volume == made)
-}
-
 /// `landed` checks the first listing row matching `made` against the instance that `view.directory` names for
 /// the host of the volume's first event (`attachments::check`). `None` is unread: the listing failed or holds
 /// no row matching `made`, `created(held, made)` returns `None`, the matching record has no events, or
@@ -980,7 +975,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(receipt) = pending(held) else {
             return false;
         };
-        if Some(receipt.request.generation.get()) != held.record.generation.get().checked_add(1) {
+        if !next_generation(&held.record, receipt) {
             return false;
         }
         let needed = loss_run(self.bounds.config().loss_ticks);
