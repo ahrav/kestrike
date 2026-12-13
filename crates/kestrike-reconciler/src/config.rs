@@ -191,6 +191,7 @@ config_file! {
     attach_settle_us: u64,
     attach_stuck_us: u64,
     detach_settle_us: u64,
+    debt_max_us: u64,
     enroll_stuck_us: u64,
     create_settle_us: u64,
     standby_target_us: u64,

@@ -90,6 +90,7 @@ fn the_default_configuration_validates() {
         (30_000_000, 900_000_000)
     );
     assert_eq!(c.detach_settle_us, 300_000_000);
+    assert_eq!(c.debt_max_us, 3 * c.detach_settle_us);
     assert_eq!(
         (c.enroll_stuck_us, c.create_settle_us),
         (300_000_000, 300_000_000)
@@ -236,7 +237,7 @@ fn the_default_timers_admit_report_periods_from_the_tick_to_below_a_sixth_of_the
 #[test]
 fn a_zero_value_refuses_naming_its_field() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, Field); 26] = [
+    let cases: [(Change, Field); 27] = [
         (|c| c.report_period_us = 0, Field::ReportPeriodUs),
         (|c| c.tick_us = 0, Field::TickUs),
         (|c| c.fresh_periods = 0, Field::FreshPeriods),
@@ -248,6 +249,7 @@ fn a_zero_value_refuses_naming_its_field() {
         (|c| c.attach_settle_us = 0, Field::AttachSettleUs),
         (|c| c.attach_stuck_us = 0, Field::AttachStuckUs),
         (|c| c.detach_settle_us = 0, Field::DetachSettleUs),
+        (|c| c.debt_max_us = 0, Field::DebtMaxUs),
         (|c| c.enroll_stuck_us = 0, Field::EnrollStuckUs),
         (|c| c.create_settle_us = 0, Field::CreateSettleUs),
         (|c| c.standby_target_us = 0, Field::StandbyTargetUs),
@@ -368,6 +370,15 @@ fn each_invalid_relation_refuses_naming_it() {
         ConfigRefusal::DetachSettle
     );
     assert_eq!(
+        refusal(|c| c.debt_max_us = c.detach_settle_us),
+        ConfigRefusal::DebtMax
+    );
+    assert_eq!(refusal(|c| c.debt_max_us = 1), ConfigRefusal::DebtMax);
+    assert_eq!(
+        refusal(|c| c.detach_settle_us = c.debt_max_us),
+        ConfigRefusal::DebtMax
+    );
+    assert_eq!(
         refusal(|c| c.create_backoff_max_us = c.create_backoff_us - 1),
         ConfigRefusal::Backoff
     );
@@ -443,7 +454,7 @@ fn an_absence_span_past_u64_refuses_and_one_below_it_validates() {
 
 #[test]
 fn each_relation_validates_at_its_inside_edge() {
-    let inside: [fn(&mut ZoneConfig); 23] = [
+    let inside: [fn(&mut ZoneConfig); 24] = [
         |c| c.report_period_us = c.standby_target_us / 6 - 1,
         |c| c.fresh_periods = 2,
         |c| c.silent_periods = c.fresh_periods + 1,
@@ -465,6 +476,7 @@ fn each_relation_validates_at_its_inside_edge() {
         },
         |c| c.attach_stuck_us = c.attach_settle_us + 1,
         |c| c.detach_settle_us = DETACH_SETTLE_FLOOR_US + 1,
+        |c| c.debt_max_us = c.detach_settle_us + 1,
         |c| c.create_backoff_max_us = c.create_backoff_us,
         |c| {
             c.host_hold = Fraction {

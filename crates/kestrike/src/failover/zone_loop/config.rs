@@ -53,6 +53,11 @@ pub const DETACH_SETTLE_US: u64 = 300_000_000;
 /// owner's poll could judge a listing taken before a detach against a record that already holds the entry gone, and
 /// retire a healthy volume.
 pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
+/// Default: the longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`), 900 s, three
+/// times [`DETACH_SETTLE_US`]. A debt older than this charges nothing, whatever the loop has read of its
+/// attachment. `debt_max_us` must exceed `detach_settle_us`, so the two listings a settle time apart that end a
+/// debt fit inside the debt's bound.
+pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
 /// Default: how long an attached host may stay unenrolled before the loop treats its enrollment as stuck, 300 s.
 pub const ENROLL_STUCK_US: u64 = 300_000_000;
 /// Default: how long an issued create waits for its volume to list, 300 s.
@@ -164,6 +169,8 @@ pub struct ZoneConfig {
     pub attach_settle_us: u64,
     pub attach_stuck_us: u64,
     pub detach_settle_us: u64,
+    /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`).
+    pub debt_max_us: u64,
     pub enroll_stuck_us: u64,
     pub create_settle_us: u64,
     pub standby_target_us: u64,
@@ -208,6 +215,7 @@ pub enum Field {
     AttachSettleUs,
     AttachStuckUs,
     DetachSettleUs,
+    DebtMaxUs,
     EnrollStuckUs,
     CreateSettleUs,
     StandbyTargetUs,
@@ -262,6 +270,8 @@ pub enum ConfigRefusal {
     /// `detach_settle_us` is not above [`DETACH_SETTLE_FLOOR_US`], so an owner's poll could hold a listing longer
     /// than the settle time.
     DetachSettle,
+    /// `debt_max_us <= detach_settle_us`.
+    DebtMax,
     /// `create_backoff_max_us` is below `create_backoff_us`.
     Backoff,
     /// `create_attempts_max` is `u32::MAX`; incrementing a `u32` attempt counter at that limit overflows.
@@ -337,6 +347,7 @@ impl ZoneConfig {
             attach_settle_us: ATTACH_SETTLE_US,
             attach_stuck_us: ATTACH_STUCK_US,
             detach_settle_us: DETACH_SETTLE_US,
+            debt_max_us: DEBT_MAX_US,
             enroll_stuck_us: ENROLL_STUCK_US,
             create_settle_us: CREATE_SETTLE_US,
             standby_target_us: STANDBY_TARGET_US,
@@ -377,6 +388,7 @@ impl ZoneConfig {
             attach_settle_us,
             attach_stuck_us,
             detach_settle_us,
+            debt_max_us,
             enroll_stuck_us,
             create_settle_us,
             standby_target_us,
@@ -405,6 +417,7 @@ impl ZoneConfig {
             (attach_settle_us == 0, Field::AttachSettleUs),
             (attach_stuck_us == 0, Field::AttachStuckUs),
             (detach_settle_us == 0, Field::DetachSettleUs),
+            (debt_max_us == 0, Field::DebtMaxUs),
             (enroll_stuck_us == 0, Field::EnrollStuckUs),
             (create_settle_us == 0, Field::CreateSettleUs),
             (standby_target_us == 0, Field::StandbyTargetUs),
@@ -441,7 +454,7 @@ impl ZoneConfig {
     /// [`ConfigRefusal::SilentPeriods`], [`ConfigRefusal::LossTicks`], [`ConfigRefusal::Tick`],
     /// [`ConfigRefusal::Dwell`] when any dwell (checked in stopped, impaired, absence, loss order) is at or above
     /// `standby_target_us`, [`ConfigRefusal::AttachStuck`], [`ConfigRefusal::DetachSettle`],
-    /// [`ConfigRefusal::Backoff`], [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
+    /// [`ConfigRefusal::DebtMax`], [`ConfigRefusal::Backoff`], [`ConfigRefusal::CreateAttempts`], [`ConfigRefusal::HostHold`],
     /// [`ConfigRefusal::PopulationCap`], [`ConfigRefusal::Calls`], [`ConfigRefusal::Overflow`] and
     /// [`ConfigRefusal::Silence`]. The relations with `standby_target_us` are necessary conditions on the timers at
     /// one listing per tick; the target also has to cover attach, enrollment and designation time, which `validate`
@@ -517,6 +530,9 @@ impl ZoneConfig {
         }
         if self.detach_settle_us <= floor_us {
             return Err(ConfigRefusal::DetachSettle);
+        }
+        if self.debt_max_us <= self.detach_settle_us {
+            return Err(ConfigRefusal::DebtMax);
         }
         if self.create_backoff_max_us < self.create_backoff_us {
             return Err(ConfigRefusal::Backoff);

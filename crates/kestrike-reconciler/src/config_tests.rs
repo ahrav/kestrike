@@ -31,6 +31,7 @@ fn a_configuration_without_limits_takes_the_owner_defaults_and_the_directory_sha
     let service = load(&scratch.config(|_| {})).unwrap();
     let config = service.bounds.config();
     assert_eq!(config.tick_us, TICK_US);
+    assert_eq!(config.debt_max_us, 3 * config.detach_settle_us);
     assert_eq!(config.population_cap, 2);
     assert_eq!(config.name, "us-east-1a");
     assert_eq!(service.writer.get(), 900);
@@ -44,9 +45,11 @@ fn a_limit_present_in_the_file_replaces_its_default() {
         config["population_cap"] = json!(1);
         config["host_hold"] = json!({ "numerator": 1, "denominator": 3 });
         config["loss_ticks"] = json!(3);
+        config["debt_max_us"] = json!(600_000_000_u64);
     });
     let service = load(&path).unwrap();
     let config = service.bounds.config();
+    assert_eq!(config.debt_max_us, 600_000_000);
     assert_eq!(config.population_cap, 1);
     assert_eq!(
         (config.host_hold.numerator, config.host_hold.denominator),
@@ -394,6 +397,13 @@ fn the_first_failed_zone_check_is_the_one_named() {
     assert!(
         matches!(loss, ConfigError::Zone(ConfigRefusal::LossTicks)),
         "{loss:?}"
+    );
+    let debt = refusal(&scratch, |config| {
+        config["debt_max_us"] = json!(300_000_000_u64);
+    });
+    assert!(
+        matches!(debt, ConfigError::Zone(ConfigRefusal::DebtMax)),
+        "{debt:?}"
     );
 }
 
