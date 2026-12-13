@@ -280,7 +280,11 @@ impl Census {
         self.rows().iter().filter_map(entry)
     }
 
-    /// HEADROOM: census reservations awaiting inclusion in `candidate`'s report consume attachment headroom.
+    /// HEADROOM: a reservation of another shard than `exempt` for `candidate`'s writer counts against its attachment
+    /// headroom unless `known` gives that shard's active volume at the entry's generation or a later one and
+    /// `candidate`'s report lists that shard in the standby role on that volume. A caller that admits one shard's
+    /// own reservation passes that shard as `exempt`. `None` counts every shard's reservation under the same
+    /// credit: the caller's attach is of another volume than any reservation's.
     pub(crate) fn pending(
         &self,
         exempt: Option<Shard>,
