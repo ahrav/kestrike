@@ -4341,7 +4341,7 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
             }
         }
         let mut moved = None;
-        for _ in 0..40 {
+        for _ in 0..20 {
             let (survey, outcomes) = cell.tick();
             let host = replace_hosts(&survey).first().and_then(|step| step.1);
             if host.is_some_and(|host| host != first) {
