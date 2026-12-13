@@ -632,6 +632,16 @@ fn the_pin_is_read_by_the_line_rule() {
             Pin::NoneSingle,
         ),
         (
+            "a control byte in the value",
+            lf.replace(&quoted, "\"1.99\u{2}.0\u{7f}\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "bytes above ASCII in the value",
+            lf.replace(&quoted, "\"1.99\u{a0}.0\u{2003}\""),
+            Pin::NoneSingle,
+        ),
+        (
             "the byte 0x02 in the value",
             lf.replace(&quoted, "\"1.99\u{2}.0\""),
             Pin::NoneSingle,
