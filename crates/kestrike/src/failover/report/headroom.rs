@@ -149,8 +149,8 @@ pub struct HeadroomInputs {
     /// producer counts in `unbound` every attached volume outside the owner bind mappings, an attachment whose
     /// standby never enrolled included, so the gauge counts an attachment from the time it exists until its detach.
     /// The producer takes this count for each seal after the boot's previous seal. The zone loop reads a
-    /// replacement's attachment as counted in the second report that lists its volume, and relies on that order
-    /// (ATTACH-DEBT in `failover::zone_loop::plan`).
+    /// replacement's attachment as counted in the second report of one boot that lists its volume, and relies on
+    /// that order (ATTACH-DEBT in `failover::zone_loop::plan`).
     pub attached: Option<u64>,
     pub attachment_slots: Option<NonZeroU64>,
     /// The owner-process roles in use, owned shards plus standby roles, and `host_roles_max`.

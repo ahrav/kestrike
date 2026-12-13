@@ -152,10 +152,9 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff_us, records};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
-use crate::failover::zone_loop::observe::{Observation, ZoneView};
+use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{
-    History, complete_loss, history, hold_due, listed_layout, names_other_spare, pending,
-    unissuable,
+    complete_loss, hold_due, listed_layout, names_other_spare, pending, unissuable,
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
@@ -377,7 +376,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         else {
             return (self.conflicted(), None);
         };
-        self.survey.debts.witness(volume, shard, attacher);
         if let Some(verdict) = admits(tick.view, &record, attacher) {
             let verdict = match verdict {
                 Verdict::Wait(reason) => self.idle(refused, reason),
@@ -590,8 +588,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
     /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
-    /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). The host's debt starts
-    /// ahead of the write and leaves again when the write wrote nothing (ATTACH-DEBT in `zone_loop::plan`).
+    /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
+    /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -618,18 +616,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_write() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        let before = self.survey.debts.owe(volume, observed.shard, host);
         match self.reconciler.record_attach(volume, host, era) {
             Ok(_) => {
+                let (owed, config) = ((observed.shard, host), self.bounds.config());
+                (self.survey.debts).owe(volume, owed, tick.now_us, config);
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
-            Err(error) => {
-                if wrote_nothing(&error) {
-                    self.survey.debts.restore(volume, before);
-                }
-                (self.failed(error), None)
-            }
+            Err(error) => (self.failed(error), None),
         }
     }
 
@@ -658,7 +652,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if !budget.spend_call() {
             return (Verdict::Wait(Reason::Budget), None);
         }
-        self.survey.debts.requested(volume);
         let reply = effects.attach(volume, instance);
         let requested = self.request(volume, 0, shard, now_us);
         let verdict = match reply {
@@ -819,45 +812,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// ATTACH-DEBT for the debts whose shard the survey's directory omits: the [`History`] of each, from reads of
-    /// this call of the shard record, the receipt and the volume record. An absent shard record reads `Other`.
-    /// A debt whose read fails has no entry, and the survey keeps it.
-    pub(super) fn omitted_debts(
-        &mut self,
-        observation: &Observation,
-    ) -> BTreeMap<VolumeId, History> {
-        let mut read = BTreeMap::new();
-        let Ok(view) = &observation.zone else {
-            return read;
-        };
-        for (volume, shard, host) in self.survey.debts.omitted(view) {
-            let record = match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
-                Ok(record) => record.into_value(),
-                Err(StoreError::Absent) => {
-                    read.insert(volume, History::Other);
-                    continue;
-                }
-                Err(_) => continue,
-            };
-            let receipt = match self.reconciler.read::<Receipt>(Key::Replacement(shard)) {
-                Ok(receipt) => Some(receipt.into_value()),
-                Err(StoreError::Absent) => None,
-                Err(_) => continue,
-            };
-            let held = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
-                Ok(held) => Some(held.into_value()),
-                Err(StoreError::Absent) => None,
-                Err(_) => continue,
-            };
-            let pair = (volume, host);
-            read.insert(
-                volume,
-                history(&record, receipt.as_ref(), held.as_ref(), pair),
-            );
-        }
-        read
-    }
-
     /// The active volume the record of `shard` names, by a read of this call, for a shard the tick's directory
     /// omits. `None` when the store holds no record of the shard or the read fails; a failed read reaches the
     /// status events.
@@ -897,25 +851,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             Err(error) => (self.failed(error), None),
         }
     }
-}
-
-/// Whether `error` of `Reconciler::record_attach` shows that the call wrote no attach event and followed no
-/// commit of one: its read of the volume record failed, or the store refused the write outright. An unknown
-/// reply, a failed condition and `Conflict` can each stand beside a committed event, so they keep the debt
-/// (ATTACH-DEBT in `zone_loop::plan`).
-fn wrote_nothing(error: &ReconcileError) -> bool {
-    use crate::storage::store::Refusal;
-    matches!(
-        error,
-        ReconcileError::Store(
-            StoreError::Unavailable
-                | StoreError::Absent
-                | StoreError::Codec(_)
-                | StoreError::Withdrawn
-                | StoreError::Successor(_)
-                | StoreError::Refused(Refusal::Rejected | Refusal::Denied)
-        )
-    )
 }
 
 /// The verdict that stops a replacement attached by `host`, or `None` when `view` reads `host` live and the directory
