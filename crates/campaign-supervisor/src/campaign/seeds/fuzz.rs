@@ -644,6 +644,16 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     held.remove_dir(&old, &original)
 }
 
+/// `unfilled` returns the cause that keeps the output of a merge that
+/// exited 0 from adoption: the held directory holds no file, or an entry
+/// that is no regular file.
+fn unfilled(merged: &crate::store::NewDir) -> io::Result<Option<String>> {
+    Ok(match merged.regular_files()? {
+        Some(files) if files > 0 => None,
+        _ => Some("the merge left no regular file alone in corpus.new".to_owned()),
+    })
+}
+
 fn discarded(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let new = root.join("corpus.new");
     if merged.named_by(&new)? {
@@ -1432,13 +1442,7 @@ impl Session<'_> {
             (None, Some(status)) if !status.success() => {
                 Some(format!("the merge ended with {status}"))
             }
-            (None, Some(_)) => match merged.regular_files() {
-                Ok(files) if files > 0 => None,
-                Err(error) if error.kind() != io::ErrorKind::InvalidData => {
-                    return Err(held(error));
-                }
-                _ => Some("the merge left no regular file alone in corpus.new".to_owned()),
-            },
+            (None, Some(_)) => unfilled(&merged).map_err(held)?,
         };
         match cause {
             None => swapped(root, &merged),
@@ -1446,7 +1450,9 @@ impl Session<'_> {
         }
         .map_err(held)?;
         let files = match cause {
-            None => merged.regular_files(),
+            None => merged
+                .regular_files()
+                .and_then(|files| files.ok_or_else(|| io::ErrorKind::InvalidData.into())),
             Some(_) => regular_files(&root.join("corpus")),
         }
         .map_err(held)?;

@@ -2685,14 +2685,11 @@ fn a_merge_s_count_reads_the_directory_the_run_holds_whatever_holds_its_name() {
     let merged = crate::store::create_dir(&new).unwrap();
     std::fs::rename(&new, root.join("aside")).unwrap();
     filled(&root, "corpus.new", "theirs");
-    assert_eq!(merged.regular_files().ok(), Some(0));
+    assert_eq!(merged.regular_files().ok(), Some(Some(0)));
     std::fs::write(root.join("aside/merged"), "merged").unwrap();
-    assert_eq!(merged.regular_files().ok(), Some(1));
+    assert_eq!(merged.regular_files().ok(), Some(Some(1)));
     std::fs::create_dir(root.join("aside/nested")).unwrap();
-    let refused = merged
-        .regular_files()
-        .expect_err("a directory counts as a file");
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert_eq!(merged.regular_files().ok(), Some(None));
 }
 
 #[test]
@@ -2810,4 +2807,29 @@ fn a_record_parses_to_the_form_it_was_written_in() {
     ] {
         assert_eq!(Swap::parsed(refused), None, "{refused:?}");
     }
+}
+
+#[test]
+fn a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file() {
+    const ID: &str = "campaign::seeds::fuzz::tests::\
+        a_failed_count_of_a_merge_s_output_reads_as_no_entry_that_is_no_regular_file";
+    let _processes = processes();
+    if !crate::store::fixture::enters_alone(ID, Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let new = case.root.join("corpus.new");
+    let merged = crate::store::create_dir(&new).unwrap();
+    std::fs::create_dir(new.join("nested")).unwrap();
+    let nested = unfilled(&merged).expect("a directory in the output is a cause, no error");
+    assert!(nested.is_some(), "a directory in the merge's output");
+    std::fs::remove_dir(new.join("nested")).unwrap();
+    std::fs::write(new.join("merged"), "merged").unwrap();
+    assert_eq!(unfilled(&merged).ok(), Some(None), "one regular file");
+    let mut first = true;
+    crate::sys::tests::answered(libc::SYS_getdents64, move |_| {
+        std::mem::take(&mut first).then_some(64)
+    });
+    let failed = unfilled(&merged).expect_err("a listing that is no records reads as a cause");
+    assert_eq!(failed.kind(), io::ErrorKind::InvalidData, "{failed}");
 }

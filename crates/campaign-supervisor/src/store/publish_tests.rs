@@ -1408,6 +1408,75 @@ fn a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name() {
 }
 
 #[test]
+fn a_name_s_status_is_read_across_no_mount_point() {
+    use std::process::Command;
+    const ID: &str = "store::publish_tests::a_name_s_status_is_read_across_no_mount_point";
+    let _processes = super::fixture::processes();
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let case = Case::new();
+    let (covered, source) = (case.root.join("covered"), case.root.join("source"));
+    for file in [&covered, &source] {
+        fs::write(file, b"file").expect("a file of the directory");
+    }
+    let bound = Command::new("mount")
+        .arg("--bind")
+        .args([&source, &covered])
+        .status();
+    assert!(
+        bound.is_ok_and(|status| status.success()),
+        "premise: a file binds at the name"
+    );
+    let dir = fs::File::open(&case.root).expect("the directory opens");
+    let read = (
+        sys::identity(&dir, c"covered").map_err(|error| error.raw_os_error()),
+        sys::regular(&dir, c"covered").map_err(|error| error.raw_os_error()),
+        sys::regular(&dir, c"source").map_err(|error| error.raw_os_error()),
+    );
+    let unmounted = Command::new("umount").arg(&covered).status();
+    assert!(
+        unmounted.is_ok_and(|status| status.success()),
+        "premise: the bind unmounts"
+    );
+    assert!(
+        matches!(
+            read,
+            (Err(Some(libc::EXDEV)), Err(Some(libc::EXDEV)), Ok(true))
+        ),
+        "the identity and the type of a name a bind mount covers, and the type of a file: \
+         {read:?}"
+    );
+}
+
+#[test]
+fn a_tree_removal_opens_no_more_descriptors_than_its_levels_and_its_parent() {
+    use std::os::fd::AsRawFd;
+    const ID: &str = "store::publish_tests::\
+        a_tree_removal_opens_no_more_descriptors_than_its_levels_and_its_parent";
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let tree = case.root.join("tree");
+    fs::create_dir_all(tree.join("sub")).expect("the tree is made");
+    fs::write(tree.join("sub/file"), b"file").expect("a file of the nested directory");
+    let free: Vec<fs::File> = (0..3)
+        .map(|_| fs::File::open("/dev/null").expect("premise: a file opens"))
+        .collect();
+    let third = u64::try_from(free[2].as_raw_fd()).expect("a descriptor number");
+    drop(free);
+    sys::restrict_descriptor_limit(third + 1).expect("premise: the limit lowers");
+    let removal = super::remove_tree(&tree);
+    assert_eq!(
+        (removal.map_err(|error| error.raw_os_error()), tree.exists()),
+        (Ok(()), false),
+        "the removal of a tree of two levels with three descriptor numbers free"
+    );
+}
+
+#[test]
 fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     use std::process::Command;
     const ID: &str =

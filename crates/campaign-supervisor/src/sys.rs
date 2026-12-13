@@ -101,7 +101,7 @@ fn result(code: libc::c_int) -> io::Result<()> {
     match code {
         0 => Ok(()),
         -1 => Err(io::Error::last_os_error()),
-        _ => Err(io::ErrorKind::InvalidData.into()),
+        _ => Err(io::Error::from_raw_os_error(libc::EIO)),
     }
 }
 
@@ -391,12 +391,11 @@ pub(crate) fn regular(dir: &File, name: &CStr) -> io::Result<bool> {
 }
 
 fn status(dir: &File, name: &CStr) -> io::Result<libc::stat> {
+    let entry = open_beneath(dir, name, libc::O_PATH | libc::O_NOFOLLOW, 0)?;
     // SAFETY: `stat` is plain integers, for which all zeros is valid.
     let mut status: libc::stat = unsafe { MaybeUninit::zeroed().assume_init() };
-    let flags = libc::AT_SYMLINK_NOFOLLOW;
-    // SAFETY: `name` outlives the call, and `status` provides writable
-    // storage for one `libc::stat`.
-    result(unsafe { libc::fstatat(dir.as_raw_fd(), name.as_ptr(), &raw mut status, flags) })?;
+    // SAFETY: `status` provides writable storage for one `libc::stat`.
+    result(unsafe { libc::fstat(entry.as_raw_fd(), &raw mut status) })?;
     Ok(status)
 }
 
@@ -541,6 +540,9 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 /// as kernel `linux_dirent64` records, returning the bytes filled; 0 at
 /// the end. Successive calls on one descriptor continue the listing.
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
+    // A reply that names a count and writes nothing then fails the
+    // framing check on zeroed bytes.
+    buffer.fill(0);
     // SAFETY: `buffer` is writable for its whole length during the call.
     let filled = unsafe {
         raw(
@@ -1783,7 +1785,7 @@ pub(crate) mod tests {
     /// callback, `answer`. A value that `answer` returns is the call's
     /// result in the kernel's place, and `None` has the kernel run the
     /// call.
-    fn answered(
+    pub(crate) fn answered(
         call: libc::c_long,
         mut answer: impl FnMut(&libc::seccomp_data) -> Option<i64> + Send + 'static,
     ) {
@@ -2395,8 +2397,8 @@ pub(crate) mod tests {
             return;
         }
         let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
-        answers(libc::SYS_newfstatat, libc::SECCOMP_RET_ERRNO);
-        let refused = super::identity(&root, c"proc")
+        answers(libc::SYS_fstat, libc::SECCOMP_RET_ERRNO);
+        let refused = super::identity(&root, c"etc")
             .expect_err("a status that the call did not write is read as an identity");
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     }
@@ -2508,18 +2510,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_listing_reply_that_writes_nothing_is_refused_on_a_buffer_an_earlier_call_filled() {
+        const ID: &str = "sys::tests::\
+            a_listing_reply_that_writes_nothing_is_refused_on_a_buffer_an_earlier_call_filled";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let mut buffer = [0; 4096];
+        let first = super::entries(&root, &mut buffer).expect("premise: the root lists");
+        assert!(first > 0, "premise: the first call fills records");
+        let count = i64::try_from(first).unwrap();
+        answered(libc::SYS_getdents64, move |_| Some(count));
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("the records of the earlier call are returned again");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_limit_query_answered_with_no_status_keeps_an_os_code() {
+        const ID: &str = "sys::tests::a_limit_query_answered_with_no_status_keeps_an_os_code";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_prlimit64, |_| Some(5));
+        let failed = super::dispatch_limits(1, 1).expect_err("premise: the query fails");
+        assert!(
+            failed.raw_os_error().is_some() && failed.kind() != io::ErrorKind::InvalidInput,
+            "a failed limit query reads as a refused budget: {failed:?}"
+        );
+    }
+
+    #[test]
     fn a_status_code_reads_errno_for_minus_one_alone() {
-        let kind = |code| {
+        let code = |code| {
             stale(libc::ENOENT);
-            super::result(code).map_err(|error| error.kind())
+            super::result(code).map_err(|error| error.raw_os_error())
         };
         assert_eq!(
-            (kind(0), kind(-1), kind(5), kind(-2)),
+            (code(0), code(-1), code(5), code(-2)),
             (
                 Ok(()),
-                Err(io::ErrorKind::NotFound),
-                Err(io::ErrorKind::InvalidData),
-                Err(io::ErrorKind::InvalidData)
+                Err(Some(libc::ENOENT)),
+                Err(Some(libc::EIO)),
+                Err(Some(libc::EIO))
             ),
             "the codes 0, -1, 5 and -2 while errno holds ENOENT"
         );

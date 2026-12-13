@@ -507,20 +507,16 @@ impl NewDir {
             let listing = sys::open_beneath(&self.held, c".", flags, 0)?;
             let listed = emptied(&listing, TREE_DEPTH + 1)?;
             match held_parent(path)? {
-                Some((parent, name)) => unnamed(&parent, &name, &listing, listed),
+                Some((parent, name)) => unnamed(&parent, &name, listing, listed),
                 None => Ok(()),
             }
         })
     }
 
     /// `regular_files` counts regular files in the held directory even if
-    /// another entry takes its name.
-    ///
-    /// # Errors
-    ///
-    /// `regular_files` returns `InvalidData` for a directory, symlink, or
-    /// special file.
-    pub fn regular_files(&self) -> io::Result<u64> {
+    /// another entry takes its name. It returns `None` when an entry is a
+    /// directory, symlink, or special file.
+    pub fn regular_files(&self) -> io::Result<Option<u64>> {
         step::call(Step::List, || {
             let flags = libc::O_RDONLY | libc::O_DIRECTORY;
             let listing = sys::open_beneath(&self.held, c".", flags, 0)?;
@@ -529,7 +525,7 @@ impl NewDir {
             loop {
                 let filled = sys::entries(&listing, &mut buffer)?;
                 if filled == 0 {
-                    return Ok(files);
+                    return Ok(Some(files));
                 }
                 for (name, kind) in sys::typed(&buffer[..filled]) {
                     if name == b"." || name == b".." {
@@ -544,11 +540,9 @@ impl NewDir {
                         _ => false,
                     };
                     if !regular {
-                        return Err(io::ErrorKind::InvalidData.into());
+                        return Ok(None);
                     }
-                    files = files
-                        .checked_add(1)
-                        .ok_or_else(|| io::Error::other("overflow"))?;
+                    files += 1;
                 }
             }
         })
@@ -991,17 +985,28 @@ fn removed(parent: &fs::File, name: &CStr) -> io::Result<()> {
     if !kind.is_dir() {
         return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
-    remove_known(parent, name, (status.dev(), status.ino()))
+    let dir = opened_known(parent, name, (status.dev(), status.ino()))?;
+    drop(top);
+    match dir {
+        Some(dir) => {
+            let listed = emptied(&dir, TREE_DEPTH + 1)?;
+            unnamed(parent, name, dir, listed)
+        }
+        None => Ok(()),
+    }
 }
 
+/// `opened_known` opens the directory `name` of `parent` for a removal's
+/// walk, or returns `None` when `parent` has no entry `name`.
+///
 /// # Errors
 ///
-/// `remove_known` returns an error of kind `Other` when the directory
+/// `opened_known` returns an error of kind `Other` when the directory
 /// it opens at `name` has another identity than `known`.
-fn remove_known(parent: &fs::File, name: &CStr, known: (u64, u64)) -> io::Result<()> {
+fn opened_known(parent: &fs::File, name: &CStr, known: (u64, u64)) -> io::Result<Option<fs::File>> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let dir = match sys::open_beneath(parent, name, flags, 0) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         dir => dir?,
     };
     let opened = dir.metadata()?;
@@ -1010,8 +1015,7 @@ fn remove_known(parent: &fs::File, name: &CStr, known: (u64, u64)) -> io::Result
             "another directory took the name of the directory the removal read",
         ));
     }
-    let listed = emptied(&dir, TREE_DEPTH + 1)?;
-    unnamed(parent, name, &dir, listed)
+    Ok(Some(dir))
 }
 
 /// `held_parent` returns an open parent directory and the final
@@ -1058,7 +1062,7 @@ fn remove_dir(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
         dir => dir?,
     };
     let listed = emptied(&dir, depth)?;
-    unnamed(parent, name, &dir, listed)
+    unnamed(parent, name, dir, listed)
 }
 
 /// Removes every entry of the open directory `dir` and returns whether
@@ -1093,8 +1097,10 @@ fn emptied(dir: &fs::File, depth: usize) -> io::Result<bool> {
 ///
 /// `unnamed` returns an error of kind `Other` when `listed` is false and
 /// `name` still identifies `dir`.
-fn unnamed(parent: &fs::File, name: &CStr, dir: &fs::File, listed: bool) -> io::Result<()> {
+fn unnamed(parent: &fs::File, name: &CStr, dir: fs::File, listed: bool) -> io::Result<()> {
     let drained = dir.metadata()?;
+    // The lookup of the name takes the descriptor number `dir` gives up.
+    drop(dir);
     match sys::identity(parent, name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Ok(named) if named == (drained.dev(), drained.ino()) => {}
@@ -1271,7 +1277,11 @@ impl HeldDir {
 
     pub fn remove_dir(&self, name: &super::Name, dir: &SubDir) -> io::Result<()> {
         step::call(Step::Unlink, || {
-            remove_known(&self.0, name.as_c_str(), dir.identity)
+            let Some(listing) = opened_known(&self.0, name.as_c_str(), dir.identity)? else {
+                return Ok(());
+            };
+            let listed = emptied(&listing, TREE_DEPTH + 1)?;
+            unnamed(&self.0, name.as_c_str(), listing, listed)
         })
     }
 }
