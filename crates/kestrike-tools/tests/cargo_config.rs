@@ -390,6 +390,14 @@ fn check_names_each_entry_of_the_configuration_that_shapes_a_build() {
             r#"{"profile":{"dev":{"opt-level":3}},"unstable":{"build-std":["std"]}}"#,
             "profile, unstable",
         ),
+        (
+            r#"{"host":{"linker":"/opt/marigold/ld","rustflags":["--cfg","marigold"]}}"#,
+            "host",
+        ),
+        (
+            r#"{"host":{"aarch64-unknown-linux-gnu":{"runner":"marigold"}},"target-applies-to-host":false}"#,
+            "host, target-applies-to-host",
+        ),
     ];
     for (printed, entries) in rows {
         let case = Case::new(printed.as_bytes(), 0);
@@ -407,6 +415,70 @@ fn check_names_each_entry_of_the_configuration_that_shapes_a_build() {
             (Some(code), "", err),
             "{printed}"
         );
+    }
+    let ran = Case::new(b"{}", 0).check(&[("CARGO_HOST_LINKER", "/opt/marigold/ld")], &[]);
+    assert_eq!(
+        (ran.code, ran.out.as_str(), ran.err),
+        (
+            Some(1),
+            "",
+            refused(&format!(
+                "the environment sets CARGO_HOST_LINKER, {VARIABLES}"
+            ))
+        )
+    );
+}
+
+#[test]
+fn the_host_s_cargo_prints_both_host_tables_and_the_host_switch_which_the_tool_names() {
+    let case = Case::new(b"", 0);
+    fs::remove_file(case.path("bin/cargo")).expect("the stand-in is removed");
+    symlink(pinned_cargo(), case.path("bin/cargo")).expect("the host's cargo is linked");
+    for directory in [".cargo", "home"] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(case.path(directory))
+            .expect("a configuration directory is made");
+    }
+    let home = case.text("home");
+    let env = [("CARGO_HOME", home.as_str())];
+    let (work, output) = (case.text("work"), case.text("out/cargo-config.json"));
+    let record = ["record", "--directory", &work, "--output", &output];
+    let rows = [
+        (format!("[host]\nlinker = \"/opt/{WORD}/ld\"\n"), "host"),
+        (
+            format!("[host.{WORD}-triple]\nrunner = \"{WORD}\"\n"),
+            "host",
+        ),
+        (
+            "target-applies-to-host = false\n".to_owned(),
+            "target-applies-to-host",
+        ),
+    ];
+    for (text, entry) in rows {
+        fs::write(case.path(".cargo/config.toml"), &text).expect("the file is written");
+        let ran = case.check(&env, &[]);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err),
+            (
+                Some(1),
+                "",
+                refused(&format!("the cargo configuration sets {entry}"))
+            ),
+            "{text}"
+        );
+        let ran = case.ran(&record, &env);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (Some(0), "", ""),
+            "{text}"
+        );
+        let written = fs::read_to_string(&output).expect("the record reads");
+        let json::Value::Object(parsed) = json::parse(&written).expect("the record is JSON") else {
+            panic!("the record is a table: {written}");
+        };
+        assert_eq!(parsed.get(entry), Some(&json::Value::Null), "{written}");
+        assert!(!written.contains(WORD), "{written}");
     }
 }
 
