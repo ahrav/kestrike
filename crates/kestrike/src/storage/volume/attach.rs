@@ -1366,7 +1366,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.read_free -= 1;
                 self.report.reads_submitted += 1;
-                self.observe_loss();
+                self.observe_recorded_loss();
                 Ok(())
             }
             Err(Rejected { refusal, .. }) => {
@@ -1546,7 +1546,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.armed.set(true);
         let progress = self.table.quiesce(&mut self.scratch);
         self.armed.set(false);
-        self.observe_loss();
+        self.observe_recorded_loss();
         self.quiesced |= matches!(progress, QuiesceProgress::Quiesced(_));
         progress
     }

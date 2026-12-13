@@ -88,7 +88,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.mark_waiting_at_full_share();
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
-            self.observe_loss();
+            self.observe_recorded_loss();
             // Collected terminals apply after a deadline pass that follows their collection.
             if !self.scratch.is_empty() {
                 self.authority_deadlines();
@@ -152,10 +152,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
     }
 
-    /// The first loss the table recorded latches `self.lost` and calls `halt_metadata`. Subsequent calls return `true` without reading the table.
-    /// The call reads `CommandTable::recorded_loss` and makes no driver call, so it follows a table call that asked the driver: a poll, an accepted submit or a quiesce.
+    /// Latches the loss the table has recorded: the first one sets `self.lost` and calls `halt_metadata`, and later calls return `true` without reading the table.
+    /// The call reads the table's record (`CommandTable::recorded_loss`) and makes no driver call, so it observes a loss only once a table call that asked the driver has recorded it: a poll, an accepted submit or a quiesce. A loss the driver latched since the last of those calls stays unobserved until the next; [`observe_driver_loss`](Self::observe_driver_loss) asks the driver for it.
     #[inline]
-    pub(crate) fn observe_loss(&mut self) -> bool {
+    pub(crate) fn observe_recorded_loss(&mut self) -> bool {
         if !self.lost && self.table.recorded_loss() {
             self.lost = true;
             self.halt_metadata();
@@ -163,7 +163,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.lost
     }
 
-    /// [`observe_loss`](Self::observe_loss) with the table asking its driver (`CommandTable::lost`), so a loss the driver latched since the table's last record of it is observed.
+    /// [`observe_recorded_loss`](Self::observe_recorded_loss) with the table asking its driver (`CommandTable::lost`), so a loss the driver latched since the table's last record of it is observed.
     /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
     pub(super) fn observe_driver_loss(&mut self) -> bool {
         if !self.lost && self.table.lost() {
@@ -206,7 +206,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if room {
             let picked = self.table.poll(&mut self.scratch);
             self.report.stale += picked.stale as u64;
-            self.observe_loss();
+            self.observe_recorded_loss();
         }
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
         if self.closed && !self.quiesced {
@@ -269,7 +269,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         // Metadata submits share the burst ahead of reads, after every terminal of this tick applied.
         let reports = self.authority_reports();
         let metadata = self.metadata_step(self.tick.submit_burst - reports);
-        self.observe_loss();
+        self.observe_recorded_loss();
         let (submitted, validated_bytes) = if spare(out) >= 2
             && self.reads.live() > 0
             && (taken || self.quiesced || metadata > 0 || self.has_step(now))
