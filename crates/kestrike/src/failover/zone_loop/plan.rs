@@ -209,14 +209,14 @@
 //!   Restart: a new loop holds no debt until a survey reads the records that start one, and a survey reads the
 //!   records of the shards its directory lists. For the shards the directory omits, the loop's first survey
 //!   makes the restart read (`ZoneLoop::recall`), which rests on the volume listing: it reads the record of
-//!   each listed volume whose row states a layout (LAYOUT-LISTED in `zone_loop::replace`) and that no shard
-//!   record of the survey names and, where that record names an omitted shard and holds one attach event
+//!   each listed volume whose row states a layout (LAYOUT-LISTED in `zone_loop::replace`) and that the survey
+//!   read in no shard's records and, where that record names an omitted shard and holds one attach event
 //!   `reconcile::unused` admits, that shard's records as a survey reads a listed shard's. A debt those records
 //!   start is dated to the loop's first survey, so its bound counts from the restart, and its evidence or its
 //!   bound ends it as every other debt. The read costs the first survey one store read for each such volume
-//!   and three to five for each such shard: its shard record, its active volume's record and its receipt,
-//!   then its spare's record where it names one and the record of the receipt's created volume where the
-//!   shard record names that volume in no role. A survey whose observation the store left unanswered
+//!   and at most five for each such shard: its shard record, its active volume's record and its receipt, then
+//!   its spare's record where it names one and the record of the receipt's created volume where the shard
+//!   record names that volume in no role. A survey whose observation the store left unanswered
 //!   (`Observation::answered`) or whose listing failed makes no restart read, and a failed record read starts
 //!   no debt for the shard it left unread; the next survey then repeats the read, until one survey's reads all
 //!   return or `debt_max_us` has passed since the loop's first survey, when a debt of the restart would charge

@@ -922,15 +922,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The restart read of ATTACH-DEBT (`zone_loop::plan`): the records of each shard `view`'s directory omits
-    /// whose replacement holds an attach record, read as [`Self::shard_records`] reads a listed shard's, with
-    /// whether every read of the call returned. `None` when `view` holds no volume listing.
+    /// The restart read of ATTACH-DEBT (`zone_loop::plan`): the records of each shard that `view`'s directory
+    /// omits and that a listed volume's record names beside one attach event, read as [`Self::shard_records`]
+    /// reads a listed shard's, with whether every read of the call returned. `None` when `view` holds no volume
+    /// listing.
     ///
     /// The read rests on the zone's volume listing and on the shard a volume record names. It reads the record
     /// of each listed volume whose row states a layout, as the row of a created replacement does ahead of its
-    /// attach record (LAYOUT-LISTED in `zone_loop::replace`), and that no shard record of `view` names: one read
-    /// a volume, ascending. A record that names a shard the directory omits and holds one attach event
-    /// `reconcile::unused` admits selects that shard, and each selected shard costs the three to five reads of
+    /// attach record (LAYOUT-LISTED in `zone_loop::replace`), and that `view` holds in no shard's records: one
+    /// read a volume, ascending. A record that names a shard the directory omits and holds one attach event
+    /// `reconcile::unused` admits selects that shard, and each selected shard costs at most the five reads of
     /// its records. A failed read leaves its shard unselected or unread and clears the flag.
     pub(super) fn omitted(&mut self, view: &ZoneView) -> Option<(Vec<ShardView>, bool)> {
         let listed = view.volumes.as_ref().ok()?;
