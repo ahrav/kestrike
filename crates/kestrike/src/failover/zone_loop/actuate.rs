@@ -295,7 +295,9 @@ pub enum Reason {
     Foreign,
     /// The receipt's attempt is above `create_attempts_max`.
     Attempts,
-    /// The shard record names a spare other than the volume the replacement receipt records as created.
+    /// The shard record the survey read names a spare whose volume or host differs from the volume the replacement
+    /// receipt records as created and the step's attaching host, the one that volume's attach event names or else
+    /// the plan's choice.
     Spare,
     /// The replacement's attaching host reads other than live, or the directory lists it retired, or draining while
     /// it does not own the shard, or the host stands under a move outside the deploy gate at the replacement's flip.
