@@ -729,6 +729,11 @@ const LOGS: [&str; 6] = [
     "provision.txt",
 ];
 
+const KEPT: &str = "token-of-the-link-s-target";
+
+const UNSHOWN: &str = "list: list.txt in the evidence is a link or a file this step did not create; \
+                       the lane prints none of its lines\n";
+
 #[test]
 fn a_link_left_at_a_log_name_of_the_kani_lane_keeps_its_target_s_bytes() {
     for hard in [false, true] {
@@ -806,7 +811,7 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
             fixture.evidence.join(name),
         );
         let done = fixture.lane.path("planted");
-        written(&kept, "kept\n");
+        written(&kept, format!("{KEPT}\n"));
         executable(
             &fixture
                 .lane
@@ -833,9 +838,18 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
             !exists(&fixture.evidence.join("kani-1.argv")),
             "{name}: a batch started"
         );
+        assert!(
+            !step.stdout.contains(KEPT) && !step.stderr.contains(KEPT),
+            "{name}: the lane printed the link's target: {step:?}"
+        );
+        assert_eq!(
+            step.stdout.contains(UNSHOWN),
+            name == "list.txt",
+            "{name}: {step:?}"
+        );
         assert_eq!(
             read_file(&kept),
-            "kept\n",
+            format!("{KEPT}\n"),
             "{name}: the lane wrote through the link"
         );
     }

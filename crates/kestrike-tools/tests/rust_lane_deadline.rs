@@ -1567,3 +1567,65 @@ fn a_lane_whose_posix_mode_stays_on_refuses_to_run() {
         assert_eq!(ran.stderr, stderr);
     }
 }
+
+const TOKEN: &str = "token-of-the-link-s-target";
+
+const UNSHOWN: &str = "list: list.txt in the evidence is a link or a file this step did not create; \
+                       the lane prints none of its lines";
+
+#[test]
+fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() {
+    let functions = cut(&lane_script(), &["fail", "step"]);
+    let head = format!("set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}");
+    let failure = "::error::list failed; see list.txt in the evidence";
+    let made = "rm -f \"$EVIDENCE/list.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"; exit 3";
+    let rows = [
+        (
+            "a symbolic link under noclobber",
+            "ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"\nset -o noclobber\nstep list false\n"
+                .to_owned(),
+        ),
+        (
+            "a hard link under noclobber",
+            "ln \"$KEPT\" \"$EVIDENCE/list.txt\"\nset -o noclobber\nstep list false\n".to_owned(),
+        ),
+        (
+            "a link the command makes under noclobber",
+            format!("set -o noclobber\nstep list bash -c '{made}'\n"),
+        ),
+        (
+            "a link the command makes",
+            format!("step list bash -c '{made}'\n"),
+        ),
+    ];
+    for (row, body) in rows {
+        let lane = Lane::new();
+        let kept = lane.path("kept.txt");
+        fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+        let mut command = bash(&lane, &format!("{head}{body}"));
+        command.env("KEPT", &kept);
+        let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
+        assert_eq!(ran.code, Some(1), "{row}: {}", ran.stderr);
+        assert!(
+            !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
+            "{row}: {}{}",
+            ran.stdout,
+            ran.stderr
+        );
+        let lines = lines_of(&ran.stdout);
+        assert_eq!(lines[1..], [UNSHOWN, failure], "{row}: {}", ran.stdout);
+        let target = fs::read_to_string(&kept).expect("the link's target reads");
+        assert_eq!(
+            target,
+            format!("{TOKEN}\n"),
+            "{row}: the step wrote the target"
+        );
+    }
+    let lane = Lane::new();
+    let body = "set -o noclobber\nstep list bash -c 'echo printed; exit 3'\n";
+    let command = bash(&lane, &format!("{head}{body}"));
+    let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let lines = lines_of(&ran.stdout);
+    assert_eq!(lines[1..], ["printed", failure], "{}", ran.stdout);
+}

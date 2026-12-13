@@ -571,22 +571,31 @@ target_dir() {
 # runner class that runs the lane, and these lines are that measure for the runner of the job. A command that
 # fails states its seconds ahead of the last lines of its file.
 step() {
-  local name=$1 code=0 began=$SECONDS limit=
+  local name=$1 code=0 began=$SECONDS limit= log=
   shift
   if [ "$1" = deadline ]; then
     limit=$2
     [ "$limit" != --drain ] || limit=$3
   fi
-  "$@" > "$EVIDENCE/$name.txt" 2>&1 || code=$?
+  if { exec {log}> "$EVIDENCE/$name.txt"; } 2> /dev/null; then
+    "$@" >&"$log" 2>&1 {log}>&- || code=$?
+  else
+    log='' code=1
+  fi
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
     if [ "$code" -eq 124 ]; then
       [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
       printf '124\n' > "$EVIDENCE/exit.txt"
     fi
-    tail -n 40 "$EVIDENCE/$name.txt"
+    if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
+      echo "$name: $name.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines"
+    else
+      tail -n 40 "/proc/self/fd/$log"
+    fi
     fail "$name failed; see $name.txt in the evidence"
   }
+  exec {log}>&-
 }
 
 # Records the selected install's identities: the compilers its archives name,
