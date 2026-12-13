@@ -405,7 +405,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let checked = match surveyed {
             Some(Err(mismatch)) if mismatch.retires() => Err(mismatch),
             _ => match effects.attachments(&volume) {
-                Ok(listed) => check(&listed, &instance, []),
+                Ok(listed) => {
+                    if listed.iter().any(|id| id == instance.as_str()) {
+                        self.survey.debts.sighted(volume);
+                    }
+                    check(&listed, &instance, [])
+                }
                 Err(Unlisted) => {
                     let verdict = match refused {
                         Some(refusal) => self.failed(refusal),

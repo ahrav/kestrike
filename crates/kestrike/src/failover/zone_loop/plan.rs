@@ -2316,6 +2316,12 @@ impl Debts {
         }
     }
 
+    pub(super) fn sighted(&mut self, volume: VolumeId) {
+        if let Some(debt) = self.0.get_mut(&volume) {
+            debt.absent_us = None;
+        }
+    }
+
     /// One survey's reading of the debts at `now_us`. It starts the debt of each shard `view` read whose records
     /// start one (`recorded`) and whose volume the memory holds under no entry of that host, then gives each
     /// entry the survey's evidence and keeps the entries `Debt::observe` keeps.

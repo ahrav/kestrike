@@ -4040,6 +4040,19 @@ fn an_attach_record_another_reconciler_wrote_owes_the_slot_from_the_survey_that_
 }
 
 #[test]
+fn a_debt_stands_on_the_first_listing_behind_a_detach_event_of_its_record() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    detach_event(&cell, first, owner);
+    cell.now_us += TICK;
+    assert_eq!(replace_host_of(&cell.survey(), 3), None);
+}
+
+#[test]
 fn a_debt_ends_on_the_second_report_of_one_boot_that_lists_its_volume_under_a_known_gauge() {
     use crate::failover::report::{Gauge, RecordedRole};
     let OneSlot {
@@ -4235,6 +4248,29 @@ fn a_listing_that_shows_the_instance_between_two_that_omit_it_starts_the_pair_ag
     absent_until(&mut cell, second_us + settle_us);
     cell.now_us = second_us + settle_us;
     assert_eq!(replace_hosts(&cell.survey()), free);
+}
+
+#[test]
+fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_again() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot_recorded();
+    let settle_us = cell.bounds.config().detach_settle_us;
+    let instance = super::directory::instance(owner.get());
+    cell.now_us += TICK;
+    let first_us = cell.now_us;
+    let omitted = cell.survey();
+    assert_eq!(replace_host_of(&omitted, 3), None, "the first listing");
+    cell.fixture.world.attach(first, instance);
+    let step = replace_step(&cell.actuate(&omitted), 1);
+    assert_eq!(step.2, Some(Replaced::Named), "the step read the instance");
+    cell.fixture.world.detach(first, instance);
+    cell.now_us = first_us + settle_us;
+    let second = cell.survey();
+    assert_eq!(replace_host_of(&second, 3), None, "a settle time later");
 }
 
 #[test]
