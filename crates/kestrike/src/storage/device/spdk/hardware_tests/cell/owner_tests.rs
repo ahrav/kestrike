@@ -6269,6 +6269,45 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_liv
     );
 }
 
+#[test]
+fn a_retirement_marker_that_ends_ahead_of_its_newline_is_a_cut_for_each_of_its_readers() {
+    let short_marker = Cut::new("the retirement marker ends ahead of its newline");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the condemned store");
+    let line = identity_of(&store);
+    let short = line.strip_suffix('\n').expect("an identity line's newline");
+    state::publish(dir, RETIRING, short.as_bytes()).unwrap();
+    type Read = fn(&std::path::Path) -> Result<bool, Cut>;
+    let reads: [(&str, Read); 3] = [
+        ("the read-only check", owner::condemned),
+        ("the draw's read", owner::condemned_at_draw),
+        ("the named draw's read", owner::condemned_at_named_draw),
+    ];
+    for (reader, read) in reads {
+        assert_eq!(read(dir), Err(short_marker.clone()), "{reader}");
+    }
+    assert_eq!(owner::remove_store(dir), Err(short_marker.clone()));
+    assert_eq!(state::read(dir, RETIRING).unwrap().as_deref(), Some(short));
+    assert_eq!(identity_of(&store), line, "the store stands as it stood");
+
+    let bare = Scratch::new();
+    state::publish(bare.path(), RETIRING, short.as_bytes()).unwrap();
+    assert_eq!(
+        owner::condemned_at_draw(bare.path()),
+        Err(short_marker.clone()),
+        "no store at the live name"
+    );
+    let kept = state::read(bare.path(), RETIRING).unwrap();
+    assert_eq!(kept.as_deref(), Some(short), "the short marker stays");
+
+    state::publish(dir, RETIRING, line.as_bytes()).unwrap();
+    assert_eq!(owner::condemned_at_draw(dir), Ok(true), "the whole line");
+    assert_eq!(owner::remove_store(dir), Ok(()));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+}
+
 /// While a retirement marker names the live store, the removal of a kept store and a keep are refused with every entry of the state directory as it stood, so the one retirement marker keeps naming the live store.
 #[test]
 fn a_kept_store_is_not_retired_and_no_store_is_kept_while_the_marker_names_the_live_store() {

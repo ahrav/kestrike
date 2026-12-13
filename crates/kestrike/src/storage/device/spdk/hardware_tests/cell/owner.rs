@@ -1900,7 +1900,7 @@ fn store_admitted(
         Some(root) => Some((admit(&root)?, root)),
         None => None,
     };
-    let marker = state::read(dir, RETIRING).map_err(failed)?;
+    let marker = retirement(dir)?;
     if let Some(((line, _), _)) = &staged
         && marker.as_ref() != Some(line)
     {
@@ -2152,8 +2152,7 @@ fn condemned_at_draw_by(
     mounted: Mounted<'_>,
     owner: fn(&Path) -> Result<u32, Cut>,
 ) -> Result<bool, Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
+    let Some(marker) = retirement(dir)? else {
         return Ok(false);
     };
     let live = (crate::soak::STORE_DIR, "soak-store");
@@ -2172,13 +2171,27 @@ fn condemned_at_draw_by(
 
 /// `retirement_names` returns true when the retirement marker in `dir` holds the identity of the directory at `name`, read as [`names`] reads it.
 fn retirement_names(dir: &Path, name: &str, mounted: Mounted<'_>) -> Result<bool, Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    match state::read(dir, RETIRING).map_err(failed)? {
+    match retirement(dir)? {
         Some(marker) => {
             let named = names(dir, (name, "soak-store"), &marker, mounted)?;
             Ok(named == Some(true))
         }
         None => Ok(false),
+    }
+}
+
+/// The trailing newline marks the end of the `RETIRING` identity line.
+///
+/// # Errors
+///
+/// `retirement` returns `Cut` on a read error or a missing trailing newline. An unterminated `RETIRING` record leaves the store identity unresolved.
+fn retirement(dir: &Path) -> Result<Option<String>, Cut> {
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    match state::read(dir, RETIRING).map_err(failed)? {
+        Some(marker) if !marker.ends_with('\n') => {
+            Err(Cut::new("the retirement marker ends ahead of its newline"))
+        }
+        marker => Ok(marker),
     }
 }
 
@@ -2209,7 +2222,7 @@ fn names(
 /// `retire_marked` resumes removal only when the `RETIRING` marker identifies the admitted live store.
 fn retire_marked(dir: &Path, mounted: Mounted<'_>, owner: u32) -> Result<(), Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
+    let Some(marker) = retirement(dir)? else {
         return Ok(());
     };
     let (_, live, _) = store_admitted(dir, crate::soak::STORE_DIR, mounted, owner)?;
