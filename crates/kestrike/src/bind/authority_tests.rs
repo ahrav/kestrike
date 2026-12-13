@@ -56,6 +56,20 @@ impl Setup {
         self.lock
             .prepare_verified(&self.host.host, &Placement, assignment())
     }
+    /// `relock` models a restart's lock lifecycle. The file lock refuses a second holder within one process, so a
+    /// spare directory's lock fills the field until the first lock is released.
+    fn relock(&mut self) {
+        let spare = crate::scratch::own_dir(self.state.parent().unwrap(), "spare", 0o700);
+        drop(std::mem::replace(
+            &mut self.lock,
+            OwnerLock::acquire(&spare).unwrap(),
+        ));
+        drop(std::mem::replace(
+            &mut self.lock,
+            OwnerLock::acquire(&self.state).unwrap(),
+        ));
+        fs::remove_dir_all(&spare).unwrap();
+    }
 }
 impl Drop for Setup {
     fn drop(&mut self) {
@@ -4105,21 +4119,27 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
     );
 }
 
-/// The state directory's path is re-pointed behind the owner lock: the locked directory moves aside, and a link
-/// to a stand-in directory, or the stand-in itself, takes its path with an `authority` record of its own. The
-/// retention refuses, its cleanup removes the locked directory's record, and the stand-in's record stays.
+/// Refusal cleanup removes the `authority` record of the directory the owner lock holds and preserves the record of
+/// a stand-in at the state path.
 #[test]
 fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_record_alone() {
     use crate::failover::fresh::LocalRecords;
     use std::os::unix::fs::DirBuilderExt;
-    for row in ["a link to a stand-in", "a stand-in directory"] {
+    const ROWS: [(&str, bool, u32); 3] = [
+        ("a link to a stand-in", true, 0o700),
+        ("a stand-in directory", false, 0o700),
+        ("a stand-in directory of mode 0755", false, 0o755),
+    ];
+    let mut outcomes = vec![];
+    for (row, link, mode) in ROWS {
         let setup = Setup::new();
         let aside = setup.state.with_extension("aside");
         let stand_in = setup.state.with_extension("stand-in");
         fs::DirBuilder::new().mode(0o700).create(&stand_in).unwrap();
         private(&stand_in.join("authority"), b"the stand-in's record");
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(mode)).unwrap();
         fs::rename(&setup.state, &aside).unwrap();
-        if row == "a link to a stand-in" {
+        if link {
             std::os::unix::fs::symlink(&stand_in, &setup.state).unwrap();
         } else {
             fs::rename(&stand_in, &setup.state).unwrap();
@@ -4131,25 +4151,84 @@ fn a_cleanup_behind_a_re_pointed_state_path_removes_the_locked_directory_s_recor
         let locked = fs::symlink_metadata(aside.join("authority"))
             .err()
             .map(|error| error.kind());
-        if row == "a link to a stand-in" {
+        if link {
             fs::remove_file(&setup.state).unwrap();
             fs::remove_dir_all(&stand_in).unwrap();
         } else {
             fs::remove_dir_all(&setup.state).unwrap();
         }
         fs::rename(&aside, &setup.state).unwrap();
-        assert_eq!(refused, Err(AdmissionError::StateDirectory), "{row}");
-        assert_eq!(
-            planted.as_deref(),
-            Some(&b"the stand-in's record"[..]),
-            "{row}: the stand-in's record stays"
-        );
-        assert_eq!(
-            locked,
-            Some(io::ErrorKind::NotFound),
-            "{row}: the locked directory's record is removed"
-        );
+        outcomes.push((row, refused, planted, locked));
     }
+    assert_eq!(
+        outcomes,
+        ROWS.map(|(row, ..)| (
+            row,
+            Err(AdmissionError::StateDirectory),
+            Some(b"the stand-in's record".to_vec()),
+            Some(io::ErrorKind::NotFound)
+        )),
+        "(the row, the retention, the stand-in's record, the locked directory's record)"
+    );
+}
+
+/// The owner lock identifies the cleanup target after a rename leaves the state path absent.
+#[test]
+fn a_cleanup_behind_an_absent_state_path_removes_the_locked_directory_s_record() {
+    use crate::failover::fresh::LocalRecords;
+    use crate::failover::restart::LocalSource;
+    let mut setup = Setup::new();
+    let aside = setup.state.with_extension("aside");
+    fs::rename(&setup.state, &aside).unwrap();
+
+    let refused = fresh_records(&setup).retain_refusal(&record());
+
+    let locked = fs::symlink_metadata(aside.join("authority"))
+        .err()
+        .map(|error| error.kind());
+    fs::rename(&aside, &setup.state).unwrap();
+    setup.relock();
+    assert_eq!(
+        (refused, locked, setup.lock.local()),
+        (
+            Err(AdmissionError::StateDirectory),
+            Some(io::ErrorKind::NotFound),
+            Err(Local::Absent)
+        ),
+        "(the retention, the locked directory's record, a fresh lock's read of the local record)"
+    );
+}
+
+#[test]
+fn a_cleanup_whose_unlink_fails_refuses_with_durable_write_and_keeps_the_local_record() {
+    use crate::failover::fresh::LocalRecords;
+    let setup = Setup::new();
+    let stored = fs::read(setup.state.join("authority")).unwrap();
+    let failed = Scripted::Errno(libc::EIO);
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o750)).unwrap();
+    SCRIPT.set(Some(Script {
+        outcomes: vec![(RecordStep::Unlink, failed)],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+
+    let refused = fresh_records(&setup).retain_refusal(&record());
+
+    let reached = SCRIPT.take().unwrap().reached;
+    fs::set_permissions(&setup.state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (
+            refused,
+            reached,
+            fs::read(setup.state.join("authority")).ok()
+        ),
+        (
+            Err(AdmissionError::DurableWrite),
+            vec![(RecordStep::Unlink, Some(failed))],
+            Some(stored)
+        ),
+        "(the retention, the record steps reached, the local record)"
+    );
 }
 
 /// The directory check judges the type, owner and mode of the directory the lock holds. The held directory is
