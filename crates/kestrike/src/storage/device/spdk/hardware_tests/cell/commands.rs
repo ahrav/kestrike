@@ -361,7 +361,7 @@ pub(crate) fn blank(dir: &Path, header: &Header) -> Result<(), String> {
     }
 }
 
-fn own_euid() -> u32 {
+pub(crate) fn own_euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
 }
@@ -973,7 +973,10 @@ impl Hand<'_> {
         }
         let code = untenured.why();
         noted(code);
-        if let (false, Ok(lock)) = (code == "lock", OwnerLock::acquire(&self.base.state)) {
+        let state = &self.base.state;
+        let held = (OwnerLock::acquire(state).ok())
+            .filter(|lock| super::binding::state_held(Some(lock), state).is_ok());
+        if let (false, Some(lock)) = (code == "lock", held) {
             self.back(lock, Some(binding), false);
         }
         None
@@ -1074,6 +1077,10 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
+    if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
+        told(format_args!("{reason}"));
+        return Err(Refused::new("lock"));
+    }
     is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
     if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
@@ -1098,17 +1105,22 @@ pub(crate) fn still_last(dir: &Path, ordinal: u64, _lock: &OwnerLock) -> Result<
     is_last(last_start_of_all(dir), ordinal)
 }
 
-/// `held_last` returns `(lock, env)` when `ordinal` identifies the last start under `lock`. Otherwise a later start
-/// may hold the device, so `held_last` preserves the mappings record and the custody mark, attempts to publish the open
-/// refusal with the code from [`still_last`], calls `teardown(env)` under `lock`, drops `lock`, and returns `None`
-/// regardless of the publication outcome.
+/// `held_last` returns `Some((lock, env))` when `ordinal` matches the last start in `base.state` and `reserved`
+/// confirms room for `OWNER_REMAINDER`.
+///
+/// Otherwise `held_last` attempts to publish the open refusal. Regardless of the publication outcome, `held_last` runs
+/// `teardown(env)` under `lock`, drops `lock`, and returns `None`.
 pub(crate) fn held_last<E>(
     base: &Base,
     ordinal: u64,
     (lock, env): (OwnerLock, E),
     teardown: impl FnOnce(E) -> Result<(), String>,
 ) -> Option<(OwnerLock, E)> {
-    let last = is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None));
+    let held = super::binding::state_held(Some(&lock), &base.state)
+        .map_err(|reason| (Refused::new("lock"), Some(reason)));
+    let last = held.and_then(|()| {
+        is_last(last_start(&base.state), ordinal).map_err(|refused| (refused, None))
+    });
     let roomy = last.and_then(|()| {
         let room = reserved(&base.state, "the owner", OWNER_REMAINDER);
         room.map_err(|reason| (Refused::new("history"), Some(reason)))
@@ -1425,6 +1437,7 @@ fn tenure(
         unstopped: false,
         io: None,
         started: Vec::new(),
+        limits: None,
     };
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut || Ok(()));
@@ -1497,7 +1510,10 @@ fn owner_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
-    let caller = (0, (own_euid(), &Host::system()));
+    owner_with(var, (0, (own_euid(), &Host::system())), kind)
+}
+
+pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {
     owner_by(var, caller, kind, served)
 }
 
@@ -2378,28 +2394,42 @@ pub(crate) fn announced(
     if !open_noted(base, ordinal, record, &mut state::publish, &mut notes) {
         return Err(Deferred(notes));
     }
-    let (dir, name) = (&base.state, ready_name(ordinal));
+    let dir = &base.state;
     let open = (
         record_name("open", ordinal),
         open_record(base, ordinal, record),
     );
     let held = held_beside(dir, (&open.0, &open.1)).map_err(|why| Deferred(vec![why]))?;
     let within = within(&held);
+    let published = (base, ordinal, workload_sha256);
+    match ready_confirmed(&within, published, &mut state::publish, &mut notes) {
+        true => Ok(Deferred(notes)),
+        false => Err(Deferred(notes)),
+    }
+}
+
+pub(crate) fn ready_confirmed(
+    within: &Path,
+    (base, ordinal, workload_sha256): (&Base, u64, &str),
+    publish: Publish<'_>,
+    notes: &mut Vec<String>,
+) -> bool {
+    let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
-    if let Err(error) = state::publish(&within, &name, pending.as_bytes()) {
-        let removed = state::remove(&within, &name);
+    if let Err(error) = publish(within, &name, pending.as_bytes()) {
+        let removed = state::remove(within, &name);
         notes.push(format!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
             notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
-        return Err(Deferred(notes));
+        return false;
     }
     let line = ready_record(base, ordinal, workload_sha256);
     let lines = (pending.as_str(), line.as_str(), None);
-    let read = confirmed(&within, &name, lines, &mut state::publish, &mut notes);
+    let read = confirmed(within, &name, lines, publish, notes);
     match read {
-        Held::Confirmed => Ok(Deferred(notes)),
-        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => Err(Deferred(notes)),
+        Held::Confirmed => true,
+        Held::Pending | Held::Other | Held::Absent | Held::Unread(_) => false,
     }
 }
 
@@ -2426,7 +2456,10 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    let (opening, _) = match opening(dir, last, base)? {
+        Some(opened) => opened,
+        None => return Err(super::exercise::unopened(dir, last, base)),
+    };
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
             "start {last} holds an open record and no tenure record"
@@ -2747,8 +2780,30 @@ pub(crate) fn check_as<C: Call>(
             boot: boot_id(),
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
-        checked(&exercise, &seen, seams, clock, out)
+        checked_held(exercise, owner, &seen, seams, clock, out)
     })
+}
+
+pub(crate) fn checked_held<C: Call>(
+    mut exercise: Exercise,
+    owner: u32,
+    seen: &Seen,
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+) -> i32 {
+    let configured = outside_state(&exercise.base.state, &inputs(&exercise));
+    let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
+        Ok(held) => held,
+        Err(reason) => return usage(&reason),
+    };
+    exercise.base.state = pinned(&held);
+    let exit = checked(&exercise, seen, seams, clock, out);
+    drop(held);
+    exit
 }
 
 const LEDGER_TAKEN: &str = "the ledger's name was taken behind check's read of its absence";
@@ -2813,6 +2868,32 @@ pub(crate) fn ledgered(
     Ok((ledger, book, strayed))
 }
 
+const CHECK_FORM: u64 = 1;
+
+const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
+                          replacement; the crate's case over the loss decision is the evidence that a host loss \
+                          starts none";
+
+pub(crate) fn check_report(
+    exercise: &Exercise,
+    ordinal: u64,
+    result: &serde_json::Value,
+    missed_fills: u64,
+) -> String {
+    let mut value = serde_json::json!({
+        "form": CHECK_FORM,
+        "run": exercise.base.run,
+        "cycle": exercise.base.cycle,
+        "ordinal": ordinal,
+        "result": result,
+        "missed_fills": missed_fills,
+    });
+    if exercise.event == Event::Cut {
+        value["replacement"] = UNREPLACED.into();
+    }
+    format!("{value}\n")
+}
+
 pub(crate) fn checked<C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -2829,6 +2910,7 @@ pub(crate) fn checked<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        let opening = super::exercise::composed(dir, last, opening, base)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
@@ -2888,8 +2970,13 @@ pub(crate) fn checked<C: Call>(
         },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
-    match super::exercise::check(&scene, (ledger, &mut book), call, clock) {
-        Ok(result) => {
+    match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
+        Ok((result, unanswered)) => {
+            let report = check_report(exercise, last, &result, unanswered);
+            if let Err(error) = state::publish(dir, &record_name("check", last), report.as_bytes())
+            {
+                return failed(&format!("the check report: {:?}", error.kind()));
+            }
             let clock = serde_json::json!({
                 "source": if start_us.is_some() { "monotonic" } else { "none" },
                 "boot_id": seen.boot,

@@ -14,9 +14,9 @@ use super::binding_tests::{
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
-    announced, answering, blank, ceased, ceasing, check_as, checked, chosen, custody_exit,
-    custody_held, end_published, end_published_by, entered, exit_told, fill_as, filled,
-    held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
+    announced, answering, blank, ceased, ceasing, check_as, checked, checked_held, chosen,
+    custody_exit, custody_held, end_published, end_published_by, entered, exit_told, fill_as,
+    filled, held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
     outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
     refused_cleared, released_by, relinquished, remote, returned, ruled, ruled_by, settle_of,
     settle_step, settled_by, start_as, state_held, still_last, stop_run, stopped, taken, unit_env,
@@ -183,6 +183,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
         seed: 7,
         keys: 12,
         event: Event::Successor,
+        arm: super::rules::Arm::Event,
         peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
     }
 }
@@ -1073,6 +1074,59 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let custody = (1, Some(BOOT.to_owned()), false);
     assert!(!yielded(dir, custody, clean, lock, release, unheld));
     assert!(released, "a took record whose removal fails");
+}
+
+#[test]
+fn an_owner_whose_lock_holds_another_directory_than_its_state_path_enters_no_tenure() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's state_held compares no directory");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    started(dir, 1);
+    let other = Scratch::new();
+    let elsewhere = OwnerLock::acquire(other.path()).unwrap();
+    let refused = super::commands::entered(&base, 1, elsewhere).map(drop);
+    assert_eq!(
+        refused.map_err(|refused| refused.code),
+        Err("lock".to_owned())
+    );
+    for dir in [dir, other.path()] {
+        assert!(!dir.join(record_name("tenure", 1)).exists());
+    }
+    let own = OwnerLock::acquire(dir).unwrap();
+    assert!(super::commands::entered(&base, 1, own).is_ok());
+    assert!(dir.join(record_name("tenure", 1)).exists());
+}
+
+#[test]
+fn an_attach_whose_lock_holds_another_directory_ends_with_the_refusal_lock_and_one_teardown() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        eprintln!("skipped: the start form's state_held compares no directory");
+        return;
+    }
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (state, (_, boot)) = (bound.state.as_path(), bound.mappings.pair());
+    started(state, 1);
+    taken(state, 1, boot, true).unwrap();
+    let base = base(state);
+    let other = Scratch::new();
+    let teardowns = std::cell::Cell::new(0);
+    let teardown = |()| -> Result<(), String> {
+        teardowns.set(teardowns.get() + 1);
+        Ok(())
+    };
+    let lock = OwnerLock::acquire(other.path()).unwrap();
+    assert!(held_last(&base, 1, (lock, ()), teardown).is_none());
+    assert_eq!(teardowns.get(), 1);
+    let published = super::exercise::opening(state, 1, &base).unwrap();
+    let published = published.map(|(opening, _)| (opening.open, opening.reason_code));
+    assert_eq!(published, Some((Opened::Refused, "lock".to_owned())));
+    assert!(custody_held(state, boot), "the custody mark stays");
+    assert!(bound.record().is_some(), "the mappings record stays");
 }
 
 #[test]
@@ -6241,6 +6295,7 @@ impl Cell {
             seed: SEED,
             keys: KEYS,
             event: Event::Plain,
+            arm: super::rules::Arm::Event,
             peer: None,
         };
         Self {
@@ -14136,4 +14191,96 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
     assert_eq!(err, earlier);
     let exit = std::fs::read_to_string(scratch.path().join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("0"));
+}
+
+#[test]
+fn check_publishes_its_report_with_the_result_it_prints_and_under_cut_the_replacement_it_cannot_start()
+ {
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let [printed] = lines_of(&out, "RESULT")[..] else {
+        panic!("one RESULT line: {out}");
+    };
+    let text = state::read(cell.dir(), &record_name("check", 1))
+        .unwrap()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap();
+    assert_eq!(format!("{report}\n"), text, "one canonical line");
+    let base = &cell.exercise.base;
+    let named = (
+        &report["form"],
+        &report["run"],
+        &report["cycle"],
+        &report["ordinal"],
+    );
+    let expected = (
+        &1.into(),
+        &base.run.clone().into(),
+        &base.cycle.into(),
+        &1.into(),
+    );
+    assert_eq!(named, expected, "{report}");
+    let result: serde_json::Value = serde_json::from_str(printed).unwrap();
+    assert_eq!(report["result"], result);
+    assert_eq!(report["missed_fills"], 0, "{report}");
+    assert_eq!(report.get("replacement"), None, "{report}");
+    cell.exercise.event = Event::Cut;
+    let cut = super::commands::check_report(&cell.exercise, 1, &result, 3);
+    let cut: serde_json::Value = serde_json::from_str(cut.trim_end()).unwrap();
+    assert_eq!(cut["missed_fills"], 3);
+    let replacement = cut["replacement"].as_str().unwrap();
+    assert!(
+        replacement.contains("nothing on the cell could start a replacement"),
+        "{replacement}"
+    );
+}
+
+#[test]
+fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory_takes_its_path() {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let dir = cell.dir().to_path_buf();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    let judged = dir.with_file_name("judged");
+    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exercise = cell.exercise.clone();
+    let exit = checked_held(
+        exercise,
+        euid(),
+        &seen,
+        (listening, |_: &Exercise, _: &Pattern, _: &Opening| {
+            std::fs::rename(&dir, &judged).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+            state::publish(&dir, &record_name("check", 1), b"another\n").unwrap();
+            Ok::<_, String>(&mut mem)
+        }),
+        &mut clock,
+        &mut out,
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(exit, 0, "{out}");
+    let report = state::read(&judged, &record_name("check", 1)).unwrap();
+    assert!(report.is_some(), "the judged directory holds the report");
+    let kept = state::read(&dir, &record_name("check", 1)).unwrap();
+    assert_eq!(
+        kept.as_deref(),
+        Some("another\n"),
+        "the substitute's report stays"
+    );
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\npub(crate) fn check_as<").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    assert_eq!(
+        body.matches("checked_held(exercise, owner, ").count(),
+        1,
+        "{body}"
+    );
+    assert_eq!(body.matches(" checked(").count(), 0, "{body}");
 }

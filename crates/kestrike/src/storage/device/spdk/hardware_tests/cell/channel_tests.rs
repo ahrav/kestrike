@@ -1211,6 +1211,55 @@ fn bind_replaces_a_stale_socket_and_keeps_any_other_entry() {
     assert_eq!(std::fs::read(scratch.path().join(SOCKET)).unwrap(), b"kept");
 }
 
+#[test]
+fn the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refused_unfollowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let named = std::fs::symlink_metadata(scratch.path().join(SOCKET)).unwrap();
+    assert_eq!(named.permissions().mode() & 0o777, 0o600);
+    drop(server);
+    let target = scratch.path().join("target");
+    std::fs::write(&target, b"kept").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let link = scratch.path().join("linked");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let refused = super::channel::socket_held(&link).map(drop);
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::AlreadyExists)
+    );
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644, "the link's target keeps its mode");
+    let source = include_str!("channel.rs");
+    let bind = &source[source.find("\n    pub(crate) fn bind(").unwrap()..];
+    let bind = &bind[..bind.find("\n    }\n").unwrap()];
+    assert_eq!(bind.matches("set_permissions").count(), 0, "{bind}");
+    assert_eq!(
+        bind.matches("let entry = socket_held(&path)?;").count(),
+        1,
+        "{bind}"
+    );
+}
+
+#[test]
+fn a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join(SOCKET);
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    std::fs::rename(&path, scratch.path().join("moved.sock")).unwrap();
+    std::fs::write(&path, b"kept").unwrap();
+    drop(server);
+    assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    std::fs::remove_file(&path).unwrap();
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    drop(server);
+    assert!(
+        std::fs::symlink_metadata(&path).is_err(),
+        "its own socket is removed"
+    );
+}
+
 fn turns(server: &mut Server, ops: &mut Held) {
     for _ in 0..64 {
         server.turn(ops).unwrap();

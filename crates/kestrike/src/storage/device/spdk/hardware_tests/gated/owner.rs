@@ -78,6 +78,7 @@ const START_FORM: u64 = 1;
 pub(crate) const WHY: &str = "the fixture owner is the measured command's executor and the only form the start \
                               commit can build; the gated owner runs the cache's own sequences for the other exercises";
 const PLAYED: [&str; 1] = ["attachment-listing"];
+const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
 const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
@@ -153,10 +154,14 @@ pub(crate) struct Direct {
 }
 
 impl Direct {
-    pub(crate) fn new() -> Result<Self, Refused> {
-        let limits = super::super::cell::device::limits()?;
-        Ok(Self { limits })
+    pub(crate) fn new(limits: ReservationLimits) -> Self {
+        Self { limits }
     }
+}
+
+pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
+    let timeout = DEADLINE_FLOOR_US.saturating_mul(10);
+    ReservationLimits::new(2, 2, timeout, timeout).map_err(|_| Refused::new("limits"))
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
@@ -229,10 +234,12 @@ pub(crate) struct Gated<'g> {
     pub(crate) limit_s: u64,
     pub(crate) patience_us: u64,
     pub(crate) opened: &'g dyn Fn(),
+    pub(crate) intake: &'g dyn Fn() -> bool,
     pub(crate) ticks_ns: &'g dyn Fn() -> Option<u64>,
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
+    pub(crate) launch: Option<String>,
 }
 
 #[derive(Debug)]
@@ -376,11 +383,12 @@ impl<'a, R: CellRig<'a>> ServingClock for Turns<'_, '_, R> {
 }
 
 struct Scope<'d> {
-    dir: &'d Path,
+    dir: std::path::PathBuf,
     run: String,
     cycle: u64,
     ordinal: u64,
     publish: &'d Publisher<'d>,
+    launch: Option<String>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
 }
@@ -389,13 +397,13 @@ impl Scope<'_> {
     fn written(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let start = name == self.start_name();
         let kept = &self.kept[usize::from(start)];
-        if kept.load(Ordering::Acquire) && state::staged(self.dir, name) {
+        if kept.load(Ordering::Acquire) && state::staged(&self.dir, name) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let publish = || (self.publish)(self.dir, name, bytes);
+        let publish = || (self.publish)(&self.dir, name, bytes);
         let written =
             crate::storage::contain(publish).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()));
-        if written.is_err() && state::staged(self.dir, name) {
+        if written.is_err() && state::staged(&self.dir, name) {
             kept.store(true, Ordering::Release);
         }
         if start {
@@ -410,7 +418,8 @@ impl Scope<'_> {
             true => format!("start record {:?}", error.kind()),
             false => record_error(error),
         };
-        match self.kept[usize::from(start)].load(Ordering::Acquire) && state::staged(self.dir, name)
+        match self.kept[usize::from(start)].load(Ordering::Acquire)
+            && state::staged(&self.dir, name)
         {
             true => {
                 format!("{why}; {name} left unwritten: another entry stands at its staging name")
@@ -429,7 +438,7 @@ impl Scope<'_> {
             "run": self.run,
             "cycle": self.cycle,
             "ordinal": self.ordinal,
-            "owner": "gated",
+            "owner": WORDS.0,
             "why": WHY,
             "checkpoint_named": named,
             "seeded": seeded,
@@ -446,7 +455,7 @@ impl Scope<'_> {
     }
 
     fn line(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> String {
-        let value = json!({
+        let mut value = json!({
             "open": open.word(),
             "reason_code": code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
@@ -454,13 +463,16 @@ impl Scope<'_> {
             "session": session.map(|(_, session)| session),
             "owner_file": false,
             "fallback": Value::Null,
-            "authority": "gated",
-            "coverage": "store",
+            "authority": WORDS.0,
+            "coverage": WORDS.1,
             "form": FORM,
             "run": self.run,
             "cycle": self.cycle,
             "ordinal": self.ordinal,
         });
+        if let Some(launch) = &self.launch {
+            value["launch"] = launch.clone().into();
+        }
         format!("{value}\n")
     }
 
@@ -470,10 +482,12 @@ impl Scope<'_> {
         let mut publish = |_: &Path, name: &str, bytes: &[u8]| self.written(name, bytes);
         let mut notes = Vec::new();
         let (name, published) = (self.name(), (line.as_str(), spare.as_str()));
-        commands::published(self.dir, &name, published, &mut publish, &mut notes).map_err(|error| {
-            let why = self.failure(&name, &error);
-            (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
-        })
+        commands::published(&self.dir, &name, published, &mut publish, &mut notes).map_err(
+            |error| {
+                let why = self.failure(&name, &error);
+                (notes.iter()).fold(why, |why, note| format!("{why}, {note}"))
+            },
+        )
     }
 
     fn refused(&self, code: &str) -> (Recorded, Option<String>) {
@@ -483,7 +497,7 @@ impl Scope<'_> {
             return (Recorded::Written, None);
         };
         let why = self.failure(&name, &error);
-        match state::remove(self.dir, &name) {
+        match state::remove(&self.dir, &name) {
             Ok(()) => (Recorded::Removed, Some(why)),
             Err(kept) => {
                 let why = format!("{why}, its removal {:?}", kept.kind());
@@ -580,11 +594,12 @@ where
 {
     let (run, cycle) = rig.scope();
     let scope = Scope {
-        dir: gated.local.lock.state_dir(),
+        dir: gated.local.lock.directory().anchored(),
         run: run.to_owned(),
         cycle,
         ordinal: gated.ordinal,
         publish: gated.publish,
+        launch: gated.launch.clone(),
         kept: [AtomicBool::new(false), AtomicBool::new(false)],
         unsettled: AtomicBool::new(false),
     };
@@ -1354,10 +1369,11 @@ where
                             if let Some(why) = faulted {
                                 return Some(turned(exit, why));
                             }
-                            if let Err(why) = serving.listen(scope, session.1) {
-                                return Some(turned(exit, why));
+                            match serving.listen(scope, session.1) {
+                                Err(why) => return Some(turned(exit, why)),
+                                Ok(true) => (gated.opened)(),
+                                Ok(false) => {}
                             }
-                            (gated.opened)();
                         }
                     }
                     Write::Done(_) => {}
@@ -1466,14 +1482,14 @@ struct Serving<'m, 'c> {
 }
 
 impl Serving<'_, '_> {
-    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<(), String> {
+    fn listen(&mut self, scope: &Scope<'_>, session: u64) -> Result<bool, String> {
         if self.drain.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let desk = Desk::new(&scope.run, scope.cycle, session);
-        let bound = Server::bind(scope.dir, desk);
+        let bound = Server::bind(&scope.dir, desk);
         self.server = Some(bound.map_err(|error| format!("socket {:?}", error.kind()))?);
-        Ok(())
+        Ok(true)
     }
 
     fn turn(
@@ -1509,7 +1525,7 @@ impl Serving<'_, '_> {
             }
         }
         if self.drain.is_none() {
-            if let Some(server) = self.server.as_mut() {
+            if let Some(server) = self.server.as_mut().filter(|_| (gated.intake)()) {
                 let listened = server.turn(&mut self.wire);
                 listened.map_err(|error| format!("socket {:?}", error.kind()))?;
             }

@@ -548,6 +548,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
+            limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
         let Spdk {
@@ -612,6 +613,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
+    pub(crate) limits: Option<ReservationLimits>,
 }
 
 /// What admits a started driver's reads and writes. Under `Canary` the start reads the canary from the device.
@@ -708,7 +710,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
-        let limits = limits()?;
+        let limits = self.limits.map_or_else(limits, Ok)?;
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)

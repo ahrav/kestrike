@@ -33,6 +33,40 @@ impl Event {
 
 const MEMBERS: usize = 13;
 
+/// Cache records reserve `OPENED_WARM` for `Opened::Warm` and `OPENED_COLD` and `OPENED_FRESH` for `Opened::Cold`.
+pub(crate) const OPENED_WARM: &str = "opened warm";
+pub(crate) const OPENED_COLD: &str = "opened cold";
+pub(crate) const OPENED_FRESH: &str = "opened fresh";
+const CACHE_OPENED: [&str; 3] = [OPENED_WARM, OPENED_COLD, OPENED_FRESH];
+
+/// `Composition` is the owner an open record names by its pair of words, `authority` and `coverage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Composition {
+    /// Fixture records use `fixture` for `authority` and `harness` for `coverage`.
+    Fixture,
+    /// Cache records use `gated` for `authority` and `store` for `coverage`. `named` is true where the judged start's
+    /// record says the store named a checkpoint as that start began.
+    Cache { named: bool },
+}
+
+impl Composition {
+    fn of(words: (Option<&str>, Option<&str>)) -> Option<Self> {
+        match words {
+            (Some("fixture"), Some("harness")) => Some(Self::Fixture),
+            (Some("gated"), Some("store")) => Some(Self::Cache { named: false }),
+            _ => None,
+        }
+    }
+
+    /// `words` returns the record's `authority` and `coverage` words.
+    pub(crate) fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Fixture => ("fixture", "harness"),
+            Self::Cache { .. } => ("gated", "store"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Opening {
     pub(crate) open: Opened,
@@ -43,6 +77,7 @@ pub(crate) struct Opening {
     pub(crate) run: String,
     pub(crate) cycle: u64,
     pub(crate) format_version: u16,
+    pub(crate) composition: Composition,
 }
 
 impl Opening {
@@ -59,12 +94,12 @@ impl Opening {
         }
         let format_version = u16::try_from(object.get("format_version")?.as_u64()?).ok()?;
         let word = |key: &str| object.get(key).and_then(|value| value.as_str());
-        let made = (word("authority"), word("coverage")) == (Some("fixture"), Some("harness"));
+        let composition = Composition::of((word("authority"), word("coverage")))?;
         let launch = match object.get("launch") {
             None => Some(0),
             Some(launch) => (launch.as_str()).filter(|id| Launch::formed(id)).map(|_| 1),
         };
-        if !made || launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
+        if launch.map(|launch| MEMBERS + launch) != Some(object.len()) {
             return None;
         }
         object
@@ -97,6 +132,7 @@ impl Opening {
             run: object.get("run")?.as_str()?.to_owned(),
             cycle: object.get("cycle")?.as_u64()?,
             format_version,
+            composition,
         };
         (fallback == opening.fallback() && opening.consistent()).then_some(opening)
     }
@@ -114,9 +150,22 @@ impl Opening {
             (None, None) => self.open == Opened::Refused,
             _ => false,
         };
-        let loaded = self.open != Opened::Warm || self.owner_file;
-        let plain = self.open != Opened::Refused && !self.fallback();
-        let reasoned = !self.reason_code.is_empty() && (self.reason_code == opened()) == plain;
+        let code = self.reason_code.as_str();
+        let (loaded, reasoned) = match self.composition {
+            Composition::Fixture => {
+                let plain = self.open != Opened::Refused && !self.fallback();
+                let loaded = self.open != Opened::Warm || self.owner_file;
+                (loaded, !code.is_empty() && (code == opened()) == plain)
+            }
+            Composition::Cache { .. } => {
+                let reasoned = match self.open {
+                    Opened::Warm => code == OPENED_WARM,
+                    Opened::Cold => [OPENED_COLD, OPENED_FRESH].contains(&code),
+                    Opened::Refused => !code.is_empty() && !CACHE_OPENED.contains(&code),
+                };
+                (!self.owner_file, reasoned)
+            }
+        };
         let accepted = self.open == Opened::Refused || self.reason_code != superseded();
         let formed = self.format_version == crate::storage::recovery::BLOCK_VERSION;
         sessions && loaded && reasoned && accepted && formed && named(&self.run)
@@ -176,6 +225,12 @@ impl Answer {
             at_us,
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arm {
+    Event,
+    Control,
 }
 
 /// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
@@ -364,8 +419,13 @@ fn demanded(open: &Opening, clean: bool, event: Event) -> bool {
     (clean || open.owner_file) && event != Event::Replace
 }
 
+fn warm_owed(open: &Opening, clean: bool, event: Event) -> bool {
+    let named = open.composition == Composition::Cache { named: true };
+    (clean || open.owner_file || named) && event != Event::Replace
+}
+
 pub(crate) fn admitted(open: &Opening, clean: bool, event: Event) -> bool {
-    open.open == Opened::Cold && !demanded(open, clean, event)
+    open.open == Opened::Cold && !warm_owed(open, clean, event)
 }
 
 fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'l Line>> {
@@ -648,7 +708,11 @@ impl Case<'_> {
     }
 
     pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
-        Ok(self.judged()?.verdict())
+        self.verdict_under(Arm::Event)
+    }
+
+    pub(crate) fn verdict_under(&self, arm: Arm) -> Result<Option<&'static str>, String> {
+        Ok(self.judged()?.verdict(arm))
     }
 }
 
@@ -683,7 +747,7 @@ impl Judged<'_> {
     fn rule_3(&self, own: &[Vec<&Line>]) -> bool {
         let case = self.case;
         if !demanded(case.open, case.clean, case.event) {
-            return true;
+            return !warm_owed(case.open, case.clean, case.event) || case.open.open == Opened::Warm;
         }
         let tail = &case.ledger.lines[self.written..];
         let skipped =
@@ -764,9 +828,13 @@ impl Judged<'_> {
         Ok(())
     }
 
-    fn verdict(&self) -> Option<&'static str> {
+    fn verdict(&self, arm: Arm) -> Option<&'static str> {
         let case = self.case;
-        if case.open.open == Opened::Refused && case.event != Event::Return {
+        let event = match arm {
+            Arm::Event => case.event,
+            Arm::Control => Event::Plain,
+        };
+        if case.open.open == Opened::Refused && event != Event::Return {
             return Some("open");
         }
         let own = index(&case.ledger.lines, case.pattern.keys);
@@ -786,7 +854,7 @@ impl Judged<'_> {
             return Some("3");
         }
         let (generation, open) = (self.generation(), case.open.generation);
-        let (rule, holds) = match case.event {
+        let (rule, holds) = match event {
             Event::Plain => return None,
             Event::Replace => (
                 "4",

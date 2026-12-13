@@ -1214,6 +1214,7 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
@@ -1250,6 +1251,7 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     exercise.base.bytes = 1 << 30;
@@ -1301,10 +1303,29 @@ fn the_usage_text_says_a_failed_open_write_exits_one() {
 #[test]
 fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(
-        USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
+        USAGE.contains(
+            "The owner runs from the kestrike test build; no shipped binary serves here."
+        )
     );
     assert!(USAGE.contains("no shipped binary serves here"));
     let unwrapped = USAGE.replace('\n', " ");
+    for composed in [
+        "the fixture owner of the cases cell::commands::owner and start, which runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,",
+        "The gated cases exit 2 ahead of the launch where their sizing refuses the pattern, the workload's largest class or a class under eight bytes, and the default key count is always refused there.",
+        "A gated owner's state directory holds a host-local record of the fixture pair for this instance and volume, or its open is refused with local or pair.",
+        "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner.",
+        "fill and check refuse another word with exit 2, and stop reads no arm",
+        "the cache's own owner of the cases gated::commands::owner and start,",
+        "whose open records name gated and store.",
+        "Each pair of words names the boundary of one volume on one host.",
+        "KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the",
+        "event's inputs and judge the cycle with no rule of 4 to 7;",
+    ] {
+        assert!(
+            unwrapped.contains(composed) || USAGE.contains(composed),
+            "{composed}"
+        );
+    }
     let budget = super::owner::ENGINE_BUDGET;
     assert!(budget.is_power_of_two());
     let charged = format!(
@@ -2119,6 +2140,7 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     exercise.base.bytes = 1 << 30;
@@ -2260,6 +2282,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
         run: base.run.clone(),
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     };
     assert_eq!(last_start(dir).unwrap(), 0);
     let made: [&dyn Fn(&Path); 3] = [
@@ -3831,6 +3854,7 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
         run: base.run.clone(),
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     };
     let refused = super::owner::OpenRecord {
         open: Opened::Refused,
