@@ -370,7 +370,7 @@ fn a_recovery_keeps_every_directory_where_a_cut_swap_left_another_directory_at_c
     let merged = merged_root(&root);
     let script = crate::step::Script {
         observe: Some(Box::new(substituted(&root))),
-        nth: Some((Step::Check, 1, Outcome::Kill)),
+        nth: Some((Step::Check, 6, Outcome::Kill)),
         ..Default::default()
     };
     let cut = swapped_under(script, &root, &merged);
@@ -400,12 +400,11 @@ fn a_refused_swap_puts_the_old_corpus_back_and_replaces_nothing_at_the_merged_co
         let mut substitute = substituted(&root);
         let new = root.join("corpus.new");
         let made = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (squatter, mut checks) = (std::rc::Rc::clone(&made), 0);
+        let squatter = std::rc::Rc::clone(&made);
         let script = crate::step::Script {
             observe: Some(Box::new(move |step| {
                 substitute(step);
-                checks += usize::from(step == Step::Check);
-                if step == Step::Rename && checks == 2 && squatter.get().is_none() {
+                if step == Step::Rename && !new.exists() && squatter.get().is_none() {
                     std::fs::create_dir(&new).unwrap();
                     if let Some(file) = held {
                         std::fs::write(new.join(file), file).unwrap();
@@ -457,19 +456,25 @@ fn a_refused_swap_puts_the_old_corpus_back_and_replaces_nothing_at_the_merged_co
 
 #[test]
 fn a_swap_and_a_recovery_replace_no_directory_that_took_a_name_they_rename_to() {
+    use std::os::unix::fs::MetadataExt;
     let case = Case::new();
     let root = case.root.join("fuzz");
     let merged = merged_root(&root);
     std::fs::create_dir(root.join("corpus.old")).unwrap();
     std::fs::write(root.join("corpus.old/theirs"), "theirs").unwrap();
+    let mut before = snapshot(&root);
+    let record = Swap {
+        merged: Some(merged.identity().1),
+        original: Some(std::fs::metadata(root.join("corpus")).unwrap().ino()),
+    };
+    before.insert("corpus.swap".into(), Some(record.text().into_bytes()));
     let refused = swapped(&root, &merged).expect_err("the swap replaces `corpus.old`");
     assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists, "{refused}");
     assert_eq!(
-        names(&root),
-        ["corpus", "corpus.new", "corpus.old", "corpus.swap"],
-        "the swap removed its record behind a failed first rename"
+        snapshot(&root),
+        before,
+        "a swap whose first rename failed changed the root beyond its record"
     );
-    let before = snapshot(&root);
     let kept = recovered(&root).expect_err("the next start removes the directory at `corpus.old`");
     assert_eq!(kept.kind(), io::ErrorKind::InvalidData, "{kept}");
     assert_eq!(snapshot(&root), before, "the recovery changed the root");
@@ -494,9 +499,9 @@ fn a_swap_and_a_recovery_replace_no_directory_that_took_a_name_they_rename_to() 
         names(&root),
         ["corpus", "corpus.new", "corpus.old", "corpus.swap"]
     );
-    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"));
     assert_eq!(snapshot(&root.join("corpus.new")), corpus("merged"));
-    assert!(names(&root.join("corpus.old")).is_empty());
+    assert!(names(&root.join("corpus")).is_empty());
     let before = snapshot(&root);
     let kept = recovered(&root)
         .expect_err("the next start removes the directory that took `corpus` and the merged one");
@@ -519,6 +524,11 @@ fn a_swap_and_a_recovery_replace_no_directory_that_took_a_name_they_rename_to() 
     assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists, "{refused}");
     assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"));
     assert!(names(&root.join("corpus")).is_empty());
+    let before = snapshot(&root);
+    let kept = recovered(&root).expect_err("the next start removes the old corpus");
+    assert_eq!(kept.kind(), io::ErrorKind::InvalidData, "{kept}");
+    assert_eq!(snapshot(&root), before, "the next start changed the root");
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"));
 }
 
 #[test]
@@ -526,7 +536,23 @@ fn a_recovery_holds_on_a_pending_record_it_cannot_read_as_an_identity() {
     let case = Case::new();
     let root = case.root.join("fuzz");
     for record in [
-        "", "1", "1\n\n", "01\n", " 1\n", "x\n", "1 2\n", "-1\n", "+1\n",
+        "",
+        "1",
+        "1\n\n",
+        "01\n",
+        " 1\n",
+        "x\n",
+        "1 02\n",
+        "1  2\n",
+        "1 2 3\n",
+        "-1\n",
+        "+1\n",
+        "merged 1\noriginal 2",
+        "merged 1\nmerged 2\n",
+        "original 1\nmerged 2\n",
+        "merged 1\noriginal 2\n\n",
+        "merged 01\n",
+        "original  1\n",
     ] {
         std::fs::remove_dir_all(&root).ok();
         for (name, file) in [("corpus", "merged"), ("corpus.old", "old")] {
@@ -613,19 +639,26 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
         Step::Sync,
         Step::Open,
         Step::Check,
+        Step::Check,
         Step::Sync,
-        Step::Rename,
-        Step::Sync,
-        Step::Rename,
         Step::Rename,
         Step::Check,
         Step::Sync,
+        Step::Check,
+        Step::Check,
+        Step::Rename,
+        Step::Check,
+        Step::Rename,
+        Step::Check,
+        Step::Sync,
+        Step::Check,
+        Step::Check,
         Step::Unlink,
         Step::Sync,
         Step::Unlink,
     ];
     assert_eq!(reached, steps);
-    let kept = [["old"; 8].as_slice(), ["merged"; 5].as_slice()].concat();
+    let kept = [["old"; 13].as_slice(), ["merged"; 7].as_slice()].concat();
     for (at, kept) in kept.into_iter().enumerate() {
         for kill in 0.. {
             assert!(cut(Some(at)).0.is_none(), "the swap is cut at step {at}");
@@ -644,10 +677,6 @@ fn a_swap_killed_at_each_step_is_recovered_to_one_whole_corpus() {
     }
 }
 
-/// A failed lookup of `corpus` or of `corpus.old`, or a failed rename
-/// back, on a root a kill left between the swap's renames fails the
-/// recovery with every entry as it was, and a recovery after it restores
-/// the old corpus.
 #[test]
 fn a_failed_lookup_in_recovery_keeps_every_copy() {
     let case = Case::new();
@@ -661,14 +690,17 @@ fn a_failed_lookup_in_recovery_keeps_every_copy() {
         (2, Step::Check),
         (3, Step::Check),
         (4, Step::Open),
-        (6, Step::Rename),
+        (10, Step::Rename),
     ];
     for (at, step) in steps {
         let failed = [(at, Outcome::Errno(libc::EIO))];
         let (recovery, reached) = scripted(failed, || recovered(&root));
         assert!(recovery.unwrap().is_err(), "step {at}");
         assert_eq!(reached.get(at), Some(&step));
-        assert_eq!(snapshot(&root), before, "step {at}");
+        let mut after = snapshot(&root);
+        let record = after.remove(Path::new("corpus.swap"));
+        assert_eq!(after, before, "step {at}");
+        assert_eq!(record.is_some(), step == Step::Rename, "step {at}");
     }
     recovered(&root).unwrap();
     assert_eq!(names(&root), ["corpus"]);
@@ -2159,8 +2191,8 @@ fn a_swap_whose_corpus_is_gone_keeps_its_record_and_the_next_start_keeps_the_mer
     };
     let failed = swapped_under(script, &root, &merged)
         .expect("the swap returns")
-        .expect_err("premise: the swap's first rename finds no corpus");
-    assert_eq!(failed.kind(), io::ErrorKind::NotFound, "{failed}");
+        .expect_err("premise: the swap finds no corpus behind its record's sync");
+    assert_eq!(failed.kind(), io::ErrorKind::InvalidData, "{failed}");
     let before = snapshot(&root);
     let kept = recovered(&root).expect_err("the next start removes the merged corpus");
     assert_eq!(kept.kind(), io::ErrorKind::InvalidData, "{kept}");
@@ -2420,4 +2452,245 @@ fn a_recovery_keeps_the_backup_and_the_record_where_the_corpus_it_keeps_does_not
              entries and the backup"
         );
     }
+}
+
+fn filled(root: &Path, name: &str, file: &str) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::create_dir_all(root.join(name)).unwrap();
+    std::fs::write(root.join(name).join(file), file).unwrap();
+    std::fs::metadata(root.join(name)).unwrap().ino()
+}
+
+#[test]
+fn a_recovery_settles_a_record_of_an_earlier_form_that_names_the_directory_at_corpus() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for two_fields in [true, false] {
+        std::fs::remove_dir_all(&root).ok();
+        let merged = filled(&root, "corpus", "merged");
+        filled(&root, "corpus.old", "old");
+        let device = std::fs::metadata(&root).unwrap().dev();
+        let record = match two_fields {
+            true => format!("{device} {merged}\n"),
+            false => format!("{merged}\n"),
+        };
+        std::fs::write(root.join("corpus.swap"), &record).unwrap();
+        recovered(&root).unwrap_or_else(|held| panic!("{record:?}: {held}"));
+        assert_eq!(names(&root), ["corpus"], "{record:?}");
+        assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+    }
+}
+
+#[test]
+fn a_swap_records_the_merged_directory_and_the_one_it_replaces() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
+    let (cut, reached) = scripted([(10, Outcome::Kill)], || swapped(&root, &merged));
+    assert!(cut.is_none() && reached.get(10) == Some(&Step::Rename));
+    assert_eq!(
+        std::fs::read_to_string(root.join("corpus.swap")).ok(),
+        Some(format!(
+            "merged {}\noriginal {original}\n",
+            merged.identity().1
+        )),
+        "the record a swap cut ahead of its first rename leaves"
+    );
+}
+
+#[test]
+fn a_recovery_keeps_a_root_whose_one_corpus_directory_is_no_recorded_one() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for stranger in ["corpus", "corpus.old"] {
+        for original in [Some(1), None] {
+            std::fs::remove_dir_all(&root).ok();
+            filled(&root, stranger, "theirs");
+            let merged = filled(&root, "corpus.new", "merged");
+            let record = Swap {
+                merged: Some(merged),
+                original,
+            };
+            std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
+            let before = snapshot(&root);
+            let label = format!("a stranger at {stranger}, original {original:?}");
+            let held = recovered(&root).expect_err(&label);
+            assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{label}: {held}");
+            assert_eq!(snapshot(&root), before, "{label}");
+        }
+    }
+}
+
+#[test]
+fn a_recovery_keeps_a_corpus_that_moves_to_the_backup_s_name_between_its_two_reads() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    filled(&root, "corpus", "kept");
+    let (from, to) = (root.join("corpus"), root.join("corpus.old"));
+    let mut checks = 0;
+    let recovery = crate::store::fixture::observed(
+        move |step| {
+            checks += usize::from(step == Step::Check);
+            if checks == 2 && from.exists() {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        },
+        || recovered(&root),
+    );
+    let held = recovery.expect_err("one directory read at both names is kept and removed");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    assert_eq!(names(&root), ["corpus.old"]);
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("kept"));
+}
+
+#[test]
+fn a_recovery_removes_at_the_backup_s_name_the_directory_it_read_there_alone() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for read in [true, false] {
+        std::fs::remove_dir_all(&root).ok();
+        filled(&root, "corpus", "kept");
+        if read {
+            filled(&root, "corpus.old", "old");
+        }
+        let (taken, aside) = (root.join("corpus.old"), root.join("aside"));
+        let mut placed = false;
+        let recovery = crate::store::fixture::observed(
+            move |step| {
+                if step == Step::Unlink && !placed {
+                    placed = true;
+                    std::fs::rename(&taken, &aside).ok();
+                    std::fs::create_dir(&taken).unwrap();
+                    std::fs::write(taken.join("theirs"), "theirs").unwrap();
+                }
+            },
+            || recovered(&root),
+        );
+        assert_eq!(
+            (
+                recovery.is_ok(),
+                snapshot(&root.join("corpus.old")),
+                snapshot(&root.join("corpus"))
+            ),
+            (!read, corpus("theirs"), corpus("kept")),
+            "backup read {read}: whether the start went on, the directory that took \
+             `corpus.old` behind the recovery's reads, and the corpus"
+        );
+    }
+}
+
+#[test]
+fn a_restore_settles_no_record_where_another_entry_reaches_the_corpus_name() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for link in [false, true] {
+        std::fs::remove_dir_all(&root).ok();
+        filled(&root, "corpus.old", "old");
+        filled(&root, "target", "input");
+        let (old, aside) = (root.join("corpus.old"), root.join("aside"));
+        let (staged, target) = (root.join(".corpus.swap.tmp"), root.join("target"));
+        let recovery = crate::store::fixture::observed(
+            move |step| {
+                if step == Step::Rename && !staged.exists() && !aside.exists() {
+                    std::fs::rename(&old, &aside).unwrap();
+                    match link {
+                        true => std::os::unix::fs::symlink(&target, &old).unwrap(),
+                        false => std::fs::write(&old, "file").unwrap(),
+                    }
+                }
+            },
+            || recovered(&root),
+        );
+        let held = recovery.expect_err("an entry that is no directory is restored as the corpus");
+        assert_eq!(
+            held.kind(),
+            io::ErrorKind::InvalidData,
+            "link {link}: {held}"
+        );
+        assert!(root.join("corpus.swap").exists(), "link {link}: the record");
+        assert_eq!(snapshot(&root.join("aside")), corpus("old"), "link {link}");
+        assert_eq!(
+            snapshot(&root.join("target")),
+            corpus("input"),
+            "link {link}"
+        );
+    }
+}
+
+#[test]
+fn a_recovery_settles_no_record_where_the_corpus_names_change_during_its_sync() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = filled(&root, "corpus", "merged");
+    filled(&root, "corpus.old", "old");
+    std::fs::write(root.join("corpus.swap"), format!("{merged}\n")).unwrap();
+    let (current, old, aside) = (
+        root.join("corpus"),
+        root.join("corpus.old"),
+        root.join("aside"),
+    );
+    let mut exchanged = false;
+    let recovery = crate::store::fixture::observed(
+        move |step| {
+            if step == Step::Sync && !exchanged {
+                exchanged = true;
+                std::fs::rename(&current, &aside).unwrap();
+                std::fs::rename(&old, &current).unwrap();
+                std::fs::rename(&aside, &old).unwrap();
+            }
+        },
+        || recovered(&root),
+    );
+    let held = recovery.expect_err("a root whose names changed during the sync is settled");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    assert_eq!(names(&root), ["corpus", "corpus.old", "corpus.swap"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("merged"));
+    assert_eq!(
+        std::fs::metadata(root.join("corpus.old")).unwrap().ino(),
+        merged
+    );
+}
+
+#[test]
+fn a_swap_whose_read_of_the_installed_corpus_fails_keeps_the_merged_corpus_for_the_next_start() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let script = crate::step::Script {
+        nth: Some((Step::Check, 6, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    };
+    let failed = swapped_under(script, &root, &merged)
+        .expect("the swap returns")
+        .expect_err("premise: the read of `corpus` behind the second rename fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO), "{failed}");
+    assert_eq!(names(&root), ["corpus", "corpus.old", "corpus.swap"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+    recovered(&root).expect("the next start goes on with the merged corpus");
+    assert_eq!(names(&root), ["corpus"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("merged"));
+}
+
+#[test]
+fn a_merge_s_count_reads_the_directory_the_run_holds_whatever_holds_its_name() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    std::fs::create_dir_all(&root).unwrap();
+    let new = root.join("corpus.new");
+    let merged = crate::store::create_dir(&new).unwrap();
+    std::fs::rename(&new, root.join("aside")).unwrap();
+    filled(&root, "corpus.new", "theirs");
+    assert_eq!(merged.regular_files().ok(), Some(0));
+    std::fs::write(root.join("aside/merged"), "merged").unwrap();
+    assert_eq!(merged.regular_files().ok(), Some(1));
+    std::fs::create_dir(root.join("aside/nested")).unwrap();
+    let refused = merged
+        .regular_files()
+        .expect_err("a directory counts as a file");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }

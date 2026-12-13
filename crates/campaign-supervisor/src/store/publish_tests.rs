@@ -1293,10 +1293,10 @@ fn a_tree_removal_refuses_a_file_at_its_path_and_leaves_it() {
 }
 
 #[test]
-fn a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent() {
+fn a_tree_removal_fails_where_its_directory_s_listing_reads_as_absent_and_the_name_stands() {
     use std::os::fd::AsRawFd;
     const ID: &str = "store::publish_tests::\
-        a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent";
+        a_tree_removal_fails_where_its_directory_s_listing_reads_as_absent_and_the_name_stands";
     let _processes = super::fixture::processes();
     if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
         return;
@@ -1314,56 +1314,106 @@ fn a_tree_removal_goes_on_past_a_directory_whose_listing_reads_as_absent() {
     let removal = super::remove_tree(&tree);
     assert_eq!(
         (
-            removal.map_err(|error| error.raw_os_error()),
+            removal.map_err(|error| error.kind()),
             tree.join("file").exists(),
             tree.join("sub").exists(),
         ),
-        (Err(Some(libc::ENOTEMPTY)), false, true),
-        "the removal's result, the file beside `sub`, and `sub`"
+        (Err(std::io::ErrorKind::Other), true, true),
+        "the removal's result where the listing of `tree` reads as absent, the file in it, \
+         and `sub`"
+    );
+}
+
+/// Whether this process is the child that runs the body of the case `id`
+/// in a user and mount namespace of its own. Every other process starts
+/// that child, requires its one case to pass and returns `false`, and so
+/// does a host on which `unshare` makes no such namespace.
+fn in_a_mount_namespace(id: &str) -> bool {
+    use std::process::{Command, Stdio};
+    const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
+    let unshared = ["--user", "--map-root-user", "--mount"];
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let marked = std::env::var(MOUNTED).ok().as_deref() == Some(id);
+    if marked && super::fixture::selects_alone(id, &arguments) {
+        return true;
+    }
+    let bounded = |seconds: &str| {
+        let mut command = Command::new("timeout");
+        command.args(["--kill-after=5s", seconds, "unshare"]);
+        command.args(unshared).stdin(Stdio::null());
+        command
+    };
+    let probe = bounded("20s").arg("true").output();
+    match namespace_made(&probe) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!(
+                "not run: `unshare --user --map-root-user --mount` makes no namespace on \
+                 this host: {probe:?}"
+            );
+            return false;
+        }
+        Err(broken) => panic!("the namespace probe broke: {broken}: {probe:?}"),
+    }
+    let exe = std::env::current_exe().expect("the test executable has a path");
+    let output = bounded("60s")
+        .arg(exe)
+        .args(["--exact", id, "--nocapture", "--test-threads=1"])
+        .env(MOUNTED, id)
+        .output()
+        .expect("premise: the test executable starts in the namespace");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+        "{output:?}"
+    );
+    false
+}
+
+#[test]
+fn a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name() {
+    use std::process::Command;
+    const ID: &str = "store::publish_tests::\
+        a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name";
+    let _processes = super::fixture::processes();
+    if !in_a_mount_namespace(ID) {
+        return;
+    }
+    let case = Case::new();
+    let (corpus, old) = (case.root.join("corpus"), case.root.join("corpus.old"));
+    for directory in [&corpus, &old] {
+        fs::create_dir(directory).expect("a directory of the root");
+    }
+    fs::write(old.join("kept"), b"kept").expect("a file of the sibling");
+    let bound = Command::new("mount")
+        .arg("--bind")
+        .args([&old, &corpus])
+        .status();
+    assert!(
+        bound.is_ok_and(|status| status.success()),
+        "premise: the sibling binds at the name"
+    );
+    let held = super::HeldDir::open(&case.root).expect("the root opens");
+    let found = held.directory(&name("corpus")).map(|found| found.is_some());
+    let unmounted = Command::new("umount").arg(&corpus).status();
+    assert!(
+        unmounted.is_ok_and(|status| status.success()),
+        "premise: the bind unmounts"
+    );
+    assert_eq!(
+        found.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EXDEV)),
+        "the lookup of a name that a bind mount of `corpus.old` covers"
     );
 }
 
 #[test]
 fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     const ID: &str =
         "store::publish_tests::a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it";
-    const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
     let _processes = super::fixture::processes();
-    let unshared = ["--user", "--map-root-user", "--mount"];
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let marked = std::env::var(MOUNTED).ok().as_deref() == Some(ID);
-    if !(marked && super::fixture::selects_alone(ID, &arguments)) {
-        let bounded = |seconds: &str| {
-            let mut command = Command::new("timeout");
-            command.args(["--kill-after=5s", seconds, "unshare"]);
-            command.args(unshared).stdin(Stdio::null());
-            command
-        };
-        let probe = bounded("20s").arg("true").output();
-        match namespace_made(&probe) {
-            Ok(true) => {}
-            Ok(false) => {
-                println!(
-                    "not run: `unshare --user --map-root-user --mount` makes no namespace on \
-                     this host: {probe:?}"
-                );
-                return;
-            }
-            Err(broken) => panic!("the namespace probe broke: {broken}: {probe:?}"),
-        }
-        let exe = std::env::current_exe().expect("the test executable has a path");
-        let output = bounded("60s")
-            .arg(exe)
-            .args(["--exact", ID, "--nocapture", "--test-threads=1"])
-            .env(MOUNTED, ID)
-            .output()
-            .expect("premise: the test executable starts in the namespace");
-        assert!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
-            "{output:?}"
-        );
+    if !in_a_mount_namespace(ID) {
         return;
     }
     let case = Case::new();
@@ -1546,9 +1596,12 @@ fn a_tree_removal_leaves_a_file_that_takes_its_directory_s_name() {
         "premise: a file takes the name at the removal's read of the directory's type"
     );
     assert_eq!(
-        (removal.is_err(), fs::read(&tree).ok().as_deref()),
-        (true, Some(&b"kept"[..])),
-        "whether the removal failed, and the file that took its directory's name"
+        (
+            removal.map_err(|error| error.raw_os_error()),
+            fs::read(&tree).ok().as_deref()
+        ),
+        (Err(Some(libc::ENOTDIR)), Some(&b"kept"[..])),
+        "the removal's result, and the file that took its directory's name"
     );
 }
 
@@ -1579,9 +1632,12 @@ fn a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name() {
         "premise: a file takes the name at the removal's read of the link's type"
     );
     assert_eq!(
-        (removal.is_err(), fs::read(&link).ok().as_deref()),
-        (true, Some(&b"kept"[..])),
-        "whether the removal failed, and the file that took its symlink's name"
+        (
+            removal.map_err(|error| (error.kind(), error.raw_os_error())),
+            fs::read(&link).ok().as_deref()
+        ),
+        (Err((std::io::ErrorKind::Other, None)), Some(&b"kept"[..])),
+        "the removal's result, and the file that took its symlink's name"
     );
 }
 
@@ -1738,4 +1794,96 @@ fn a_namespace_probe_reads_as_refused_only_at_unshare_s_own_failure() {
     for (leg, probe) in broken {
         assert!(namespace_made(&probe).is_err(), "{leg}");
     }
+}
+
+#[test]
+fn a_held_replacement_leaves_the_entry_whose_name_ends_in_tmp() {
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let name = name("record");
+    fs::write(case.root.join("record.tmp"), b"theirs").expect("an entry beside the record");
+    held.replace(&name, b"first")
+        .expect("the record is written");
+    held.replace(&name, b"second")
+        .expect("the record is replaced");
+    let read = |name: &str| fs::read(case.root.join(name)).ok();
+    assert_eq!(
+        (read("record"), read("record.tmp"), read(".record.tmp")),
+        (Some(b"second".to_vec()), Some(b"theirs".to_vec()), None),
+        "the record, the entry `record.tmp` beside it, and the staged name"
+    );
+    fs::write(case.root.join(".record.tmp"), b"cut").expect("a staged file a cut left");
+    held.clear_staged(&name)
+        .expect("the staged file is removed");
+    assert_eq!(
+        (read("record.tmp"), read(".record.tmp")),
+        (Some(b"theirs".to_vec()), None)
+    );
+}
+
+#[test]
+fn a_held_replacement_fails_where_another_file_takes_the_staged_name_ahead_of_its_rename() {
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let name = name("record");
+    let staged = case.root.join(".record.tmp");
+    let replaced = super::fixture::observed(
+        move |step| {
+            if step == Step::Rename {
+                fs::remove_file(&staged).expect("premise: the staged file stands");
+                fs::write(&staged, b"theirs").expect("another file at the staged name");
+            }
+        },
+        || held.replace(&name, b"ours"),
+    );
+    let refused = replaced.expect_err("a file the call did not write is published as its record");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+}
+
+#[test]
+fn a_held_directory_s_lookup_reads_an_entry_by_type_and_holds_the_directory_it_found() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    assert!(held.directory(&name("absent")).expect("no entry").is_none());
+    fs::write(case.root.join("file"), b"file").expect("a file");
+    std::os::unix::fs::symlink(&case.state, case.root.join("link")).expect("a symlink");
+    for other in ["file", "link"] {
+        let refused = held
+            .directory(&name(other))
+            .expect_err("another type reads as a directory");
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::InvalidData,
+            "{other}: {refused}"
+        );
+    }
+    fs::create_dir(case.root.join("first")).expect("a directory");
+    fs::write(case.root.join("first/kept"), b"kept").expect("a file in it");
+    let found = held
+        .directory(&name("first"))
+        .expect("the lookup")
+        .expect("a directory");
+    let first = fs::metadata(case.root.join("first")).expect("its status");
+    assert_eq!(found.identity(), (first.dev(), first.ino()));
+    fs::rename(case.root.join("first"), case.root.join("aside")).expect("it moves aside");
+    fs::create_dir(case.root.join("first")).expect("another directory takes the name");
+    fs::write(case.root.join("first/theirs"), b"theirs").expect("a file in it");
+    let refused = held.remove_dir(&name("first"), &found);
+    assert_eq!(
+        (
+            refused.map_err(|error| error.kind()),
+            fs::read(case.root.join("first/theirs")).ok(),
+            fs::read(case.root.join("aside/kept")).ok(),
+        ),
+        (
+            Err(std::io::ErrorKind::Other),
+            Some(b"theirs".to_vec()),
+            Some(b"kept".to_vec())
+        ),
+        "the removal's result, the directory that took the name, and the directory read"
+    );
+    held.remove_dir(&name("aside"), &found)
+        .expect("the directory read is removed by its name");
+    assert!(!case.root.join("aside").exists());
 }

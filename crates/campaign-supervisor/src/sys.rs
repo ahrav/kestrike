@@ -87,11 +87,21 @@ const CONFINED: u64 = libc::RESOLVE_BENEATH
     | libc::RESOLVE_NO_MAGICLINKS
     | libc::RESOLVE_NO_XDEV;
 
+fn failure(code: libc::c_long) -> io::Error {
+    if code == -1 {
+        return io::Error::last_os_error();
+    }
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("a system call returned {code}, which is no result and no error"),
+    )
+}
+
 fn result(code: libc::c_int) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    match code {
+        0 => Ok(()),
+        -1 => Err(io::Error::last_os_error()),
+        _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
@@ -102,7 +112,7 @@ fn result(code: libc::c_int) -> io::Result<()> {
 /// result of [`zero_closed`] read ahead of the call that returned `fd`.
 unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failure(fd));
     }
     let fd =
         libc::c_int::try_from(fd).map_err(|_| io::Error::from_raw_os_error(libc::EOVERFLOW))?;
@@ -116,7 +126,7 @@ unsafe fn owned(fd: libc::c_long, vacant: bool) -> io::Result<File> {
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
     let flags = unsafe { raw(libc::SYS_fcntl, words) };
     if flags < 0 {
-        let error = io::Error::last_os_error();
+        let error = failure(flags);
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("an open returned {fd}, which names no open descriptor: {error}"),
@@ -146,7 +156,7 @@ fn duplicated(number: libc::c_int) -> io::Result<File> {
     // number of the duplicate by value.
     let moved = unsafe { raw(libc::SYS_fcntl, words) };
     if moved < 0 {
-        return Err(io::Error::last_os_error());
+        return Err(failure(moved));
     }
     let refused = |reason: String| io::Error::new(io::ErrorKind::InvalidData, reason);
     let moved = libc::c_int::try_from(moved).map_err(io::Error::other)?;
@@ -157,8 +167,9 @@ fn duplicated(number: libc::c_int) -> io::Result<File> {
     }
     let words = [Word::from(moved), Word::from(libc::F_GETFD), 0, 0, 0, 0];
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
-    if unsafe { raw(libc::SYS_fcntl, words) } < 0 {
-        let error = io::Error::last_os_error();
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags < 0 {
+        let error = failure(flags);
         return Err(refused(format!(
             "a duplication returned {moved}, which names no open descriptor: {error}"
         )));
@@ -185,12 +196,16 @@ fn identified(status: &libc::stat) -> io::Result<(u64, u64)> {
 fn zero_closed() -> io::Result<bool> {
     let words = [0, Word::from(libc::F_GETFD), 0, 0, 0, 0];
     // SAFETY: `fcntl` takes the number and `F_GETFD` by value.
-    if unsafe { raw(libc::SYS_fcntl, words) } >= 0 {
+    let flags = unsafe { raw(libc::SYS_fcntl, words) };
+    if flags >= 0 {
         return Ok(false);
     }
-    match io::Error::last_os_error() {
+    match failure(flags) {
         error if error.raw_os_error() == Some(libc::EBADF) => Ok(true),
-        error => Err(error),
+        error => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the read of descriptor 0 as open or closed failed: {error}"),
+        )),
     }
 }
 
@@ -252,12 +267,6 @@ pub(crate) fn open_dir_nofollow(path: &CStr) -> io::Result<File> {
 pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File> {
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
     openat2(libc::AT_FDCWD, path, flags, 0, resolve)
-}
-
-pub(crate) fn open_dir_below(dir: &File, name: &CStr) -> io::Result<File> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
-    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-    openat2(dir.as_raw_fd(), name, flags, 0, resolve)
 }
 
 type Word = libc::c_long;
@@ -375,12 +384,10 @@ pub(crate) fn identity(dir: &File, name: &CStr) -> io::Result<(u64, u64)> {
     status(dir, name).and_then(|status| identified(&status))
 }
 
-/// `directory` returns the pair [`identity`] returns when `name` in `dir`
-/// is a directory, and `None` for an entry of another type.
-pub(crate) fn directory(dir: &File, name: &CStr) -> io::Result<Option<(u64, u64)>> {
+pub(crate) fn regular(dir: &File, name: &CStr) -> io::Result<bool> {
     let status = status(dir, name)?;
-    let named = identified(&status)?;
-    Ok((status.st_mode & libc::S_IFMT == libc::S_IFDIR).then_some(named))
+    identified(&status)?;
+    Ok(status.st_mode & libc::S_IFMT == libc::S_IFREG)
 }
 
 fn status(dir: &File, name: &CStr) -> io::Result<libc::stat> {
@@ -548,7 +555,7 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             ],
         )
     };
-    let filled = usize::try_from(filled).map_err(|_| io::Error::last_os_error())?;
+    let filled = usize::try_from(filled).map_err(|_| failure(filled))?;
     if filled > buffer.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -558,20 +565,50 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
             ),
         ));
     }
+    if !framed(&buffer[..filled]) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a listing returned {filled} bytes that are no directory records"),
+        ));
+    }
     Ok(filled)
+}
+
+fn framed(records: &[u8]) -> bool {
+    let mut rest = records;
+    while !rest.is_empty() {
+        let (Some(&low), Some(&high)) = (rest.get(16), rest.get(17)) else {
+            return false;
+        };
+        let length = usize::from(u16::from_ne_bytes([low, high]));
+        let Some(record) = rest.get(19..length) else {
+            return false;
+        };
+        match record.iter().position(|&byte| byte == 0) {
+            Some(end) if end > 0 && !record[..end].contains(&b'/') => {}
+            _ => return false,
+        }
+        rest = &rest[length..];
+    }
+    true
 }
 
 /// Each entry name of the `linux_dirent64` records in `records`, the bytes
 /// one [`entries`] call filled.
 pub(crate) fn names(records: &[u8]) -> impl Iterator<Item = &[u8]> {
+    typed(records).map(|(name, _)| name)
+}
+
+pub(crate) fn typed(records: &[u8]) -> impl Iterator<Item = (&[u8], u8)> {
     // A record holds an 8-byte inode, an 8-byte offset, a 2-byte length, a
     // type byte, then the NUL-terminated name, padded to its length.
     let mut rest = records;
     std::iter::from_fn(move || {
         let length = usize::from(u16::from_ne_bytes([*rest.get(16)?, *rest.get(17)?]));
+        let kind = *rest.get(18)?;
         let record = rest.get(19..length)?;
         rest = &rest[length..];
-        Some(&record[..record.iter().position(|&byte| byte == 0)?])
+        Some((&record[..record.iter().position(|&byte| byte == 0)?], kind))
     })
 }
 
@@ -2380,6 +2417,114 @@ pub(crate) mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
     }
 
+    /// Sets this thread's `errno`, as an earlier failed call leaves it.
+    fn stale(errno: libc::c_int) {
+        // SAFETY: the location is this thread's own `errno`.
+        unsafe { *libc::__errno_location() = errno };
+    }
+
+    #[test]
+    fn an_open_reads_a_failed_probe_of_descriptor_zero_as_no_error_of_its_path() {
+        const ID: &str =
+            "sys::tests::an_open_reads_a_failed_probe_of_descriptor_zero_as_no_error_of_its_path";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let absent = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOENT).unwrap();
+        answers(libc::SYS_fcntl, absent);
+        let refused = super::open_dir_nofollow(c"/")
+            .map(drop)
+            .expect_err("premise: the probe of descriptor 0 fails");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_probe_of_descriptor_zero_answered_below_minus_one_reads_no_stale_errno() {
+        const ID: &str =
+            "sys::tests::a_probe_of_descriptor_zero_answered_below_minus_one_reads_no_stale_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        assert!(!zero_closed(), "premise: descriptor 0 is open");
+        let probe = u64::try_from(libc::F_GETFD).unwrap();
+        answered(libc::SYS_fcntl, move |data| {
+            (data.args[0] == 0 && data.args[1] == probe).then_some(-4096)
+        });
+        stale(libc::EBADF);
+        let refused = super::open_dir_nofollow(c"/")
+            .map(drop)
+            .expect_err("an earlier call's EBADF reads descriptor 0 as closed");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_below_minus_one_is_refused_with_no_read_of_errno() {
+        const ID: &str =
+            "sys::tests::a_listing_answered_below_minus_one_is_refused_with_no_read_of_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(-4096));
+        let mut buffer = [0; 4096];
+        stale(libc::ENOENT);
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("premise: the listing is answered with -4096");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn an_open_answered_below_minus_one_is_refused_with_no_read_of_errno() {
+        const ID: &str =
+            "sys::tests::an_open_answered_below_minus_one_is_refused_with_no_read_of_errno";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        answered(libc::SYS_openat2, |_| Some(-4096));
+        stale(libc::ENOENT);
+        let refused = super::open_dir_nofollow(c"/")
+            .map(drop)
+            .expect_err("premise: the open is answered with -4096");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_listing_answered_with_bytes_that_are_no_records_is_refused() {
+        const ID: &str = "sys::tests::a_listing_answered_with_bytes_that_are_no_records_is_refused";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        answered(libc::SYS_getdents64, |_| Some(64));
+        let mut buffer = [0; 4096];
+        let refused = super::entries(&root, &mut buffer)
+            .expect_err("a count of bytes that hold no record is returned");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+
+    #[test]
+    fn a_status_code_reads_errno_for_minus_one_alone() {
+        let kind = |code| {
+            stale(libc::ENOENT);
+            super::result(code).map_err(|error| error.kind())
+        };
+        assert_eq!(
+            (kind(0), kind(-1), kind(5), kind(-2)),
+            (
+                Ok(()),
+                Err(io::ErrorKind::NotFound),
+                Err(io::ErrorKind::InvalidData),
+                Err(io::ErrorKind::InvalidData)
+            ),
+            "the codes 0, -1, 5 and -2 while errno holds ENOENT"
+        );
+    }
+
     #[test]
     fn a_duplication_answered_with_a_closed_number_is_refused() {
         use std::os::fd::AsRawFd;
@@ -2458,11 +2603,12 @@ pub(crate) mod tests {
         const ID: &str =
             "sys::tests::an_orphan_whose_setup_fails_exits_and_a_living_parent_reads_the_error";
         let _processes = processes();
+        let child = crate::store::fixture::is_child_alone(ID);
         if crate::sys::euid() == 0 {
             return;
         }
         assert_eq!(std::thread::current().name(), Some(ID));
-        if !crate::store::fixture::is_child_alone(ID) {
+        if !child {
             let lowered = ["-c", "ulimit -f 1 && exec \"$0\" \"$@\""];
             let outcome =
                 ExactChild::spawn_under_through(Launch::spawn, "/bin/sh", &lowered, ID, &[])
