@@ -2105,7 +2105,10 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
         .collect();
     armed.set(true);
     let mut out = Vec::with_capacity(4);
-    let report = table.poll(&mut out);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        table.poll(&mut out);
+    }));
+    assert!(caught.is_err(), "the pick's unwind reaches the caller");
     armed.set(false);
     let delivered: Vec<(CommandToken, DeviceStatus)> = (out.iter())
         .filter_map(|terminal| match terminal {
@@ -2117,9 +2120,9 @@ fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_tab
         .map(|token| (*token, DeviceStatus::Kernel(LEN as i32)))
         .collect();
     assert_eq!(
-        (delivered, out.len(), report.delivered, report.stale),
-        (pushed, 2, 2, 0),
-        "the poll delivers each completion the unwound pick pushed, by its own terminal"
+        (delivered, out.len()),
+        (pushed, 2),
+        "the poll delivers each completion the unwound pick pushed, by its own terminal, ahead of the unwind"
     );
     assert_eq!(
         (table.report().admission, table.recorded_loss()),

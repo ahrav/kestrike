@@ -591,19 +591,18 @@ fn incarnation_through<S: Store, R>(
                 control.tick(64);
                 let poll = std::panic::AssertUnwindSafe(|| owner.poll(at));
                 let unwound = std::panic::catch_unwind(poll).is_err();
+                assert_eq!(
+                    unwound, unwinds,
+                    "premise: {behind:?}: the poll's pick unwound exactly where it was scripted to"
+                );
+                assert_eq!(
+                    (owner.poisoned(), owner.closing()),
+                    (unwinds, false),
+                    "premise: {behind:?}: an unwound turn poisons the owner, and no close began"
+                );
                 assert!(
-                    !unwound,
-                    "premise: {behind:?}: the table contains its pick, so the turn returns"
-                );
-                assert_eq!(
-                    (owner.poisoned(), owner.closing(), owner.lost()),
-                    (false, false, unwinds),
-                    "premise: {behind:?}: a pick that unwound reads as a loss, the owner is not poisoned and no close began"
-                );
-                assert_eq!(
-                    (control.gone(), owner.recovery_report().warm.cold_root),
-                    (false, !unwinds),
-                    "premise: {behind:?}: the driver latched no loss, and the turn that read the unwound pick cleared the stored answer"
+                    !control.gone() && owner.recovery_report().warm.cold_root,
+                    "premise: {behind:?}: the driver latched no loss and the stored answer stands"
                 );
             }
             Behind::TickUnwinds => {

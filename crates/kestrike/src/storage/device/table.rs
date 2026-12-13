@@ -1286,21 +1286,26 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if !self.scratch.is_empty() {
             self.scratch.clear();
         }
-        let picked = contain(|| {
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.disk
                 .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-        });
+        }));
         // The one query of the driver's loss in a poll. `gone` is set only on a table whose admission left `Open`, so a poll that reads no loss has nothing to relay and stores nothing.
         if picked.is_err() || self.reported_loss() {
             self.record_loss();
         }
-        if self.scratch.is_empty() {
-            return PollReport {
+        let report = if self.scratch.is_empty() {
+            PollReport {
                 delivered: 0,
                 stale: 0,
-            };
+            }
+        } else {
+            self.deliver(out)
+        };
+        if let Err(payload) = picked {
+            std::panic::resume_unwind(payload);
         }
-        self.deliver(out)
+        report
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.

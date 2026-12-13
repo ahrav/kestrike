@@ -616,11 +616,11 @@ fn a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once() {
             volume.table_report().pending,
         );
         assert_eq!(before.1, 1, "{at:?}");
-        let admission = match at {
-            Unwind::Pick => Admission::Open,
-            Unwind::Submit => Admission::Lost,
-        };
-        assert_eq!(volume.table_report().admission, admission, "{at:?}");
+        assert_eq!(
+            volume.table_report().admission,
+            Admission::Lost,
+            "{at:?}: a driver call of the table that unwinds loses its admission"
+        );
         assert_eq!(
             volume.read_raw(&long.read, u64::MAX),
             Err(ReadRefusal::Lost)

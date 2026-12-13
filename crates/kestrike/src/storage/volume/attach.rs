@@ -1518,16 +1518,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn close(&mut self) -> QuiesceProgress {
         let armed = std::mem::replace(&mut self.armed, true);
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
-        let lost = self.lost || armed || self.table.lost();
+        self.lost |= armed || self.table.lost();
         withdrawal.returned();
         self.armed = armed;
-        if lost {
-            let _ = self
-                .storage
-                .readiness
-                .apply(super::super::readiness::Event::Withdraw);
+        if self.lost {
+            let _ = self.is_lost();
         }
-        self.lost = lost;
         let _ = self
             .storage
             .readiness
