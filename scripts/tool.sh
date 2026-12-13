@@ -14,6 +14,18 @@ fail() {
   exit 127
 }
 
+# The launcher runs rustc and Cargo in the build's shell: a `/bin/bash` process that `/usr/bin/env -i`
+# starts and that checks its start against `/proc/self/cmdline` and `/proc/self/environ`.
+# A failed build-shell check routes the call to `refuse` before rustc, Cargo or a binary starts.
+# A failed build-shell check also prevents a previously built binary from starting.
+# `refuse` writes `no-clean-shell` in the binary path's place so `prepare`'s caller can exit with status 126.
+refuse() {
+  unset log rest line entry found lines 2>/dev/null || true
+  printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || true
+  printf no-clean-shell || true
+  exit 126
+}
+
 # The environment of the build's shell holds these names alone: the places rustup, Cargo, rustc and the
 # linker read, the launcher's six settings for the build, `CARGO_BUILD_JOBS`, the locale names and `TERM`.
 # Bash keeps the value of each listed name as literal data at startup, and it exports scalars alone.
@@ -45,24 +57,14 @@ prepare() {
 
   if [[ ${1-} == --build ]]; then
     [[ $# == 6 ]] || fail "--build is the launcher's own word"
-    ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) ||
-      fail "/bin/bash is older than bash 4.4"
-    value=
-    allowed
-    IFS=
-    # `/proc/self/cmdline` and `/proc/self/environ` hold the kernel's record of this process's start.
-    # `clean` means the flattened argument and environment strings match their expected values.
-    # Different field boundaries can yield the same flattened string.
-    # Bash command substitution strips NUL bytes; the group redirection suppresses the resulting warning.
-    # The empty IFS joins `$*` and `${fields[*]}` without a separator, like a record without its NUL bytes.
-    { line=$(< /proc/self/cmdline) && rest=$(< /proc/self/environ); } 2>/dev/null &&
-      [[ $line == "/bin/bash--noprofile--norc--${BASH_SOURCE[0]}$*" && $rest == "${fields[*]}" ]] &&
-      value=clean
-    IFS=$' \t\n'
-    cargo=$2 rustc=$3 host=$4 output=$5 top=$6
-    build "$value"
+    build "$@"
     return
   fi
+
+  [[ -f /usr/bin/env && -x /usr/bin/env ]] || refuse "/usr/bin/env is no executable file"
+  [[ -f /bin/bash && -x /bin/bash ]] || refuse "/bin/bash is no executable file"
+  [[ -r /proc/self/cmdline ]] || refuse "/proc/self/cmdline is not readable"
+  [[ -r /proc/self/environ ]] || refuse "/proc/self/environ is not readable"
 
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
@@ -269,27 +271,42 @@ prepare() {
   fi
 
   # `/usr/bin/env -i` starts `/bin/bash` with only the environment assignments in `fields`.
-  # A failed executable-file check for `/usr/bin/env` or `/bin/bash` selects the subshell fallback.
-  if [[ -f /usr/bin/env && -x /usr/bin/env && -f /bin/bash && -x /bin/bash && -r /proc/self/cmdline &&
-    -r /proc/self/environ ]]; then
-    allowed
-    exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "$source" --build "$cargo" "$rustc" \
-      "$host" "$output" "$top"
-    # If a caller-defined `exec` function or alias returns control to the subshell, the subshell calls `fail`.
-    fail "cannot start the build's shell"
-  else
-    build ''
-  fi
+  allowed
+  exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "$source" --build "$cargo" "$rustc" \
+    "$host" "$output" "$top"
+  refuse "exec did not start the build's shell"
 }
 
 build() {
+  # `/proc/self/cmdline` and `/proc/self/environ` hold the kernel's record of this process's start.
+  # Different field boundaries can yield the same flattened string.
+  # Bash command substitution strips NUL bytes; the group redirection suppresses the resulting warning.
+  # The empty IFS joins `$*` and `${fields[*]}` without a separator, like a record without its NUL bytes.
+  # With errexit on, Bash 5.2 exits when `$(< file)` encounters a file it cannot open, even inside a
+  # `||` list. With errexit off, the failed open returns status 1.
+  set +e
+  ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) ||
+    refuse "/bin/bash is older than bash 4.4"
+  allowed
+  IFS=
+  { line=$(< /proc/self/cmdline); } 2>/dev/null || refuse "/proc/self/cmdline is not readable"
+  { rest=$(< /proc/self/environ); } 2>/dev/null || refuse "/proc/self/environ is not readable"
+  if [[ $line == "/bin/bash--noprofile--norc--${BASH_SOURCE[0]}$*" && $rest == "${fields[*]}" ]]; then
+    cargo=$2 rustc=$3 host=$4 output=$5 top=$6
+  elif [[ $rest == "${fields[*]}" ]]; then
+    refuse "/proc/self/cmdline is not the launcher's start of the build's shell"
+  else
+    refuse "/proc/self/environ is not the launcher's list of names"
+  fi
+  IFS=$' \t\n'
+  unset log rest line entry found lines
   # Cargo can reuse cached `rustc -vV` output for an unchanged rustc executable. The preparation starts
   # the pinned rustc itself, in the build's environment, so a rustc that cannot start fails the call.
   cache=$output/.rustc_info.json
   built=
   value=
   if log=$("$rustc" -vV 2>&1); then
-    [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
+    [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || { unset log; fail "$cache is not a regular file"; }
     if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
       --target-dir "$output" 2>&1); then
       built=yes
@@ -361,11 +378,6 @@ build() {
         elif [[ $value != cause ]]; then
           value=
           break
-        # When `${1-}` is empty, the launcher withholds a log matching Cargo's configuration-error shape.
-        # The log's origin remains unconfirmed because the empty-argument branch exits before `cargo metadata` runs.
-        elif [[ -z ${1-} ]]; then
-          value=unconfirmed
-          break
         elif rest=$("$cargo" metadata --no-deps --format-version 1 --locked --quiet 2>&1 >/dev/null); then
           value=
           break
@@ -408,9 +420,11 @@ fi
 if [[ ${1-} == --fresh-build ]]; then
   [[ ${2-} == /* ]] || fail "--fresh-build names no absolute path"
   set -- "$(prepare "$2" < /dev/null)" "${@:2}"
+  [[ $1 != no-clean-shell ]] || exit 126
   [[ -n $1 ]] || exit 127
   exec "$2/${1##*/target/tools/}" "${1%/target/tools/*/debug/kestrike-tools}" "${@:3}"
 fi
 set -- "$(prepare < /dev/null)" "$@"
+[[ $1 != no-clean-shell ]] || exit 126
 [[ -n $1 ]] || exit 127
 exec "$1" "${1%/target/tools/*/debug/kestrike-tools}" "${@:2}"
