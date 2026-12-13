@@ -880,7 +880,6 @@ fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed
     assert_eq!(stands, None);
 }
 
-/// After publication fails, the ready writer removes its own pending line and preserves a preexisting entry or another writer's line found during confirmation readback.
 #[test]
 fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_entry() {
     let name = super::super::cell::units::ready_name(2);
@@ -1015,6 +1014,34 @@ fn holding(
         state::publish(dir, name, bytes)
     });
     (publish, entered, release)
+}
+
+#[test]
+fn finished_returns_once_the_writer_s_thread_has_ended() {
+    struct Slow(Arc<AtomicBool>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let ended = Arc::new(AtomicBool::new(false));
+    let slow = Slow(Arc::clone(&ended));
+    let publish = Box::new(move |dir: &std::path::Path, name: &str, bytes: &[u8]| {
+        let _ = &slow;
+        state::publish(dir, name, bytes)
+    });
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    assert_eq!(started.finished(), Ok(Vec::new()));
+    assert!(
+        ended.load(Ordering::Acquire),
+        "the writer's captures dropped ahead of finished's return"
+    );
 }
 
 #[test]

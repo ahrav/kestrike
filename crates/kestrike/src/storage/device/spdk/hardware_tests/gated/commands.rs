@@ -444,6 +444,7 @@ pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8]) -> std::io::Resul
 
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
+    writer: Option<std::thread::JoinHandle<()>>,
     unstarted: Option<Vec<String>>,
     confirmed: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
@@ -504,15 +505,19 @@ impl Readying {
         let spawned = (held.map_err(|error| format!("the ready record: {:?}", error.kind())))
             .and_then(|held| {
                 let thread = std::thread::Builder::new().name("ready-record-writer".to_owned());
-                (thread.spawn(writer(held)).map(drop))
+                (thread.spawn(writer(held)))
                     .map_err(|error| format!("the ready record's writer: {:?}", error.kind()))
             });
-        let unstarted = spawned.err().map(|why| {
-            stop.store(true, Ordering::Release);
-            vec![why]
-        });
+        let (writer, unstarted) = match spawned {
+            Ok(writer) => (Some(writer), None),
+            Err(why) => {
+                stop.store(true, Ordering::Release);
+                (None, Some(vec![why]))
+            }
+        };
         Self {
             done,
+            writer,
             unstarted,
             confirmed,
             cancelled,
@@ -529,7 +534,7 @@ impl Readying {
     }
 
     /// `finished` returns `unstarted` notes immediately as an error. Otherwise, it waits until the writer
-    /// answers or the channel disconnects.
+    /// answers or the channel disconnects, then joins the writer's thread.
     pub(crate) fn finished(self) -> Result<Vec<String>, Vec<String>> {
         if let Some(notes) = self.unstarted {
             return Err(notes);
@@ -539,7 +544,11 @@ impl Readying {
                 "the ready record's writer ended with no answer".to_owned(),
             ])
         };
-        self.done.recv().unwrap_or_else(lost)
+        let answer = self.done.recv().unwrap_or_else(lost);
+        if let Some(writer) = self.writer {
+            drop(writer.join());
+        }
+        answer
     }
 }
 
