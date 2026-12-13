@@ -771,8 +771,9 @@ pub(crate) fn opening(
 ///
 /// # Errors
 ///
-/// For `Composition::Cache`, `composed` returns an error when `held` returns `Err` or `Ok(None)` for the `gated`
-/// record. For `Ok(Some(value))`, `composed` requires a string `owner` equal to `opening.composition.words().0` and a
+/// For `Composition::Cache`, `composed` returns an error when `held` returns `Err` for the `gated` record, and
+/// when it returns `Ok(None)` for a warm or cold open; a refused open with no such record returns unchanged. For
+/// `Ok(Some(value))`, `composed` requires a string `owner` equal to `opening.composition.words().0` and a
 /// boolean `checkpoint_named`; otherwise it returns an error.
 pub(crate) fn composed(
     dir: &Path,
@@ -1221,8 +1222,13 @@ pub(crate) fn judged(
     }
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
-    let matched = matches!(open.composition, Composition::Cache { .. })
-        .then(|| issued(pattern, &ledger, scene.peer));
+    let matched = matches!(open.composition, Composition::Cache { .. }).then(|| {
+        issued(
+            pattern,
+            &ledger,
+            scene.peer.filter(|_| scene.event == Event::Successor),
+        )
+    });
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),

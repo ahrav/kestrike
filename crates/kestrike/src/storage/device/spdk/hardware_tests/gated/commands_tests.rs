@@ -260,7 +260,7 @@ type Judged = Result<(serde_json::Value, u64), String>;
 
 fn judge(dir: &std::path::Path, call: &mut dyn Call, open: &Opening, event: Event) -> Judged {
     let acts = acts();
-    let copy = crate::scratch::own_dir(dir, "judged", 0o700);
+    let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
     let ledger = super::super::cell::ledger::LEDGER;
     std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
     let (ledger, mut book) = Book::open(&copy, &header()).unwrap().unwrap();
@@ -587,6 +587,17 @@ fn a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check
         .find(|&key| key != last.key && acts().fate(key) == Fate::Invalidated)
         .unwrap();
     assert_ne!(twice, last.key);
+    let fills = |key: u64| {
+        steps
+            .iter()
+            .filter(|act| act.op == Op::Fill && act.key == key)
+            .count()
+    };
+    assert_eq!(
+        fills(last.key),
+        1,
+        "the key in flight has no fill below its last"
+    );
     let junk = |key: u64| {
         move |acts: &Acts, replies: &mut [Replied]| {
             replies[key as usize] = hit(vec![0x5a; acts.length(key)]);
@@ -869,7 +880,7 @@ mod custody {
         pub(super) fn new() -> Self {
             let owner = std::fs::metadata("/proc/self").unwrap().uid();
             let states = std::env::var_os("HOME")
-                .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+                .map_or_else(std::env::temp_dir, PathBuf::from)
                 .join(".tmp/kestrike-gated-commands-tests");
             crate::bind::prepare_state_dir(&states, owner).unwrap();
             let root = crate::scratch::own_dir(&states, "cycle", 0o700);
@@ -1237,15 +1248,18 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
         let text =
             workload.unwrap_or_else(|| String::from_utf8(custody::WORKLOAD.to_vec()).unwrap());
         std::fs::write(cycle.root.join("workload.json"), text).unwrap();
-        let launched = Cell::new(0);
+        let (launched, made) = (Cell::new(0), Cell::new(0));
         let started = super::commands::start_under(
             &cycle.var(),
             (super::super::cell::commands::own_euid(), (0, &host)),
             &super::commands::ebs,
-            |_| Lingering {
-                ran: Vec::new(),
-                stopped: Vec::new(),
-                unit: String::new(),
+            |_| {
+                made.set(made.get() + 1);
+                Lingering {
+                    ran: Vec::new(),
+                    stopped: Vec::new(),
+                    unit: String::new(),
+                }
             },
             |_, _, _, _, binder, _| {
                 launched.set(launched.get() + 1);
@@ -1254,9 +1268,9 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             },
         );
         assert_eq!(
-            (started, launched.get()),
-            (exit, u32::from(exit == 7)),
-            "{row}"
+            (started, made.get(), launched.get()),
+            (exit, 1, u32::from(exit == 7)),
+            "{row}: start's own checks pass ahead of the sizing"
         );
         let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
         let digest =
@@ -1289,8 +1303,14 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         |open: &str, code: &str| Opening::parse(&gated_line(open, code, (false, None))).unwrap();
     let warm = parsed("warm", OPENED_WARM);
     let refused = parsed("refused", "Exit::Stopped");
-    let missing = composed(dir, 2, warm.clone(), &base).unwrap_err();
-    assert!(missing.contains("cell-gated.2 stands nowhere"), "{missing}");
+    for accepted in [
+        warm.clone(),
+        parsed("cold", OPENED_COLD),
+        parsed("cold", OPENED_FRESH),
+    ] {
+        let missing = composed(dir, 2, accepted, &base).unwrap_err();
+        assert!(missing.contains("cell-gated.2 stands nowhere"), "{missing}");
+    }
     let unrecorded = composed(dir, 2, refused.clone(), &base);
     assert_eq!(
         unrecorded,
@@ -1312,6 +1332,26 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
             read
         );
     }
+    let earlier = record("gated", true.into()).replace("\"ordinal\":2", "\"ordinal\":1");
+    state::publish(dir, "cell-gated.1", earlier.as_bytes()).unwrap();
+    state::publish(
+        dir,
+        "cell-gated.2",
+        record("gated", false.into()).as_bytes(),
+    )
+    .unwrap();
+    let judged = composed(dir, 2, warm.clone(), &base).unwrap().composition;
+    assert_eq!(
+        judged,
+        Composition::Cache { named: false },
+        "the judged ordinal's record"
+    );
+    state::publish(dir, "cell-gated.2", earlier.as_bytes()).unwrap();
+    assert!(
+        composed(dir, 2, warm.clone(), &base).is_err(),
+        "a record of another ordinal"
+    );
+    std::fs::remove_file(dir.join("cell-gated.1")).unwrap();
     for (owner, named) in [
         ("fixture", true.into()),
         ("gated", serde_json::Value::Null),
@@ -1375,6 +1415,41 @@ fn a_cold_open_is_admitted_unless_a_clean_stop_an_owner_file_or_a_named_checkpoi
                     };
                     let expected = open == Opened::Cold && !owed;
                     let row = format!("{composition:?} {owner_file} {open:?} {clean} {event:?}");
+                    let pinned = match (composition, owner_file, open, clean, event) {
+                        (
+                            Composition::Cache { named: true },
+                            _,
+                            Opened::Cold,
+                            false,
+                            Event::Cut,
+                        ) => Some(false),
+                        (
+                            Composition::Cache { named: true },
+                            _,
+                            Opened::Cold,
+                            false,
+                            Event::Replace,
+                        ) => Some(true),
+                        (
+                            Composition::Cache { named: false },
+                            _,
+                            Opened::Cold,
+                            false,
+                            Event::Plain,
+                        ) => Some(true),
+                        (
+                            Composition::Cache { named: false },
+                            _,
+                            Opened::Cold,
+                            true,
+                            Event::Plain,
+                        ) => Some(false),
+                        (_, _, Opened::Warm | Opened::Refused, _, _) => Some(false),
+                        _ => None,
+                    };
+                    if let Some(pinned) = pinned {
+                        assert_eq!(expected, pinned, "{row}");
+                    }
                     assert_eq!(admitted(&opening, clean, event), expected, "{row}");
                 }
             }
