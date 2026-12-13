@@ -174,8 +174,8 @@ fn topology_row() {
     let mask_address = mask.words_mut().as_mut_ptr().expose_provenance() as Word;
     let control = words.map(|word| word.unwrap_or(mask_address));
     // SAFETY: with `MPOL_F_MEMS_ALLOWED` and a null mode and address, the
-    // kernel writes the allowed nodes into `mask`, whose `MAX_NODES` bits
-    // `MAXNODE` covers.
+    // kernel writes `MAXNODE - 1` bits, rounded up to whole words, into
+    // `mask`, whose `MAX_NODES` bits hold them.
     unsafe { assert_unmatched(libc::SYS_get_mempolicy, control) };
 }
 
@@ -205,7 +205,7 @@ fn page_node_row() {
     let control = words.map(|word| word.unwrap_or(node_address));
     // SAFETY: the fourth word is the start of the row's readable page, and
     // with `MPOL_F_NODE | MPOL_F_ADDR` the kernel accepts a null mask and
-    // writes the page's node into `node`.
+    // writes only the page's node into `node`.
     unsafe { assert_unmatched(libc::SYS_get_mempolicy, control) };
     // SAFETY: the mapping is the row's, and nothing refers to it after this
     // call.
