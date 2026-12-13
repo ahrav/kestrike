@@ -870,7 +870,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             self.halt_metadata();
         }
         if !matches!(submitted, Err(Unsent::Deferred)) {
-            self.observe_loss();
+            self.observe_driver_loss();
         }
         submitted.ok()
     }

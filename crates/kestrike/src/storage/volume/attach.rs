@@ -1659,7 +1659,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     pub fn service_disk(&mut self) {
         if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
             self.table.service_disk();
-            self.observe_loss();
+            self.observe_driver_loss();
         }
     }
 

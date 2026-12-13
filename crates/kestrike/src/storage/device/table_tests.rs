@@ -2550,3 +2550,89 @@ fn a_loss_query_that_unwinds_in_a_quiesce_reads_as_a_loss_and_the_plain_query_un
     drop((full, table));
     assert!(arena.release().is_ok());
 }
+
+/// The table asks its driver for a device loss once behind each pick and once behind each accepted submit, and the record those queries fill answers with no driver call.
+#[test]
+fn a_poll_and_an_accepted_submit_each_query_the_driver_s_loss_once_and_the_record_queries_nothing()
+{
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 48);
+    assert_eq!(control.loss_queries(), 0, "construction queries nothing");
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let token = table
+        .submit_read(buffer, block(0))
+        .map_err(|rejected| rejected.refusal);
+    let token = token.expect("the driver accepts the read");
+    assert_eq!(control.loss_queries(), 1, "an accepted submit queries once");
+    let past = DeviceRange::new(1 << 40, LEN).unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let (buffer, refusal) = refused(table.submit_read(buffer, past));
+    assert_eq!(refusal, Refusal::OutOfCapacity);
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    let (buffer, refusal) = refused(table.submit_read(buffer, block(1)));
+    assert!(matches!(refusal, Refusal::Device(_)), "{refusal:?}");
+    drop(buffer);
+    assert_eq!(
+        control.loss_queries(),
+        1,
+        "a submit the table or the driver refuses queries nothing"
+    );
+    assert!(events(&mut table, 4).is_empty(), "nothing completed");
+    assert_eq!(control.loss_queries(), 2, "an empty poll queries once");
+    control.tick(64);
+    let out = events(&mut table, 4);
+    assert!(
+        matches!(out.as_slice(), [Terminal::Read { token: read, .. }] if *read == token),
+        "the read's terminal: {out:?}"
+    );
+    drop(out);
+    assert_eq!(control.loss_queries(), 3, "a delivering poll queries once");
+    assert!(events(&mut table, 0).is_empty());
+    assert_eq!(
+        control.loss_queries(),
+        3,
+        "a poll with no room picks nothing and queries nothing"
+    );
+    assert!(!table.recorded_loss(), "no query reported a loss");
+    assert_eq!(control.loss_queries(), 3, "the record queries nothing");
+    assert!(!table.lost(), "the device is present");
+    assert_eq!(
+        control.loss_queries(),
+        4,
+        "premise: an open table's plain query reaches the driver"
+    );
+
+    control.latch_gone_at_accept();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let held = table
+        .submit_read(buffer, block(2))
+        .map_err(|rejected| rejected.refusal);
+    let held = held.expect("the driver accepts the read and latches its loss");
+    assert_eq!(
+        (control.loss_queries(), table.recorded_loss()),
+        (5, true),
+        "the accepted submit's one query recorded the loss its driver latched"
+    );
+    assert_eq!(
+        (table.report().admission, control.loss_queries()),
+        (Admission::Lost, 5),
+        "the record queries nothing"
+    );
+    control.tick(64);
+    let out = events(&mut table, 4);
+    assert!(
+        matches!(out.as_slice(), [Terminal::Read { token: read, .. }] if *read == held),
+        "the accepted command ends by its own terminal: {out:?}"
+    );
+    assert_eq!(
+        control.loss_queries(),
+        6,
+        "a lost table's poll queries once"
+    );
+    conserved(&table, &arena);
+    drop((out, table));
+    assert!(arena.release().is_ok());
+}

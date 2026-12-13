@@ -1347,6 +1347,70 @@ fn an_output_with_fewer_than_two_spare_slots_takes_no_terminal() {
     assert_eq!(delivered.status, ReadStatus::Complete);
 }
 
+/// A turn queries the driver's loss once for each of its table polls and once for each submit the driver accepts; a call whose output leaves no room for a poll asks the driver once itself, and a read's admission asks once.
+/// Every other loss check of the turn reads the table's record.
+#[test]
+fn a_hit_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_submit() {
+    let storage = storage(2);
+    let arena = arena();
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let record = record(3, 100, CHUNK, SESSION, 1);
+    place(&storage, &control, &record);
+    let mut out = Vec::with_capacity(8);
+    let (queries, sent) = (control.loss_queries(), submits(&control));
+    let since = |control: &SimControl| (control.loss_queries() - queries, submits(control) - sent);
+    volume.poll_terminals(0, &out);
+    let _ = volume.poll_storage_prepared(0, &mut out);
+    assert_eq!(
+        since(&control),
+        (2, 0),
+        "an idle turn queries once for each of its two polls"
+    );
+    let narrow = Vec::with_capacity(1);
+    volume.poll_terminals(0, &narrow);
+    assert_eq!(
+        since(&control),
+        (3, 0),
+        "a call with no room for a poll asks the driver once"
+    );
+    let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+    let (asked, accepted) = since(&control);
+    assert_eq!(
+        asked,
+        4 + accepted,
+        "the admission asks once, and the first submit once where the driver accepted it"
+    );
+    let (mut turns, mut status) = (0, None);
+    while status.is_none() && turns < 16 {
+        control.tick(64);
+        volume.poll_terminals(0, &out);
+        let _ = volume.poll_storage_prepared(0, &mut out);
+        turns += 1;
+        let (asked, accepted) = since(&control);
+        assert_eq!(
+            asked,
+            4 + 2 * turns + accepted,
+            "turn {turns}: one query for each of its two polls and one for each accepted submit"
+        );
+        for event in out.drain(..) {
+            if let ReadEvent::Done {
+                op: of,
+                status: ended,
+                ..
+            } = event
+            {
+                assert_eq!(of, op);
+                status = Some(ended);
+            }
+        }
+    }
+    assert_eq!(status, Some(ReadStatus::Complete));
+    assert!(
+        since(&control).1 > 0,
+        "premise: the driver accepted the read's command"
+    );
+}
+
 fn completed(out: &[ReadEvent<'_>]) -> Vec<ReadOp> {
     out.iter()
         .filter_map(|event| match event {

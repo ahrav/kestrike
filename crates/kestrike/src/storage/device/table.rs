@@ -1236,6 +1236,21 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.gone || custody::relayed(self.admission, latched) == Admission::Lost
     }
 
+    /// Whether the table recorded a device loss: `self.gone` is set or admission is `Lost`. The answer reads the table's own fields and makes no driver call.
+    /// A poll records the loss its driver reports behind the pick, an accepted submit the loss reported behind the driver's accept, a quiesce the loss reported ahead of the stop request, and a refused or unwound submit the loss its outcome carries, each before the call returns.
+    /// A loss the driver latches in its housekeeping reaches the record at the next of those calls; [`lost`](Self::lost) asks the driver for it.
+    #[inline]
+    pub(crate) fn recorded_loss(&self) -> bool {
+        self.gone || self.admission == Admission::Lost
+    }
+
+    /// Records a loss the driver reported: an open table's admission becomes `Lost`, and a table that left `Open` keeps its admission beside the record.
+    #[cold]
+    fn record_loss(&mut self) {
+        self.gone = true;
+        self.admission = custody::relayed(self.admission, true);
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {
@@ -1266,8 +1281,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
-        self.gone |= self.reported_loss();
-        self.admission = custody::relayed(self.admission, self.gone);
+        // The one query of the driver's loss in a poll. `gone` is set only on a table whose admission left `Open`, so a poll that reads no loss has nothing to relay and stores nothing.
+        if self.reported_loss() {
+            self.record_loss();
+        }
         if self.scratch.is_empty() {
             return PollReport {
                 delivered: 0,

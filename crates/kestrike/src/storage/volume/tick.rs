@@ -73,7 +73,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
-        if self.armed || self.table.lost() {
+        if self.armed || self.lost_at_turn(out) {
             self.lost = true;
         }
         self.armed = true;
@@ -123,7 +123,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.recovery.tick_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
-        if self.armed || self.table.lost() {
+        if self.armed || self.lost_at_turn(out) {
             self.lost = true;
         }
         self.armed = true;
@@ -144,9 +144,28 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         report
     }
 
-    /// The first observed table loss latches `self.lost` and calls `halt_metadata`. Subsequent calls return `true` without querying the table.
+    /// Whether a turn's call starts on a lost device.
+    /// A call whose output has room for a poll reads the table's record: its poll asks the driver once and records the answer ahead of any terminal.
+    /// A call with no room for a poll asks the driver here (`CommandTable::lost`), so a call of a turn asks an open table's driver whether or not its output has room.
+    #[inline]
+    fn lost_at_turn(&self, out: &Vec<ReadEvent<'a>>) -> bool {
+        self.table.recorded_loss() || (spare(out) < 2 && self.table.lost())
+    }
+
+    /// The first loss the table recorded latches `self.lost` and calls `halt_metadata`. Subsequent calls return `true` without reading the table.
+    /// The call reads `CommandTable::recorded_loss` and makes no driver call, so it follows a table call that asked the driver: a poll, an accepted submit or a quiesce.
     #[inline]
     pub(crate) fn observe_loss(&mut self) -> bool {
+        if !self.lost && self.table.recorded_loss() {
+            self.lost = true;
+            self.halt_metadata();
+        }
+        self.lost
+    }
+
+    /// [`observe_loss`](Self::observe_loss) with the table asking its driver (`CommandTable::lost`), so a loss the driver latched since the table's last record of it is observed.
+    /// It follows a step the table's record does not cover: a Report or a preempt the driver may have refused, the driver's housekeeping, and the confirming read's authority sample ahead of a stored answer.
+    pub(super) fn observe_driver_loss(&mut self) -> bool {
         if !self.lost && self.table.lost() {
             self.lost = true;
             self.halt_metadata();
@@ -154,12 +173,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.lost
     }
 
+    /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
     pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
         if self.armed && !self.lost {
             self.lost = true;
             self.halt_metadata();
         }
-        self.observe_loss()
+        self.observe_driver_loss()
     }
 
     /// `lose` records a submit refused for the device's loss and withdraws the attempt.

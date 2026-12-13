@@ -621,6 +621,8 @@ struct Core {
     evicted: u64,
     /// Calls the disk half received: submits, picks, services and quiesces.
     calls: usize,
+    /// Loss queries the disk half received, an unwinding one included.
+    loss_queries: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
@@ -913,6 +915,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         capture_bound: CAPTURE_BOUND,
         evicted: 0,
         calls: 0,
+        loss_queries: 0,
         accepted: [0; 2],
         delivered: [0; 2],
         delivered_injections: 0,
@@ -1948,6 +1951,7 @@ unsafe impl Disk for SimDisk {
 
     fn lost(&self) -> bool {
         let mut core = self.0.borrow_mut();
+        core.loss_queries += 1;
         if std::mem::take(&mut core.unwind_loss_query) {
             drop(core);
             std::panic::resume_unwind(Box::new("the driver's loss query unwound"));
@@ -2058,6 +2062,7 @@ impl SimControl {
         core.capture.overflow = false;
         core.evicted = 0;
         core.calls = 0;
+        core.loss_queries = 0;
         core.accepted = [0; 2];
         core.delivered = [0; 2];
         core.refused = [0; 2];
@@ -2195,6 +2200,11 @@ impl SimControl {
     /// Submits, picks, services, medium admissions and quiesces the disk half has received.
     pub(crate) fn driver_calls(&self) -> usize {
         self.0.borrow().calls
+    }
+
+    /// [`Disk::lost`] calls the disk half has received.
+    pub(crate) fn loss_queries(&self) -> usize {
+        self.0.borrow().loss_queries
     }
 
     /// Keeps pending `token` out of every tick and ready set until [`release`](Self::release).

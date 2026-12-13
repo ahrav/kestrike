@@ -948,7 +948,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     fn confirmed(&mut self) {
         use crate::failover::serving::MetadataKind;
         let admitted = self.metadata_authorized(MetadataKind::CheckpointRoot);
-        if self.observe_loss() {
+        if self.observe_driver_loss() {
             return;
         }
         if admitted {
