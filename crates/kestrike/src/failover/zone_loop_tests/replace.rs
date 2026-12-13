@@ -3836,10 +3836,6 @@ fn a_recorded_replacement_owes_its_host_one_attachment_slot_on_the_next_tick() {
     );
 }
 
-/// Shard 3's lost volume has a created replacement whose attach record this loop wrote on `attacher`, shard 3's
-/// owner, ahead of its attach request, so the loop holds one debt against that host. Shard 2's standby is lost and
-/// its loss is confirmed, and `attacher` is the one host the plan reads for shard 2's census entry. Every host
-/// reports 63 of 64 attachment slots used.
 struct Exposed {
     cell: Cell,
     attacher: Host,

@@ -897,12 +897,6 @@ impl<'a> Zone<'a> {
         self.displaced.contains(&(shard, host))
     }
 
-    /// `view`'s report shows enough headroom to reserve `record.shard` on its host (HEADROOM, ATTACH-DEBT).
-    /// Every candidate needs a free recovery slot. A new attach needs a free attachment slot beyond what the host
-    /// owes: the census reservations of other shards that its report credits no standby entry, the debts that
-    /// charge it and the tally's charges. A live attach passes on the recovery slot alone while no debt charges
-    /// the host. While one does, a live attach needs the slot of a new attach, or one slot fewer where the report
-    /// lists the shard in the standby role on the active volume: the gauge then counts that attach.
     fn headroom(
         &self,
         view: &HostView,
