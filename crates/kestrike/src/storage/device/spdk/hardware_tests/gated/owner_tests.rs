@@ -344,6 +344,11 @@ pub(super) fn shard_record(setup: &Setup) -> ShardRecord {
         .value()
 }
 
+pub(super) fn shard_read(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
+    let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    client.read::<ShardRecord>(Key::Shard(shard)).unwrap()
+}
+
 fn seeded_for(setup: &Setup, change: impl FnOnce(&mut ShardRecord), volume: bool) {
     seeded_with(setup, |shard, _| change(shard), (true, volume));
 }
@@ -3655,4 +3660,92 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
     latch.set(None);
     let successor = tenure_of(&mut rig, &mut doubled, &setup, ordinal + 1);
     assert_eq!(successor.open, Opened::Cold, "{successor:?}");
+}
+
+#[test]
+fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one_stop_and_its_refused_record()
+ {
+    use crate::soak::{FAULT, Fault};
+    for (fault, committed) in [(Fault::WriteUnwinds, false), (Fault::RaiseUnwinds, true)] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _drivers) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
+        assert_eq!(fresh.open, Opened::Cold, "{fault:?}: {fresh:?}");
+        certified_to_its_end(&setup);
+        let named = shard_read(&setup);
+        let stops = rig.stops;
+        super::owner::UNBROUGHT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || FAULT.set(Some(fault))));
+        });
+        let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
+        super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+        assert_eq!(
+            FAULT.take(),
+            None,
+            "premise: {fault:?}: the fallback's one attempt reached the scripted call"
+        );
+        let behind = shard_read(&setup);
+        let open = record(&setup, "cell-open.2");
+        assert_eq!(
+            (
+                refusing.open,
+                refusing.code.as_str(),
+                refusing.reason.as_deref(),
+                &refusing.stopped,
+                rig.stops - stops
+            ),
+            (
+                Opened::Refused,
+                "LoadRefusal::StaleWrite cause=Saved",
+                Some("Exit::Rerun"),
+                &Stopped::Clean,
+                1
+            ),
+            "{fault:?}: the tenure ends unwound through its teardown, with its driver stopped once"
+        );
+        assert_eq!(
+            (&open["open"], &open["fallback"]),
+            (&serde_json::json!("refused"), &serde_json::json!("unknown")),
+            "{fault:?}: the refused open record names the fallback's outcome as unknown: {open}"
+        );
+        let bumped = ShardRecord {
+            attempts: named.value().attempts + 1,
+            ..*named.value()
+        };
+        let cleared = ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: crate::failover::records::Ancestry::default(),
+            ..bumped
+        };
+        let expected = if committed { cleared } else { bumped };
+        assert_eq!(
+            (*behind.value(), behind.version().get()),
+            (expected, named.version().get() + 1 + u64::from(committed)),
+            "{fault:?}: the shard record holds the bump, and the clear where the store committed it, each by one write"
+        );
+        let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
+        let after = shard_read(&setup);
+        if committed {
+            assert_eq!(successor.open, Opened::Cold, "{fault:?}: {successor:?}");
+            continue;
+        }
+        assert_eq!(
+            (
+                successor.open,
+                &record(&setup, "cell-open.3")["fallback"],
+                after.value().checkpoint,
+                after.version().get()
+            ),
+            (
+                Opened::Refused,
+                &serde_json::json!("dropped"),
+                None,
+                behind.version().get() + 2
+            ),
+            "{fault:?}: the next tenure makes the clear the unwound attempt did not: {successor:?}"
+        );
+    }
 }

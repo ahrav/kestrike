@@ -61,7 +61,7 @@ use crate::host::fallback::{Fallback, fall_back};
 use crate::host::fencer::{Fencer, Release};
 use crate::host::recover::{Reached, Recovery, Role, Sources, hand_over};
 use crate::host::serve::{Attachment, Custody, Endpoint, Handover, Served, Unbrought, teardown};
-use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal};
+use crate::host::{Duties, Exit, HostGate, Inputs, Lane, Refusal, Rerun};
 use crate::net::link::Faults;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::net::{Keys, OwnerConfig, PacketPool};
@@ -113,6 +113,7 @@ thread_local! {
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
@@ -1197,7 +1198,18 @@ where
     let owner = match brought {
         Ok(owner) => owner,
         Err(mut unbrought) => {
-            let fallen = fall_back(&gate, &mut unbrought, &mut client, &mut status);
+            UNBROUGHT.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook();
+                }
+            });
+            let fallen = crate::storage::contain(|| {
+                fall_back(&gate, &mut unbrought, &mut client, &mut status)
+            });
+            if fallen.is_err() {
+                unbrought.exit = Exit::Rerun(Rerun::Unwound);
+                unbrought.unpublished = None;
+            }
             let Unbrought {
                 exit,
                 custody,
@@ -1206,11 +1218,11 @@ where
             } = *unbrought;
             let unpublished = unpublished.and_then(|last| hand_over(&link.status, *last, 1).err());
             let fallback = match &fallen {
-                Fallback::Kept => None,
-                Fallback::Dropped(_) => Some("dropped"),
-                Fallback::Held(_) => Some("held"),
-                Fallback::Refused(StoreError::Unknown) => Some("unknown"),
-                Fallback::Refused(_) => Some("refused"),
+                Ok(Fallback::Kept) => None,
+                Ok(Fallback::Dropped(_)) => Some("dropped"),
+                Ok(Fallback::Held(_)) => Some("held"),
+                Ok(Fallback::Refused(StoreError::Unknown)) | Err(_) => Some("unknown"),
+                Ok(Fallback::Refused(_)) => Some("refused"),
             };
             let coded = |reason: OpenReason| Ending {
                 reason: exit_reason(&exit).or_else(|| Some(exit_code(&exit))),
