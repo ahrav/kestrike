@@ -1312,7 +1312,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the fixture owner of the cases cell::commands::owner and start, which runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,",
         "The gated cases exit 2 ahead of the launch where their sizing refuses the pattern, the workload's largest class or a class under eight bytes, and the default key count is always refused there.",
         "A gated owner's state directory holds a host-local record of the fixture pair for this instance and volume, or its open is refused with local or pair.",
-        "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner.",
+        "Behind a warm or cold gated open, check exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one where it stands malformed or names another owner; its first_publish is null or the writer's time-ceiling object beside a refused open, and that object with a numeric turn_us beside a warm or cold one.",
         "fill and check refuse another word with exit 2, and stop reads no arm",
         "the cache's own owner of the cases gated::commands::owner and start,",
         "whose open records name gated and store.",

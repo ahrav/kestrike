@@ -28,7 +28,9 @@ start's record cell-gated.<ordinal>. The gated cases exit 2 ahead of the launch 
 the pattern, the workload's largest class or a class under eight bytes, and the default key count is always
 refused there. A gated owner's state directory holds a host-local record of the fixture pair for this
 instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, check
-exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner.
+exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner, and behind a refused one
+where it stands malformed or names another owner; its first_publish is null or the writer's time-ceiling
+object beside a refused open, and that object with a numeric turn_us beside a warm or cold one.
 Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
