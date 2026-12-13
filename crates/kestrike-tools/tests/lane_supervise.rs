@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::tools::lane_supervise::{GRACE, REAP, TIMED_OUT, UNREAD, USAGE};
 
+use crate::process_support::Stat;
+use crate::restart::own_proc;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -90,20 +92,42 @@ impl Case {
     }
 }
 
-fn running(pid: &str) -> bool {
-    match fs::read(format!("/proc/{pid}/stat")) {
-        Ok(stat) => {
-            let close = stat.iter().rposition(|&byte| byte == b')');
-            close.and_then(|close| stat.get(close + 2)) != Some(&b'Z')
-        }
-        Err(_) => false,
-    }
+/// `id` reads a marker that a command wrote as its process ID: decimal digits that start with `1`
+/// to `9`, followed by one line feed.
+///
+/// # Panics
+///
+/// `id` panics if `marker` violates the format or its value exceeds `libc::pid_t::MAX`.
+fn id(marker: &str) -> libc::pid_t {
+    let digits = marker.strip_suffix('\n').filter(|digits| {
+        !digits.is_empty()
+            && !digits.starts_with('0')
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    digits
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or_else(|| panic!("{marker:?} is no process ID"))
 }
 
-fn ended(pid: &str) {
+/// `stat` returns `None` where the read of `/proc/<pid>/stat` fails with `ENOENT` or `ESRCH`.
+///
+/// # Panics
+///
+/// `stat` panics where [`own_proc`] refuses `/proc`, the read fails with another error, or the
+/// record fails to parse or names another ID.
+fn stat(pid: libc::pid_t) -> Option<Stat> {
+    own_proc();
+    Stat::read(pid).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn running(marker: &str) -> bool {
+    stat(id(marker)).is_some_and(|stat| stat.state != b'Z')
+}
+
+fn ended(marker: &str) {
     let began = Instant::now();
-    while running(pid) {
-        assert!(began.elapsed() < HANG, "the process {pid} still runs");
+    while running(marker) {
+        assert!(began.elapsed() < HANG, "the process {marker:?} still runs");
         thread::sleep(LOOK);
     }
 }
@@ -164,7 +188,7 @@ fn a_command_that_passes_its_limit_gets_term_and_the_tool_exits_124() {
     );
     assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
     for name in ["leader", "member"] {
-        assert!(!running(case.awaited(name).trim()), "the {name} runs on");
+        assert!(!running(&case.awaited(name)), "the {name} runs on");
     }
 }
 
@@ -187,10 +211,7 @@ fn a_command_that_ignores_term_gets_kill_at_the_end_of_the_grace() {
         ran.took
     );
     assert!(ran.took < GRACE + REAP + REAP, "{:?}", ran.took);
-    assert!(
-        !running(case.awaited("leader").trim()),
-        "the leader runs on"
-    );
+    assert!(!running(&case.awaited("leader")), "the leader runs on");
 }
 
 #[test]
@@ -216,11 +237,8 @@ fn a_term_to_the_tool_stops_the_group_and_the_tool_exits_143() {
     );
     assert!(began.elapsed() < GRACE, "the leader's exit ends the grace");
     assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
-    assert!(!running(leader.trim()), "the leader runs on");
-    assert!(
-        !running(case.awaited("member").trim()),
-        "the member runs on"
-    );
+    assert!(!running(&leader), "the leader runs on");
+    assert!(!running(&case.awaited("member")), "the member runs on");
 }
 
 #[test]
@@ -236,8 +254,8 @@ fn a_drained_command_leaves_no_member_and_an_undrained_one_keeps_its_member() {
         assert_eq!(code, Some(5), "drain {drain}");
         assert!(took < Duration::from_secs(2), "drain {drain}: {took:?}");
         let member = case.awaited("member");
-        assert_eq!(running(member.trim()), !drain, "drain {drain}");
-        ended(member.trim());
+        assert_eq!(running(&member), !drain, "drain {drain}");
+        ended(&member);
     }
 }
 
@@ -253,7 +271,7 @@ fn a_drained_member_that_ignores_term_gets_kill_at_the_end_of_the_drain() {
         "the KILL came ahead of the drain's bound: {took:?}"
     );
     assert!(took < GRACE + REAP, "{took:?}");
-    ended(case.awaited("member").trim());
+    ended(&case.awaited("member"));
 }
 
 const MARKING: &str = "echo ran > \"$SCRATCH/ran\"";
@@ -416,18 +434,6 @@ fn a_standard_error_that_takes_no_byte_holds_no_stop() {
     drop(held);
 }
 
-/// `record` reads the state, the parent and the process group of `pid` from `/proc/<pid>/stat`.
-fn record(pid: &str) -> Option<(u8, i64, i64)> {
-    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
-    let close = stat.iter().rposition(|&byte| byte == b')')?;
-    let rest = String::from_utf8_lossy(stat.get(close + 2..)?).into_owned();
-    let mut fields = rest.split(' ');
-    let state = *fields.next()?.as_bytes().first()?;
-    let parent = fields.next()?.parse().ok()?;
-    let group = fields.next()?.parse().ok()?;
-    Some((state, parent, group))
-}
-
 fn until(what: &str, holds: impl Fn() -> bool) {
     let began = Instant::now();
     while !holds() {
@@ -480,10 +486,7 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
         (Some(i32::from(TIMED_OUT)), None)
     );
     assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
-    assert!(
-        !running(case.awaited("leader").trim()),
-        "the command runs on"
-    );
+    assert!(!running(&case.awaited("leader")), "the command runs on");
     let held = fs::metadata(&log).expect("the file stands").len();
     assert_eq!(held, 4096, "the file took a byte past its limit");
 }
@@ -501,24 +504,24 @@ fn a_signal_recorded_while_the_leader_ends_still_reaches_the_group() {
         .spawn()
         .expect("the binary starts");
     let (leader, member) = (case.awaited("leader"), case.awaited("member"));
-    let id = tool.id().to_string();
+    let own = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
     signalled(&tool, libc::SIGSTOP);
     until("the tool stops", || {
-        record(&id).is_some_and(|(state, _, _)| state == b'T')
+        stat(own).is_some_and(|stat| stat.state == b'T')
     });
     signalled(&tool, libc::SIGTERM);
     fs::write(case.path("go"), "").expect("the leader is released");
     until("the leader ends unreaped", || {
-        record(leader.trim()).is_some_and(|(state, _, _)| state == b'Z')
+        stat(id(&leader)).is_some_and(|stat| stat.state == b'Z')
     });
-    assert!(running(member.trim()), "the member ended ahead of the stop");
+    assert!(running(&member), "the member ended ahead of the stop");
     signalled(&tool, libc::SIGCONT);
     let output = tool.wait_with_output().expect("the tool is waited for");
     assert_eq!(
         (output.status.code(), output.stderr.as_slice()),
         (Some(128 + libc::SIGTERM), &b""[..])
     );
-    assert!(!running(member.trim()), "the member runs on");
+    assert!(!running(&member), "the member runs on");
 }
 
 const MEMBER: &str = "#!/bin/bash\ntrap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/member\"\n\
@@ -543,18 +546,44 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     until("the drain's TERM reaches the member", || {
         case.path("termed").exists()
     });
-    let own = i64::from(tool.id());
-    let group: i64 = leader.trim().parse().expect("the leader's ID is a count");
+    let own = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    let group = id(&leader);
     assert_eq!(
-        record(leader.trim()),
+        stat(group).map(|stat| (stat.state, stat.parent, stat.group)),
         Some((b'Z', own, group)),
         "the leader is the tool's unreaped child and leads its group while the group is signalled"
     );
-    assert!(running(member.trim()), "the member ended at the TERM");
+    assert!(running(&member), "the member ended at the TERM");
     let began = Instant::now();
     signalled(&tool, libc::SIGTERM);
     let status = tool.wait().expect("the tool is waited for");
     assert_eq!(status.code(), Some(6));
     assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
-    ended(member.trim());
+    ended(&member);
+}
+
+#[test]
+fn a_marker_that_is_no_process_id_fails_the_look_at_its_process() {
+    let malformed = [
+        "self\n",
+        "\n",
+        "1 \n",
+        "01\n",
+        "-1\n",
+        "1/../self\n",
+        "1",
+        "99999999999\n",
+    ];
+    for marker in malformed {
+        let looked = std::panic::catch_unwind(|| running(marker));
+        assert!(looked.is_err(), "{marker:?} read as {looked:?}");
+    }
+    assert!(
+        running(&format!("{}\n", std::process::id())),
+        "this process reads as ended"
+    );
+    let mut child = Command::new("true").spawn().expect("true starts");
+    let reaped = format!("{}\n", child.id());
+    child.wait().expect("true is reaped");
+    assert!(!running(&reaped), "a reaped child reads as running");
 }
