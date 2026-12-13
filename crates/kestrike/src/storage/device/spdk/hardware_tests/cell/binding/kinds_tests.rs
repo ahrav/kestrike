@@ -891,33 +891,36 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
     let refused = worded(state, "ebs", &nvme_pairs).err().unwrap();
     assert_eq!(refused, "kind ebs: these entries bind nvme or hdd alone");
 
-    let measure = include_str!("../measure.rs");
-    let span = |from: &str| {
-        let body = &measure[measure.find(from).unwrap()..];
-        &body[..body.find("\n}\n").unwrap()]
-    };
-    let measured = span("\nfn measured(");
-    let at = |text: &str| measured.find(text).unwrap_or_else(|| panic!("{text}"));
-    let checked = at("return usage(\"measure runs as root in the host's PID namespace\");");
-    let called = at("match kind_gate(var, host, &inputs.state, &workload.kind, kind) {");
-    let refusal = at("Err(reason) => return usage(&reason),\n    };\n    let manifest");
-    let settled = at("settled(&inputs.state, 0)");
-    assert!(checked < called && called < refusal && refusal < settled);
-    let gate = span("\npub(crate) fn kind_gate(");
-    let made = gate
-        .find("kind(Binder::new(host, state.to_owned()))")
-        .unwrap();
-    assert!(made < gate.find("binder.attached(word)").unwrap(), "{gate}");
-    let commands = include_str!("../commands.rs");
-    let ordered = |from: &str, texts: &[&str]| {
-        let body = &commands[commands.find(from).unwrap()..];
+    let ordered = |source: &str, from: &str, texts: &[&str]| {
+        let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
         let body = &body[..body.find("\n}\n").unwrap()];
         let places: Vec<usize> = (texts.iter())
             .map(|text| body.find(text).unwrap_or_else(|| panic!("{from}: {text}")))
             .collect();
         assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{from}");
     };
+    let measure = include_str!("../measure.rs");
     ordered(
+        measure,
+        "\nfn measured(",
+        &[
+            "return usage(\"measure runs as root in the host's PID namespace\");",
+            "match kind_gate(var, host, &inputs.state, &workload.kind, kind) {",
+            "Err(reason) => return usage(&reason),\n    };\n    let manifest",
+            "settled(&inputs.state, 0)",
+        ],
+    );
+    ordered(
+        measure,
+        "\npub(crate) fn kind_gate(",
+        &[
+            "kind(Binder::new(host, state.to_owned()))",
+            "binder.attached(word)",
+        ],
+    );
+    let commands = include_str!("../commands.rs");
+    ordered(
+        commands,
         "\npub(crate) fn owner_by(",
         &[
             "let (word, _, mut shape) = exercise.kinded(&workload)?;",
@@ -930,6 +933,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         ],
     );
     ordered(
+        commands,
         "\npub(crate) fn start_by<",
         &[
             "outside_state(&exercise.base.state, &given)?;",
@@ -942,6 +946,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         ],
     );
     ordered(
+        commands,
         "\npub(crate) fn stop_by(",
         &[
             "match kind(binder(base), None) {",
@@ -1002,29 +1007,32 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
         ),
     ];
     let mut rows: Vec<(DeviceKind, Pairs, &str, Option<String>)> = Vec::new();
+    let with_eni = |pairs: &Pairs| (pairs.iter().copied()).chain([("ENI", "eni-0")]).collect();
     for (kind, own, other, crossed, unmade, why) in kinds {
         let word = kind.name();
-        let set = |pairs: &Pairs| (pairs.iter().copied()).chain([("ENI", "eni-0")]).collect();
         rows.extend([
             (kind, own.clone(), "ebs", Some(alone("ebs"))),
             (kind, own.clone(), other, Some(crossed.to_owned())),
             (kind, own.clone(), "made", Some(alone("made"))),
-            (kind, set(&unmade), "ebs", Some(eni.to_owned())),
+            (kind, with_eni(&unmade), "ebs", Some(eni.to_owned())),
             (kind, unmade, "ebs", Some(why.to_owned())),
             (kind, own, word, None),
         ]);
     }
     if std::env::var_os(KIND_GATE).is_some() {
         for (kind, pairs, word, refused) in &rows {
-            let cell = match kind {
-                DeviceKind::Nvme => Planted::new(&Record::local(), LOCAL_SERIAL, INSTANCE_STORAGE),
-                _ => Planted::new(&Record::st1(), VOLUME_SERIAL, EBS),
+            let (record, serial, identity) = match kind {
+                DeviceKind::Nvme => (Record::local(), LOCAL_SERIAL, INSTANCE_STORAGE),
+                _ => (Record::st1(), VOLUME_SERIAL, EBS),
             };
-            let before = listing(&cell.state);
+            let cell = Planted::new(&record, serial, identity);
+            record.write(&cell.state);
+            let before = (listing(&cell.state), cell.record());
+            assert!(before.1.is_some(), "{kind:?}: {word}: the planted record");
             let read = var(pairs);
-            let factory =
-                |binder| Local::of(&read, binder).map(|local| Box::new(local) as Box<dyn Steps>);
-            let gated = kind_gate(&read, cell.host.clone(), &cell.state, word, &factory);
+            let gated = kind_gate(&read, cell.host.clone(), &cell.state, word, &|binder| {
+                super::measuring(&read, binder)
+            });
             match (gated, refused) {
                 (Ok(binder), None) => {
                     assert_eq!(binder.state_dir(), cell.state, "{word}");
@@ -1034,10 +1042,13 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
                     assert_eq!(&reason, refused, "{kind:?}: {word}");
                     assert_eq!(usage(&reason), 2, "{kind:?}: {word}");
                 }
-                (gated, _) => panic!("{kind:?}: {word}: {:?}", gated.err()),
+                (gated, refused) => panic!(
+                    "{kind:?}: {word}: {:?} where {refused:?} was expected",
+                    gated.err()
+                ),
             }
             let after = (listing(&cell.state), cell.record());
-            assert_eq!(after, (before, None), "{kind:?}: {word}");
+            assert_eq!(after, before, "{kind:?}: {word}");
         }
         return;
     }
@@ -1050,9 +1061,11 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
     let scratch = Scratch::new();
     let said = scratch.path().join("said");
     let ended = gate(std::fs::File::create_new(&said).unwrap());
-    let lines: String = (rows.iter().filter_map(|row| row.3.as_ref()))
-        .map(|why| format!("measure: {why}\n{USAGE}\n"))
-        .collect();
+    let lines: String = (rows
+        .iter()
+        .filter_map(|(_, _, _, refused)| refused.as_ref()))
+    .map(|why| format!("measure: {why}\n{USAGE}\n"))
+    .collect();
     let told = std::fs::read_to_string(&said).unwrap();
     assert_eq!((ended.success(), told), (true, lines), "{ended}");
     let unwritten = gate(full_device());
@@ -3892,6 +3905,10 @@ fn each_entry_runs_its_own_command_over_its_own_factory_behind_the_two_signal_di
     let calls = [
         (
             "\nfn measure_command(",
+            "command(var, &|binder| measuring(var, binder))",
+        ),
+        (
+            "\nfn measuring(",
             "Local::of(var, binder).map(|local| Box::new(local) as Box<dyn Steps>)",
         ),
         (

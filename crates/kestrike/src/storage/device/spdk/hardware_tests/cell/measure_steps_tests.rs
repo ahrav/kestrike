@@ -3892,13 +3892,17 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
     };
     let command = body("fn measured(");
     let gate = [
-        "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
-        "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
-        "Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};letmanifest",
+        concat!(
+            "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
+            "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
+            "Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};letmanifest",
+        ),
         "settled(&inputs.state,0)",
     ];
     let places = ordered(&command, &gate);
-    assert_eq!(command[..places[3]].matches("publish").count(), 0);
+    assert_eq!(command[..places[1]].matches("publish").count(), 0);
+    let root = "usage(\"measure runs as root in the host's PID namespace\")";
+    assert_eq!(source.matches(root).count(), 1, "{root}");
     let steps = [
         "binding::without_eni(var)",
         "kind(Binder::new(host,state.to_owned()))",
