@@ -1301,7 +1301,9 @@ impl HeldDir {
     }
 
     /// When `name` identifies `dir`, `empty_dir` removes every entry of
-    /// `dir` and leaves the emptied directory at `name`.
+    /// `dir`, leaves the emptied directory at `name` and returns `true`.
+    /// It returns `false` when `name` is vacant at its open, or when the
+    /// listing of `dir` ends with `ENOENT` and `name` is vacant then.
     ///
     /// # Errors
     ///
@@ -1309,17 +1311,20 @@ impl HeldDir {
     /// directory and its entries in place and returns an error of kind
     /// `Other`. It returns [`unlisted`] when the listing of `dir` ends
     /// with `ENOENT` and `name` still identifies `dir`.
-    pub fn empty_dir(&self, name: &super::Name, dir: &SubDir) -> io::Result<()> {
+    pub fn empty_dir(&self, name: &super::Name, dir: &SubDir) -> io::Result<bool> {
         step::call(Step::Unlink, || {
             let Some(listing) = opened_known(&self.0, name.as_c_str(), dir.identity)? else {
-                return Ok(());
+                return Ok(false);
             };
             let listed = emptied(&listing, TREE_DEPTH + 1)?;
             drop(listing);
-            if listed || !named(&self.0, name.as_c_str(), dir.identity)? {
-                return Ok(());
+            if listed {
+                return Ok(true);
             }
-            Err(unlisted())
+            match named(&self.0, name.as_c_str(), dir.identity)? {
+                true => Err(unlisted()),
+                false => Ok(false),
+            }
         })
     }
 

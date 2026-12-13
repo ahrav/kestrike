@@ -2029,18 +2029,27 @@ fn a_held_removal_empties_the_directory_it_read_and_unnames_an_empty_one_alone()
         fs::remove_dir_all(&old).expect("the other directory goes");
     }
     fs::rename(&aside, &old).expect("the directory moves back");
-    held.empty_dir(&name("old"), &read)
+    let walked = held
+        .empty_dir(&name("old"), &read)
         .expect("the directory is emptied");
     assert!(
-        old.exists() && !old.join("kept").exists(),
+        walked && old.exists() && !old.join("kept").exists(),
         "the emptied directory keeps its name"
     );
     held.remove_empty(&name("old"), &read)
         .expect("the empty directory is removed");
     assert!(!old.exists(), "the directory's name");
-    held.empty_dir(&name("old"), &read)
-        .and_then(|()| held.remove_empty(&name("old"), &read))
-        .expect("a vacant name counts as emptied and as removed");
+    let vacant = (
+        held.empty_dir(&name("old"), &read)
+            .map_err(|error| error.kind()),
+        held.remove_empty(&name("old"), &read)
+            .map_err(|error| error.kind()),
+    );
+    assert_eq!(
+        vacant,
+        (Ok(false), Ok(())),
+        "the emptying and the removal of a vacant name: no walk, and no error"
+    );
 }
 
 #[test]

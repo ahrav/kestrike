@@ -596,7 +596,9 @@ fn unbacked(
 ) -> io::Result<()> {
     let old = entry("corpus.old");
     if !emptied {
-        root.empty_dir(&old, backup)?;
+        if !root.empty_dir(&old, backup)? {
+            return Ok(());
+        }
         let owed = Some(Backup::Emptied(backup.identity().1));
         written(root, Swap::Kept { kept, backup: owed })?;
     }
@@ -740,21 +742,25 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         ));
     };
     let stood = Some(original.identity());
+    let restored = Swap::Original(original.identity().1);
     unmoved(&held, &current, stood)?;
     if named(&candidate)? != install {
+        written(&held, restored)?;
         settled_behind(&held, stood, None)?;
         return Err(foreign("corpus.new"));
     }
     held.moved(&current, &old)?;
     unmoved(&held, &old, stood)?;
-    let install_moved = match named(&candidate)? == install {
-        true => held.moved(&candidate, &current),
-        false => Err(foreign("corpus.new")),
+    let install_moved = match named(&candidate) {
+        Ok(found) if found == install => held.moved(&candidate, &current),
+        Ok(_) => Err(foreign("corpus.new")),
+        Err(unread) => Err(unread),
     };
     if let Err(failed) = install_moved {
         unmoved(&held, &old, stood)?;
         if held.moved(&old, &current).is_ok() {
             unmoved(&held, &current, stood)?;
+            written(&held, restored)?;
             settled_behind(&held, stood, None)?;
         }
         return Err(failed);
@@ -772,6 +778,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
         unmoved(&held, &old, stood)?;
         held.exchanged(&current, &old)?;
         unmoved(&held, &current, stood)?;
+        written(&held, restored)?;
         unmoved(&held, &old, found)?;
         match held.moved(&old, &candidate) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
@@ -786,8 +793,8 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let kept = merged.identity().1;
     let backup = Some(Backup::Filled(original.identity().1));
     written(&held, Swap::Kept { kept, backup })?;
-    unmoved(&held, &current, install)?;
     unmoved(&held, &old, stood)?;
+    unmoved(&held, &current, install)?;
     unbacked(&held, kept, &original, false)?;
     settled_behind(&held, install, None)
 }

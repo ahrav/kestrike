@@ -1224,7 +1224,10 @@ fn restrict_limit(resource: libc::__rlimit_resource_t, soft: u64, hard: u64) -> 
 }
 
 pub(crate) fn controller_file_limit() -> io::Result<u64> {
-    let mut limit = limits(libc::RLIMIT_FSIZE)?;
+    let mut limit = limits(libc::RLIMIT_FSIZE as u64)?;
+    if limit.rlim_cur > limit.rlim_max {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
     if limit.rlim_cur < limit.rlim_max {
         limit.rlim_cur = limit.rlim_max;
         crate::step::call(crate::step::Step::Limits, || {
@@ -1236,15 +1239,9 @@ pub(crate) fn controller_file_limit() -> io::Result<u64> {
 }
 
 fn hard_limit(resource: u64) -> io::Result<u64> {
-    let resource = resource
-        .try_into()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     Ok(limits(resource)?.rlim_max)
 }
 
-/// The kernel writes a soft limit at or below the hard limit, so a
-/// limit query that returns 0 with this pair in its output produced an
-/// invalid result.
 const UNWRITTEN: libc::rlimit = libc::rlimit {
     rlim_cur: libc::RLIM_INFINITY,
     rlim_max: 0,
@@ -1252,19 +1249,23 @@ const UNWRITTEN: libc::rlimit = libc::rlimit {
 
 /// # Errors
 ///
-/// `limits` returns `EIO` when the query returns 0 and its output holds
-/// a soft limit above the hard limit, as [`UNWRITTEN`] does.
-fn limits(resource: libc::__rlimit_resource_t) -> io::Result<libc::rlimit> {
+/// `limits` returns `InvalidInput` for a `resource` outside the C
+/// library's resource type, and `EIO` when the query returns 0 and its
+/// output equals [`UNWRITTEN`].
+fn limits(resource: u64) -> io::Result<libc::rlimit> {
+    let resource = resource
+        .try_into()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid limit resource"))?;
     crate::step::call(crate::step::Step::Limits, || {
         let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
         result(unsafe { libc::getrlimit(resource, &mut limit) })?;
-        ordered(limit)
+        overwritten(limit)
     })
 }
 
-fn ordered(limit: libc::rlimit) -> io::Result<libc::rlimit> {
-    if limit.rlim_cur > limit.rlim_max {
+fn overwritten(limit: libc::rlimit) -> io::Result<libc::rlimit> {
+    if (limit.rlim_cur, limit.rlim_max) == (UNWRITTEN.rlim_cur, UNWRITTEN.rlim_max) {
         return Err(io::Error::from_raw_os_error(libc::EIO));
     }
     Ok(limit)
@@ -2609,13 +2610,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_limit_pair_is_one_the_kernel_wrote_where_its_soft_limit_is_at_most_its_hard_one() {
+    fn a_limit_pair_is_refused_where_it_is_the_pair_the_query_s_storage_held() {
         let hard = |soft, hard| {
             let pair = libc::rlimit {
                 rlim_cur: soft,
                 rlim_max: hard,
             };
-            super::ordered(pair)
+            super::overwritten(pair)
                 .map(|pair| pair.rlim_max)
                 .map_err(|error| error.raw_os_error())
         };
@@ -2625,19 +2626,13 @@ pub(crate) mod tests {
                 hard(0, 0),
                 hard(1, 2),
                 hard(unlimited, unlimited),
+                hard(11, 10),
                 hard(super::UNWRITTEN.rlim_cur, super::UNWRITTEN.rlim_max),
-                hard(2, 1),
             ),
-            (
-                Ok(0),
-                Ok(2),
-                Ok(unlimited),
-                Err(Some(libc::EIO)),
-                Err(Some(libc::EIO))
-            ),
-            "the hard limit of a pair of zeros, of an ordered pair, of an unlimited pair, of \
-             the pair a query's storage holds ahead of the call, and of a soft limit above \
-             the hard one"
+            (Ok(0), Ok(2), Ok(unlimited), Ok(10), Err(Some(libc::EIO))),
+            "the hard limit of a pair of zeros, of an ordered pair, of an unlimited pair, of a \
+             soft limit one above the hard one, and of the pair a query's storage holds ahead \
+             of the call"
         );
     }
 

@@ -1255,7 +1255,8 @@ A run goes through these steps:
    or a swap's removals, the recorded directory at `corpus/` is kept
    and the recorded backup at `corpus.old/` removed. That record holds
    `kept <inode>` and, for the backup, `backup <inode>` until the
-   backup is emptied and `emptied <inode>` from then until its `rmdir`:
+   backup is emptied and `emptied <inode>` from then on, ahead of the
+   backup's `rmdir`, until the record is removed or written again:
    under an `emptied` line a start removes the directory of that inode
    at `corpus.old/` only where it holds no entry and ends the run with
    exit 4 where it holds one, so a directory that gets the removed
@@ -1285,19 +1286,26 @@ A run goes through these steps:
    Where no record stands, or the record names the merged directory and
    the corpus it replaced and admits the directories the start read, a
    start writes a record of the one directory it keeps ahead of an exit
-   4 behind its reads of the three names, and ahead of a restore. It
-   writes `kept <inode>`, with a `backup` line for another directory at
-   `corpus.old/`, where it read that directory at `corpus/` and then
-   reads it at a second corpus name or cannot open it. It writes
-   `original <inode>` where it reads its backup at `corpus.old/` and at
-   `corpus.new/`, where the backup it restores does not open, and, on a
-   root with `corpus/` alone and no record, where its read of `corpus/`
-   ahead of going on fails or gives another entry. Later starts then
-   end with exit 4 until the recorded directory stands where its record
-   admits it, or the root is released. A start whose read of one of the
-   three names fails writes no record. A swap writes the record of its
-   removals once it has read the merged directory at `corpus/` behind
-   its second rename, ahead of its further reads. A symlink in the
+   4 behind its reads of the three names, and ahead of a restore. Where
+   it read a directory at `corpus/`, it writes `kept <inode>` of that
+   directory, with a `backup` line for another directory at
+   `corpus.old/`, once it reads one directory at two of the three names
+   or cannot open the corpus. Where it read no directory at `corpus/`,
+   it writes `original <inode>` of its backup once it reads the backup
+   at `corpus.old/` and at `corpus.new/` or cannot open it. On a root
+   with `corpus/` alone and no record, it writes `original <inode>`
+   where its read of `corpus/` ahead of going on fails or gives another
+   entry. A later start goes on only where the recorded directory stands
+   where its record admits it: under `kept`, at `corpus/` beside a
+   vacant `corpus.old/` or the recorded backup, and it then removes a
+   directory at `corpus.new/`. Every other root ends with exit 4 until
+   it is released. A start whose first lookup of one of the three names
+   fails writes no record and leaves a standing record as it is. A swap
+   writes the record of its removals once it has read the merged
+   directory at `corpus/` behind its second rename, ahead of its further
+   reads, and reads `corpus/` last ahead of emptying the backup. A swap
+   that puts the corpus it replaced back writes `original <inode>` once
+   it reads that corpus at `corpus/`. A symlink in the
    root's path that admission did not refuse with exit 2, because it
    took a component's place behind the claim, ends the run with exit 4
    at the start's open of the root. To release a root held on its
