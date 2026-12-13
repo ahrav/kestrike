@@ -32,7 +32,7 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
     // SAFETY: `disposition` is `SIG_DFL` or `SIG_IGN` by the assertion above, so `signal` installs no
     // handler function in the child. The hook calls `signal`, `sigemptyset`, `sigaddset` and
     // `sigprocmask`, which are
-    // async-signal-safe, and `getrlimit` and `setrlimit`, each a single system call in the C library
+    // async-signal-safe, and `getrlimit64` and `setrlimit64`, each a single system call in the C library
     // that takes no lock and allocates nothing. It reads values it captured and writes its own locals.
     unsafe {
         command.pre_exec(move || {
@@ -50,12 +50,12 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
                 return Err(io::Error::last_os_error());
             }
             if let Some(soft) = soft {
-                let mut limits: libc::rlimit = std::mem::zeroed();
-                if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limits) != 0 {
+                let mut limits: libc::rlimit64 = std::mem::zeroed();
+                if libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limits) != 0 {
                     return Err(io::Error::last_os_error());
                 }
                 limits.rlim_cur = soft;
-                if libc::setrlimit(libc::RLIMIT_FSIZE, &limits) != 0 {
+                if libc::setrlimit64(libc::RLIMIT_FSIZE, &limits) != 0 {
                     return Err(io::Error::last_os_error());
                 }
             }
@@ -72,15 +72,15 @@ fn full() -> Vec<u8> {
 /// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
 /// before it writes.
 pub(crate) fn soft_file_size_at_least(bytes: u64) {
-    let mut bounds = libc::rlimit {
+    let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    // SAFETY: `getrlimit64` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
     assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= bytes,
+        bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= bytes,
         "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
         bounds.rlim_cur
     );

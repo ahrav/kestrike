@@ -319,11 +319,10 @@ cases that send the tool a stop signal it reads `EPOCHREALTIME`, which `bash` ho
 end half a second behind the signal; under an older `bash` that stand-in suite does not end, and those
 cases fail at their limit of 120 seconds.
 The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_lane_*` beside it run
-`scripts/rust-lane.sh` over stand-ins. The lane script starts the `python3` of the host's `PATH` for its
-quarantine lane's inline program, so a case that reaches it fails on a host without the interpreter. It
+`scripts/rust-lane.sh` over stand-ins. The lane script starts no interpreter. It
 reads its declarations and a build's messages through the tools `json-field` and `lane-read`, credits a
-fuzz run through `fuzz-credit` and writes a scan's and a lane's summary through `lane-summary`
-([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
+fuzz run through `fuzz-credit`, writes a scan's and a lane's summary through `lane-summary` and runs
+the quarantine lane through `lane-quarantine` ([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
 launcher, the cases of `rust_lane_hosts.rs`, `rust_lane_native.rs` and `rust_lane_checker_tools.rs` that
 run a copy of the script in a root of their own link the checkout's launcher into that root, and the stand-in
 `bash` of `rust_lane_quint.rs` starts the tools' binary that `crates/kestrike-tools/tests/rust_lane/tool.rs`
@@ -337,9 +336,9 @@ event, and compares them with the lanes and profiles the workflow's text selects
 `Obligation receipt and credit` step starts `verify-receipts` through that launcher. The ASan, QEMU,
 workspace and qualified fixtures require the step's literal `bash scripts/tool.sh ` prefix and run
 its arguments against the lane's evidence with the `kestrike-tools` binary Cargo built for the
-integration tests. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` start the host's `python3` for the
-quarantine lane's own inline program, which starts the tool `select-tests` through the case's launcher; they fail on a host
-without the interpreter and lose that start with the port of the lane's program.
+integration tests. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` start the
+quarantine lane's tool `lane-quarantine` through the case's launcher, which starts the tools `select-tests` and
+`reproduce-test` through that launcher in turn; they start no interpreter.
 The lane's lines also start the tool `peak-rss` through the launcher, which the cases
 of `rust_lane_build.rs`, `rust_lane_held.rs` and `rust_lane_suite.rs` reach through the lane's step
 `tool`, its build steps, its hold probe and its bounds; `crates/kestrike-tools/tests/rust_lane/tool.rs`
@@ -564,7 +563,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/qualified_envelope/records.rs` | `crates/spdk-sys/native/select.rs` | Which lines of an install record are its controlled build's lineage: a line that starts with one of `Source: `, `Patches: `, `Build inputs: `, `Compilers: `, `Configure: ` and `Archive: `, which `LINEAGE_LINE` of the Rust module matches at a line's start and which `LINEAGE` and `ARCHIVE` of `crates/spdk-sys/native/select.rs` hold as prefixes. `crates/spdk-sys/native/install.sh` writes the six lines into the record. `lineage` of the Rust module takes a record that holds one such line as one with a lineage and names it by the SHA-256 of the record's bytes, else by `unrecorded`; `select.rs` parses the values of the same lines. The two files share the six prefixes and no rule for a line's start: the Rust module takes `\r\n`, a lone `\r` and `\n` as line ends, where `select.rs` splits at `\n` alone, so for a prefix behind a lone `\r` the Rust module names the record by its digest where `select.rs` reads no lineage line. A change to the set of prefixes changes both files. |
 | `crates/kestrike-tools/src/qualified_envelope/records.rs` | `scripts/rust-lane.sh` | The lineage identity of an install record: `native_identity` of `scripts/rust-lane.sh` sets `NATIVE_LINEAGE` to the SHA-256 of the record's bytes where `grep -E` finds a line that starts with `Source: `, `Patches: `, `Build inputs: `, `Compilers: `, `Configure: ` or `Archive: `, and `lineage` of the Rust module refuses a run whose `--lineage` is another value than that digest, or than `unrecorded` where no such line stands. The two files share the six prefixes and the SHA-256 of the record's bytes, and no rule for a line's start: `grep` starts a line behind `\n` alone, where the Rust module also starts one behind a lone `\r`, so for a record whose lineage line stands behind a lone `\r` the lane passes `unrecorded` and the Rust module refuses it with `the record is stale` and writes no envelope. The lane passes `NATIVE_LINEAGE` as the run's lineage, so the two definitions change together. |
 | `crates/kestrike-tools/src/scan_barriers/command.rs` | `scripts/rust-lane.sh` | The four calls of the lane `barriers` and what it reads of them: `limits` (its lines, into the step summary), `select --cargo-json FILE` (the one line it prints, the executable the lane runs and scans, and a nonzero exit as a failed lane), `identity --cargo-json FILE --target-features LIST --pins FILE --output FILE` (a nonzero exit as a failed lane) and `scan --executable PATH --output FILE --demangler CMD --identity FILE --extents FILE` (the exit, and the report's `credited`, `executable`, `sha256`, `reason`, each entry of `sites` with its `site`, `verdict`, `symbol`, `address`, `size`, `barriers`, `reason` and `calls`, and `identity` with `revision` and `ci`, which the lane's start of `lane-summary barriers` prints from the report: `barriers` of `crates/kestrike-tools/src/tools/lane_summary/scans.rs` reads those members). The cases of `crates/kestrike-tools/src/scan_barriers/command_tests.rs` hold the tool's side of the calls; no test holds the lane's words of them or joins the lane to the built tool. |
-| `crates/kestrike-tools/src/test_run/command.rs` | `scripts/rust-lane.sh` | The quarantine lane's reading of a registry row's recipe: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line. The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
+| `crates/kestrike-tools/src/test_run/command.rs` | `crates/kestrike-tools/src/tools/lane_quarantine/rows.rs` | The quarantine lane's reading of a registry row's recipe, which `quarantine` of the lane script starts as `bash scripts/tool.sh lane-quarantine <evidence> <summary>`: the opening words `bash scripts/tool.sh reproduce-test`, optionally behind exactly the lane's three words `RUSTUP_TOOLCHAIN=<STABLE> CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`; the query `--registry-key`, which the lane starts as those three words, `--registry-key` and the recipe's other words, and whose answer it credits only at exit 0 with an empty standard error and one JSON object of the keys `target`, `id` and `reported` followed by a line feed: `target` and `id` compared with the row's, and the `reported` text of the run's exit the opening words of the verdict a reported row needs; and the `artifact: ` line of the run's standard error and the `artifact.json` it names, which the lane reads for the summary's executable line (`recipe` and `key` of the second module, and `Run::row` of `lane.rs` beside it). The cases of `crates/kestrike-tools/tests/rust_lane/quarantine.rs` hold the pair. |
 | `crates/kestrike-tools/src/test_run/run.rs` | `scripts/rust-lane.sh` | The codegen units of a release run's children: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports for its loom lane and `release_units` sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in the environment a release run is made over. The case `the_release_count_is_the_lane_scripts_count` of `crates/kestrike-tools/src/test_run/run_tests.rs` reads the lane script's one line `LIBRARY_TEST_UNITS=<n>` and fails where the two differ. |
 | `crates/kestrike-tools/src/tools/kind_receipt/mod.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding_tests.rs` | The words of the tool `kind-receipt` that the measurement cell's recipe `start-commit-recipe.md` starts through the launcher: `seed <kind> <commit> <lock digest> <listing digest>` and `check <kind>`, which `run` of the Rust module takes, and which `SEEDING`, `HOLD` and the reader's pinned line of the case file hold the recipe's lines to. The case file runs those lines over a stand-in launcher that records its arguments. `each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_words_it_takes` of `crates/kestrike-tools/tests/kind_receipt.rs` runs each distinct line of the recipe on the built tool: the seeding writes the receipt's three lines, each check passes them and each refuses a replaced listing. |
 | `crates/kestrike-tools/src/tools/lane_read/command.rs` | `scripts/rust-lane.sh` | The words of the tool `lane-read` that the lane script starts and what it reads of each answer: `loom-modules` (one JSON array, into the job's output and the summary), `build-record FILE` and `check-record FILE` (one path, and a nonzero exit as a failed step with the answer's line as its reason), `qualified LANE HARNESS` (lines: the crate, the target, `--ignored` or an empty line, the harness, then the tests), `isa LANE` (the architecture, then the features, split at spaces), `loom-crate MODULE` (one name), `test-executable FILE` (one path, or an empty line as no unique executable), `miri-controls` (a test, a tab and a diagnostic on each line), `verus FILE` (four words), `tlc-urls FILE` (two words), `tlc-digests FILE` (the lines `sha256sum --check` reads), `tlc-prefix FILE`, `quint-apalache FILE` and `quint-prefix FILE` (one name each), `quint-archives FILE` (a file name, a digest and a URL on each line), `fuzz-seconds LANE` (four numbers), `worker-executables FILE` (paths, of which the lane takes the last), `other-features WHOLE PART` (one line of package lines joined by `; `, where a line that is not empty fails the lane with those packages, and a nonzero exit fails the lane with the answer's line as its reason) and `unheld FILE` (nothing, and a nonzero exit fails the lane with the answer's line as its reason, the run's exit status behind it). The word `unheld` reads the lane script's own text: the declaration `MOUNT_CASE` as the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case, which `mount_cases` of `crates/kestrike-tools/src/verify_receipts/unheld.rs` parses for the word and for the credit of a workspace receipt alike. The case `tools::lane_read::tests::each_word_the_lane_script_starts_is_one_the_tool_serves` reads the lane script's starts and fails for a word outside the tool's table or a start with another count of operands; no test holds what the lane does with an answer beyond the lane cases that reach the line. |
@@ -821,8 +820,10 @@ fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
 test executable, Linux 6.9 for the cases of `restart::watcher::tests` that end a role, and a kernel
 that lets its user make a user namespace (`unshare` with `CLONE_NEWUSER`) for the third run of
-`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit`; a test process that holds
-`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that run with no namespace
+`a_send_waits_while_the_descriptors_in_flight_exceed_the_sender_s_limit` and for
+`tools::lane_quarantine::tests::a_node_named_unknown_gives_the_heading_an_empty_word`, which sets the
+node name of a UTS namespace it makes with the user namespace; a test process that holds
+`CAP_SYS_ADMIN` and `CAP_SYS_RESOURCE` in its effective set starts that third run with no namespace
 ([Adding a tool](#adding-a-tool) states the arrangement). The read of which standard streams stood closed at the start
 (`closed_at_start`) is the Linux read, so no other target is covered for it.
 `chaos-receipt-replay` writes `chaos-receipt-replay: the replay runs on Linux alone` on standard
@@ -1203,11 +1204,14 @@ deadline. It opens a process descriptor after launch
 and uses that descriptor to poll, signal and reap the direct child. If the open fails, or the
 kernel refuses the descriptor's signal while the child is unreaped, the supervisor kills and
 reaps the child by its process ID. Behind a signal the kernel takes, the supervisor sends no
-second signal. Where the kernel's `waitid` takes no process descriptor, or the descriptor's wait
-fails with an error other than `ESRCH` or `ECHILD`, which count as the child's reap, the
-supervisor polls for the killed child's reap by its process ID within the five seconds the reap
-has from the signal. It reports a failed descriptor wait once the
-child is reaped, and that failure joined to the reap's failure or timeout otherwise. On error, a
+second signal, and the descriptor's wait can fail in three ways. `ESRCH` or `ECHILD` counts as
+the child's reap. `EINVAL` or `ENOSYS`, which a kernel whose `waitid` takes no process descriptor
+returns, makes the supervisor poll for the killed child's reap by its process ID and report the
+result of that reap alone. Every other error is kept: the supervisor makes no further descriptor
+wait, polls for the reap by the process ID, and reports the kept error once the child is reaped,
+and that error joined to the reap's failure or timeout otherwise. Each poll for a reap, the one
+behind a refused signal included, runs for five seconds from its start and then makes one more
+wait, and a reap that wait finds counts. On error, a
 direct-child reap and a bounded worker join can follow the deadline.
 
 The runner searches the child's `PATH` for `java`. A candidate that fails with `ENOENT`, `ENOTDIR`,
@@ -2052,6 +2056,7 @@ bash scripts/tool.sh fuzz-credit target RECORD LOG TARGET SEEDS RUNS
 bash scripts/tool.sh lane-summary barriers REPORT SUMMARY CODE
 bash scripts/tool.sh lane-summary tag-compare REPORT SUMMARY CODE
 bash scripts/tool.sh lane-summary report LANE EVIDENCE MODULE
+bash scripts/tool.sh lane-quarantine EVIDENCE SUMMARY
 ```
 
 The lane script reads its declarations, a judge's report and a build's messages through the first two tools,
@@ -2190,6 +2195,50 @@ The three commands start as the crate's other children start: `git`, `bash` and 
 along this process's `PATH` by one start a candidate, each name of the environment is handed once with
 its first value, and a candidate the kernel refuses with `ENOEXEC` fails the start, which ends the
 summary with exit 1, where the program tried the next entry.
+
+### The quarantine lane
+
+`lane-quarantine EVIDENCE SUMMARY` is the quarantine lane. It starts
+`bash scripts/tool.sh select-tests registry` from the working directory and takes the rows of class
+`flaky-quarantine`, in the registry's order. Where the selector exits nonzero, writes to standard error
+or prints another document than a registry, it appends `### Quarantine: red` with the reason to
+`SUMMARY`, prints the reason behind `::error::` and exits 1. It then appends the heading: the count of
+rows, the host's name and machine with the line `rustc --version` prints, the registry's policy gaps
+that name a row of the lane, and one line for each row of another cfg whose target and test an ordinary
+row names too, which runs through that ordinary row. Each other row runs where its cfg is `ordinary`,
+its recipe opens with `bash scripts/tool.sh reproduce-test`, optionally behind exactly
+`RUSTUP_TOOLCHAIN=$STABLE CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and the
+reproducer's `--registry-key` query answers with the row's own target and test; any other row gets a
+`not run` line and is red as an unusable recipe. A run is the recipe's command with
+`--artifacts EVIDENCE/reproduce --run-id RUN --lane quarantine` behind it, started with SIGINT and
+SIGTERM at their default actions and, for a pinned recipe, with the three variables set. The tool
+appends the run's two streams to `EVIDENCE/reproduce.log`, appends the row's verdict line, the last line
+of the run's standard output with its exit, and, where the run's standard error names an artifact
+record that holds an executable, a line of the executable and its attempts. A row is red where the
+verdict does not open with the words the key query reports for the run's exit. The tool prints one
+`::error::` line for each red row and exits 1 where one is red, and 0 otherwise.
+
+It exits 1 with `lane-quarantine: <reason>` on standard error, and the summary's lines so far in place,
+where the inline program ended in a traceback: a row without `cfg`, `target` or `id`, a registry without
+`policy_gaps`, an environment without `STABLE`, a command that cannot start, an artifact outside
+`EVIDENCE`, and an artifact record of another form than the executable line reads. A command line of
+another form exits 2 with the usage, and a failed write to a standard stream exits 120. The case
+`tools::lane_quarantine::tests::each_recorded_lane_ends_as_the_program_did_and_leaves_its_files` compares
+the tool's ending, the summary, the log and a stand-in launcher's record of its starts with 114 rows
+recorded from the inline program under Python 3.9.25, and the cases of
+`crates/kestrike-tools/tests/rust_lane/quarantine.rs` run the lane over the tools `select-tests` and
+`reproduce-test` themselves. Two differences stand beside those of
+[The lane's reads](#the-lanes-reads). The lane's commands start as the crate's other children start: a
+program named without a `/`, as `bash` and `rustc` are, is searched along this process's `PATH`, one
+candidate path a try in the order of the entries, each name of the environment is handed once with its
+first value, and a candidate the kernel refuses with `ENOEXEC` fails the start, where the program tried
+the next entry. The selector, `rustc` and a row's key query start through `git::spawned`. A row's run
+starts through `defaulted` of `crates/kestrike-tools/src/tools/lane_quarantine/host.rs`, which registers
+the hook of `process::exec_last` behind the hook that sets the two signals, so the run's search tries
+the same candidates in the same order. A SIGINT that reaches the tool itself ends it at once by the
+signal's default action, where the interpreter killed the run it was waiting for and ended with a
+traceback; a lane started with the signal ignored keeps it ignored in the tool and at its default in
+the run, as the program did.
 
 ## The tool cargo-config
 
