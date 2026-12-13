@@ -2219,8 +2219,15 @@ another form exits 2 with the usage, and a failed write to a standard stream exi
 the tool's ending, the summary, the log and a stand-in launcher's record of its starts with 114 rows
 recorded from the inline program under Python 3.9.25, and the cases of
 `crates/kestrike-tools/tests/rust_lane/quarantine.rs` run the lane over the tools `select-tests` and
-`reproduce-test` themselves. One difference stands beside those of
-[The lane's reads](#the-lanes-reads): a SIGINT that reaches the tool itself ends it at once by the
+`reproduce-test` themselves. Two differences stand beside those of
+[The lane's reads](#the-lanes-reads). The lane's commands start as the crate's other children start: a
+program named without a `/`, as `bash` and `rustc` are, is searched along this process's `PATH`, one
+candidate path a try in the order of the entries, each name of the environment is handed once with its
+first value, and a candidate the kernel refuses with `ENOEXEC` fails the start, where the program tried
+the next entry. The selector, `rustc` and a row's key query start through `git::spawned`. A row's run
+starts through `defaulted` of `crates/kestrike-tools/src/tools/lane_quarantine/host.rs`, which registers
+the hook of `process::exec_last` behind the hook that sets the two signals, so the run's search tries
+the same candidates in the same order. A SIGINT that reaches the tool itself ends it at once by the
 signal's default action, where the interpreter killed the run it was waiting for and ended with a
 traceback; a lane started with the signal ignored keeps it ignored in the tool and at its default in
 the run, as the program did.

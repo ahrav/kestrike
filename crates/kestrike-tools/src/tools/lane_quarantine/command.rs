@@ -6,6 +6,7 @@ use std::path::Path;
 use super::NAME;
 use super::host::{Host, names, started};
 use super::lane::quarantine;
+use crate::environ::Environ;
 use crate::tools::json_field::document::{Stop, finish};
 
 pub const USAGE: &str = "usage: lane-quarantine EVIDENCE SUMMARY";
@@ -27,10 +28,11 @@ pub fn answer(args: &[OsString], host: &Host<'_>) -> Result<String, Stop> {
 /// process's environment and the commands of its `PATH` as the lane's surroundings.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let top = Path::new(".");
+    let environ: Environ = std::env::vars_os().collect();
     let host = Host {
         top,
         env: &|name| std::env::var_os(name),
-        start: &|start| started(top, start, None),
+        start: &|start| started(top, &environ, start),
         names: &names,
     };
     finish(NAME, || answer(args, &host))
