@@ -12,8 +12,7 @@
 //! The [`Lane`] stands until the case's last assertion: its drop ends each process that still
 //! carries the case's marker.
 //!
-//! A kernel that refuses the trace of the shell leaves a case unjudged: the case prints the
-//! refusal and returns.
+//! The test reports a kernel refusal to trace the lane's shell as a failure.
 //!
 //! The entry compiles for Linux with glibc, the targets of the pre-push cases' `try_trace` and
 //! `trace`, through which the helper makes its trace requests.
@@ -43,23 +42,20 @@ const RECORDER: &str =
 /// command.
 const WAITING: &str = "bash -c 'setsid \"$1\" & wait' bash \"$1\" &\nwait";
 
-/// `reaped` runs the helper on `step` and returns the command's id once the shell has its
-/// `SIGTERM` at the reap of the tool. Where the kernel refused the trace, `reaped` prints the
-/// refusal and returns `None`.
+/// `reaped` returns the command's PID when the stop reaches the shell as the shell reaps the tool.
 ///
 /// # Panics
 ///
-/// `reaped` panics with the helper's error.
+/// `reaped` panics with the helper's error, and with the kernel's refusal of the trace.
 fn reaped(
     lane: &Lane,
     step: &mut Step,
     stop: impl FnOnce(&Pinned) -> Result<(), String>,
-) -> Option<libc::pid_t> {
+) -> libc::pid_t {
     match stop_as_the_shell_s_wait_takes_the_tool_s_exit(lane, step, stop) {
-        Ok(Stop::AtTheReap(command)) => Some(command),
+        Ok(Stop::AtTheReap(command)) => command,
         Ok(Stop::Refused(refusal)) => {
-            println!("skipped: this host's kernel refuses a trace of the lane's shell: {refusal}");
-            None
+            panic!("this host's kernel refuses a trace of the lane's shell: {refusal}")
         }
         Err(failure) => panic!("{failure}"),
     }
@@ -103,9 +99,7 @@ fn a_stop_that_reaches_the_shell_as_its_wait_takes_the_tool_s_exit_ends_the_lane
         Ok(true) => Ok(()),
         sent => Err(format!("the tool {} takes SIGTERM: {sent:?}", tool.pid)),
     };
-    let Some(command) = reaped(&lane, &mut step, to_the_tool) else {
-        return;
-    };
+    let command = reaped(&lane, &mut step, to_the_tool);
     let status = step.ended_within(HANG).expect("the lane did not stop");
     assert_eq!(status.code(), Some(143), "{status}");
     assert_eq!(lane.read("evidence/exit.txt"), "143\n");
@@ -139,9 +133,7 @@ fn a_step_s_limit_that_reaches_the_shell_as_its_wait_takes_the_tool_s_exit_leave
         signal(limited, libc::SIGALRM);
         Ok(())
     };
-    let Some(command) = reaped(&lane, &mut step, at_the_limit) else {
-        return;
-    };
+    let command = reaped(&lane, &mut step, at_the_limit);
     let status = step.ended_within(HANG).expect("the step did not end");
     lane.assert_no_remaining_processes(HANG, "timed-out step");
     assert!(
