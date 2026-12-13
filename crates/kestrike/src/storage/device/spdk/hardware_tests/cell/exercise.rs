@@ -17,14 +17,18 @@ use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
-The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. Two compositions of the owner stand, each reached by its own cases: the
-fixture owner of the cases cell::commands::owner and start, whose open records name fixture and harness, and
-the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover, bring-up
-and serve under the test build's gate over the soak store, whose open records name gated and store. Each pair
-of words names the boundary of one volume on one host. fill, stop and check serve both and read the owner from
-the open record; where the last start left none, fill and check name the owner of its gated start's record
-cell-gated.<ordinal>.
+The owner runs from the kestrike test build; no shipped binary serves here. Two compositions of the owner
+stand, each reached by its own cases: the fixture owner of the cases cell::commands::owner and start, which
+runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,
+and the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover,
+bring-up and serve under the test build's gate over the soak store, whose open records name gated and store.
+Each pair of words names the boundary of one volume on one host. fill, stop and check serve both and read the
+owner from the open record; where the last start left none, fill and check name the owner of its gated
+start's record cell-gated.<ordinal>. The gated cases exit 2 ahead of the launch where their sizing refuses
+the pattern, the workload's largest class or a class under eight bytes, and the default key count is always
+refused there. A gated owner's state directory holds a host-local record of the fixture pair for this
+instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, check
+exits 2 where cell-gated.<ordinal> is absent, malformed or names another owner.
 Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
@@ -109,8 +113,8 @@ Optional:
                              is refused
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
   KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the
-                             event's inputs and judge the cycle with no rule of 4 to 7; every command
-                             refuses another word with exit 2
+                             event's inputs and judge the cycle with no rule of 4 to 7; start, the owner,
+                             fill and check refuse another word with exit 2, and stop reads no arm
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or

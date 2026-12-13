@@ -744,6 +744,27 @@ fn the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_an
 }
 
 #[test]
+fn a_gated_start_given_another_arm_word_exits_2_ahead_of_its_launch() {
+    let mut cycle = custody::Cycle::new();
+    cycle
+        .vars
+        .insert("KESTRIKE_CELL_ARM".to_owned(), "events".to_owned());
+    let host = super::super::cell::binding::Host::system();
+    let launched = Cell::new(0);
+    let started = super::commands::start_under(
+        &cycle.var(),
+        (super::super::cell::commands::own_euid(), (0, &host)),
+        &super::commands::ebs,
+        |_| -> Lingering { panic!("a refused arm makes no units") },
+        |_, _, _, _, _, _| {
+            launched.set(launched.get() + 1);
+            7
+        },
+    );
+    assert_eq!((started, launched.get()), (2, 0));
+}
+
+#[test]
 fn the_control_arm_reads_a_successor_s_peer_variables() {
     let setup = owner_setup();
     let state = setup.state.to_str().unwrap().to_owned();
