@@ -1810,9 +1810,17 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let (instance, boot) = mappings.pair();
     let host = made_host(&scratch.path().join("now"), instance, boot);
     let (held, _) = mappings.standing(Check::Current).unwrap();
+    std::fs::write(state.join("probe"), b"held").unwrap();
+    let (aside, at) = (scratch.path().join("aside"), state.clone());
     let read_in = std::cell::RefCell::new(None);
+    // Only the locked directory contains `probe`, so reading `held` during the swap confirms the reader's path still reaches that directory.
     let read = |state: &Path, _: &str| {
-        read_in.replace(Some(state.to_owned()));
+        std::fs::rename(&at, &aside).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        let reached = std::fs::read(state.join("probe")).ok();
+        std::fs::remove_dir(&at).unwrap();
+        std::fs::rename(&aside, &at).unwrap();
+        read_in.replace(Some((state.to_owned(), reached)));
         Ok(())
     };
     let start = |nvme: &Recorded| Ok(nvme.clone());
@@ -1825,10 +1833,15 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let (lock, _) = began.unwrap().unwrap();
     let locked = std::fs::canonicalize(&state).unwrap();
     assert_ne!(given, locked);
-    let read = read_in
-        .take()
-        .map(|read| std::fs::canonicalize(read).unwrap());
-    assert_eq!(read, Some(locked.clone()));
+    let (read, reached) = read_in.take().unwrap();
+    assert_eq!(std::fs::canonicalize(read).unwrap(), locked);
+    if include_str!("binding.rs") != include_str!("binding_start.rs") {
+        let held = Some(b"held".to_vec());
+        assert_eq!(
+            reached, held,
+            "the reader's path reaches the locked directory"
+        );
+    }
     assert_eq!(held_dir(&lock, &given), Err(private()));
     std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
     assert_eq!(held_dir(&lock, &given), Ok(locked));
