@@ -195,7 +195,7 @@
 //!   The check counts the census reservations, the debts and the plan's own charges against the host's free
 //!   slots. A credited candidate passes when the free slots cover that count. Any other candidate needs one
 //!   more slot for its own attach. With no debt on its host, the candidate passes on its recovery slot alone
-//!   (HEADROOM).
+//!   (HEADROOM). Every candidate needs a free recovery slot.
 //!   End, by evidence: a debt ends when the host's report counts the attachment, on the second of two reports of
 //!   the host from one boot, the second of a later sequence, each with a known attachment gauge and an entry of
 //!   the volume, in any role. A host seals an attached volume's entry in the report that carries its gauges, and

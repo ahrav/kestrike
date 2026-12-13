@@ -20,6 +20,7 @@ use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 
 use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
+use super::survey::state_of;
 use super::world::{AttachFault, Provisioner, UNITS};
 
 pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
@@ -3853,13 +3854,6 @@ fn reserved_on(survey: &Survey, host: Host) -> Vec<u32> {
     survey.plan().steps.iter().filter_map(on_host).collect()
 }
 
-/// The state and blocker of shard 2's row in `survey`'s plan.
-fn exposed_row(survey: &Survey) -> (ShardState, Option<Blocker>) {
-    let mut rows = survey.plan().shards.iter();
-    let row = rows.find(|row| row.shard == shard(2)).unwrap();
-    (row.state, row.blocker)
-}
-
 fn exposed_beside_a_debt() -> Exposed {
     let mut cell = Cell::new(4, 3);
     cell.run_until(200, Cell::designated);
@@ -3883,14 +3877,14 @@ fn exposed_beside_a_debt() -> Exposed {
     cell.fixture.headroom.attachments = gauge(63);
     let mut full = cell.survey();
     for _ in 0..20 {
-        if exposed_row(&full).1 != Some(Blocker::LossUnconfirmed) {
+        if state_of(full.plan(), 2).1 != Some(Blocker::LossUnconfirmed) {
             break;
         }
         cell.now_us += 10 * S;
         full = cell.survey();
     }
     assert_eq!(
-        exposed_row(&full),
+        state_of(full.plan(), 2),
         (ShardState::NoCandidate, Some(Blocker::Headroom))
     );
     assert_eq!(reserved_on(&full, attacher), [0; 0]);
@@ -3969,7 +3963,7 @@ fn a_standby_s_live_attach_is_admitted_beside_a_debt_only_where_the_gauge_holds_
             true => assert_eq!(reserved, [2], "{row}"),
             false => {
                 assert_eq!(reserved, [0; 0], "{row}");
-                assert_eq!(exposed_row(&survey), refused, "{row}");
+                assert_eq!(state_of(survey.plan(), 2), refused, "{row}");
             }
         }
     }

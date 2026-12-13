@@ -378,7 +378,7 @@ For the shard of each role, the named host:
    `headroom.recovery` reads room, and where the host has no live attach there, `headroom.attachments` reads room
    beyond what the host owes. A host with a live attach there passes on `headroom.recovery` alone while this item
    counts no attachment debt against it, and is held to `headroom.attachments` while it counts one, as the end
-   of this item states. It owes one attach for each role this list has given it: each role this list gives
+   of this item states. A host owes one attach for each role this list has given it: each role this list gives
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
@@ -412,4 +412,6 @@ For the shard of each role, the named host:
    since the volume record holds an attach ahead of its attach request and the gauge counts attached volumes
    alone. In the second, the host's report lists the shard in the standby role on the shard's active volume
    and the gauge's free slots are at least what the host owes: the loop reads that entry as the gauge's count
-   of the live attach. A host that passes neither case can pass in the loop once its debts have ended.
+   of the live attach. The listing is an entry of that shard and that volume whose `entries.role` reads
+   `standby`, in the same report as the gauge; an entry whose `entries.phase` alone reads `standby` is no such
+   listing. A host that passes neither case can pass in the loop once its debts have ended.
