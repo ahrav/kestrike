@@ -281,7 +281,15 @@ the change.
 
 Term (3) and the change of #2424. #2424 is an issue of this repository, "Lanes:
 unchecked build inputs reach the Quint replay, and the Kani and GenMC lanes publish
-Cargo configuration that can hold a credential", closed on 13 December 2026. The change
+Cargo configuration that can hold a credential", closed on 13 December 2026 at 02:31 UTC,
+ahead of the answer of 12:24 UTC. That closing is not the closing that the term's last
+sentence names, "If #2424 is closed". The terms do not say so. The follow's owner, the
+lead of #1613, does, in a reading of 13 December 2026 at 13:37 UTC that is recorded
+outside the repository and was given to the session that wrote these lines: "#2424" in
+the term is the change that its first sentence names, "the `tool.sh` change (#2424)",
+and "closed" means that change set aside without landing under a ruling of the
+maintainers. No file of this repository holds such a ruling. So the issue's closing
+starts no probe and no run. The change
 the term names is a change to the launcher, `scripts/tool.sh`, whose first commits say that
 they are part of #2424. By its own decision texts the launcher prints a fixed line in
 place of a failed build's output that ends in the shape of Cargo's message for a
@@ -301,8 +309,9 @@ the 8 that `main` prints and 36 more (28 `stale-receipt`, and `witness-missing` 
 `control-missing` for each of the four other invariants), and the receipt replay exits
 1 with 28 lines, each of which names `key.judge` alone. Those are the counts this
 section gives for the probe change. So whichever of the two changes lands first makes
-the 28 receipts stale, no probe and no run starts until both are on `main` or #2424's
-change is closed, and one make follows. The term's remake guard is the campaign's, and
+the 28 receipts stale, no probe and no run starts until both are on `main` or the
+launcher's change is set aside without landing, and one make follows. The term's remake
+guard is the campaign's, and
 no file of this repository states it.
 
 Term (4). The probe change has a pull request of its own, and its merge is the freeze.
@@ -311,7 +320,16 @@ The runs and their receipts go in another push, which changes no frozen path.
 Term (7). "The answer of 04:50" is the delegate's answer of 13 December 2026 at 04:50
 UTC, which `chaos/loop/stops/scenario-rows-1210.md` holds under "Answers of 13 December
 2026 on the corrected cause and on the fence receipts", and its four fences are the
-four that option 1 above names. The same note holds the answer of 11 December 2026 at
+four that option 1 above names. That section gives the follow's receipts a due time,
+within 24 hours of the landing of the pull request that holds it, which is #2499,
+merged into `main` on 13 December 2026 at 07:12 UTC. By the word of the follow's owner
+of 13:37 UTC that the paragraph on term (3) cites, the lead of #1613 sets that due time:
+the answer of 04:50 UTC asked for a named owner and minute, and the lead of #1613 named
+them. Terms (3) and (7) put the same receipts behind the later of two landings, and none
+of the ten terms names a due time. So the lead of #1613 replaced it in that word: the
+receipts are due within 24 hours of the later of two events, the probe change's landing
+and the launcher change's landing or its being set aside. No probe starts ahead of that
+later event to meet a due time. The same note holds the answer of 11 December 2026 at
 23:18 UTC under "Answer on the fence `ks-no-workflow-file-push`". No file of this
 repository holds an answer of 13 December at 08:28. The words stay above because the
 terms are quoted whole, and the session that probes the fences reads that answer's
