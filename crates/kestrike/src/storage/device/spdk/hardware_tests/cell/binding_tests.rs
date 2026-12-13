@@ -9226,20 +9226,22 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
         "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
         "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
         "    Some(Box::new(move || {\n",
-        "        node_read(&host, &namespace, |rdev| {\n",
+        "        node_read(&host, &namespace, open, |rdev| {\n",
         "            same_node(host.sys(), rdev, &serial, &whole)\n",
         "        })\n",
         "    }))\n",
     );
     assert_eq!(source.matches(read).count(), 1);
+    let opener = "    kernel_node_by(host, serial, whole, Box::new(node_opened))\n";
+    assert_eq!(source.matches(opener).count(), 1);
     let whole = "    kernel_node(host, serial, whole)?()\n";
     assert_eq!(source.matches(whole).count(), 1);
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
     let steps = [
-        "    let meta = file.metadata().ok()?;\n",
-        "        || !same(meta.rdev())\n    {\n        return None;\n    }\n",
-        "file.read_at(",
+        "    let node = open(&host.dev().join(namespace))?;\n",
+        "        || !same(node.rdev)\n    {\n        return None;\n    }\n",
+        "(node.first_block)()",
     ];
     let at = steps.map(|step| opened.find(step));
     assert!(
@@ -9261,8 +9263,24 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
 }
 
+/// The recorded read opens the resolved namespace's name in the `dev` directory under the root that `Host::rooted` was given.
+#[test]
+fn the_recorded_read_opens_the_namespace_in_the_planted_root_s_dev_directory() {
+    use super::measure::{Opener, kernel_node_by};
+    let bound = Bound::on("nvme");
+    let (opens, opened) = std::sync::mpsc::channel();
+    let open: Opener = Box::new(move |path: &std::path::Path| {
+        opens.send(path.to_owned()).unwrap();
+        None
+    });
+    let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open).unwrap();
+    assert_eq!(read(), None, "a path where no node opens");
+    let dev = bound.scratch.path().join("dev");
+    assert_eq!(opened.try_iter().collect::<Vec<_>>(), [dev.join("nvme1n1")]);
+}
+
 fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
-    use crate::oracle::guard_tests::tokens;
+    use crate::oracle::guard_tests::{attribute_names_path, tokens};
     let own = ["binding/kinds.rs", "binding/kinds_tests.rs"];
     let mut named = Vec::new();
     for (path, text) in tree
@@ -9270,17 +9288,18 @@ fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
         .filter(|(path, _)| !own.contains(&path.as_str()))
     {
         let tokens = tokens(text);
-        let loads = |at: usize| {
-            let (before, after) = (at.checked_sub(1).map(|at| tokens[at]), tokens.get(at + 1));
-            match tokens[at] {
-                "kinds" => true,
-                "path" => before == Some("[") && after == Some(&"="),
-                "include" => after == Some(&"!"),
-                _ => false,
-            }
+        let loads = |at: usize| match tokens[at] {
+            "kinds" => true,
+            "#" => attribute_names_path(&tokens[at + 1..]),
+            "include" => tokens.get(at + 1) == Some(&"!"),
+            _ => false,
         };
         for at in (0..tokens.len()).filter(|&at| loads(at)) {
-            let around = &tokens[at.saturating_sub(1)..tokens.len().min(at + 2)];
+            let (from, to) = match tokens[at] {
+                "#" => (at, at + 3),
+                _ => (at.saturating_sub(1), at + 2),
+            };
+            let around = &tokens[from..tokens.len().min(to)];
             named.push((path.clone(), around.concat()));
         }
     }
@@ -9315,6 +9334,10 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             "// kinds::measure\nconst NAME: &str = \"kinds\";",
         ),
         source("mod.rs", "#[path = \"binding/kinds.rs\"]\nmod alternate;"),
+        source(
+            "device.rs",
+            "#[cfg_attr(test, path = \"binding/kinds.rs\")]\nmod alternate;",
+        ),
         source("exercise.rs", "include!(\"binding/kinds.rs\");"),
         source(
             "measure_tests.rs",
@@ -9327,7 +9350,8 @@ fn the_binding_file_names_the_other_kinds_module_in_its_one_mod_line_alone() {
             source("commands.rs", "::kinds::"),
             source("binding.rs", "modkinds;"),
             source("binding.rs", "{kinds::"),
-            source("mod.rs", "[path="),
+            source("mod.rs", "#[path"),
+            source("device.rs", "#[cfg_attr"),
             source("exercise.rs", "include!"),
         ]
     );

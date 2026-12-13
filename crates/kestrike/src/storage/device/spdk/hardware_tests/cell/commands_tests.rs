@@ -4620,7 +4620,8 @@ fn the_read_behind_a_release_with_no_record_holds_the_opened_node_to_the_held_se
     let source = include_str!("measure.rs");
     let read = concat!(
         "    let controller = host.resolved(serial).ok()?;\n",
-        "    node_read(host.host(), controller.namespace(), |rdev| {\n",
+        "    let open = Box::new(node_opened);\n",
+        "    node_read(host.host(), controller.namespace(), open, |rdev| {\n",
         "        let sys = host.host().sys();\n",
         "        shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)\n",
         "    })\n",
@@ -4706,6 +4707,23 @@ fn the_read_behind_a_release_holds_the_opened_node_to_the_record_its_caller_hold
     at(ELSEWHERE);
     assert_eq!(settle(&binder, Some(&record)), unopened, "a node's address");
     at(record.bdf());
+    let device = entry.join("device");
+    let controller = entry.join("nvme1");
+    std::fs::rename(&device, &controller).unwrap();
+    let subsystem = (binder.host().sys()).join("devices/virtual/nvme-subsystem/nvme-subsys1");
+    std::fs::create_dir_all(&subsystem).unwrap();
+    std::fs::write(subsystem.join("serial"), format!("{SERIAL:<20}\n")).unwrap();
+    std::os::unix::fs::symlink(&controller, subsystem.join("nvme1")).unwrap();
+    std::os::unix::fs::symlink(&subsystem, &device).unwrap();
+    let under = settle(&binder, Some(&record));
+    assert_eq!(under, unopened, "a namespace listed under its subsystem");
+    std::fs::remove_file(&device).unwrap();
+    std::fs::rename(&controller, &device).unwrap();
+    assert_eq!(
+        settle(&binder, Some(&record)),
+        ok,
+        "the entry under its controller"
+    );
     node(nsid, bytes / 2, SERIAL);
     assert_eq!(settle(&binder, Some(&record)), unopened, "a capacity");
     assert_eq!(settle(&binder, None), ok, "no record: the serial alone");
@@ -4769,6 +4787,87 @@ fn the_settle_releases_with_the_caller_s_record_or_the_one_its_step_read_under_t
             "{caller_holds}: the release removed the record"
         );
         assert_eq!(clock(), Some(3), "the wait's reading and the settle's");
+    }
+}
+
+/// `settled_on` returns `ok` after one first-block read when the node matches the record and its `rdev` matches the namespace's `dev` entry. A namespace ID or `rdev` mismatch yields `Unopened` and a timeout with zero first-block reads.
+#[test]
+fn the_label_of_the_settle_s_release_comes_from_the_recorded_read_through_its_checks() {
+    use super::binding::held;
+    use super::commands::settled_on;
+    use super::measure::{OpenedNode, Reads, kernel_node_by, node_entry};
+    let _quiet = super::binding::spawn_quiet();
+    let rdev = libc::makedev(259, 3);
+    let rows = [
+        ("every attribute the record's", 0, rdev, true),
+        ("another namespace ID", 1, rdev, false),
+        ("another block number", 0, libc::makedev(259, 4), false),
+    ];
+    for (row, nsid_offset, number, labelled) in rows {
+        let bound = Bound::on("nvme");
+        let (record, current) = held(&locked(&bound.state), bound.mappings.pair())
+            .unwrap()
+            .unwrap();
+        assert!(current);
+        let sys = bound.binder().host().sys().to_owned();
+        let write = |path: std::path::PathBuf, text: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(sys.join("block/nvme1n1/dev"), "259:3\n".to_owned());
+        let entry = node_entry(&sys, number);
+        let nsid = record.nsid() + nsid_offset;
+        write(entry.join("nsid"), format!("{nsid}\n"));
+        write(entry.join("size"), format!("{}\n", record.capacity() / 512));
+        write(entry.join("device/serial"), format!("{SERIAL:<20}\n"));
+        let function = format!("PCI_SLOT_NAME={}\n", record.bdf());
+        write(entry.join("device/device/uevent"), function);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let read = |host: &dyn Reads, serial: &str, whole: &Recorded| {
+            let reads = reads.clone();
+            let open = move |_: &Path| {
+                let first_block = move || -> Option<std::io::Result<usize>> {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Some(Ok(4096))
+                };
+                let first_block = Box::new(first_block);
+                Some(OpenedNode {
+                    rdev: number,
+                    block: true,
+                    first_block,
+                })
+            };
+            kernel_node_by(host, serial, whole, Box::new(open))?()
+        };
+        let unread = |_: &dyn Reads, _: &str| -> Option<String> { panic!("a release answers") };
+        let binder = Told(
+            bound.binder(),
+            Ok(None),
+            Default::default(),
+            Seams::default(),
+        );
+        let mut clock = counting();
+        let (label, settled) = settled_on(&binder, SERIAL, None, (&mut clock, 4), (read, unread));
+        assert_eq!(
+            bound.record(),
+            None,
+            "{row}: the release removed the record"
+        );
+        let blocks = reads.load(Ordering::Relaxed);
+        if labelled {
+            assert_eq!(
+                (label.as_str(), settled, blocks),
+                ("ok", Ok(()), 1),
+                "{row}"
+            );
+            continue;
+        }
+        assert_eq!((label.as_str(), blocks), ("Unopened", 0), "{row}");
+        let why = settled.unwrap_err();
+        assert!(
+            why.contains("did not return inside the limit"),
+            "{row}: {why}"
+        );
     }
 }
 

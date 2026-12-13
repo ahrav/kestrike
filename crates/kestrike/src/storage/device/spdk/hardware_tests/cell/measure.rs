@@ -1279,13 +1279,23 @@ pub(crate) fn returned(host: &dyn Reads, serial: &str, whole: &Recorded) -> Opti
 /// The read of one block node that `kernel_node` resolved: `None` where no node opens or the opened node is another than the resolved one, else the label of the read. It owns the host's roots, the serial and the record it reads by, so its caller can run it on a thread of its own while the open or the read waits on the device.
 pub(crate) type NodeRead = Box<dyn FnOnce() -> Option<String> + Send>;
 
-/// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read reads only after verifying that the opened block node matches `whole`.
+/// `kernel_node` resolves `serial` on the caller's thread and returns the read of the resolved controller's block node. That read opens the node with [`node_opened`] and reads only after verifying that the opened block node matches `whole`.
 pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {
+    kernel_node_by(host, serial, whole, Box::new(node_opened))
+}
+
+/// `kernel_node_by` resolves `serial` on the caller's thread. The returned [`NodeRead`] invokes `open` on the thread that runs the read.
+pub(crate) fn kernel_node_by(
+    host: &dyn Reads,
+    serial: &str,
+    whole: &Recorded,
+    open: Opener,
+) -> Option<NodeRead> {
     let controller = returned(host, serial, whole)?;
     let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());
     let (serial, whole) = (serial.to_owned(), whole.clone());
     Some(Box::new(move || {
-        node_read(&host, &namespace, |rdev| {
+        node_read(&host, &namespace, open, |rdev| {
             same_node(host.sys(), rdev, &serial, &whole)
         })
     }))
@@ -1345,31 +1355,58 @@ pub(crate) fn read_started(
 /// `unrecorded_read` reads only after verifying that the opened block node shows `serial`.
 pub(crate) fn unrecorded_read(host: &dyn Reads, serial: &str) -> Option<String> {
     let controller = host.resolved(serial).ok()?;
-    node_read(host.host(), controller.namespace(), |rdev| {
+    let open = Box::new(node_opened);
+    node_read(host.host(), controller.namespace(), open, |rdev| {
         let sys = host.host().sys();
         shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
     })
 }
 
-fn node_read(host: &Host, namespace: &str, same: impl FnOnce(u64) -> bool) -> Option<String> {
+/// The file an [`Opener`] opened. `first_block` returns `None` if the buffer cannot supply a `BLOCK`-aligned slice of `BLOCK` bytes; `Some` carries the I/O result.
+pub(crate) struct OpenedNode {
+    pub(crate) rdev: u64,
+    pub(crate) block: bool,
+    pub(crate) first_block: Box<dyn FnOnce() -> Option<io::Result<usize>>>,
+}
+
+pub(crate) type Opener = Box<dyn FnOnce(&Path) -> Option<OpenedNode> + Send>;
+
+pub(crate) fn node_opened(path: &Path) -> Option<OpenedNode> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.dev().join(namespace))
+        .open(path)
         .ok()?;
     let meta = file.metadata().ok()?;
-    let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
+    let first_block = move || {
+        let mut buffer = vec![0u8; 2 * BLOCK];
+        let at = buffer.as_ptr().align_offset(BLOCK);
+        let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;
+        Some(file.read_at(block, 0))
+    };
+    Some(OpenedNode {
+        rdev: meta.rdev(),
+        block: meta.file_type().is_block_device(),
+        first_block: Box::new(first_block),
+    })
+}
+
+fn node_read(
+    host: &Host,
+    namespace: &str,
+    open: Opener,
+    same: impl FnOnce(u64) -> bool,
+) -> Option<String> {
+    let node = open(&host.dev().join(namespace))?;
+    let number = format!("{}:{}", libc::major(node.rdev), libc::minor(node.rdev));
     let named = (host.sys().join("block")).join(namespace);
-    if !meta.file_type().is_block_device()
+    if !node.block
         || shown_attribute(host.sys(), &named.join("dev")) != Some(number)
-        || !same(meta.rdev())
+        || !same(node.rdev)
     {
         return None;
     }
-    let mut buffer = vec![0u8; 2 * BLOCK];
-    let at = buffer.as_ptr().align_offset(BLOCK);
-    let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;
-    Some(read_label(file.read_at(block, 0)))
+    Some(read_label((node.first_block)()?))
 }
 
 pub(crate) fn released_then<T, R>(
