@@ -54,7 +54,14 @@ const ANSWER: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(10);
 
 /// The functions every program of this file holds.
-const NAMES: [&str; 5] = ["reap", "stop_group", "drain_group", "on_signal", "deadline"];
+const NAMES: [&str; 6] = [
+    "absent",
+    "reap",
+    "stop_group",
+    "drain_group",
+    "on_signal",
+    "deadline",
+];
 
 /// The `kill` every program defines over the builtin: it appends `<status> <arguments>` to
 /// `evidence/kills` and returns the builtin's status. Where the program defines `held`, each call

@@ -8,7 +8,14 @@ use crate::pre_push_checks::push::BINARY;
 
 const STABLE: &str = "1.99.0";
 const LISTINGS: [&str; 3] = ["list.txt", "ignored.txt", "selection.json"];
-const FUNCTIONS: [&str; 5] = ["deadline", "fail", "summary", "standing", "unheld_case"];
+const FUNCTIONS: [&str; 6] = [
+    "absent",
+    "deadline",
+    "fail",
+    "summary",
+    "standing",
+    "unheld_case",
+];
 
 const STAND_IN_CARGO: &str = r#"#!/bin/bash
 {
