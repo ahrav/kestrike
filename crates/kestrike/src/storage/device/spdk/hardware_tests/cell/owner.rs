@@ -2120,7 +2120,20 @@ pub(crate) fn condemned_at_draw(dir: &Path) -> Result<bool, Cut> {
     condemned_at_draw_with(dir, &mount_root)
 }
 
+/// `condemned_at_named_draw` is [`condemned_at_draw`] for the state directory's own path. It removes a marker behind [`state_owner`], which refuses a link at the last component of `dir`, where `condemned_at_draw` reads the directory behind the path of a held descriptor.
+pub(crate) fn condemned_at_named_draw(dir: &Path) -> Result<bool, Cut> {
+    condemned_at_draw_by(dir, &mount_root, state_owner)
+}
+
 pub(super) fn condemned_at_draw_with(dir: &Path, mounted: Mounted<'_>) -> Result<bool, Cut> {
+    condemned_at_draw_by(dir, mounted, state_private)
+}
+
+fn condemned_at_draw_by(
+    dir: &Path,
+    mounted: Mounted<'_>,
+    owner: fn(&Path) -> Result<u32, Cut>,
+) -> Result<bool, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let Some(marker) = state::read(dir, RETIRING).map_err(failed)? else {
         return Ok(false);
@@ -2133,7 +2146,7 @@ pub(super) fn condemned_at_draw_with(dir: &Path, mounted: Mounted<'_>) -> Result
     let kept = names(dir, (KEPT, "the kept soak-store"), &marker, mounted)?;
     let staged = names(dir, (&staged, "the removed soak-store"), &marker, mounted)?;
     if kept != Some(true) && staged != Some(true) {
-        state_private(dir)?;
+        owner(dir)?;
         unmarked(dir, RETIRING)?;
     }
     Ok(false)

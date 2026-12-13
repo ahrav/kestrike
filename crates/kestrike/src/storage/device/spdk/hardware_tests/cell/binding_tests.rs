@@ -929,7 +929,7 @@ const REPLACEMENTS: [(&str, &str, &str); 46] = [
             "    let Some(lock) = lock else {\n",
             "        return Ok(());\n",
             "    };\n",
-            "    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));\n",
+            "    let named = fs::symlink_metadata(state).and_then(|named| lock.0.directory().is(&named));\n",
             "    match named {\n",
             "        Ok(true) => Ok(()),\n",
             "        Ok(false) => {\n",

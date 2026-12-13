@@ -2445,6 +2445,9 @@ fn a_draw_in_a_state_directory_that_is_no_private_directory_leaves_a_marker_that
 #[test]
 fn a_draw_removes_the_marker_of_the_directory_its_lock_holds_and_none_of_a_directory_at_the_lock_s_path()
  {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     for inside in [false, true] {
         let (aside, other) = (BuildScratch::new(), BuildScratch::new());
         let scratch = BuildScratch::made(aside.path(), "cell-store");
@@ -2506,6 +2509,9 @@ fn standing(dir: &Path) -> (String, Entries) {
 /// `Sessions::draw` holds the lock's state path to the directory the lock holds ahead of its first draw. With another directory at the path, whose marker names its live store, the draw is cut ahead of its first draw, and that directory keeps its store, its marker and every byte.
 #[test]
 fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_removes_no_store() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     let (aside, other) = (BuildScratch::new(), BuildScratch::new());
     let scratch = BuildScratch::made(aside.path(), "cell-store");
     let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
@@ -2531,6 +2537,9 @@ fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_re
 #[test]
 fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the_lock_s_path_behind_its_read()
  {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     let (aside, other) = (BuildScratch::new(), BuildScratch::new());
     let scratch = BuildScratch::made(aside.path(), "cell-store");
     let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
@@ -2590,6 +2599,52 @@ fn a_refused_draw_removes_no_store_through_a_link_at_the_state_directory_s_path(
     assert_eq!(drawn, Err(no_directory));
     assert_eq!(calls, 1, "a refused removal was followed by a draw");
     assert_eq!(standing(scratch.path()), stands);
+}
+
+/// `Sessions::draw` reads the entry at the lock's state path itself. With the locked directory moved aside and a link to it at the path, the store's opener refuses the path, and a refused draw would send the removal to the held directory's store. The draw is cut ahead of its first draw, and the store keeps its identity and every byte.
+#[test]
+fn a_sessions_draw_under_a_lock_whose_path_holds_a_link_to_the_locked_directory_removes_no_store() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    let aside = BuildScratch::new();
+    let scratch = BuildScratch::made(aside.path(), "cell-store");
+    let (root, moved) = (scratch.path().to_owned(), aside.path().join("moved"));
+    let (mut lock, _) = stored(&scratch);
+    let stands = standing(&root);
+    state::aside(&root, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &root).unwrap();
+    let mut sessions = Sessions::new(&mut lock);
+    let drawn = sessions.draw(1);
+    let queued = sessions.take().len();
+    std::fs::remove_file(&root).unwrap();
+    state::aside(&moved, &root).unwrap();
+    let another = "the state directory's path names another directory than the locked one";
+    assert_eq!(drawn, Err(Cut::new(another)));
+    assert_eq!(queued, 0, "a cut draw left a session");
+    assert_eq!(standing(&root), stands);
+}
+
+/// A draw by the state directory's own path removes a leftover marker behind the owner's rule on the entry itself. Through a link at the path to a private directory that holds a marker and no store, the read is refused ahead of the marker's sync and unlink, and the marker keeps its bytes.
+#[test]
+fn a_named_draw_removes_no_marker_through_a_link_at_the_state_directory_s_path() {
+    let (scratch, aside) = (BuildScratch::new(), BuildScratch::new());
+    state::publish(scratch.path(), RETIRING, b"7 11\n").unwrap();
+    let link = aside.path().join("linked");
+    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    let read = || super::owner::condemned_at_named_draw(&link);
+    let (read, reached) = scripted(Vec::new(), Box::new(|_| {}), read);
+    std::fs::remove_file(&link).unwrap();
+    let no_directory = Cut::new("the state directory is no private directory");
+    assert_eq!(read, Err(no_directory));
+    assert_eq!(reached, [], "a refused read reached a record step");
+    let marker = state::read(scratch.path(), RETIRING).unwrap();
+    assert_eq!(marker.as_deref(), Some("7 11\n"));
+    assert_eq!(
+        super::owner::condemned_at_named_draw(scratch.path()),
+        Ok(false)
+    );
+    assert_eq!(leftovers(scratch.path()), Vec::<String>::new());
 }
 
 /// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.

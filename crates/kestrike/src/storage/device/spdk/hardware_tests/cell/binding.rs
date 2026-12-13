@@ -671,7 +671,7 @@ pub(crate) fn state_held(lock: Option<&OwnerLock>, state: &Path) -> Result<(), S
     let Some(lock) = lock else {
         return Ok(());
     };
-    let named = fs::metadata(state).and_then(|named| lock.0.directory().is(&named));
+    let named = fs::symlink_metadata(state).and_then(|named| lock.0.directory().is(&named));
     match named {
         Ok(true) => Ok(()),
         Ok(false) => {

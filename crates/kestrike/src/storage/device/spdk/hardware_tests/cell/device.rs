@@ -12,8 +12,8 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned_at_draw, drawn_behind_held_zero,
-    drawn_behind_zero, state_admitted, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, Shape, condemned_at_draw, condemned_at_named_draw,
+    drawn_behind_held_zero, drawn_behind_zero, state_admitted, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -201,7 +201,12 @@ pub(crate) fn drawn(lock: &mut OwnerLock) -> Result<u64, Refused> {
 
 /// A `store` refusal covers both a retirement marker naming the soak store and an error checking the marker. `authorities` passes `drawable` ahead of its draws and `taken` ahead of its take, so [`condemned_at_draw`] removes a marker that names no standing directory before either makes a store. The read and the removal go through [`held_state`](super::binding::held_state): in the binding file's head form every name resolves in the directory `lock` holds, whatever the lock's state path names by then, and in its start form the names resolve by that path.
 fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
-    match condemned_at_draw(&super::binding::held_state(lock)) {
+    let held = super::binding::held_state(lock);
+    let read = match held == lock.0.state_dir() {
+        true => condemned_at_named_draw(&held),
+        false => condemned_at_draw(&held),
+    };
+    match read {
         Ok(false) => Ok(()),
         Ok(true) => {
             noted("store", &"the retirement marker names the soak store");
