@@ -3769,11 +3769,11 @@ successor's `RESULT` and `DeviceError`; the test asserts that set. The
 replay refuses a trace of another model text, one whose state count differs
 from its recorded steps plus one, or a directed trace whose recipe holds
 another number of entries, before any state replays, and it fails a state
-whose recorded action and arguments differ from its recipe entry. Controls: drivers that drop a
-device fault, an invalidation or a write hold, a trace whose two ranges
-exchange their recorded states and a trace altered in one recorded field
-each fail the replay. The replay is evidence for exactly the schedules these
-traces record.
+whose recorded action and arguments differ from its recipe entry. Controls:
+drivers that drop a device fault, an invalidation or a write hold, a trace
+whose two ranges exchange their recorded states and a trace altered in one
+recorded field each fail the replay. The replay is evidence for exactly the
+schedules these traces record.
 
 ## Request identity model
 
@@ -4811,8 +4811,11 @@ each naming the model's sha256, its recipe, its seed and its step count, and
 traces to carry the names and the metadata the tool's tables give.
 `storage::device::pool_replay_tests` replays them against one pool of a
 heap-backed `BufferArena`, on one thread. Each model step runs its
-production call. After each call the replay requires the call's outcome and
-the buffer and incarnation it names to equal the step's recorded event. It
+production call. After each call the replay requires the call's outcome to
+equal the step's recorded event and, where the call names a buffer (an
+acquire, a posting, or a reference lent, given or handed off), that buffer
+and its incarnation as well. A step on a kept handle, record, posting or hold
+names its buffer at the incarnation the buffer holds before the call. It
 also requires each buffer's obligation class, incarnation and device
 reference count, the free stack, the mismatched-return count, the retired
 count and the ended-hold count to equal the model's state. Model incarnation
