@@ -163,7 +163,7 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         format!("// see {issue}\n// 1193. The cause"),
         format!("(see {issue}\n1193) for the cause"),
         format!("the {ticket}\n2117)"),
-        format!("the body of pull\nrequest 31."),
+        "the body of pull\nrequest 31.".to_owned(),
         format!("> see {issue}\n> 1193 for the cause"),
         format!("\\* see {issue}\n\\* 1193 holds"),
         format!("Reports {}\n{} repeat", hash(1), hash(2)),
