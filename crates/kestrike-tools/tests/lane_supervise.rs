@@ -507,8 +507,9 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
     let quiet = "echo $$ > \"$SCRATCH/leader\"\nexec sleep 60 > /dev/null 2>&1\n";
     let mut command = case.tool(&["1", "bash", "-c", quiet]);
     command.stdout(Stdio::null()).stderr(stderr);
-    // SAFETY: the hook runs in the forked child ahead of `exec` and calls `getrlimit`, `setrlimit`
-    // and `signal`, which are async-signal-safe, on storage of its own.
+    // SAFETY: the hook runs in the forked child ahead of `exec` and calls `getrlimit`, `setrlimit`,
+    // `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are async-signal-safe, on
+    // storage of its own.
     unsafe {
         command.pre_exec(|| {
             let mut limit = libc::rlimit {
@@ -523,6 +524,12 @@ fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
                 return Err(io::Error::last_os_error());
             }
             libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGXFSZ);
+            if libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
             Ok(())
         });
     }
