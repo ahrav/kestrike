@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::run::Runner;
@@ -19,6 +19,7 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any, integer, int
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
 use crate::judge_quint::{CI_RUN, HOST_RUN};
+use crate::kani::top::{CEILING, LEVEL, below, ceiling, unredirected};
 use crate::paths;
 use crate::process::{self, Interrupt, Interrupted, Overlong};
 use crate::python;
@@ -315,7 +316,7 @@ fn run(
         .into_os_string();
     let evidence = [b"Evidence: ", output.as_os_str().as_bytes(), b"\n"].concat();
     written(out, &evidence).map_err(Stop::Output)?;
-    let mut record = heading(setting, err, &quint, &source)?;
+    let mut record = heading(setting, err, &quint, &source, top)?;
     let mut results = Vec::new();
     let mut ended = None;
     let mut progress_fault = None;
@@ -500,22 +501,31 @@ fn selected<'a>(
         .collect())
 }
 
+/// Both Git probes use the resolved `top` as their work tree, under a [`Pin`].
 fn heading(
     setting: &Setting<'_>,
     err: &mut dyn Write,
     quint: &OsStr,
     source: &Path,
+    top: &Path,
 ) -> Result<Object, Stop> {
     process::refuse_ignored_sigchld().map_err(|sentence| Stop::Failed(Text::from(sentence)))?;
     let version = probe(setting, err, quint, &["--version".as_ref()], Streams::Apart)?;
     let java = OsStr::new("java");
     let runtime = probe(setting, err, java, &["-version".as_ref()], Streams::Joined)?;
     let git = OsStr::new("git");
+    let tree = paths::resolve(top).map_err(|error| failed(top, &error))?;
+    let ceiling =
+        ceiling(&tree, setting.environ).map_err(|words| Stop::Failed(Text::from(words)))?;
+    let pinned = Streams::Git(Pin {
+        tree: &tree,
+        ceiling: ceiling.as_deref(),
+    });
     let at = ["-C".as_ref(), source.as_os_str()];
     let head = [&at[..], &["rev-parse".as_ref(), "HEAD".as_ref()]].concat();
-    let revision = probe(setting, err, git, &head, Streams::Git)?;
+    let revision = probe(setting, err, git, &head, pinned)?;
     let flags = ["status", "--porcelain", "--untracked-files=no"].map(OsStr::new);
-    let dirty = probe(setting, err, git, &[&at[..], &flags].concat(), Streams::Git)?;
+    let dirty = probe(setting, err, git, &[&at[..], &flags].concat(), pinned)?;
     let lines = Text::from(dirty).splitlines();
     let mut record = Object::new();
     record.insert(
@@ -533,10 +543,19 @@ fn heading(
 }
 
 #[derive(Clone, Copy)]
-enum Streams {
+enum Streams<'a> {
     Apart,
     Joined,
-    Git,
+    Git(Pin<'a>),
+}
+
+/// A Git probe's child gets `tree` as `GIT_WORK_TREE`, which overrides `core.worktree`, and
+/// `ceiling`, when present, as `GIT_CEILING_DIRECTORIES`, which limits Git's upward search for
+/// the repository.
+#[derive(Clone, Copy)]
+struct Pin<'a> {
+    tree: &'a Path,
+    ceiling: Option<&'a OsStr>,
 }
 
 type Launch<'a> =
@@ -547,10 +566,18 @@ fn probe(
     err: &mut dyn Write,
     program: &OsStr,
     args: &[&OsStr],
-    streams: Streams,
+    streams: Streams<'_>,
 ) -> Result<String, Stop> {
     let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| match streams {
-        Streams::Git => crate::git::spawned(setting.environ, program, set),
+        Streams::Git(pin) => crate::git::spawned(setting.environ, program, |git: &mut Command| {
+            set(git)?;
+            unredirected(git);
+            git.env("GIT_WORK_TREE", pin.tree);
+            if let Some(ceiling) = pin.ceiling {
+                git.env(CEILING, ceiling);
+            }
+            Ok(())
+        }),
         Streams::Apart | Streams::Joined => {
             process::spawned(program, setting.environ, Overlong::Refused, set)
         }
@@ -563,9 +590,45 @@ fn probed(
     err: &mut dyn Write,
     program: &OsStr,
     args: &[&OsStr],
-    streams: Streams,
+    streams: Streams<'_>,
     launch: &mut Launch<'_>,
 ) -> Result<String, Stop> {
+    let (output, described) = captured(setting, program, args, launch)?;
+    let (bytes, forwarded) = match streams {
+        Streams::Joined => ([output.stdout, output.stderr].concat(), Ok(())),
+        Streams::Apart | Streams::Git(_) => (output.stdout, written(err, &output.stderr)),
+    };
+    // A recorded signal outranks a failed forward.
+    unsignalled(setting.interrupt)?;
+    forwarded.map_err(|_| Stop::Stream)?;
+    if let Streams::Git(pin) = streams
+        && !output.status.success()
+    {
+        level(setting, program, pin)?;
+        succeeded(&described, output.status)?;
+    }
+    let decoded = String::from_utf8(bytes).map_err(|error| {
+        Stop::Failed(text!(
+            "the output of ",
+            described,
+            " is no UTF-8: ",
+            error.to_string()
+        ))
+    })?;
+    match streams {
+        Streams::Git(_) => Ok(newlines(decoded)),
+        Streams::Apart | Streams::Joined => {
+            succeeded(&described, output.status).map(|()| newlines(decoded))
+        }
+    }
+}
+
+fn captured(
+    setting: &Setting<'_>,
+    program: &OsStr,
+    args: &[&OsStr],
+    launch: &mut Launch<'_>,
+) -> Result<(Output, Text), Stop> {
     unsignalled(setting.interrupt)?;
     let described = args
         .iter()
@@ -581,32 +644,30 @@ fn probed(
         Ok(child) => child,
         Err(error) => return Err(unstarted(setting.interrupt, &described, &error)),
     };
-    let output = match process::captured_from(&mut child, setting.bound, setting.interrupt) {
-        Ok(Ok(Some(output))) => output,
-        Ok(Ok(None)) => return Err(overdue(setting.interrupt, program, setting.bound)),
-        Ok(Err(error)) => return Err(Stop::Failed(abandoned(&mut child, &described, &error))),
-        Err(Interrupted(signal)) => return Err(Stop::Signal(signal_exit(signal))),
+    match process::captured_from(&mut child, setting.bound, setting.interrupt) {
+        Ok(Ok(Some(output))) => Ok((output, described)),
+        Ok(Ok(None)) => Err(overdue(setting.interrupt, program, setting.bound)),
+        Ok(Err(error)) => Err(Stop::Failed(abandoned(&mut child, &described, &error))),
+        Err(Interrupted(signal)) => Err(Stop::Signal(signal_exit(signal))),
+    }
+}
+
+fn level(setting: &Setting<'_>, git: &OsStr, pin: Pin<'_>) -> Result<(), Stop> {
+    let args = ["-C".as_ref(), pin.tree.as_os_str()];
+    let args = [&args[..], &LEVEL.map(OsStr::new)].concat();
+    let launch = &mut |set: &mut dyn FnMut(&mut Command) -> io::Result<()>| {
+        crate::git::spawned(setting.environ, git, |command: &mut Command| {
+            set(command)?;
+            unredirected(command);
+            Ok(())
+        })
     };
-    let (bytes, forwarded) = match streams {
-        Streams::Joined => ([output.stdout, output.stderr].concat(), Ok(())),
-        Streams::Apart | Streams::Git => (output.stdout, written(err, &output.stderr)),
-    };
-    // A recorded signal outranks a failed forward.
+    let (found, described) = captured(setting, git, &args, launch)?;
     unsignalled(setting.interrupt)?;
-    forwarded.map_err(|_| Stop::Stream)?;
-    let decoded = String::from_utf8(bytes).map_err(|error| {
-        Stop::Failed(text!(
-            "the output of ",
-            described,
-            " is no UTF-8: ",
-            error.to_string()
-        ))
-    })?;
-    match streams {
-        Streams::Git => Ok(newlines(decoded)),
-        Streams::Apart | Streams::Joined => {
-            succeeded(&described, output.status).map(|()| newlines(decoded))
-        }
+    succeeded(&described, found.status)?;
+    match below(pin.tree, &found) {
+        Some(refusal) => Err(Stop::Failed(Text::from(refusal))),
+        None => Ok(()),
     }
 }
 

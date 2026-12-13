@@ -5,7 +5,7 @@
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::process::{Child, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use crate::environ::Environ;
 use crate::git::spawned;
 use crate::json::{self, Object, Value};
 use crate::process::{
-    FIRST_PAUSE, Interrupt, Interrupted, POLL, captured_within, refuse_ignored_sigchld,
+    FIRST_PAUSE, GRACE, Interrupt, Interrupted, POLL, polled, refuse_ignored_sigchld,
 };
 use crate::python::returncode;
 use crate::text::Text;
@@ -66,36 +66,48 @@ pub(super) fn merged(
     }
 }
 
-/// `printed` returns the JSON table that `child`, a started `cargo config get --format json`,
-/// prints on standard output. The caller starts `child` with standard output on a pipe and
-/// standard error on the null device, and holds the rights [`captured_within`] asks of its
-/// caller. A reader thread takes the output up to one byte past [`CEILING`] and then closes the
-/// pipe. [`captured_within`] waits for Cargo's exit under `limit` and `interrupt`, and the reader
-/// has until `limit` after the entry of `printed` to reach the output's end or that byte.
-///
-/// While it waits for the reader's result, `printed` checks `interrupt` after each pause of at
-/// most [`POLL`] and again when the result arrives.
+/// The handle [`supervised`] holds of a started Cargo. The kill by process id is sound only
+/// while the holder keeps the child unreaped and is its one waiter, with SIGCHLD neither
+/// ignored nor set with `SA_NOCLDWAIT`.
+trait Control {
+    /// `try_wait` returns the exit status of an ended child, which reaps it, and `None` for a
+    /// child that still runs.
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>>;
+
+    /// `kill` sends SIGKILL to the unreaped child.
+    fn kill(&mut self) -> io::Result<()>;
+}
+
+impl Control for Child {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        Child::try_wait(self)
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        Child::kill(self)
+    }
+}
+
+/// The two bounds of [`supervised`]: `limit` for Cargo's exit and the end of its standard
+/// output, and `grace` for the reap that follows SIGKILL.
+#[derive(Clone, Copy)]
+struct Bounds {
+    limit: Duration,
+    grace: Duration,
+}
+
+/// The reader thread sends Cargo's standard output, or the read's error, through this channel.
+type Reading = Receiver<io::Result<Vec<u8>>>;
+
+/// `reading` starts the thread that takes `stdout` up to one byte past [`CEILING`] and then
+/// closes the pipe.
 ///
 /// # Errors
 ///
-/// The outer error is a signal recorded in `interrupt`. The inner error is the rest of a sentence
-/// that opens `cargo config get in DIR`: a reader thread that fails to start or ends without a
-/// result, a failed capture or read, a run or an output past `limit`, an output of more than
-/// [`CEILING`] bytes, a nonzero exit or a signal death of Cargo with its code or signal, and
-/// printed bytes that are invalid UTF-8, invalid JSON, JSON with a repeated key or a JSON value
-/// other than a table. Behind a reader thread that fails to start, `printed` sends Cargo SIGKILL
-/// and waits for it with no bound.
-pub(crate) fn printed(
-    mut child: Child,
-    limit: Duration,
-    interrupt: &Interrupt,
-) -> Result<Result<Object, String>, Interrupted> {
-    let uncaptured = |error: &dyn std::fmt::Display| format!("was not captured: {error}");
-    let late = || format!("did not end within {} seconds", limit.as_secs_f64());
-    let cutoff = Instant::now().checked_add(limit);
+/// The thread fails to start.
+fn reading(stdout: Option<impl Read + Send + 'static>) -> io::Result<Reading> {
     let (send, receive) = mpsc::channel();
-    let stdout = child.stdout.take();
-    let reader = thread::Builder::new().spawn(move || {
+    thread::Builder::new().spawn(move || {
         let mut bytes = Vec::new();
         let read = match stdout {
             Some(stdout) => stdout
@@ -105,16 +117,112 @@ pub(crate) fn printed(
             None => Ok(bytes),
         };
         let _ = send.send(read);
-    });
-    if let Err(error) = reader {
-        return match child.kill().and_then(|()| child.wait()) {
-            Ok(_) => interrupt.check().map(|()| Err(uncaptured(&error))),
-            Err(cleanup) => Ok(Err(uncaptured(&cleanup))),
-        };
+    })?;
+    Ok(receive)
+}
+
+/// `printed` returns the JSON table that `child`, a started `cargo config get --format json`,
+/// prints on standard output. The caller starts `child` with standard output on a pipe and
+/// standard error on the null device, and holds the rights [`Control`] asks of its holder.
+/// `printed` starts the reader of [`reading`] and supervises Cargo as [`supervised`] does, under
+/// `limit` and a grace of [`GRACE`]. When this process traces Cargo, `Child::try_wait` returns a
+/// ptrace stop as a status, and `supervised` reads that status as the child's end.
+///
+/// # Errors
+///
+/// The errors of [`supervised`].
+pub(crate) fn printed(
+    mut child: Child,
+    limit: Duration,
+    interrupt: &Interrupt,
+) -> Result<Result<Object, String>, Interrupted> {
+    let reading = reading(child.stdout.take());
+    let bounds = Bounds {
+        limit,
+        grace: GRACE,
+    };
+    supervised(child, reading, bounds, interrupt)
+}
+
+/// `stopped` sends `cargo` SIGKILL and polls for its exit until `grace` has passed. It returns
+/// `None` for a reaped child, and otherwise the clause that ends a refusal: a failed kill, a
+/// failed poll, or a child that the last poll at the grace found unreaped. That child stays
+/// unreaped and may run on.
+fn stopped(cargo: &mut impl Control, grace: Duration) -> Option<String> {
+    if let Err(error) = cargo.kill() {
+        return Some(format!("it could not be sent SIGKILL: {error}"));
     }
-    let output = match captured_within(child, limit, interrupt)? {
-        Ok(Some(output)) => output,
-        Ok(None) => return Ok(Err(late())),
+    match polled(grace, POLL, &|| false, || cargo.try_wait()) {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(format!(
+            "it stayed unreaped for {} seconds after SIGKILL",
+            grace.as_secs_f64()
+        )),
+        Err(error) => Some(format!("its exit could not be read after SIGKILL: {error}")),
+    }
+}
+
+/// `supervised` returns the JSON table that `cargo` prints, read from `reading`, the start of
+/// the reader of its standard output. It polls `cargo` for its exit until `limit` after its own
+/// entry or a signal recorded in `interrupt`, at pauses of at most [`POLL`]. The reader has until
+/// the same instant to reach the output's end or one byte past [`CEILING`]; while `supervised`
+/// waits for that result it checks `interrupt` after each pause and again when the result
+/// arrives.
+///
+/// A `cargo` that runs at the limit or at a recorded signal, and one whose reader failed to
+/// start, gets SIGKILL and a reap bounded by `grace`, as [`stopped`] states. `supervised`
+/// therefore returns within `limit` and `grace` and the pauses between polls, and one call of
+/// [`Control::try_wait`] or [`Control::kill`] has no bound of its own.
+///
+/// # Errors
+///
+/// The outer error is a signal recorded in `interrupt`, once `cargo` is reaped. The inner error
+/// is the rest of a sentence that opens `cargo config get in DIR`: a reader thread that failed
+/// to start or ends without a result, a failed poll or read, a run or an output past `limit`,
+/// an output of more than [`CEILING`] bytes, a nonzero exit or a signal death of Cargo with its
+/// code or signal, and printed bytes that are invalid UTF-8, invalid JSON, JSON with a repeated
+/// key or a JSON value other than a table. Where [`stopped`] returns a clause, the inner error
+/// is the cause, `; ` and that clause, and the cause of a recorded signal reads `was interrupted
+/// by signal N`. A failed poll ahead of the limit sends no signal, since the process id may then
+/// name another process.
+fn supervised(
+    mut cargo: impl Control,
+    reading: io::Result<Reading>,
+    bounds: Bounds,
+    interrupt: &Interrupt,
+) -> Result<Result<Object, String>, Interrupted> {
+    let Bounds { limit, grace } = bounds;
+    let uncaptured = |error: &dyn std::fmt::Display| format!("was not captured: {error}");
+    let late = || format!("did not end within {} seconds", limit.as_secs_f64());
+    let left_unreaped = |cause: String, clause: String| format!("{cause}; {clause}");
+    let cutoff = Instant::now().checked_add(limit);
+    let receive = match reading {
+        Ok(receive) => receive,
+        Err(start) => {
+            return match stopped(&mut cargo, grace) {
+                None => interrupt.check().map(|()| Err(uncaptured(&start))),
+                Some(clause) => Ok(Err(left_unreaped(uncaptured(&start), clause))),
+            };
+        }
+    };
+    let left = cutoff.map_or(limit, |cutoff| {
+        cutoff.saturating_duration_since(Instant::now())
+    });
+    let recorded = || interrupt.recorded().is_some();
+    let status = match polled(left, POLL, &recorded, || cargo.try_wait()) {
+        Ok(Some(status)) => status,
+        Ok(None) => {
+            let stop = interrupt.check();
+            let cause = match stop {
+                Ok(()) => late(),
+                Err(Interrupted(signal)) => format!("was interrupted by signal {signal}"),
+            };
+            return match (stopped(&mut cargo, grace), stop) {
+                (None, Ok(())) => Ok(Err(cause)),
+                (None, Err(stop)) => Err(stop),
+                (Some(clause), _) => Ok(Err(left_unreaped(cause, clause))),
+            };
+        }
         Err(error) => return Ok(Err(uncaptured(&error))),
     };
     let mut pause = FIRST_PAUSE;
@@ -144,7 +252,7 @@ pub(crate) fn printed(
             "printed more than {CEILING} bytes on standard output"
         )));
     }
-    Ok(table(output.status, bytes))
+    Ok(table(status, bytes))
 }
 
 /// `table` reads `printed`, the whole standard output of a Cargo that ended with `status`, as one
@@ -176,3 +284,7 @@ fn table(status: ExitStatus, printed: Vec<u8>) -> Result<Object, String> {
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "merged_tests.rs"]
+mod tests;
