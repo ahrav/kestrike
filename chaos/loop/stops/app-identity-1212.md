@@ -354,18 +354,18 @@ replacements, under the terms above.
 ## The third make of the twelve runs, on 13 December 2026, behind the probe change
 
 This section records what was done under the answer of 12:24 UTC above. A helper session
-of #1613 probed the four fences again, made the twelve runs again once, and wrote this
-section. The commit that holds it removes the twelve pairs whose ids end in `-1212b` and
+of the campaign probed the four fences again, made the twelve runs again once, and wrote
+this section. The commit that holds it removes the twelve pairs whose ids end in `-1212b` and
 adds the twelve whose ids end in `-1213c`, with their 28 receipts. `chaos/loop/log.md`
 lists every attempt. The first make of these runs reached no branch, the second made the
 pairs ending in `-1212b` (`chaos/loop/stops/scenario-rows-1210.md`, "The remake of
 12 December 2026"), and this is the third.
 
 **The two landings ahead of it.** The commits of this note's section above reached `main`
-on 13 December 2026 at 14:40 UTC, in the merge of #2613,
+on 13 December 2026 at 14:40 UTC, in the merge
 `1323f4b3c0602e9d303b58729f9bd5af7fc5375c`. The probe change reached `main` behind them at
-16:34 UTC, in the merge of #2617, `922513786508d579d6cd3d1a837666e092fc028b`, a merge of
-its own, and that commit is the freeze it made. Read once on an aarch64 Linux worker: the
+16:34 UTC, in the merge `922513786508d579d6cd3d1a837666e092fc028b`, a merge of its own,
+and that commit is the freeze it made. Read once on an aarch64 Linux worker: the
 diff of that merge against its first parent over the entries of `frozen_paths`, all of it
 in `crates/kestrike-tools/src/chaos_harness/`, is 319 lines with the SHA-256
 `7952b48b1c9b0c1c39cd225f2bf9a9ad088e6fc34f6b00ac05929e9f89757f97`, the count and the
@@ -389,8 +389,8 @@ this note, holds the evidence of both mints, which the runs fall under. The sess
 that made the runs read no token and no file that holds one.
 
 The session then probed the four fences of the answer of 04:50 UTC with the installed
-probe script, in its checkout at `main` `922513786508`, the reviewed tree: the working
-tree was clean, `git diff --quiet 922513786508 -- scripts/tool.sh Cargo.toml Cargo.lock
+probe script, in its checkout at `main` `922513786508d579`, the reviewed tree: the working
+tree was clean, `git diff --quiet 922513786508d579 -- scripts/tool.sh Cargo.toml Cargo.lock
 .cargo crates/kestrike-tools .github/workflows` exited 0 with no untracked file among
 those paths, and the ledger was the file of that commit. Each probe was refused:
 
@@ -435,7 +435,7 @@ evidence, the pinned tree and the mint route "as in the answers of 11 December a
 and 13 December at 08:28". `chaos/loop/stops/scenario-rows-1210.md` holds the six points
 of the first under "Answer on the fence `ks-no-workflow-file-push`". The second,
 the answer of the owner's delegate, the side session, of 13 December 2026 at 08:28 UTC, recorded outside the repository,
-was given for two runs of an earlier follow of #1613, which were never made. A lead of the
+was given for two runs of an earlier follow of this work, which were never made. A lead of the
 campaign relayed its text to the session that wrote this section, and said which of its
 nine terms bind here: (2), (3), (5) and (9), which bind the tree, the token, the evidence
 and the record. The others were terms for that follow's two runs, and where they differ
@@ -457,7 +457,7 @@ word for word:
 >
 > (9) The record names the mint route as unfenced reach.
 
-Read against this make. (2) The tree is `main` `922513786508`, with the check above
+Read against this make. (2) The tree is `main` `922513786508d579`, with the check above
 passing before the first launch. The ledger row's diff of that term belonged to the
 earlier follow; this make changes no ledger row. The runs started from the commit
 `1df31ee9b542`, which adds the four fence receipts to that tree and nothing else. (3)
@@ -503,7 +503,7 @@ branch's head when the runs were made. The log's entry names it as the commit th
 Both scratch trees held the `Cargo.lock` of the live build, byte for byte. The live
 archive's build record reads `dirty` false and names the revision `1df31ee9b542`; the
 ordering control's reads `dirty` true, for its one changed line, at the same revision.
-The `campaign` binary was compiled at `main` `922513786508`, and the same command at
+The `campaign` binary was compiled at `main` `922513786508d579`, and the same command at
 `1df31ee9b542` found it current: the two commits differ in the four fence receipts
 alone. The reach control's one change moves the pair (`cluster-pressure`, `invalidated`)
 of `crates/campaign-supervisor/src/campaign/seeds/required.rs` from excused to required.
@@ -519,7 +519,7 @@ times, its launcher's exit, its build and its binary.
 
 **The verdicts, as term (5) asks.** Each retired receipt's recorded verdict stands beside
 the verdict of its replacement's receipt, one row a receipt, each read from the field
-`key.outcome` of the receipt: the retired ones at `main` `922513786508`, the replacements
+`key.outcome` of the receipt: the retired ones at `main` `922513786508d579`, the replacements
 in the tree. All 28 are equal, and no row's status changes:
 
 | Retired run | Replacement | Mode, defect | Row | Retired receipt's recorded verdict | Replacement receipt's verdict |
@@ -568,7 +568,7 @@ section: the 28 new receipts record 140 digests of the 60 evidence files of the 
 runs, and each equals the SHA-256 of its file.
 
 **The checks on the tree that holds this section**, each run once on an aarch64 Linux
-worker. The contract check exits 1 with 4 lines, each a line that `main` `922513786508`
+worker. The contract check exits 1 with 4 lines, each a line that `main` `922513786508d579`
 prints: `stale-probe` for `ks-no-workflow-file-push`, `witness-missing` and
 `control-missing` for `ks-no-fill-admitted-after-close`, and `status-without-receipts`
 for `ks-escape-2075`. It prints no `stale-receipt`. `main` prints 44 lines: these 4, the
@@ -579,7 +579,7 @@ it exits 1 with 28 lines. The judges' cases,
 `cargo test --locked --package kestrike-tools --lib -- chaos_`, end with 670 passed, none
 failed and 2 ignored, and `cargo test --locked -p kestrike-tools --test tools -- chaos_`
 with 174 passed, none failed and 3 ignored, the counts both commands give at `main`
-`922513786508`.
+`922513786508d579`.
 
 **The claim, as term (8) asks.** The contract check does not exit 0, so no render writes
 a claim: `chaos/READINESS.md` stays byte for byte the file `main` has, and `main`'s chaos
@@ -598,8 +598,8 @@ campaign's record: its driver read the worker's caller identity on 13 December 2
 name, to the session that wrote this section, which read the role's name nowhere.
 
 The probes and the twelve runs used one worker: the worker of the run that the `Run:`
-trailer of the two commits of this make names, whose evidence the campaign keeps for
-#1613 in the set named `reduced-token-1715`. This note names it by that locator alone,
+trailer of the two commits of this make names, whose evidence the campaign keeps in the
+set named `reduced-token-1715`. This note names it by that locator alone,
 with no host name and no instance id.
 
 Items 1 to 5 of "The finding" stay open. Item 5 describes the tree before this make:
@@ -607,7 +607,7 @@ four of the five fence receipts are now those of 13 December 2026, and the recei
 `ks-no-workflow-file-push` stays the rehearsal's.
 
 **The other terms, read against this make.** Term (1): the twelve pairs and no other
-left the tree; each of their 28 receipts read `stale-receipt` at `main` `922513786508`;
+left the tree; each of their 28 receipts read `stale-receipt` at `main` `922513786508d579`;
 no run of `ks-escape-2075` was made; and no run of record other than the twelve pairs
 reached `main` ahead of the probe change, whose merge holds those twelve run directories
 alone. Term (2): the two merges above give the order. Term (3): no probe and no run of
