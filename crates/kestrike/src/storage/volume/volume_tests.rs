@@ -1411,6 +1411,109 @@ fn a_hit_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_su
     );
 }
 
+#[test]
+fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_volume_lost() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Entry {
+        Terminals,
+        Storage,
+    }
+    for entry in [Entry::Terminals, Entry::Storage] {
+        for unwinds in [true, false] {
+            let row = format!("{entry:?}, unwinds {unwinds}");
+            let storage = storage(2);
+            let arena = arena();
+            let (mut volume, control) = attach(&storage, &arena, TICK);
+            let record = record(3, 100, CHUNK, SESSION, 1);
+            place(&storage, &control, &record);
+            let ready = volume.readiness();
+            let mut narrow = Vec::with_capacity(1);
+            if unwinds {
+                control.unwind_next_loss_query();
+            }
+            let queries = control.loss_queries();
+            let call = std::panic::AssertUnwindSafe(|| match entry {
+                Entry::Terminals => volume.poll_terminals(0, &narrow),
+                Entry::Storage => _ = volume.poll_storage(0, &mut narrow),
+            });
+            let unwound = std::panic::catch_unwind(call).is_err();
+            assert_eq!(
+                (unwound, control.loss_queries() - queries, control.gone()),
+                (unwinds, 1, false),
+                "premise: {row}: the call's one loss query unwound where scripted, on a live device"
+            );
+            assert_eq!(
+                volume.readiness() == ready,
+                !unwinds,
+                "{row}: the unwound call withdraws readiness ahead of any later query"
+            );
+            assert_eq!(
+                volume.is_lost(),
+                unwinds,
+                "{row}: the call that unwound in its loss query leaves the volume lost"
+            );
+            let read = volume.read_raw(&record.read, u64::MAX);
+            assert_eq!(
+                read.err(),
+                unwinds.then_some(ReadRefusal::Lost),
+                "{row}: a read's admission"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_loss_latched_inside_a_turn_s_pick_ends_the_read_lost_with_no_chunk() {
+    for latched in [true, false] {
+        let storage = storage(2);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let record = record(3, 100, CHUNK, SESSION, 1);
+        place(&storage, &control, &record);
+        let mut out = Vec::with_capacity(8);
+        let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+        let delivered = control.delivered(Operation::Read);
+        if latched {
+            control.latch_gone_at_pick();
+        }
+        let (mut turns, mut chunks, mut status) = (0, 0, None);
+        while status.is_none() && turns < 16 {
+            control.tick(64);
+            volume.poll_terminals(0, &out);
+            let _ = volume.poll_storage_prepared(0, &mut out);
+            turns += 1;
+            for event in out.drain(..) {
+                match event {
+                    ReadEvent::Done {
+                        op: of,
+                        status: ended,
+                        ..
+                    } => {
+                        assert_eq!(of, op);
+                        status = Some(ended);
+                    }
+                    ReadEvent::Chunk { .. } => chunks += 1,
+                }
+            }
+        }
+        let read = control.delivered(Operation::Read) - delivered;
+        if latched {
+            assert_eq!(
+                (status, chunks, read, volume.is_lost()),
+                (Some(ReadStatus::Lost), 0, 1, true),
+                "a loss latched in the pick that delivers the read's command ends the read lost in that turn"
+            );
+        } else {
+            assert_eq!(
+                (status, volume.is_lost()),
+                (Some(ReadStatus::Complete), false),
+                "control: with no loss the read completes"
+            );
+            assert!(chunks > 0 && read > 0, "control: {chunks} chunks");
+        }
+    }
+}
+
 fn completed(out: &[ReadEvent<'_>]) -> Vec<ReadOp> {
     out.iter()
         .filter_map(|event| match event {

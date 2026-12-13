@@ -1516,7 +1516,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A proven stop ends device access to host memory only: writes outstanding at the stop have unknown outcomes, and their sets fail when a tick applies their `Quiesced` terminals.
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     pub fn close(&mut self) -> QuiesceProgress {
-        self.lost = self.is_lost();
+        let armed = std::mem::replace(&mut self.armed, true);
+        let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+        let lost = self.lost || armed || self.table.lost();
+        withdrawal.returned();
+        self.armed = armed;
+        if lost {
+            let _ = self
+                .storage
+                .readiness
+                .apply(super::super::readiness::Event::Withdraw);
+        }
+        self.lost = lost;
         let _ = self
             .storage
             .readiness
@@ -1658,8 +1669,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `service_disk` runs the driver's housekeeping after the attach gate passes and while the serving machine's withdrawal cause is `None`; see [`Disk::service`].
     pub fn service_disk(&mut self) {
         if self.metadata.fenced.is_some() && self.authority.machine.cause().is_none() {
+            let armed = std::mem::replace(&mut self.armed, true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
             self.table.service_disk();
             self.observe_driver_loss();
+            withdrawal.returned();
+            self.armed = armed;
         }
     }
 

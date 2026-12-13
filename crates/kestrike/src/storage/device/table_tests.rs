@@ -2541,9 +2541,8 @@ fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_t
             (at_delivery, 0),
             "{site:?}: the admission behind the delivering pick"
         );
-        assert_eq!(
+        assert!(
             table.recorded_loss(),
-            true,
             "{site:?}: the loss is in the table's record when the delivering poll returns"
         );
         conserved(&table, &arena);

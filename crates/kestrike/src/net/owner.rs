@@ -2417,6 +2417,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.observe_loss_between_ticks()
     }
 
+    fn volume_lost(&mut self) -> bool {
+        let armed = std::mem::replace(&mut self.armed, true);
+        let lost = self.volume.is_lost();
+        self.armed = armed;
+        lost
+    }
+
     pub(crate) fn closing(&self) -> bool {
         self.admission == Admission::Closed || self.volume.is_closed()
     }
@@ -4753,7 +4760,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// `draining` after the next request.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();
-        if self.volume.is_lost() {
+        if self.volume_lost() {
             self.admission.lose();
         }
         #[cfg(test)]
@@ -4807,7 +4814,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn resume(&mut self, reason: crate::failover::report::Resume) -> bool {
         use crate::failover::serving::State;
         self.observe_unwind();
-        if self.volume.is_lost() {
+        if self.volume_lost() {
             self.admission.lose();
         }
         let withdrawn = matches!(

@@ -150,7 +150,7 @@ pub(crate) fn endpoint<'w, 'm>(
 }
 
 /// The single-peer owner endpoint over `owner_end`, the owner's end of a link. Its one principal holds the PUT grant.
-pub(super) fn endpoint_on<'w, 'm>(
+pub(crate) fn endpoint_on<'w, 'm>(
     wire: &'w Wire,
     receive: &'m PacketPool<'w>,
     owner_end: LinkEnd<'w>,

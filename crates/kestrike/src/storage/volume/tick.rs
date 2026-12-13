@@ -73,11 +73,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
-        if self.armed || self.lost_at_turn(out) {
+        let armed = mem::replace(&mut self.armed, true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        if armed || self.lost_at_turn(out) {
             self.lost = true;
         }
-        self.armed = true;
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         self.authority_deadlines();
         self.recovery.tick_at(now);
         self.observe_transition();
@@ -122,15 +122,15 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.authority_ready();
         self.recovery.tick_at(now);
         self.observe_transition();
+        let armed = mem::replace(&mut self.armed, true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
-        if self.armed || self.lost_at_turn(out) {
+        if armed || self.lost_at_turn(out) {
             self.lost = true;
         }
-        self.armed = true;
         if self.lost {
             self.halt_metadata();
         }
-        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         let report = self.tick(now, out);
         withdrawal.returned();
         self.armed = false;
