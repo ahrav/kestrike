@@ -14,6 +14,20 @@ fail() {
   exit 127
 }
 
+# The environment of the build's shell holds these names alone: the places rustup, Cargo, rustc and the
+# linker read, the launcher's six settings for the build, `CARGO_BUILD_JOBS`, the locale names and `TERM`.
+# Bash keeps the value of each listed name as literal data at startup, and it exports scalars alone.
+# Under nounset, Bash 5.2 reports the attribute transformation of a name without a value as an error, so
+# `allowed` tests that a name is set before it expands the name's attributes.
+allowed() {
+  fields=()
+  for entry in PATH HOME CARGO_HOME RUSTUP_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTC RUSTC_WRAPPER \
+    RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_BUILD_DIR CARGO_BUILD_JOBS TMPDIR LANG LC_ALL LC_COLLATE LC_CTYPE \
+    LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME TERM; do
+    [[ -z ${!entry+x} || ${!entry@a} != *x* || ${!entry@a} == *[aA]* ]] || fields+=("$entry=${!entry}")
+  done
+}
+
 prepare() {
   # With `localvar_inherit` a local inherits the value and attributes of a caller's variable of the same
   # name, except the name reference. An integer attribute evaluates each assigned text as arithmetic and
@@ -28,6 +42,28 @@ prepare() {
   local +x +i +l +u installed toolchain found cargo rustc wrapper log extra cache built
   local +x +i +l +u chunks=() fields=() lines=()
   local +x +i +l +u output=${1-}
+
+  if [[ ${1-} == --build ]]; then
+    [[ $# == 6 ]] || fail "--build is the launcher's own word"
+    ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) ||
+      fail "/bin/bash is older than bash 4.4"
+    value=
+    allowed
+    IFS=
+    # `/proc/self/cmdline` and `/proc/self/environ` hold the kernel's record of this process's start.
+    # `clean` means the flattened argument and environment strings match their expected values.
+    # Different field boundaries can yield the same flattened string.
+    # Bash command substitution strips NUL bytes; the group redirection suppresses the resulting warning.
+    # The empty IFS joins `$*` and `${fields[*]}` without a separator, like a record without its NUL bytes.
+    { line=$(< /proc/self/cmdline) && rest=$(< /proc/self/environ); } 2>/dev/null &&
+      [[ $line == "/bin/bash--noprofile--norc--${BASH_SOURCE[0]}$*" && $rest == "${fields[*]}" ]] &&
+      value=clean
+    IFS=$' \t\n'
+    cargo=$2 rustc=$3 host=$4 output=$5 top=$6
+    build "$value"
+    return
+  fi
+
   source=${BASH_SOURCE[0]}
   [[ $source == */* ]] || source=./$source
   while [[ -L $source ]]; do
@@ -55,7 +91,7 @@ prepare() {
   # `CARGO_BUILD_JOBS`, even when `nocasematch` is set: prefix removal matches case under that option.
   set -- RUSTUP_HOME CARGO_HOME RUSTUP_TOOLCHAIN RUSTUP_AUTO_INSTALL RUSTFLAGS CARGO_ENCODED_RUSTFLAGS \
     RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER \
-    CARGO_BUILD_BUILD_DIR BASH_ENV ENV "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
+    CARGO_BUILD_BUILD_DIR "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_TARGET_@}" ||
     fail "cannot read the attributes of the build's variables"
   value=$(
     set +e
@@ -104,6 +140,8 @@ prepare() {
   [[ -n ${RUSTUP_HOME-} ]] || unset RUSTUP_HOME
   [[ ${RUSTUP_HOME-/} == /* ]] || export RUSTUP_HOME=$PWD/$RUSTUP_HOME
   [[ -z ${CARGO_HOME-} || $CARGO_HOME == /* ]] || export CARGO_HOME=$PWD/$CARGO_HOME
+  # Resolving `source` in the caller's physical directory preserves its target after the change to the top level.
+  [[ $source == /* ]] || source=$PWD/$source
   rustup=
   rest=/bin:/usr/bin:
   [[ ${PATH@a} != *x* ]] || rest=$PATH:
@@ -218,9 +256,6 @@ prepare() {
     [[ -z ${!at#CARGO_BUILD_JOBS} ]] || unset "${!at}"
   done
   unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTDOCFLAGS CARGO_ENCODED_RUSTDOCFLAGS RUSTDOC
-  # Noninteractive Bash sources the file named by `BASH_ENV` before running a script. An interactive
-  # POSIX shell sources the file named by `ENV` at startup.
-  unset BASH_ENV ENV
   # The full name `<pin>-<host>`, which the list showed, names the toolchain directory that Cargo reads
   # under a set RUSTUP_HOME to fingerprint rustc for that cache.
   export RUSTUP_TOOLCHAIN=$pin-$host RUSTC=$rustc RUSTC_WRAPPER=$wrapper RUSTC_WORKSPACE_WRAPPER=$wrapper \
@@ -233,6 +268,21 @@ prepare() {
     output=$top/target/tools
   fi
 
+  # `/usr/bin/env -i` starts `/bin/bash` with only the environment assignments in `fields`.
+  # A failed executable-file check for `/usr/bin/env` or `/bin/bash` selects the subshell fallback.
+  if [[ -f /usr/bin/env && -x /usr/bin/env && -f /bin/bash && -x /bin/bash && -r /proc/self/cmdline &&
+    -r /proc/self/environ ]]; then
+    allowed
+    exec /usr/bin/env -i "${fields[@]}" /bin/bash --noprofile --norc -- "$source" --build "$cargo" "$rustc" \
+      "$host" "$output" "$top"
+    # If a caller-defined `exec` function or alias returns control to the subshell, the subshell calls `fail`.
+    fail "cannot start the build's shell"
+  else
+    build ''
+  fi
+}
+
+build() {
   # Cargo can reuse cached `rustc -vV` output for an unchanged rustc executable. The preparation starts
   # the pinned rustc itself, in the build's environment, so a rustc that cannot start fails the call.
   cache=$output/.rustc_info.json
@@ -240,34 +290,8 @@ prepare() {
   value=
   if log=$("$rustc" -vV 2>&1); then
     [[ ! -L $cache && (-f $cache || ! -e $cache) ]] || fail "$cache is not a regular file"
-    # Under xtrace the shell writes each assignment's expanded value and each comparison's expanded
-    # words to standard error or to the descriptor `BASH_XTRACEFD` names, and it expands `PS4` ahead
-    # of each traced command, so a caller's `PS4` can name a variable of the preparation. xtrace stays
-    # off from the build's capture until `log`, `rest`, `line`, `entry`, `found` and `lines` are
-    # empty, whether `bash -x`, `set -x` or an exported `SHELLOPTS` enabled it. The build's log, the
-    # command's standard error and the lines the scan takes from them stand in those six variables,
-    # and `value` holds a fixed word of the scan's or the empty string. A log that prints whole prints
-    # inside the span.
-    # Under allexport Bash marks each assigned variable for export, and the variable keeps the mark
-    # after `set +a`. `local +x` clears the export mark on the named local variables.
-    # Under `functrace` the preparation's subshell inherits a caller's `DEBUG` and `RETURN` traps, and
-    # under `errtrace` it inherits the caller's `ERR` trap. Inherited traps can read variables in scope
-    # when they run. The subshell disables both options and clears all three traps for the rest of its
-    # lifetime.
-    # Bash expands aliases during parsing and resolves shell functions during command lookup.
-    # `builtin` and `command` skip the function lookup for the word after them, and Bash expands an
-    # alias for an unquoted command word. A trailing blank in an alias value also makes the next word
-    # eligible for alias expansion.
-    # Limit: for ordinary noninteractive Bash scripts, Bash sources the file named by `BASH_ENV` before
-    # executing the script. If a shell function named `builtin` exists, Bash resolves the word
-    # `builtin` to that function, which then runs in place of the `set`, `trap`, `local`, `break`,
-    # `printf` and `true` below.
-    shown=$-
-    builtin set +x +a +T +E
-    builtin trap - DEBUG ERR RETURN
-    builtin local +x log rest line entry found lines value at 2>/dev/null
-    if log=$(command "$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools \
-      --target "$host" --target-dir "$output" 2>&1); then
+    if log=$("$cargo" build --locked --quiet --package kestrike-tools --bin kestrike-tools --target "$host" \
+      --target-dir "$output" 2>&1); then
       built=yes
     else
       # Cargo ends a failed call with its own message: the line `error: <summary>` and, for each cause, an
@@ -309,11 +333,11 @@ prepare() {
       #   second fixed line stands in the log's place.
       rest=$log
       for at in 1 2; do
-        builtin set -f
+        set -f
         IFS=$'\n'
         lines=($rest)
         IFS=$' \t\n'
-        builtin set +f
+        set +f
         value=
         for line in "${lines[@]}"; do
           if [[ ($line == 'error: could not load Cargo configuration' &&
@@ -336,27 +360,25 @@ prepare() {
           [[ $value == cause && -z ${entry#"$found"} ]] && value=confirmed || value=unconfirmed
         elif [[ $value != cause ]]; then
           value=
-          builtin break
-        elif rest=$(command "$cargo" metadata --no-deps --format-version 1 --locked --quiet 2>&1 >/dev/null); then
+          break
+        # When `${1-}` is empty, the launcher withholds a log matching Cargo's configuration-error shape.
+        # The log's origin remains unconfirmed because the empty-argument branch exits before `cargo metadata` runs.
+        elif [[ -z ${1-} ]]; then
+          value=unconfirmed
+          break
+        elif rest=$("$cargo" metadata --no-deps --format-version 1 --locked --quiet 2>&1 >/dev/null); then
           value=
-          builtin break
+          break
         else
           found=$entry
         fi
       done
-      [[ -n $value ]] || builtin printf '%s\n' "$log" >&2 || builtin true
+      [[ -n $value ]] || printf '%s\n' "$log" >&2 || true
     fi
-    log=
-    rest=
-    line=
-    entry=
-    found=
-    lines=()
-    [[ $shown != *a* ]] || builtin set -a
-    [[ $shown != *x* ]] || builtin set -x
   else
     printf '%s\n' "$log" >&2 || true
   fi
+  unset log rest line entry found lines
   if [[ -z $built ]]; then
     if [[ $value == confirmed ]]; then
       printf '%s\n' "tool.sh: Cargo could not load its configuration, and its output is withheld because it \
@@ -377,6 +399,11 @@ metadata --no-deps --format-version 1 --locked --quiet in the top level" >&2 || 
   printf '%s' "$top/target/tools/$host/debug/kestrike-tools"
 }
 
+# Bash ignores `errexit` inside `prepare` when the call is the left operand of `||`.
+if [[ ${1-} == --build ]]; then
+  prepare "$@" < /dev/null || exit
+  exit
+fi
 # `--fresh-build` isolates Cargo's intermediate artifacts and final binaries in the supplied directory.
 if [[ ${1-} == --fresh-build ]]; then
   [[ ${2-} == /* ]] || fail "--fresh-build names no absolute path"

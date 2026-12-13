@@ -49,10 +49,14 @@ fn stand_ins(case: &Path, top: &Path) {
         &case.join("toolchain/bin/rustc"),
         "#!/bin/sh\necho 'rustc stand-in'\n",
     );
+    assert!(
+        !BINARY.contains('\''),
+        "the binary's path stands in single quotes"
+    );
     executable(
         &case.join("toolchain/bin/cargo"),
         &format!(
-            "#!/bin/sh\nfor arg; do target=$arg; done\nmkdir -p \"$target/{HOST}/debug\" && cp \"$REPLAY_BINARY\" \"$target/{HOST}/debug/kestrike-tools\"\n"
+            "#!/bin/sh\nfor arg; do target=$arg; done\nmkdir -p \"$target/{HOST}/debug\" && cp '{BINARY}' \"$target/{HOST}/debug/kestrike-tools\"\n"
         ),
     );
 }
@@ -83,7 +87,6 @@ fn launched(row: &Object, top_files: &Object) -> (std::process::Output, Object) 
         .env("PATH", path)
         .env("REPLAY_CASE", &laid.case)
         .env("REPLAY_PIN", pin())
-        .env("REPLAY_BINARY", BINARY)
         .envs(environment(row))
         .current_dir(&laid.work)
         .stdin(Stdio::null());
