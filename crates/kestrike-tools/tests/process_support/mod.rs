@@ -521,7 +521,17 @@ impl Pinned {
     ///
     /// The pidfd cannot be opened.
     pub(crate) fn child(child: &Child) -> Self {
-        let pid = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
+        Self::unreaped(child.id())
+    }
+
+    /// `unreaped` pins the child of this process that `id` names. The caller holds that child
+    /// unreaped across the call, so the id names it alone.
+    ///
+    /// # Panics
+    ///
+    /// `unreaped` panics if `id` exceeds `pid_t::MAX` or `opened` returns `Err`.
+    pub(crate) fn unreaped(id: u32) -> Self {
+        let pid = libc::pid_t::try_from(id).expect("a process id fits pid_t");
         match opened(pid) {
             Ok(held) => Self {
                 pid,
