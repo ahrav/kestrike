@@ -580,9 +580,10 @@ fn recovered(root: &Path) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
     if recorded.is_some_and(|swap| !swap.names(here, there)) {
-        return Err(unresolved(
-            "the corpus directories are other directories than the recorded ones",
-        ));
+        return Err(unresolved(match (here, there) {
+            (None, None) => "the root holds no corpus",
+            _ => "the corpus directories are other directories than the recorded ones",
+        }));
     }
     let Some(kept) = current.as_ref().or(backup.as_ref()) else {
         if stale.is_some() {
@@ -1445,8 +1446,8 @@ impl Session<'_> {
     /// # Errors
     ///
     /// As [`Session::watched`], and a failed write, swap, removal or
-    /// listing under the root. A `corpus.new` listing error holds the run when its kind
-    /// differs from `io::ErrorKind::InvalidData`.
+    /// listing under the root. Any error counting the merge output holds
+    /// the run.
     fn merged(&self, cgroup: &Root) -> Result<Option<Merged>, Error> {
         let root = &self.plan.root;
         let new = root.join("corpus.new");
