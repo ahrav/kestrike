@@ -22,6 +22,7 @@ printf '%s\n' "$PWD" "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP-unset}" "$@" > "$state/s
 printf 'note: The following environment variables may affect the loaded values.\n' >&2
 printf '%s\n' "$(< "$state/note")" >&2
 if [ /proc/self/fd/2 -ef /dev/null ]; then echo null; else echo other; fi > "$state/stderr"
+[ ! -e "$state/padding" ] || printf '%*s' "$(< "$state/padding")" ''
 while IFS= read -r -d '' -n 1 byte || [ -n "$byte" ]; do printf '%s' "$byte"; done < "$state/printed"
 exit "$(< "$state/code")"
 "#;
@@ -187,6 +188,40 @@ fn record_writes_the_projection_and_no_value_of_the_configuration_or_of_cargo_s_
         case.started().expect("cargo started")[2..],
         ["-Zunstable-options", "config", "get", "--format", "json"]
     );
+}
+
+/// The stand-in prints `state/padding` spaces ahead of `{}`, so each output is one JSON table.
+#[test]
+fn record_takes_an_output_of_its_ceiling_and_refuses_one_byte_more() {
+    const CEILING: usize = 1 << 20;
+    for (bytes, taken) in [(CEILING, true), (CEILING + 1, false)] {
+        let case = Case::new(b"{}", 0);
+        fs::write(case.path("state/padding"), format!("{}\n", bytes - 2))
+            .expect("the padding is written");
+        let (work, output) = (case.text("work"), case.text("out/cargo-config.json"));
+        let ran = case.ran(&["record", "--directory", &work, "--output", &output], &[]);
+        if taken {
+            assert_eq!(
+                (ran.code, ran.out.as_str(), ran.err.as_str()),
+                (Some(0), "", ""),
+                "{bytes} bytes"
+            );
+            assert_eq!(
+                fs::read_to_string(&output).expect("the record reads"),
+                "{}\n"
+            );
+        } else {
+            let sentence = refused(&format!(
+                "cargo config get in '{work}' printed more than {CEILING} bytes on standard output"
+            ));
+            assert_eq!(
+                (ran.code, ran.out.as_str(), ran.err.as_str()),
+                (Some(1), "", sentence.as_str()),
+                "{bytes} bytes"
+            );
+            assert_eq!(listed(&case.path("out")), Vec::<String>::new());
+        }
+    }
 }
 
 #[test]

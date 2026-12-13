@@ -1204,7 +1204,7 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         .expect("premise: `sleep` starts");
     let child = Reaped(child);
     let pid = libc::pid_t::try_from(child.0.id()).expect("a process id fits pid_t");
-    if std::env::var_os(MOUNTED).is_none() {
+    if std::env::var(MOUNTED).ok().as_deref() != Some(id.as_str()) {
         for none in [0, -1] {
             let refused = opened(none).expect_err("an id of no one process gives a pidfd");
             assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
@@ -1221,16 +1221,24 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
             .arg("true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        if !probe.is_ok_and(|status| status.success()) {
+            .stderr(Stdio::piped())
+            .output();
+        if !probe.as_ref().is_ok_and(|probe| probe.status.success()) {
+            let refusal = match &probe {
+                Ok(probe) => String::from_utf8_lossy(&probe.stderr).trim().to_owned(),
+                Err(error) => error.to_string(),
+            };
+            eprintln!(
+                "not run: `unshare {}` makes no namespace on this host: {refusal}",
+                unshared.join(" ")
+            );
             return;
         }
         let output = Command::new("unshare")
             .args(unshared)
             .arg(std::env::current_exe().expect("the test executable has a path"))
             .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(MOUNTED, "1")
+            .env(MOUNTED, &id)
             .stdin(Stdio::null())
             .output()
             .expect("premise: `unshare` starts");
@@ -1337,7 +1345,7 @@ fn value(val: i64) -> libc::seccomp_notif_resp {
     }
 }
 
-fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
+pub(crate) fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         error: -errno,
         ..value(0)
@@ -1345,7 +1353,7 @@ fn failure(errno: libc::c_int) -> libc::seccomp_notif_resp {
 }
 
 /// The kernel runs the reported call as the thread made it.
-fn continued() -> libc::seccomp_notif_resp {
+pub(crate) fn continued() -> libc::seccomp_notif_resp {
     let flags = u32::try_from(libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE).expect("the flag fits");
     libc::seccomp_notif_resp { flags, ..value(0) }
 }
@@ -1388,11 +1396,21 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
     unsafe { raw(libc::SYS_seccomp, [mode, flags, read, 0, 0, 0]) }
 }
 
-fn status_answered(errno: libc::c_int) {
+/// `call_answered` installs on the calling thread a filter that answers each call of number
+/// `call` with `errno`.
+///
+/// # Panics
+///
+/// `call_answered` panics if `errno` is negative or `filtered` returns a nonzero value.
+pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
     let action = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
+    let installed = filtered(call, action, 0);
+    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+}
+
+fn status_answered(errno: libc::c_int) {
     for call in [libc::SYS_newfstatat, libc::SYS_fstat] {
-        let installed = filtered(call, action, 0);
-        assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+        call_answered(call, errno);
     }
 }
 
@@ -1429,7 +1447,7 @@ fn number_status_refused(kept: libc::c_int) {
 /// `answering` installs on the calling thread a filter that reports each call of number `call`
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives for the call's index, and then one unit to the returned receiver.
-fn answering(
+pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {

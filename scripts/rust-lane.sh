@@ -157,8 +157,7 @@ unset COPY_PID
 # reaped by the time the grace runs: a leader that the TERM has ended by then has no exit to wait for. Bash keeps
 # a finished background job in its table until it next reads a command string, a trap's among them, or ends its
 # wait for a foreground command, and `wait -n` on the process ID of a job that is gone waits for the grace alone.
-# Ahead of that `wait -n`, `stop_group` looks every 50 milliseconds until the leader or the grace timer has ended,
-# as `deadline` does and for its reason, so the `wait -n` meets an ended job and waits for no later child.
+# `stop_group` skips the grace wait if the shell has already reaped the leader.
 #
 # Bash reaps an ended child in its SIGCHLD handler, which can run between any two commands, and the kernel can give
 # a reaped leader's number to a new process once no process holds it as its group or session ID. `stop_group`
@@ -167,7 +166,7 @@ unset COPY_PID
 # shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
 # `stop_group` reads each record whole because a process name can contain a newline.
 stop_group() {
-  local leader=$1 grace now record='' entry fields held='' IFS=' '
+  local leader=$1 grace now record='' entry fields held='' seen='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) " IFS=' '
   # A `/proc` of another PID namespace numbers other processes, so its records say nothing of this leader. Where
   # `/proc` does not show this shell under its own ID, or cannot be read, `stop_group` prints a line and sends
   # no signal.
@@ -192,13 +191,25 @@ stop_group() {
       for entry in "$leader" "$grace"; do
         record=''
         builtin read -r -d '' record 2>/dev/null < "/proc/$entry/stat" || true
-        [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+        record=${record##*) }
+        [[ $record != [!Z]" $BASHPID "* ]] || continue
+        if [[ $record =~ $threads ]]; then
+          [ "${BASH_REMATCH[2]}" = 1 ] || continue
+        elif [ -z "$record" ] && builtin kill -0 "$entry" 2>/dev/null; then
+          continue
+        fi
+        seen=$entry
+        break 2
       done
       now=0
       builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
       [ "$now" -gt 128 ] || break
     done
-    wait -n "$leader" "$grace" || true
+    if [ -n "$seen" ]; then
+      wait "$seen" 2>/dev/null || true
+    else
+      wait -n "$leader" "$grace" || true
+    fi
   fi
   # The cutoff is the start time of a process forked here, read from that process's own record, so it shares the
   # clock and the unit of every start time the scan compares. Taking it before the leader check keeps it ahead of
@@ -229,8 +240,8 @@ stop_group() {
     done 2>/dev/null
   fi
   [ -z "$held" ] || kill -KILL -- "-$leader" 2>/dev/null || true
-  # The timer gets its KILL only where its record shows a child of this shell: the `wait -n` reaps a timer that
-  # ended first, and the kernel can then reuse its number.
+  # `stop_group` sends KILL only if the timer's recorded parent is this shell. If the wait reaped the timer, the
+  # kernel can reuse its PID.
   record=''
   read -r -d '' record 2>/dev/null < "/proc/$grace/stat" || true
   [[ ${record##*) } != ?" $BASHPID "* ]] || kill -KILL "$grace" 2>/dev/null || true
@@ -319,8 +330,10 @@ drain_group() {
 # holds it as running, and a `wait` for it would last until the command ends,
 # which the handler has not stopped yet. A `kill` that finds no process at
 # the timer's ID names a timer the shell has reaped, with no exit to wait for.
+# Where `/proc` shows this shell under its own ID, the handler signals the
+# timer only if the timer's record names this shell as its parent.
 on_signal() {
-  local copier
+  local copier record
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
@@ -328,10 +341,17 @@ on_signal() {
   trap '' TERM INT
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$TIMER" ]; then
-    ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+    record=''
+    builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+    if [ "${record%% *}" = "$BASHPID" ]; then
+      record=''
+      builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
+      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+    else
+      ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
+    fi
   fi
-  # `stop_group` reads from the process table whether this shell has reaped CHILD's leader: it sends TERM and
-  # runs `wait -n` only behind a parent-ID check that matches `$BASHPID`.
+  # `stop_group` sends TERM and waits only if the leader's recorded parent PID equals `$BASHPID`.
   if [ -n "$CHILD" ]; then
     stop_group "$CHILD"
   fi
@@ -350,21 +370,24 @@ trap on_signal TERM INT
 # `stop_group`. STARTING is set from ahead of the command's start until CHILD and TIMER name the command and the
 # timer, and a stop the handler put off in between runs on the line behind.
 #
-# Bash's `wait -n` looks through its job table for an ended job and then blocks in `waitpid` for any child. Its
-# SIGCHLD handler reaps a job that ends between the look and the block, and the block then lasts until another
-# child of the shell ends: the timer, at the limit. So `deadline` calls `wait -n` only once this shell has reaped
-# the command or the timer has ended. Until then it reads both records every 50 milliseconds: a record with this
-# shell as its parent and a state other than `Z` shows a child that runs. A record in state `Z` is an ended child
-# the shell has yet to reap, which the `waitpid` of the `wait -n` returns at once, and a reaped child is an ended
-# job in the table, which the look finds. The stop handler can run inside the pause's `read`, where Bash holds
-# SIGCHLD blocked, so its `stop_group` meets the state `Z` where `deadline` meets a record that is gone. The pause
-# between two looks is a `read` with a timeout on a new pseudoterminal, which no process writes to, so a look
-# starts no process. A command's end reaches `deadline` within one pause, whatever ended beside it. Where
-# `/dev/ptmx` cannot be opened, or `/proc` shows no record of the two, `deadline` goes to the `wait -n` at once,
-# and an end in its window then waits for the timer. The reads are the builtin's, whatever function a caller
-# defines over `read`.
+# Where `/proc` shows this shell under its own ID, `deadline` reads the timer's record and then the command's every
+# 50 milliseconds. For a child in state `Z`, `deadline` treats a thread count of 1 as an unreaped exit and
+# continues polling at higher counts. `deadline` treats the child as reaped if its record names another parent or
+# if the record is missing and `kill -0` finds no process at the child's PID. `deadline` waits for the child
+# whose exit it observed. For the timer, `deadline` reports a timeout; for the command, `deadline` returns the
+# command's exit status. The first observed exit fixes `deadline`'s result. `deadline` reads the timer first, so
+# a command and a timer that both end inside one pause count as a timeout. With SIGCHLD blocked during `read`,
+# `stop_group` can observe an unreaped child in state `Z`; a later `deadline` poll can observe that the shell has
+# reaped it. The pause between two looks is a `read` with a timeout on a new pseudoterminal: the shell builtin
+# handles the polling delay within the shell process. Where `/proc` shows another process under this shell's ID,
+# or `/dev/ptmx` cannot be opened, `deadline` calls `wait -n` for both IDs. If the command exits between the
+# job-table scan and the `waitpid` call, `wait -n` can remain blocked until the timer exits. A `wait -n` that
+# names no job returns Bash's 127 and tells nothing of the command's exit: `deadline` then prints one line and
+# returns 125, the lane's code for a command whose exit `deadline` could not read, as 124 is its code for a
+# timeout. After the command exits, `deadline` signals the timer only if the timer's record names this shell as
+# its parent. `deadline` uses Bash's builtin `read` even when the caller defines a `read` function.
 deadline() {
-  local limit code=0 finished drain= started id record pause
+  local limit code=0 ended='' drain= started id record pause polled='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
@@ -374,24 +397,49 @@ deadline() {
   sleep "$limit" &
   TIMER=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
-  while :; do
-    for id in "$CHILD" "$TIMER"; do
+  record=''
+  builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  [ "${record%% *}" != "$BASHPID" ] || polled=1
+  while [ -n "$polled" ]; do
+    for id in "$TIMER" "$CHILD"; do
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
-      [[ ${record##*) } == [!Z]" $BASHPID "* ]] || break 2
+      record=${record##*) }
+      [[ $record != [!Z]" $BASHPID "* ]] || continue
+      if [[ $record =~ $threads ]]; then
+        [ "${BASH_REMATCH[2]}" = 1 ] || continue
+      elif [ -z "$record" ] && builtin kill -0 "$id" 2>/dev/null; then
+        continue
+      fi
+      ended=$id
+      break 2
     done
     pause=0
     builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
     [ "$pause" -gt 128 ] || break
   done
-  wait -n -p finished "$CHILD" "$TIMER" || code=$?
-  if [ "$finished" = "$TIMER" ]; then
+  if [ "$ended" = "$CHILD" ]; then
+    wait "$CHILD" || code=$?
+  elif [ -z "$ended" ]; then
+    wait -n -p ended "$CHILD" "$TIMER" || code=$?
+    ended=${ended-}
+    if [ -z "$ended" ]; then
+      echo "deadline: the wait for $1 named no job; its exit is unknown" >&2
+      code=125
+    fi
+  fi
+  if [ "$ended" = "$TIMER" ]; then
     TIMER=''
+    wait "$ended" 2>/dev/null || true
     echo "deadline: $1 passed $limit; stopping it" >&2
     stop_group "$CHILD"
     code=124
   else
-    kill "$TIMER" 2>/dev/null || true
+    record=''
+    [ -z "$polled" ] || builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
+    if [ -z "$polled" ] || [[ ${record##*) } == ?" $BASHPID "* ]]; then
+      kill "$TIMER" 2>/dev/null || true
+    fi
     if [ -n "$drain" ]; then
       TIMER=''
       drain_group "$CHILD"
@@ -1475,17 +1523,17 @@ interpreter() {
   # so its empty value also overrides config-file rustflags. A fresh
   # MIRI_SYSROOT directory isolates each run's sysroot.
   unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" RUSTFLAGS \
-    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
   mapfile -t scoped < <(compgen -v | grep -E '^CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS$' || true)
   [ "${#scoped[@]}" -eq 0 ] || unset "${scoped[@]}"
   export CARGO_ENCODED_RUSTFLAGS=
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
-  env | { grep -E '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS=|RUSTC_(WORKSPACE_)?WRAPPER=)' || true; } \
+  env | { grep -E '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS=|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | LC_ALL=C sort > "$EVIDENCE/miri-env.txt"
   [ "$(cat "$EVIDENCE/miri-env.txt")" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$1" "$MIRI_SYSROOT")" ] \
-    || fail "ambient Miri, rustc flag or profile variables survived clearing"
+    || fail "ambient Miri, rustc flag, profile or lock file variables survived clearing"
   step setup deadline 10m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
@@ -1657,14 +1705,15 @@ kani_setup() {
   # root, where the run starts. The `cargo install` that builds `cargo-kani`
   # reads the same variables, so they are cleared ahead of provisioning.
   # Cargo also reads target-scoped overrides (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`,
-  # `_LINKER`, `_RUNNER`) and subcommand aliases (`CARGO_ALIAS_KANI`) from the
+  # `_LINKER`, `_RUNNER`), subcommand aliases (`CARGO_ALIAS_KANI`) and the path
+  # of the lock file it resolves from (`CARGO_RESOLVER_LOCKFILE_PATH`) from the
   # environment.
   unset RUSTC RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER \
     CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
-    RUSTUP_TOOLCHAIN "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}"
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_ALIAS_)' || true; } \
+    RUSTUP_TOOLCHAIN CARGO_RESOLVER_LOCKFILE_PATH "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}" "${!CARGO_ALIAS_@}"
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_ALIAS_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | cut -d= -f1 | sort | tr '\n' ' ')
-  [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
+  [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   # The runner's per-job bound is CARGO_BUILD_JOBS. The run defaults to the
   # caller's worker count, two for the pr profile and a comparison and four
   # for the scheduled profile, or to the bound where it is lower; KANI_JOBS
@@ -1889,19 +1938,21 @@ genmc() {
     [ "$member" -eq 1 ] || fail "$case is named more than once"
   done
   [ "$#" -eq 0 ] || cases=("$@")
-  # Cargo replaces or wraps rustc, retargets and reflags a build from these
-  # variables and from every config file it discovers under CARGO_HOME and
-  # the ancestors of its working directory. RUSTC names the identified
-  # toolchain's compiler and the empty wrappers disable a configured one,
-  # both ahead of any config file; GenMC's own `cargo build` inherits them.
+  # Cargo replaces or wraps rustc, retargets and reflags a build, and takes
+  # the lock file it resolves from, from these variables and from every config
+  # file it discovers under CARGO_HOME and the ancestors of its working
+  # directory. RUSTC names the identified toolchain's compiler and the empty
+  # wrappers disable a configured one, both ahead of any config file; GenMC's
+  # own `cargo build` inherits them.
   # `cargo-config record` writes a projection of Cargo's merged file
   # configuration for the judge, which refuses entries that shape the build.
   unset CARGO_BUILD_RUSTC CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_TARGET CARGO_BUILD_TARGET_DIR \
-    CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
+    CARGO_BUILD_BUILD_DIR RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_RESOLVER_LOCKFILE_PATH \
+    "${!CARGO_TARGET_@}" "${!CARGO_PROFILE_@}"
   export RUSTUP_TOOLCHAIN=$NIGHTLY RUSTC="$toolchain/bin/rustc" RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER=''
-  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_)' || true; } \
+  survived=$(env | { grep -E '^(RUSTC(_WORKSPACE_WRAPPER|_WRAPPER)?=|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_(RUSTC|RUSTFLAGS|TARGET|BUILD_DIR)|CARGO_TARGET_|CARGO_PROFILE_|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | { grep -vxF -e "RUSTC=$RUSTC" -e RUSTC_WRAPPER= -e RUSTC_WORKSPACE_WRAPPER= || true; } | cut -d= -f1 | sort | tr '\n' ' ')
-  [ -z "$survived" ] || fail "ambient compiler, flag, target or profile overrides survived clearing: $survived"
+  [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
   judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
@@ -2581,109 +2632,7 @@ fis() {
 quarantine() {
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
-  python3 - "$EVIDENCE" "$GITHUB_STEP_SUMMARY" <<'EOF'
-import json, os, platform, shlex, signal, subprocess, sys
-from pathlib import Path
-
-evidence, summary = Path(sys.argv[1]), sys.argv[2]
-
-
-def say(*lines):
-    with open(summary, "a") as out:
-        out.write("".join(f"{line}\n" for line in lines))
-
-
-def recipe_key(recipe, env):
-    if recipe[:3] != ["bash", "scripts/tool.sh", "reproduce-test"]:
-        return None
-    try:
-        out = subprocess.run([*recipe[:3], "--registry-key", *recipe[3:]], env=env, capture_output=True, text=True, errors="replace")
-        key = json.loads(out.stdout) if out.returncode == 0 and not out.stderr and out.stdout[-2:] == "}\n" else 0
-    except (OSError, ValueError):
-        return None
-    return key if type(key) is dict and sorted(key) == ["id", "reported", "target"] and type(key["reported"]) is dict else None
-
-
-listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "registry"], capture_output=True, text=True, check=False)
-try:
-    document = json.loads(listed.stdout) if listed.returncode == 0 and not listed.stderr else None
-    rows = [row for row in document["rows"] if row["class"] == "flaky-quarantine"]
-except (TypeError, ValueError, KeyError):
-    refusal = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[0].removeprefix("select-tests: ")
-    kind = "the registry was refused" if listed.returncode == 2 and listed.stderr.startswith("select-tests: ") else "the selector did not start"
-    say("### Quarantine: red", f"- {kind}: {refusal}")
-    print(f"::error::{kind}: {refusal}")
-    sys.exit(1)
-ordinary = {(row["target"], row["id"]) for row in rows if row["cfg"] == "ordinary"}
-twins = [row for row in rows if row["cfg"] != "ordinary" and (row["target"], row["id"]) in ordinary]
-rows = [row for row in rows if row not in twins]
-rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False).stdout.strip()
-run_id = os.environ.get("GITHUB_RUN_ID", "local")
-attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
-server, repository = os.environ.get("GITHUB_SERVER_URL"), os.environ.get("GITHUB_REPOSITORY")
-link = f"{server}/{repository}/actions/runs/{run_id}" if server and repository else "this run"
-say(f"### Quarantine: {len(rows)} flaky-quarantine row(s) by exact ID",
-    f"- host {platform.node()} ({platform.machine()}), {rustc}",
-    "- red for rejected input, build failure, crash (zero executed included), interruption, "
-    "an unusable recipe or any exit without its matching verdict; a reproduction or a watchdog "
-    "expiry is a reported finding",
-    "- results are reports: none closes a ticket or lifts a quarantine, and a pass "
-    "or `not reproduced` is not evidence of a fix",
-    *([f"- policy gap: {gap['gap']}" for gap in document["policy_gaps"]
-       if any((gap["cfg"], gap["target"], gap["id"]) == (row["cfg"], row["target"], row["id"]) for row in rows)]
-      or ["- policy gaps: none"]),
-    *(f"- `{row['id']}` ({row['cfg']}): reproduced through its ordinary row" for row in twins))
-profile_env = {
-    "RUSTUP_TOOLCHAIN": os.environ["STABLE"],
-    "CARGO_PROFILE_DEV_OPT_LEVEL": "1",
-    "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
-}
-profile_prefix = [f"{name}={value}" for name, value in profile_env.items()]
-red = []
-for row in rows:
-    try:
-        recipe = shlex.split(row.get("recipe") or "")
-    except ValueError:
-        recipe = []
-    command, env = recipe, None
-    if recipe[:len(profile_prefix)] == profile_prefix:
-        command = recipe[len(profile_prefix):]
-        env = {**os.environ, **profile_env}
-    if row["cfg"] != "ordinary" or (key := recipe_key(command, env)) is None or key["target"] != row["target"] or key["id"] != row["id"]:
-        say(f"- `{row['id']}`: not run; the recipe needs `bash scripts/tool.sh reproduce-test` with --package, "
-            f"--attempts, --test {row['id']} and the --target that selects {row['target']} "
-            "(`lib` for a crate's library tests), optionally preceded by exactly "
-            f"`{shlex.join(profile_prefix)}`")
-        red.append(f"{row['id']}: unusable recipe")
-        continue
-    say(f"- `{row['id']}`: running `{shlex.join(recipe)}`; a lane timeout leaves this as the last line")
-    argv = [*command, "--artifacts", str(evidence / "reproduce"),
-            "--run-id", run_id, "--lane", "quarantine"]
-    result = subprocess.run(argv, env=env, capture_output=True, text=True, errors="replace", check=False, preexec_fn=lambda: [signal.signal(number, signal.SIG_DFL) for number in (signal.SIGINT, signal.SIGTERM)])
-    with (evidence / "reproduce.log").open("a") as log:
-        log.write(result.stdout + result.stderr)
-    found = [line.split(": ", 1)[1] for line in result.stderr.splitlines() if line.startswith("artifact: ") and result.returncode != 127]
-    where = Path(found[0]).relative_to(evidence) if found else "no artifact"
-    output = result.stdout.strip().splitlines()
-    verdict = output[-1] if output else f"exit {result.returncode}"
-    say(f"- `{row['id']}`: {verdict} (exit {result.returncode}); `{where}` in artifact "
-        f"`evidence-quarantine-{run_id}-{attempt}` of {link}")
-    try:
-        record = json.loads(Path(found[0]).read_text()) if found else {}
-    except (OSError, ValueError):
-        record = {}
-    if record.get("executable"):
-        tried = record.get("attempts", [])
-        last = (tried[-1].get("summary") or ["no summary"])[-1] if tried else "no attempt"
-        say(f"- `{row['id']}`: executable `{Path(record['executable']['path']).name}` sha256 "
-            f"`{record['executable']['sha256'][:16]}`, {len(tried)} of {record.get('attempts_requested')} "
-            f"attempts, last `{last}`")
-    if not verdict.startswith(str(key["reported"].get(str(result.returncode), "\0"))):
-        red.append(f"{row['id']}: {verdict} (exit {result.returncode})")
-for item in red:
-    print(f"::error::{item}")
-sys.exit(1 if red else 0)
-EOF
+  bash scripts/tool.sh lane-quarantine "$EVIDENCE" "$GITHUB_STEP_SUMMARY"
 }
 
 # A name that ends in `/` is a directory and stands for
@@ -2830,412 +2779,7 @@ plants_due() {
 }
 
 report() {
-  python3 - "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-import json, os, re, subprocess, sys
-from pathlib import Path
-
-lane, evidence, module = sys.argv[1:4]
-evidence = Path(evidence)
-
-
-def load(name):
-    try:
-        return json.loads((evidence / name).read_text())
-    except (OSError, ValueError):
-        return None
-
-
-failure = (evidence / "failure.txt").read_text().strip() if (evidence / "failure.txt").exists() else None
-revision = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() or "unknown"
-if lane == "rc11":
-    result = load("report.json")
-    if failure or result is None or not result.get("credited"):
-        reason = failure or (result or {}).get("reason") or "the judgment did not run"
-        print(f"### RC11 litmus oracle: red\n- revision {revision}\n- reason: {reason}")
-        sys.exit()
-    print("### RC11 litmus oracle: credited")
-    print(f"- revision {revision}")
-    for name, counts in sorted(result["tests"].items()):
-        print(f"- {name}: {counts['outcome']} ({counts['positive']} positive, {counts['negative']} negative)")
-    print("- finite C11/RC11 litmus evidence for the inventoried encodings only; the Rust translation, compiler "
-          "and hardware obligations stay separate")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-    sys.exit()
-if lane == "genmc":
-    result = load("report.json")
-    if failure or result is None or not result.get("credited"):
-        reason = failure or (result or {}).get("reason") or "the judgment did not run"
-        print(f"### GenMC {module} profile: red\n- revision {revision}\n- reason: {reason}")
-        sys.exit()
-    print(f"### GenMC {module} profile: credited")
-    print(f"- revision {revision}")
-    domain, credited = "PR domain: qualification cases, the credit cases and one-reader grace", "the pr records only"
-    if module == "scheduled":
-        domain, credited = "scheduled domain: the PR cases and two-reader grace", "the pr and scheduled records"
-    print(f"- {domain}; this receipt credits {credited}")
-    for name, case in sorted(result["cases"].items()):
-        where = f" at {case['at']}" if "at" in case else ""
-        print(f"- {name}: {case['result']}{where}, {case['executions']} complete executions")
-    options = " ".join(json.loads(Path("verification/genmc/expected.json").read_text())["options"])
-    print(f"- genmc {options}, no exploration bound or loop unrolling option; shims: genmc-std "
-          "thread::spawn_f, JoinHandle::join and __VERIFIER_assert_fail")
-    print("- finite RC11 evidence for these standalone cases under GenMC's experimental Rust frontend; the kernels "
-          "include the production credit, grace and word modules by path with a no-op probe, the production "
-          "ERA_TERMINAL value, static memory, the thread shims above and a transcription of the index and "
-          "registration operations; no C++20 or hardware equivalence is claimed")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-    sys.exit()
-if lane == "kani":
-    result = load("report.json")
-    if failure or result is None or not result.get("credited"):
-        reason = failure or (result or {}).get("reason") or "the judgment did not run"
-        print(f"### Kani {module} profile: red\n- revision {revision}\n- reason: {reason}")
-        sys.exit()
-    print(f"### Kani {module} profile: credited")
-    print(f"- revision {revision}")
-    domain = "PR domain: the harnesses a manual dispatch runs"
-    if module == "scheduled":
-        domain = ("scheduled domain: every harness verification/kani/expected.json declares, at its stated bounds; "
-                  "the declared gaps are checked by layout_tests and grant_tests")
-    credited = "the pr and scheduled records" if module == "scheduled" else "the pr records only"
-    print(f"- {domain}; this receipt credits {credited}")
-    harnesses = result["harnesses"]
-    print(f"- {len(harnesses)} harnesses, {sum(h['checks'] for h in harnesses.values())} checks, "
-          f"{sum(h['covers'] for h in harnesses.values())} covers satisfied, "
-          f"{sum(h['seconds'] for h in harnesses.values()):.0f} s of verification")
-    for name, counts in sorted(harnesses.items(), key=lambda item: -item[1]["seconds"])[:10]:
-        print(f"- {name}: {counts['checks']} checks, {counts['covers']} covers, {counts['seconds']:.1f} s")
-    print("- bit-precise bounded proofs of each harness's stated domain under Kani's default checks; the "
-          "reciprocal proof covers dividends below 2^24 and geometry_tests checks the exactness bound for every span")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-    sys.exit()
-if lane == "verus":
-    result = load("report.json")
-    if failure or result is None or not result.get("credited"):
-        reason = failure or (result or {}).get("reason") or "the judgment did not run"
-        print(f"### Verus proofs: red\n- revision {revision}\n- reason: {reason}")
-        sys.exit()
-    print("### Verus proofs: credited")
-    print(f"- revision {revision}")
-    print(f"- {result['results']['verified']} items verified; {', '.join(result['results']['items'])}")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-    sys.exit()
-if lane == "tlc":
-    result = load("report.json")
-    if failure or result is None or not result.get("credited"):
-        reason = failure or (result or {}).get("reason") or "the judgment did not run"
-        print(f"### TLC {module} profile: red\n- revision {revision}\n- reason: {reason}")
-        sys.exit()
-    credited = "the pr and scheduled records" if module == "scheduled" else "the pr records only"
-    print(f"### TLC {module} profile: credited")
-    print(f"- revision {revision}; this receipt credits {credited}")
-    for name, case in sorted(result["cases"].items()):
-        mode = ", final liveness" if case["liveness"] else ""
-        print(f"- {name}: {case['distinct']} distinct states in {case['seconds']} s{mode}")
-    unreached = result.get("unreached", {})
-    for model, spans in sorted(unreached.items()):
-        if isinstance(spans, str):
-            print(f"- {model}: unreached spans unread: {spans}")
-        elif isinstance(spans, list):
-            for span in spans:
-                print(f"- {model}: unreached span of {span['section']} at {span['at']}: `{span['text']}`")
-    if unreached and all(spans == [] for spans in unreached.values()):
-        read = result.get("unreached_read", {})
-        print(f"- no listed span is unreached: {read.get('cases')} cases and {read.get('span_lines')} span lines read")
-    print("- finite instances at the bounds each configuration states; no refinement mapping to the implementation")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-    sys.exit()
-if lane == "quint":
-    result = load("report.json")
-    if failure or result is None or not result.get("credited"):
-        reason = failure or (result or {}).get("reason") or "the judgment did not run"
-        print(f"### Quint models: red\n- revision {revision}\n- reason: {reason}")
-        sys.exit()
-    cases = result["cases"]
-    print("### Quint models: credited")
-    print(f"- revision {revision}")
-    for name, case in sorted(cases.items()):
-        if "blocked" in case:
-            print(f"- {name}: withheld at {case['blocked']}; no credit")
-        if case["command"] == "typecheck":
-            print(f"- {name}: the model typechecks")
-        elif case["command"] == "replay" and "longest" not in case:
-            print(f"- {name}: core replay, {case['traces']} traces, {case['actions']} actions, every decision matched")
-        elif case["command"] == "replay":
-            print(f"- {name}: implementation replay, separate from the model results: {case['traces']} Connect traces, "
-                  f"{case['actions']} actions, longest {case['longest']}, every action reached, every projected state matched")
-        elif "traces" in case:
-            lengths = case["lengths"]
-            print(f"- {name}: {case['traces']} traces of {lengths['min']} to {lengths['max']} states; "
-                  f"{sum(1 for hit in case['witnessed'].values() if hit)} of {len(case['witnessed'])} witnesses seen")
-        else:
-            shape = f"; counterexample of {case['trace']} states" if "trace" in case else ""
-            loop = f", loop {case['lasso'][0]} to {case['lasso'][1]}" if "lasso" in case else ""
-            depth = f", depth {case['depth']}" if case["depth"] is not None else ""
-            print(f"- {name}: {case['distinct']} distinct states{depth}{shape}{loop}, {case['seconds']} s")
-    print("- model results: finite checks at the stated constants, whose guarantees cover this model instance; the "
-          "Connect replay reports implementation agreement over its generated traces")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-    sys.exit()
-listed = subprocess.run(["bash", "scripts/tool.sh", "select-tests", "inventory"], capture_output=True, text=True)
-if listed.returncode != 0:
-    reason = (listed.stderr.splitlines() or [f"exit {listed.returncode}"])[-1]
-    print(f"### {lane}: red\n- revision {revision}\n- reason: {failure or 'the declared inventory was not read: ' + reason}")
-    sys.exit(1)
-inventory = json.loads(listed.stdout)
-if lane in ("fuzz", "fuzz-smoke"):
-    title = "Frame, campaign and parser fuzz" + (" smoke" if lane == "fuzz-smoke" else "")
-    seconds = {row["target"]: row["seconds"] for row in inventory["qualified"][lane]["rows"]}
-    result = load("fuzz.json") or {}
-    if failure or result.get("runs", 0) <= result.get("seeds", 0) + 1 or "campaign" not in result \
-            or set(result.get("parsers", {})) != {"record", "wire"}:
-        print(f"### {title}: red\n- revision {revision}\n- reason: {failure or 'the run did not finish'}")
-        sys.exit()
-    fuzz = subprocess.run(["cargo", f"+{os.environ['STABLE']}", "fuzz", "--version"],
-                          capture_output=True, text=True).stdout.strip()
-    print(f"### {title}: passed")
-    print(f"- revision {revision}")
-    print(f"- {fuzz}, sanitizer address, {result['seeds']} seed files, {seconds['frame']} s requested, "
-          f"{result['runs']} executions in {result['seconds']} s")
-    print("- claims robustness only: parse never panics and accepted frames re-encode")
-    campaign = result["campaign"]
-    print(f"- campaign: instrumented worker, {campaign['seeds']} seeds each passed, wrong-byte control audited "
-          f"before its abort, {campaign['runs']} runs in {campaign['seconds']} s, none failed, "
-          f"{campaign['nonseed_pass']} generated passes")
-    for name, parser in sorted(result["parsers"].items()):
-        print(f"- {name}: instrumented worker, {parser['seeds']} seeds each passed, {parser['runs']} runs in "
-              f"{parser['seconds']} s, none failed, {parser['nonseed_pass']} generated passes; the real path "
-              "against its literal reference")
-    sys.exit()
-
-title = {"loom": f"Loom {module}", "miri": "Miri ownership corpus", "sweep": "Miri weak-memory sweep",
-         "long-run": "Long-run gate", "campaigns": "Worker campaigns", "search": "ServeCore search, pull-request bound",
-         "search-nightly": "ServeCore search, nightly bounds", "asan": "Address-sanitized library tests",
-         "qemu": "Guest binder in a disposable QEMU guest", "isa-x86-64": "x86-64 architecture qualification",
-         "isa-aarch64": "AArch64 architecture qualification"}.get(lane, "Workspace suite")
-report = load("report.json")
-if report is None:
-    selection = load("selection.json")
-    verdict = selection["verdict"] if selection else "not reached"
-    reason = failure or (selection or {}).get("reason") or "the run was not judged"
-    print(f"### {title}: red\n- revision {revision}\n- listing {verdict}; run not judged; reason: {reason}")
-    sys.exit()
-# A refused judgment exits through the ERR trap, so failure.txt accompanies every refused report and the
-# heading keeps that verdict; a failure after a credited report, a Miri control's, makes the lane red. The verdict
-# is the selection report's; the credit step's line states the obligations' credit.
-failed_after_credit = failure is not None and report["verdict"] == "credited"
-heading = "red" if failed_after_credit else f"selection {report['verdict']}"
-print(f"### {title}: {heading}")
-print(f"- revision {revision}; census baseline {report['baseline']}")
-if failed_after_credit:
-    print(f"- reason: {failure}")
-targets = report["targets"]
-if lane == "loom":
-    counts = targets.get(module, {})
-    # The module's sources stand in the one crate whose ordinary targets include its declared target.
-    target = inventory["loom"][module]["target"]
-    crates = [crate for crate, declared in inventory["ordinary"].items() if target in declared["targets"]]
-    if len(crates) != 1:
-        raise ValueError(f"expected one crate for Loom {module}'s target {target}, found {len(crates)}")
-    tree = Path("crates") / crates[0] / "src"
-    sources = [path.read_text() for path in tree.rglob(f"{module}.rs")]
-    # Inline models have no module-named file; take only their block, not sibling models' bounds.
-    inline = re.compile(rf"(?ms)^(?P<indent>[ \t]*)mod {re.escape(module)} \{{\n.*?^(?P=indent)\}}")
-    for path in tree.rglob("*.rs"):
-        sources.extend(match.group() for match in inline.finditer(path.read_text()))
-    if len(sources) != 1:
-        raise ValueError(f"expected one source for Loom {module}, found {len(sources)}")
-    source = sources[0]
-    constant = re.search(r"const PREEMPTION_BOUND: usize = (\d+);", source)
-
-    def calls(name, index):
-        values = []
-        for match in re.finditer(rf"(?<![\w:]){name}\(", source):
-            if source[max(0, match.start() - 3):match.start()] == "fn ":
-                continue
-            depth, start, args = 1, match.end(), []
-            for at in range(match.end(), len(source)):
-                char = source[at]
-                if char in "([{":
-                    depth += 1
-                elif char in ")]}":
-                    depth -= 1
-                if depth == 1 and char == "," or depth == 0:
-                    args.append(source[start:at].strip())
-                    start = at + 1
-                if depth == 0:
-                    break
-            if len(args) > index:
-                values.append(args[index])
-        return values
-
-    bounds = {}
-    for found in re.finditer(r"preemption_bound = Some\((\w+)\)", source):
-        value = found.group(1)
-        if value == "PREEMPTION_BOUND" and constant:
-            value = constant.group(1)
-        if value.isdigit():
-            bounds[value] = bounds.get(value, 0) + 1
-            continue
-        helper = list(re.finditer(r"fn (\w+)\(([^)]*)\)", source[:found.start()]))[-1]
-        params = [p.split(":")[0].strip() for p in helper.group(2).split(",")]
-        for argument in calls(helper.group(1), params.index(value)):
-            bounds[argument] = bounds.get(argument, 0) + 1
-    unbounded = source.count("loom::model(")
-    if unbounded:
-        bounds["unbounded (loom::model)"] = unbounded
-    stated = ", ".join(f"{bound} at {count} sites" for bound, count in sorted(bounds.items()))
-    fences = inventory["loom"][module]["ignored"]
-    print(f"- loom {os.environ['LOOM']}, LOOM_* cleared, preemption bounds: {stated}")
-    print(f"- {counts.get('listed', 0)} listed, {counts.get('executed', 0)} executed, "
-          f"{counts.get('observed_ignored', 0)} ignored")
-    print(f"- excluded fence controls: {', '.join(fences) if fences else 'none'}")
-    print("- covers the shimmed model only")
-elif lane == "sweep":
-    declared = inventory["miri_sweep"]
-    counts = targets.get(inventory["miri"]["target"], {})
-    print(f"- {counts.get('executed', 0)} executions: {len(declared['tests'])} kernels over seeds 0..{declared['seeds']} "
-          "under -Zmiri-many-seeds with default weak-memory emulation and preemption")
-    print(f"- kernels: {', '.join(f'`{name}`' for name in declared['tests'])}")
-    print("- seeds are samples of schedules and weak-memory outcomes; SC-fence weakening evidence belongs to the "
-          "RC11 lanes, and the publication bracket's physical clock sample lies outside these kernels")
-    print("- open in this lane: removing the sequence bracket's Release fence went undetected over all 64 seeds")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-elif lane in inventory["qualified"]:
-    declared = inventory["qualified"][lane]
-    counts = targets.get(declared["target"], {})
-    side = "among the ignored cases of" if declared["ignored"] else "in"
-    print(f"- {counts.get('executed', 0)} of {sum(len(row['tests']) for row in declared['rows'])} selected cases executed "
-          f"by exact ID {side} {declared['target']}, {counts.get('filtered', 0)} filtered out")
-    for row in report.get("rows") or [{**row, "credited": False, "reasons": ["the run was not judged"]} for row in declared["rows"]]:
-        print(f"- row {row['id']} ({row['kind']}): " + ("credited" if row["credited"] else f"blocked: {'; '.join(row['reasons'])}"))
-    patterns = [pattern for row in declared["rows"] for pattern in [*row.get("witnesses", []), *([row["bound"]] if "bound" in row else [])]]
-    run = evidence / "run.txt"
-    for line in run.read_text(errors="replace").splitlines() if run.exists() else []:
-        if any(re.search(pattern, line.strip()) for pattern in patterns):
-            print(f"- {line.strip()}")
-    if lane.startswith("isa-"):
-        print("- test-build execution counts on this host's CPU: each kernel's count and detected predicate in its witness line; "
-              "release-build code and other CPUs are outside its evidence")
-    if lane == "long-run":
-        print("- fixed manifests under the workspace dev profile: the gate's seed and root in its churn and mixed lines, the "
-              "scaled seeds and geometries, the warm and slot-reuse cycles' seeds, the fleet's roots and the suffix trees in their rows; other seeds, roots, geometries and trees are outside its evidence")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-elif lane == "asan":
-    envelope = load("qualified.json") or {}
-    for target, counts in sorted(targets.items()):
-        executed_modules = counts.get("witnesses", {}).get("executed_modules") or {}
-        modules = ", ".join(f"{module} {count}" for module, count in sorted(executed_modules.items()))
-        controls = ", ".join(f"`{name}`" for name in counts.get("witnesses", {}).get("controls", []))
-        print(f"- {target}: {counts.get('executed', 0)} executed, {counts.get('observed_ignored', 0)} ignored; "
-              f"controls {controls or 'none'}; attributed per module: {modules or 'none'}")
-    print(f"- attempt {envelope.get('attempt')}; target {envelope.get('target')}; sanitizer {envelope.get('sanitizer')}; "
-          f"rustflags `{envelope.get('rustflags')}`")
-    print(f"- generated {envelope.get('generated')}; header digest {envelope.get('header_digest')}; "
-          f"generator digest {envelope.get('generator_digest')}; generator {envelope.get('generator')}")
-    native = envelope.get("native") or {}
-    runtime = envelope.get("runtime") or {}
-    print(f"- native compilers {native.get('compilers')}; configure {native.get('configure')}; archives {native.get('archives')}")
-    print(f"- sanitizer runtime {runtime.get('archive')} sha256 {runtime.get('sha256')}; {runtime.get('rustc')}; LLVM {runtime.get('llvm')}")
-    deadlines, measured = envelope.get("deadlines") or {}, envelope.get("measured") or {}
-    print(f"- deadlines: build {deadlines.get('build_minutes')}m, at least {deadlines.get('build_factor')} times the measured "
-          f"{measured.get('build_seconds')} s; run {deadlines.get('run_minutes')}m, at least {deadlines.get('run_factor')} times the "
-          f"measured {measured.get('run_seconds')} s; measured peak {measured.get('peak_rss_mib')} MiB under "
-          f"{measured.get('cpus')} CPUs and {measured.get('memory_mib')} MiB on {measured.get('date')}")
-    print("- leak detection off; covers the sanitized Rust and native code of both library test binaries on this host alone")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-elif lane == "qemu":
-    envelope, guest = load("qualified.json") or {}, load("guest.json") or {}
-    declared = inventory["qemu"]
-    counts = targets.get(declared["target"], {})
-    print(f"- {counts.get('executed', 0)} of {len(declared['tests'])} guest cases executed by exact ID among the ignored cases of "
-          f"{declared['target']}, {counts.get('filtered', 0)} filtered out; {', '.join(f'`{name}`' for name in declared['tests'])}")
-    print(f"- guest outcome {guest.get('outcome')}; reports {guest.get('reports')}; ready {guest.get('ready')}; "
-          f"guest exit {guest.get('guest_exit')}, QEMU exit {guest.get('qemu_exit')} in {guest.get('seconds')} s")
-    identity = guest.get("identity") or {}
-    print(f"- identity: volume {identity.get('volume')}, instance {identity.get('instance')}, model {identity.get('model')}, "
-          f"pci {identity.get('pci')}; {guest.get('qemu_version')}")
-    inputs = guest.get("inputs") or {}
-    print("- inputs: " + "; ".join(f"{name} {(inputs.get(name) or {}).get('sha256')}" for name in ("qemu", "kernel", "initrd")))
-    bounds, backing, cleanup = guest.get("bounds") or {}, guest.get("backing") or {}, guest.get("cleanup") or {}
-    argv = guest.get("argv") or []
-    iommu = [word for word in argv if "iommu" in word]
-    print(f"- bounds {bounds}; backing {backing.get('bytes')} bytes, removed {cleanup.get('backing_removed')}; "
-          f"IOMMU settings {iommu or 'absent'}")
-    artifact, host = envelope.get("artifact") or {}, envelope.get("host") or {}
-    print(f"- attempt {envelope.get('attempt')}; artifact {artifact.get('generated')} target {artifact.get('target')} "
-          f"header digest {artifact.get('header_digest')} generator digest {artifact.get('generator_digest')} "
-          f"archives {artifact.get('archives')} install {artifact.get('install')} from {artifact.get('source')}")
-    print(f"- host {host.get('kernel')} {host.get('machine')} accel {host.get('accel')}; inputs file {(envelope.get('inputs') or {}).get('sha256')}")
-    deadlines, measured = envelope.get("deadlines") or {}, envelope.get("measured") or {}
-    members = sum(case["deadline_seconds"] + declared.get("member_drain_seconds", 0) for case in declared.get("namespace_cases", []))
-    print(f"- deadlines: handshake {deadlines.get('handshake_minutes')}m, at least {deadlines.get('handshake_factor')} times the measured "
-          f"{measured.get('handshake_seconds')} s; run {deadlines.get('run_minutes')}m, at least {deadlines.get('run_factor')} times the "
-          f"measured {measured.get('run_seconds')} s plus the namespace members' {members} s; measured peak {measured.get('peak_rss_mib')} MiB under "
-          f"{measured.get('cpus')} CPUs and {measured.get('memory_mib')} MiB on {measured.get('date')}")
-    print("- covers the binder over the guest's emulated controller behind its IOMMU; physical DMA and containment stay with the hardware lanes")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-elif lane == "miri":
-    declared = inventory["miri"]
-    counts = targets.get(declared["target"], {})
-    print(f"- {counts.get('executed', 0)} of {len(declared['tests'])} selected IDs executed at seed 0 on one test thread; "
-          f"{counts.get('interpreter_ignored', 0)} interpreter ignores reconciled against the registry")
-    print(f"- IDs: {', '.join(f'`{name}`' for name in declared['tests'])}")
-    controls = evidence / "controls.txt"
-    for row in controls.read_text().splitlines() if controls.exists() else []:
-        test, code, diagnostic = (row.split("\t") + ["", ""])[:3]
-        print(f"- control `{test}`: exit {code}, diagnostic {diagnostic}")
-    print("- detectors: Stacked Borrows aliasing (the default model), data races, weak memory and leaks, "
-          "all at their defaults, with isolation enabled; no detector is disabled")
-    print("- limit: one sampled schedule at seed 0; weak-memory emulation bounds store buffers and is incomplete, "
-          "so an SC-fence weakening can go undetected")
-    print("- limit: integer-to-pointer casts are accepted without warning across the run; the heap test platform's "
-          "unmap pointer, rebuilt from a stored address, is the known site, and strict-provenance "
-          "compatibility is unestablished")
-    print("- covers interpreted heap and simulated-device paths only")
-    print("- pins; the native pins are build-time inputs, not interpreted coverage:")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-else:
-    per_crate = {}
-    for crate, declared in inventory["ordinary"].items():
-        per_crate[crate] = sum(targets.get(t, {}).get("observed_ignored", 0) for t in declared["targets"])
-    executed = sum(t.get("executed", 0) for t in targets.values())
-    ignored = ", ".join(f"{count} {crate}" for crate, count in per_crate.items())
-    print(f"- {executed} executed; ignored per crate: {ignored}")
-    for target, counts in sorted(targets.items()):
-        executed_modules = counts.get("witnesses", {}).get("executed_modules")
-        if executed_modules:
-            modules = ", ".join(f"{module} {count}" for module, count in sorted(executed_modules.items()))
-            print(f"- {target} witnesses: {len(counts['witnesses']['controls'])} "
-                  f"required controls executed; tests executed per required module: {modules}")
-    pins = evidence / "pins.txt"
-    if pins.exists():
-        print(pins.read_text().rstrip())
-if report["reason"]:
-    print(f"- reason: {report['reason']}")
-EOF
+  bash scripts/tool.sh lane-summary report "$1" "$EVIDENCE" "${2:-}" >> "$GITHUB_STEP_SUMMARY"
 }
 
 # The check behind the dispatch rereads the starting directory's Cargo.lock by LOCK_PATH, so it finds the file

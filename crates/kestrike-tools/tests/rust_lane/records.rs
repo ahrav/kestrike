@@ -10,22 +10,20 @@ use super::Lane;
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-/// `summary fuzz` under a `bin/python3` that exits 1: the case asserts exit 1, `failed at line` in
-/// `evidence/failure.txt` and a `- red: ` entry in `summary.md`.
+/// `summary fuzz` under a `bin/rustup` that exits 1, so the launcher builds no tool for the lane's
+/// unguarded start of `lane-summary`: the case asserts exit 1, the launcher's refusal on standard
+/// error, `failed at line` in `evidence/failure.txt` and a `- red: ` entry in `summary.md`.
 #[test]
 fn unguarded_command_failure_writes_evidence() {
     let lane = Lane::new();
-    executable(
-        &lane.bin().join("python3"),
-        "#!/usr/bin/env bash\necho 'inventory unreadable' >&2\nexit 1\n",
-    );
+    executable(&lane.bin().join("rustup"), "#!/usr/bin/env bash\nexit 1\n");
     let step = lane.run(lane.lane(top(), Path::new(SCRIPT), &["summary", "fuzz"]));
     assert_eq!(step.code, Some(1), "{}", step.stderr);
     let stood_in = step
         .stderr
         .lines()
-        .any(|line| line == "inventory unreadable");
-    assert!(stood_in, "the stand-in python3 ran: {}", step.stderr);
+        .any(|line| line == "tool.sh: rustup names no single host");
+    assert!(stood_in, "the stand-in rustup ran: {}", step.stderr);
     assert!(
         lane.path("evidence/failure.txt").exists(),
         "{}",
