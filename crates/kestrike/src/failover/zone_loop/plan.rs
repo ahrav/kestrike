@@ -195,7 +195,9 @@
 //!   gauge counts the attachment the first one listed. A report of another boot starts the pair again. A debt
 //!   ends when two listings `detach_settle_us` or more apart both omit the host's instance on the volume: a row
 //!   of the volume without the instance, or a whole listing with no row of the volume. A listing that shows the
-//!   instance starts that pair again, and a failed listing counts for neither. A debt ends when a survey reads
+//!   instance, the step's read of the attachments that shows it, or an attach request answered `Accepted`,
+//!   `AlreadyListed` or `Unknown` starts that pair again, and a failed listing counts for neither. A debt ends
+//!   when a survey reads
 //!   the shard's records and the pending receipt no longer names the volume as created.
 //!   End, by bound: every debt ends at the latest `debt_max_us` after it started. A debt past its bound charges
 //!   nothing, whatever the loop has read of its attachment. Where the plan then gives the slot to another attach
