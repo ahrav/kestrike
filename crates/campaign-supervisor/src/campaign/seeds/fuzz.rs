@@ -576,6 +576,13 @@ fn recovered(root: &Path) -> io::Result<()> {
     let (here, there, spare) = (inode(&current), inode(&backup), inode(&stale));
     let twice = |one: Option<u64>, other: Option<u64>| one.is_some() && one == other;
     if twice(here, there) || twice(here, spare) || twice(there, spare) {
+        if let (None, Some(kept)) = (recorded, here) {
+            let found = Swap::Kept {
+                kept,
+                backup: there.filter(|there| *there != kept),
+            };
+            held.replace(&entry(PENDING), found.text().as_bytes())?;
+        }
         let reason = "two corpus names give one directory: every name is kept";
         return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     }
@@ -620,9 +627,12 @@ fn recovered(root: &Path) -> io::Result<()> {
             held.remove_dir(&new, stale)?;
         }
         if let Some(removal) = removal {
+            unmoved(&held, &corpus, Some(kept.identity()))?;
             held.remove_dir(&old, removal)?;
         }
         settled_behind(&held, Some(kept.identity()), None)?;
+    } else {
+        unmoved(&held, &corpus, Some(kept.identity()))?;
     }
     held.clear_staged(&entry(PENDING))
 }
@@ -654,6 +664,7 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let stood = Some(original.identity());
     unmoved(&held, &current, stood)?;
     if named(&candidate)? != install {
+        unmoved(&held, &current, stood)?;
         unmoved(&held, &old, None)?;
         settled(&held)?;
         return Err(foreign("corpus.new"));
@@ -661,15 +672,18 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     held.moved(&current, &old)?;
     unmoved(&held, &old, stood)?;
     if let Err(failed) = held.moved(&candidate, &current) {
+        unmoved(&held, &old, stood)?;
         if held.moved(&old, &current).is_ok() {
             unmoved(&held, &current, stood)?;
             settled_behind(&held, stood, None)?;
         }
         return Err(failed);
     }
-    if named(&current)? != install {
+    let installed = named(&current)?;
+    if installed != install {
         held.exchanged(&current, &old)?;
         unmoved(&held, &current, stood)?;
+        unmoved(&held, &old, installed)?;
         match held.moved(&old, &candidate) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => held.sync()?,
             moved => {

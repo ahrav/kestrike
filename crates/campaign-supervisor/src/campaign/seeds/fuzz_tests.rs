@@ -2551,7 +2551,7 @@ fn a_recovery_keeps_a_corpus_that_moves_to_the_backup_s_name_between_its_two_rea
     );
     let held = recovery.expect_err("one directory read at both names is kept and removed");
     assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
-    assert_eq!(names(&root), ["corpus.old"]);
+    assert_eq!(names(&root), ["corpus.old", "corpus.swap"]);
     assert_eq!(snapshot(&root.join("corpus.old")), corpus("kept"));
 }
 
@@ -3043,4 +3043,54 @@ fn a_rollback_settles_no_record_where_a_directory_takes_the_backup_s_name_behind
     assert_eq!(snapshot(&root), before, "the next start changed the root");
     assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
     assert_eq!(snapshot(&root.join("corpus.old")), corpus("theirs"));
+}
+
+#[test]
+fn a_start_that_reads_its_corpus_at_the_merge_s_name_too_holds_the_next_start() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    filled(&root, "corpus", "kept");
+    filled(&root, "corpus.old", "old");
+    let (from, to) = (root.join("corpus"), root.join("corpus.new"));
+    let mut checks = 0;
+    let moved = crate::store::fixture::observed(
+        move |step| {
+            checks += usize::from(step == Step::Check);
+            if checks == 3 && from.exists() {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        },
+        || recovered(&root),
+    );
+    let held = moved.expect_err("one directory read at `corpus` and at `corpus.new` is kept");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    let before = snapshot(&root);
+    let held = recovered(&root).expect_err("the next start removes the corpus at `corpus.new`");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    assert_eq!(snapshot(&root), before, "the next start changed the root");
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("kept"));
+    assert_eq!(snapshot(&root.join("corpus.old")), corpus("old"));
+}
+
+#[test]
+fn a_start_goes_on_only_with_its_corpus_at_the_corpus_name() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    filled(&root, "corpus", "kept");
+    let (from, to) = (root.join("corpus"), root.join("corpus.new"));
+    let mut opens = 0;
+    let moved = crate::store::fixture::observed(
+        move |step| {
+            opens += usize::from(step == Step::Open);
+            if step == Step::Open && opens == 3 {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        },
+        || recovered(&root),
+    );
+    let held = moved.expect_err("a start goes on with no directory at `corpus`");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    let held = recovered(&root).expect_err("the next start removes the corpus at `corpus.new`");
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("kept"));
 }
