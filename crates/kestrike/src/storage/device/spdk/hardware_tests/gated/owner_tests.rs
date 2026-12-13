@@ -3539,6 +3539,8 @@ fn a_tenure_over_a_suffix(
         match (suffix, fault) {
             (Suffix::Certified, Some(crate::soak::Fault::RaiseFails)) =>
                 serde_json::json!("dropped-log-error"),
+            (Suffix::Certified, Some(crate::soak::Fault::WriteRefused)) =>
+                serde_json::json!("refused"),
             (Suffix::Certified, Some(_)) => serde_json::json!("unknown"),
             (Suffix::Certified, None) => serde_json::json!("dropped"),
             (Suffix::Unreadable, _) => serde_json::json!("held"),
@@ -3579,6 +3581,66 @@ fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropp
         successor.open,
         Opened::Cold,
         "the next tenure opens cold over the committed clear: {successor:?}"
+    );
+}
+
+/// A clear the store answers as not committed is recorded as `refused`, the record keeps its checkpoint behind the
+/// tenure's bump alone, and the held final status the bring-up withheld for the fallback is handed to the link's
+/// cell, where the gated owner's take reads it back. The next tenure refuses the same load and drops.
+#[test]
+fn a_clear_the_store_refuses_is_recorded_as_refused_and_hands_over_the_held_final_status() {
+    use crate::failover::report::Phase;
+    let fault = Some(crate::soak::Fault::WriteRefused);
+    assert_eq!(
+        super::owner::HANDED.take(),
+        None,
+        "premise: no hand-over on this thread yet"
+    );
+    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    assert_eq!(
+        (
+            refusing.open,
+            refusing.code.as_str(),
+            &refusing.stopped,
+            &refusing.ended
+        ),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean,
+            &None
+        ),
+        "the open result stays refused under its own code, with its final status published: {refusing:?}"
+    );
+    let bumped = ShardRecord {
+        attempts: named.value().attempts + 1,
+        ..*named.value()
+    };
+    assert_eq!(
+        (*behind.value(), behind.version().get()),
+        (bumped, named.version().get() + 1),
+        "the store committed the tenure's bump alone, and the checkpoint stays named"
+    );
+    let handed = super::owner::HANDED.take();
+    let handed = handed.expect("the gated owner took the handed-over status from the link's cell");
+    assert_eq!(
+        (
+            handed.phase,
+            handed.target.map(|target| target.attempts),
+            handed.entry.map(|entry| entry.shard),
+        ),
+        (Phase::Held, Some(bumped.attempts), Some(bumped.shard)),
+        "the cell holds the refusing tenure's held final status with its volume entry: {handed:?}"
+    );
+    assert_eq!(
+        (successor.open, successor.code.as_str()),
+        (Opened::Refused, "LoadRefusal::StaleWrite cause=Saved"),
+        "the next tenure refuses the same load: {successor:?}"
+    );
+    assert_eq!(
+        super::owner::HANDED.take(),
+        None,
+        "a fallback that commits its clear releases no final status"
     );
 }
 

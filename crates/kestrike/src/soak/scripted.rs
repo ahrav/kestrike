@@ -6,11 +6,13 @@ use std::io;
 
 use crate::failover::records::Namespace;
 use crate::storage::store::{
-    Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
+    Item, Key, Outcome, Refusal, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fault {
+    /// The store answers the write as not committed, with its condition failed, and commits nothing.
+    WriteRefused,
     WriteUnwinds,
     RaiseUnwinds,
     RaiseFails,
@@ -35,6 +37,9 @@ impl<S: Store> Store for Scripted<S> {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if taken(Fault::WriteRefused) {
+            return Outcome::NotCommitted(Refusal::Condition);
+        }
         if taken(Fault::WriteUnwinds) {
             std::panic::resume_unwind(Box::new("the scripted store write unwinds"));
         }
