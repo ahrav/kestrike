@@ -429,7 +429,7 @@ pub(crate) fn sourced_client<'m>(
 /// [`sourced_client`] of peer `peer` under `config` and `routes`, over a request table of as many slots as its session
 /// caps.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn configured_client<'m>(
+pub(crate) fn configured_client<'m>(
     peer: usize,
     config: ClientConfig,
     pool: &'m PacketPool<'m>,
