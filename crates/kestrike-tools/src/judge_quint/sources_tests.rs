@@ -442,6 +442,28 @@ fn a_skipped_index_entry_is_refused_by_its_tag_under_a_core_worktree_above_the_t
         .expect("the top's own files at the commit pass");
 }
 
+/// The files under the top equal the commit's files, so a status that compares them with the
+/// index of the repository above the top lists nothing.
+#[test]
+fn a_top_below_its_repository_s_top_level_is_refused_with_the_top_and_the_top_level() {
+    let mut checkout = committed();
+    let head = checkout.head();
+    let level = checkout.top.clone();
+    checkout.top = level.join("below");
+    for file in FILES {
+        checkout.write(file, "one\n");
+    }
+    assert_eq!(
+        refusal(checkout.checked(&head)),
+        format!(
+            "git rev-parse could not read the checkout's commit: {} is not the top level of its \
+             repository, {}",
+            checkout.top.display(),
+            level.display()
+        )
+    );
+}
+
 #[test]
 fn a_changed_file_that_a_replace_ref_shows_as_the_commit_s_is_refused() {
     let checkout = committed();

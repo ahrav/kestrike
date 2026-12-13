@@ -333,8 +333,9 @@ fn digested(listing: &Listing, top: &Path) -> Ended {
     }
 }
 
-/// `replay` builds the row's tree and holds `model_files` to its `files` and `model_digests` to its
-/// `digests`, or to `rust` where the row marks a stated difference.
+/// `replay` builds the row's tree and checks `model_files` against `files` and `model_digests`
+/// against `digests`. When present, `rust_files` overrides `files` and `rust` overrides `digests`
+/// independently.
 fn replay(row: &Object) {
     let name = string(get(row, "name"));
     if !array(get(row, "closed")).is_empty() && crate::ownership::real_uid() == 0 {
@@ -354,7 +355,8 @@ fn replay(row: &Object) {
         ),
         Err(error) => ended(error, top),
     };
-    held(get(row, "files"), &listing, lead, name);
+    let expected = row.get("rust_files").unwrap_or_else(|| get(row, "files"));
+    held(expected, &listing, lead, name);
     let digests = match &files {
         Ok(files) => digested(&model_digests(top, files), top),
         Err(error) => ended(error, top),
@@ -413,7 +415,8 @@ const FAILED_READS: [&str; 9] = [
 ];
 /// `DIFFERING` names the rows whose `differs` member gives how their results differ from the
 /// script's.
-const DIFFERING: [&str; 12] = [
+const DIFFERING: [&str; 13] = [
+    "the two crate manifests untracked, with no tracked file",
     "a directory named x.py under quint",
     "a quint that is a link to a directory",
     "a dangling link d.py under quint",
@@ -673,9 +676,13 @@ fn the_recorded_blobs_of_the_script_and_its_loaded_judges_are_the_blobs_in_the_t
     }
 }
 
-fn composed(tree: &str) -> Object {
+const SOURCE: &str = "crates/kestrike/lib.rs";
+
+/// Tracking [`SOURCE`] satisfies `compiled_sources`' requirement that `git ls-files` list a file
+/// of a compiled package.
+fn composed(entries: &str) -> Object {
     match json::parse(&format!(
-        r#"{{"name": "composed", "tree": {tree}, "git": "repository", "tracked": [], "deleted": [], "closed": []}}"#
+        r#"{{"name": "composed", "tree": [["crates", "dir", null, null], ["crates/kestrike", "dir", null, null], ["{SOURCE}", "file", null, "\n"], {entries}], "git": "repository", "tracked": ["{SOURCE}"], "deleted": [], "closed": []}}"#
     )) {
         Ok(Value::Object(row)) => row,
         other => panic!("{other:?} is no row"),
@@ -686,7 +693,7 @@ fn composed(tree: &str) -> Object {
 /// sorts ahead of the bytes `0xC3 0xA9` that spell `é`.
 #[test]
 fn the_quint_names_sort_by_code_point_with_each_undecodable_byte_as_its_surrogate() {
-    let built = built(&composed(r#"[["quint", "dir", null, null]]"#));
+    let built = built(&composed(r#"["quint", "dir", null, null]"#));
     let quint = built.top.join(MODELS);
     for name in [&b"\x80.qnt"[..], "\u{e9}.qnt".as_bytes(), b"a.py"] {
         fs::write(quint.join(OsStr::from_bytes(name)), b"m\n").expect("the model is written");
@@ -717,11 +724,16 @@ fn the_quint_names_sort_by_code_point_with_each_undecodable_byte_as_its_surrogat
 /// control, a `quint` directory holding one model, lists it.
 #[test]
 fn a_quint_that_is_a_link_loop_lists_no_model() {
-    let looped = built(&composed(r#"[["quint", "link", null, "quint"]]"#));
+    let looped = built(&composed(r#"["quint", "link", null, "quint"]"#));
     let files = model_files(&looped.top, &looped.environ).expect("the tree lists");
-    assert_eq!(files, MANIFESTS.map(PathBuf::from).to_vec());
+    let compiled: Vec<PathBuf> = MANIFESTS
+        .iter()
+        .chain(&[SOURCE])
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(files, compiled);
     let held = built(&composed(
-        r#"[["quint", "dir", null, null], ["quint/a.qnt", "file", null, "m\n"]]"#,
+        r#"["quint", "dir", null, null], ["quint/a.qnt", "file", null, "m\n"]"#,
     ));
     let files = model_files(&held.top, &held.environ).expect("the tree lists");
     assert_eq!(files[0], Path::new("quint/a.qnt"));
