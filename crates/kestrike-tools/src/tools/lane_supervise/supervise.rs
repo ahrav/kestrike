@@ -29,6 +29,8 @@ const SAID: Duration = Duration::from_secs(1);
 /// `READS` caps `waitid` attempts per state read.
 const READS: usize = 32;
 
+const PROBE: Duration = Duration::from_secs(10);
+
 /// The calls a run makes for its child and its lines. The tool passes [`Kernel::REAL`], and a
 /// case replaces a call to script its answers.
 pub(super) struct Kernel<'a> {
@@ -272,19 +274,66 @@ pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> boo
     false
 }
 
-/// `probed` asks `held` for this process's own ID, which names no child of it. `Gone` is the one
-/// answer that admits a start: it shows that the kernel answers the reading every later step
-/// makes of the command.
-fn probed(kernel: &Kernel<'_>) -> Result<(), String> {
-    match (kernel.held)(std::process::id()) {
-        Ok(Held::Gone) => Ok(()),
-        Ok(other) => Err(format!(
-            "the state reading of a child answered {other:?} for this process's own ID"
+/// `probed` forks a child that exits at once and reads its state through `kernel.held` for up to
+/// `patience`. `Held::Ended` confirms that `kernel.held` recognizes an exited child of this process
+/// while the child is still unreaped. `probed` then reaps the child within `patience`.
+///
+/// # Errors
+///
+/// `probed` returns `Err` if `fork` or `kernel.held` fails, `kernel.held` reports `Held::Gone`,
+/// the child still reads as `Held::Running` at `patience`, or the reap fails or exceeds
+/// `patience`.
+fn probed(kernel: &Kernel<'_>, patience: Duration) -> Result<(), String> {
+    // SAFETY: After `fork`, the child calls only `_exit`, which satisfies the async-signal-safety
+    // requirement for a multithreaded parent.
+    let forked = unsafe { libc::fork() };
+    if forked == 0 {
+        // SAFETY: `_exit` is async-signal-safe and terminates the child immediately.
+        unsafe { libc::_exit(0) }
+    }
+    if forked < 0 {
+        let error = io::Error::last_os_error();
+        return Err(format!(
+            "the probe of the state reading cannot fork: {error}"
+        ));
+    }
+    let child = forked.unsigned_abs();
+    let read = process::polled(patience, POLL, &|| false, || {
+        Ok(Some((kernel.held)(child)?).filter(|held| *held != Held::Running))
+    });
+    let answered = match read {
+        Ok(Some(Held::Ended(_))) => Ok(()),
+        Ok(Some(_)) => Err(
+            "the state reading answered that an unreaped child of this process is gone".to_owned(),
+        ),
+        Ok(None) => Err(format!(
+            "the state reading shows a child that exited as running {patience:?} on"
         )),
         Err(error) => Err(format!(
             "the kernel refused the state reading of a child: {error}"
         )),
-    }
+    };
+    let reaped = process::polled(patience, POLL, &|| false, || {
+        // SAFETY: a null status pointer makes `waitpid` store nothing, and `forked` is the ID of
+        // a child that this process forked and has not reaped.
+        match unsafe { libc::waitpid(forked, std::ptr::null_mut(), libc::WNOHANG) } {
+            0 => Ok(None),
+            -1 => match io::Error::last_os_error() {
+                error if error.kind() == io::ErrorKind::Interrupted => Ok(None),
+                error => Err(error),
+            },
+            _ => Ok(Some(())),
+        }
+    });
+    let unreaped = match reaped {
+        Ok(Some(())) => return answered,
+        Ok(None) => format!("the probe's child stays unreaped {patience:?} behind its exit"),
+        Err(error) => format!("the wait for the probe's child failed: {error}"),
+    };
+    Err(match answered {
+        Ok(()) => unreaped,
+        Err(refusal) => format!("{refusal}; {unreaped}"),
+    })
 }
 
 /// How the wait for a command ended.
@@ -338,7 +387,7 @@ pub(super) struct Request<'a> {
 /// `interrupt` and is the command's only waiter.
 pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: &Interrupt) -> u8 {
     let name = request.program.to_string_lossy();
-    if let Err(reason) = probed(kernel) {
+    if let Err(reason) = probed(kernel, PROBE) {
         (kernel.say)(format!("deadline: {reason}; {name} is not started"));
         return UNREAD;
     }

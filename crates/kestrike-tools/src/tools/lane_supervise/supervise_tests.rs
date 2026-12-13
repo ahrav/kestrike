@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, Request, TIMED_OUT, UNREAD, cleared, settled, stopped, supervised,
+    Cleared, End, Kernel, Request, TIMED_OUT, UNREAD, cleared, probed, settled, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -243,15 +243,15 @@ fn a_command_that_ends_between_the_last_reading_and_the_expired_clock_returns_it
         ),
     ];
     for (command, code, said) in rows {
-        let (calls, lines) = (Cell::new(0), RefCell::new(Vec::new()));
-        let held = |pid: u32| {
-            let call = calls.replace(calls.get() + 1);
-            match (call, code) {
-                (1, _) => Ok(Held::Running),
-                (2, 7) => Ok(ended(pid)),
+        let (taken, lines) = (Cell::new(0), RefCell::new(Vec::new()));
+        let held = behind_the_probe(|pid, given| {
+            taken.set(given + 1);
+            match (given, code) {
+                (0, _) => Ok(Held::Running),
+                (1, 7) => Ok(ended(pid)),
                 _ => process::held(pid),
             }
-        };
+        });
         let kernel = Kernel {
             held: &held,
             say: &|line| lines.borrow_mut().push(line),
@@ -261,8 +261,23 @@ fn a_command_that_ends_between_the_last_reading_and_the_expired_clock_returns_it
         let request = requested(Duration::ZERO, "0", &command);
         assert_eq!(supervised(&request, &kernel, &Interrupt::new()), code);
         assert_eq!(*lines.borrow(), said, "{command:?}");
-        assert!(calls.get() >= 3, "{command:?}: the last reading was taken");
+        assert!(taken.get() >= 2, "{command:?}: the last reading was taken");
     }
+}
+
+#[test]
+fn a_probe_whose_child_reads_as_running_is_refused_at_its_patience() {
+    let kernel = Kernel {
+        held: &|_| Ok(Held::Running),
+        ..Kernel::REAL
+    };
+    let began = Instant::now();
+    let refused = probed(&kernel, Duration::from_millis(50));
+    assert_eq!(
+        refused,
+        Err("the state reading shows a child that exited as running 50ms on".to_owned())
+    );
+    assert!(began.elapsed() < HANG, "{:?}", began.elapsed());
 }
 
 #[test]
@@ -283,8 +298,8 @@ fn a_refused_state_reading_starts_no_command() {
              (os error 1); sh is not started",
         ),
         (
-            &|_| Ok(Held::Running),
-            "deadline: the state reading of a child answered Running for this process's own ID; \
+            &|_| Ok(Held::Gone),
+            "deadline: the state reading answered that an unreaped child of this process is gone; \
              sh is not started",
         ),
     ];
