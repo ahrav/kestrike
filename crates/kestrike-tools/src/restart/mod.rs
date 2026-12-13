@@ -190,6 +190,10 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
 #[cfg(target_os = "linux")]
 const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 
+pub(crate) fn words(test: &str) -> [&str; 3] {
+    ["--exact", "--test-threads=1", test]
+}
+
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
 /// names a new [`Start`] to it in the variable `start`, and waits under [`bounded`] with a limit
 /// of [`RERUN`]. `launcher` ends in the test executable's path.
@@ -257,8 +261,7 @@ fn reran(
 ) -> (String, std::process::Output, Start) {
     let test = case_id(module, name);
     launcher
-        .args(["--exact", "--test-threads=1"])
-        .arg(&test)
+        .args(words(&test))
         .stdin(std::process::Stdio::null());
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
@@ -268,7 +271,7 @@ fn reran(
 /// The report of the test `test`: its standard output and its standard error, each a block of
 /// [`quoted`].
 #[cfg(target_os = "linux")]
-fn reported(test: &str, stdout: &str, stderr: &str) -> String {
+pub(crate) fn reported(test: &str, stdout: &str, stderr: &str) -> String {
     [stdout, stderr]
         .iter()
         .zip(QUOTED)
