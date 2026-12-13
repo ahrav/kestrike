@@ -1402,6 +1402,77 @@ fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_
     assert!(absent(&setup.state.join("soak-store.retiring")));
 }
 
+struct Swapping<'d> {
+    doubled: &'d mut Doubled,
+    swap: std::cell::RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
+    type Disk = Capped<Reserving>;
+
+    fn limits(&self) -> ReservationLimits {
+        if let Some(swap) = self.swap.borrow_mut().take() {
+            swap();
+        }
+        Inside::<Sim<'a>>::limits(&*self.doubled)
+    }
+
+    fn issued(&self, rig: &Sim<'a>, caller: Pair) -> Pair {
+        Inside::<Sim<'a>>::issued(&*self.doubled, rig, caller)
+    }
+
+    fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
+        Inside::<Sim<'a>>::binds(&*self.doubled, rig, local)
+    }
+
+    fn unproven(&self, rig: &Sim<'a>) -> bool {
+        Inside::<Sim<'a>>::unproven(&*self.doubled, rig)
+    }
+
+    fn wrap(&mut self, capped: Capped<SimDisk>, pair: Pair) -> Capped<Reserving> {
+        Inside::<Sim<'a>>::wrap(&mut *self.doubled, capped, pair)
+    }
+
+    fn unwrap(&mut self, disk: Capped<Reserving>) -> Capped<SimDisk> {
+        Inside::<Sim<'a>>::unwrap(&mut *self.doubled, disk)
+    }
+}
+
+#[test]
+fn a_tenure_reads_the_retirement_marker_in_its_lock_s_directory_where_another_takes_its_path_behind_the_local_check()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let state = setup.state.clone();
+    let (aside, substitute) = (
+        state.with_file_name("held-aside"),
+        state.with_file_name("substitute"),
+    );
+    std::fs::create_dir(&substitute).unwrap();
+    std::fs::set_permissions(&substitute, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = "7 11\n";
+    state::publish(&substitute, "soak-store.retiring", marker.as_bytes()).unwrap();
+    let swapped = (state.clone(), aside.clone(), substitute.clone());
+    let swap = Box::new(move || {
+        std::fs::rename(&swapped.0, &swapped.1).unwrap();
+        std::fs::rename(&swapped.2, &swapped.0).unwrap();
+    });
+    let mut swapping = Swapping {
+        doubled: &mut doubled,
+        swap: std::cell::RefCell::new(Some(swap)),
+    };
+    let tenured = tenured_by(&mut rig, &mut swapping, &setup, Run::of(1));
+    assert!(swapping.swap.borrow().is_none(), "premise: the swap ran");
+    std::fs::rename(&state, &substitute).unwrap();
+    std::fs::rename(&aside, &state).unwrap();
+    let kept = state::read(&substitute, "soak-store.retiring").unwrap();
+    assert_eq!(kept.as_deref(), Some(marker), "{tenured:?}");
+    std::fs::remove_dir_all(&substitute).unwrap();
+}
+
 #[test]
 fn a_shape_the_storage_refuses_leaves_the_store_empty_and_the_corrected_shape_then_opens_fresh() {
     let setup = owner_setup();
