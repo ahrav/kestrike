@@ -34,6 +34,8 @@
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"section": "## The capacity proof of step 4"}],
    "in": ["each pending replacement whose created volume's first attach event names it",
+          "unless it owns that replacement's shard",
+          "a volume record you could not read holds the role",
           "one for each census entry that names it"]},
   {"case": "a_committed_slot_runbook_stops_no_registration_whose_pair_pins_no_ended_entry",
    "document": "docs/runbooks/failover/RB-attach-slots.md",

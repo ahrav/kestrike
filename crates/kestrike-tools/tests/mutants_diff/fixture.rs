@@ -518,7 +518,7 @@ pub(crate) use crate::stand_in::executable;
 /// blocked, and a soft file size limit of `bytes`.
 pub fn limit_file_size(command: &mut Command, bytes: u64) {
     // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, `sigemptyset`,
-    // `sigaddset`, `sigprocmask`, `getrlimit` and `setrlimit`, which are async-signal-safe; it writes only
+    // `sigaddset`, `sigprocmask`, `getrlimit64` and `setrlimit64`, which are async-signal-safe; it writes only
     // locals that it initializes first.
     unsafe {
         command.pre_exec(move || {
@@ -527,12 +527,12 @@ pub fn limit_file_size(command: &mut Command, bytes: u64) {
             libc::sigemptyset(&mut set);
             libc::sigaddset(&mut set, libc::SIGXFSZ);
             libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
-            let mut limit: libc::rlimit = std::mem::zeroed();
-            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+            let mut limit: libc::rlimit64 = std::mem::zeroed();
+            if libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             limit.rlim_cur = bytes.min(limit.rlim_max);
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+            if libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

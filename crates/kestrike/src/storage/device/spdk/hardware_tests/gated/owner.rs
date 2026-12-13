@@ -708,7 +708,8 @@ fn prepared(
     (bounds, limits, arena): (Bounds, ReservationLimits, &BufferArena<TestPlatform>),
 ) -> Result<Prepared<impl Store + Send + use<>, impl WatermarkLog + Send + use<>>, Ending> {
     let lock = gated.local.lock;
-    match super::super::cell::owner::condemned(lock.state_dir()) {
+    // The marker is read, and a leftover removed, in the directory the lock holds, whatever its state path names.
+    match super::super::cell::owner::condemned_at_draw(&lock.directory().anchored()) {
         Ok(false) => {}
         Ok(true) => {
             let why = "the retirement marker names the soak store".to_owned();

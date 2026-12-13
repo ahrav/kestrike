@@ -536,6 +536,7 @@ impl Fixture {
             ".env",
             ".sleeping",
             ".stopped",
+            ".holding",
             ".failed",
         ] {
             let _ = fs::remove_file(suffixed(&self.plan, suffix));
@@ -628,7 +629,22 @@ impl Fixture {
     }
 
     pub fn start_into(&self, rows: &[&str], work: &Path, plan: Value, stdout: Stdio) -> Running {
-        let mut command = self.command(rows, work, Some(&plan), &[]);
+        self.started(rows, work, plan, &[], stdout)
+    }
+
+    pub fn start_under(&self, rows: &[&str], work: &Path, plan: Value, env: &[Setting]) -> Running {
+        self.started(rows, work, plan, env, Stdio::null())
+    }
+
+    fn started(
+        &self,
+        rows: &[&str],
+        work: &Path,
+        plan: Value,
+        env: &[Setting],
+        stdout: Stdio,
+    ) -> Running {
+        let mut command = self.command(rows, work, Some(&plan), env);
         let stderr = fs::File::create(suffixed(&self.plan, ".stderr")).expect("made");
         let child = command
             .stdin(Stdio::null())
