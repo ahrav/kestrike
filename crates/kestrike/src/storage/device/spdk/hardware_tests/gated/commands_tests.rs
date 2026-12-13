@@ -1456,3 +1456,33 @@ fn a_cold_open_is_admitted_unless_a_clean_stop_an_owner_file_or_a_named_checkpoi
         }
     }
 }
+
+#[test]
+fn a_refusal_record_stands_in_the_locked_directory_where_its_path_names_another_directory() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let moved = setup.state.with_extension("moved");
+    std::fs::rename(&setup.state, &moved).unwrap();
+    std::fs::create_dir(&setup.state).unwrap();
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+    let placed = (
+        moved.join("cell-open.1").is_file(),
+        setup.state.join("cell-open.1").exists(),
+    );
+    std::fs::remove_dir_all(&setup.state).unwrap();
+    std::fs::rename(&moved, &setup.state).unwrap();
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "local"),
+        "the host-local record's read refuses a path of another directory: {tenured:?}"
+    );
+    assert_eq!(
+        placed,
+        (true, false),
+        "the record stands in the locked directory alone"
+    );
+    let record = super::owner_tests::record(&setup, "cell-open.1");
+    assert_eq!(record["reason_code"], "local", "{record}");
+}
