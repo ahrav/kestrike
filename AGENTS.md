@@ -73,9 +73,12 @@ block device.
   inventory to make reconciliation pass. With
   `git config --local core.hooksPath .githooks`, the pre-push hook starts the
   tool `pre-push-checks`, which runs these checks on the pushed commits; see
-  [the pre-push checks](docs/agents/ci.md#pre-push-checks). On a host that is
-  not Linux the hook prints the row's line and runs no reconcile, so run the
-  command on a Linux host before the push.
+  [the pre-push checks](docs/agents/ci.md#pre-push-checks). The launcher
+  `scripts/tool.sh` and the hooks, which start their tools through it, run on
+  Linux, with the literal `/usr/bin/env` and `/bin/bash` and a readable
+  `/proc/self/cmdline` and `/proc/self/environ`. On another host, run
+  `git commit` and `git push` on a Linux host or inside a Linux container,
+  since the hooks run where the commit and the push run.
 - Before pushing a change under `chaos/`, the validator, harness or judge libraries
   (`crates/kestrike-tools/src/chaos_contract/`, `crates/kestrike-tools/src/chaos_judges/`,
   `crates/kestrike-tools/src/chaos_harness/`), or to an input of the harness or judge build digest, run
@@ -111,8 +114,8 @@ block device.
   four files.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
   three rows on the pushed tips that need them: the contract check
-  (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)
-  and, on Linux alone, the receipt replay
+  (`bash scripts/tool.sh chaos-validate-contract` with the arguments above),
+  the receipt replay
   (`bash scripts/tool.sh chaos-receipt-replay`) and the judges' row
   (`cargo test --locked --package kestrike-tools --lib -- chaos_`). No CI job
   runs those three rows. For each ref that selects the contract check or the
@@ -150,10 +153,10 @@ block device.
   `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
   run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
   The pre-push hook runs both on the pushed tips that need them; in a clone
-  without the hook, run them yourself. On a host that is not Linux the hook
-  prints a line for each and runs neither, so run
-  `bash scripts/tool.sh model-links check` and the cases' command on a Linux
-  host before the push.
+  without the hook, run them yourself. The hook and the launcher run on
+  Linux, with the literal `/usr/bin/env` and `/bin/bash` and a readable
+  `/proc/self/cmdline` and `/proc/self/environ`, so on another host run
+  `git commit` and `git push` on a Linux host or inside a Linux container.
   When the check reports a changed item,
   read the item and the row, update the row when the pairing changed, and only
   then record the digest it prints. Before you cite a pass as evidence, read

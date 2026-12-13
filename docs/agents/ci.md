@@ -922,7 +922,10 @@ when the step's test selection or the nightly pin changes.
   Linux SIGXFSZ keeps the action the process started with, so a write past
   the soft file size limit ends the process by the signal where that action
   is the default one.
-  The launcher's own failures exit 127. `identity`, `judge`, `derive` and
+  The launcher runs on Linux, with the literal `/usr/bin/env` and `/bin/bash`
+  and a readable `/proc/self/cmdline` and `/proc/self/environ`. Its refusal
+  to build exits 126 and its other failures exit 127, as
+  [the tools guide](tools.md#failures) lists. `identity`, `judge`, `derive` and
   `declared-sources` are served on Linux alone.
   The tool `verify-receipts` starts `cases`, `derive` and
   `declared-sources`, each through the tool
@@ -1547,8 +1550,12 @@ interrupted. Both commands exit 4 before any call while a custody marker under
 reservation. `campaign` exits 2 for rejected input, else with the most severe
 episode's code, held custody first, and starts no profile after one that left
 custody held, was interrupted or left its fault's end unconfirmed. The
-launcher's own failure exits 127, and a panic that leaves the controller's
-entry exits 101 with one line. Either command exits 120 in place of each code
+launcher runs on Linux, with the literal `/usr/bin/env` and `/bin/bash` and a
+readable `/proc/self/cmdline` and `/proc/self/environ`; its refusal to build
+exits 126 and its other failures exit 127, as
+[the tools guide](tools.md#failures) lists. A panic that leaves the
+controller's entry exits 101 with one line. Either
+command exits 120 in place of each code
 above from 0 to 5 once a write to its standard error has failed: the text of a
 refused command line, the line of an error the controller does not catch, or
 the receipt's line `receipt: ` or `receipt unwritten: `, whose failure also
@@ -2832,6 +2839,13 @@ the committed census takes about 5 s.
 
 ## Pre-push checks
 
+The hooks of `.githooks` start their tools through the launcher
+`scripts/tool.sh`, and both run on Linux, with the literal `/usr/bin/env` and
+`/bin/bash` and a readable `/proc/self/cmdline` and `/proc/self/environ`, as
+[the tools guide](tools.md#the-launcher) states. A contributor on another
+host runs `git commit` and `git push` on a Linux host or inside a Linux
+container, since the hooks run where the commit and the push run.
+
 With `git config --local core.hooksPath .githooks`, `.githooks/pre-push` reads
 Git's ref lines from its standard input once and holds them in the shell,
 its only copy of them. It runs `bash scripts/tool.sh no-python --pushed`, which
@@ -2924,8 +2938,7 @@ directory and each `..` it opens. A path can reach this limit below `PATH_MAX`.
 Unless a mount refusal or a recorded signal takes precedence, a path that needs
 more entries ends the push with exit 1 and
 `pre-push-checks: ENTRY: the scratch path leads through more than 256 entries, the most one walk holds; set TMPDIR to a directory on a shorter path`,
-where `ENTRY` is the first entry past the bound. Off Linux the tool holds
-pathname observations under the same cap and runs neither mount test below. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
+where `ENTRY` is the first entry past the bound. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
 more, 4096 on Linux, ends the push before any status is read, with exit 1
 and `pre-push-checks: PATH: File name too long (os error 36)`. It also refuses a directory there whose path passes
 through a link whose reported owner it classifies as foreign, in a directory
@@ -3212,9 +3225,8 @@ as in a tree with no procfs or under a sandbox that hides both, and where
 the map cannot be read beside an overflow file that reads and holds no id,
 the tool refuses the scratch directory with exit 2 and
 `pre-push: the scratch directory PATH is refused: the tool can read neither /proc/self/uid_map nor /proc/sys/kernel/overflowuid, so it cannot tell whether a directory that reads as owned by 0 is root's; mount procfs at /proc, or push from a sandbox that lets the tool read one of the two files`.
-On a system that is not Linux, owners are compared by their reported ids,
-0 included. Where a range of the map covers the overflow
-id there is no exception either: a directory that reads as that id is
+Where a range of the map covers the overflow
+id there is no exception: a directory that reads as that id is
 refused. The tool takes its three files from procfs alone. It opens `/proc`
 itself without following a link and requires procfs's root directory there,
 by the filesystem's type and the inode number 1. On Linux, where an entry
@@ -3267,9 +3279,9 @@ own entries under `TMPDIR` ahead of the tool's check, each created by the
 process that uses it: on the pinned toolchain the linker driver creates three
 files for each link, exclusively and with mode 0600, and unlinks them, and
 rustc's own link directory stands beside the output under `target/tools`.
-A tip gets its worktree under `target/pre-push.d` on Linux when its checks include the game-day
+A tip gets its worktree under `target/pre-push.d` when its checks include the game-day
 judge, host stop controller, suite tool, links, or TLC runner and judge cases. Every check of that
-tip runs there. The Linux-only rows are skipped on another host.
+tip runs there.
 A tip without a remaining Cargo row keeps its worktree under the scratch directory. CI
 runs the selection and reconciliation checks on every PR; the model links check
 runs in the hook. The chaos contract check, the receipt
@@ -3319,23 +3331,18 @@ require:
   worktree: it reads the tip's inventory, registry, catalog and sources, and judges
   the qualified rows against the sample lines that the image built in from its own
   `crates/kestrike-tools/src/selector/samples.json`; the workflow's step builds the
-  tool from the tip and runs the same check. On a host that is not Linux the hook
-  prints a line for the row and runs nothing, so a writer there runs
-  `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
+  tool from the tip and runs the same check. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
   the hook's already built image, with the tip's worktree as the checkout.
-  Admission and its census run from that image; the build stays in the pushing checkout. On a host
-  that is not Linux the hook prints the admission command. Run that command
-  on Linux at the same tip, keeping the announced `--base BASE` when present.
+  Admission and its census run from that image; the build stays in the pushing checkout.
   Admission compares invariant text only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
   hook runs with the tip's worktree as the checkout, so a tip cut before the
-  tool is judged by the pushing checkout's tool as well. On a host that is not
-  Linux the hook prints the row's line and runs no reconcile;
+  tool is judged by the pushing checkout's tool as well;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
@@ -3357,10 +3364,7 @@ require:
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
   removes the registry or a parent link that supplies it runs the check,
   which refuses an unreadable registry. A failed start of the image fails the push, and a recorded signal
-  ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
-  each links row and runs neither, and no CI job runs the check, so a writer
-  there runs `bash scripts/tool.sh model-links check` on a Linux host before
-  the push;
+  ends it with 128 plus the signal's number. No CI job runs the check;
 - the links check's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
@@ -3469,19 +3473,14 @@ require:
   checkout's launcher, `bash <checkout>/scripts/tool.sh chaos-receipt-replay`,
   which builds that checkout's current sources; the tip's own
   `scripts/tool.sh` builds the tip's tool, which a tip cut before the tool
-  lacks. On a host that is not Linux the row prints that this host does not
-  run the replay and starts nothing, and the tool run by hand exits 1; neither
-  is a replay that passed, so the replay of a tree pushed from such a host
-  runs on a Linux host. A change at or under `chaos/receipts/`,
+  lacks. A change at or under `chaos/receipts/`,
   `crates/kestrike-tools/src/chaos_contract/`,
   `crates/kestrike-tools/src/chaos_harness/` or
   `crates/kestrike-tools/src/chaos_judges/`, or to `chaos/ledger.json`,
   `chaos/project.yaml`, `chaos/approval-policy.md`, `chaos/READINESS.md`, or the
   validator, scenario or probe tool root, also runs the chaos libraries' cases,
   `cargo test --locked --package kestrike-tools --lib -- chaos_`, built into
-  `target/tools`, with the tip placed under `target/pre-push.d` on Linux; on
-  another host the row prints that the chaos judges' cases run on Linux alone
-  and runs none of them;
+  `target/tools`, with the tip placed under `target/pre-push.d`;
 - the judges' cases, at a tip that holds
   `crates/kestrike-tools/src/chaos_judges/mod.rs`, for a change to
   `crates/campaign-supervisor/src/campaign/calibration/controls.rs`,
@@ -3504,9 +3503,7 @@ require:
   `crates/kestrike/src/restart/` or `crates/kestrike-tools/tests/stand_in/`,
   the restart helper, its shared token code and the stand-in writer it imports
   from. A push that removes the cases
-  runs no row for them, and the weakened-test scan blocks the removal. On a
-  host other than Linux the row prints that the cases run on Linux alone and
-  runs nothing;
+  runs no row for them, and the weakened-test scan blocks the removal;
 - the host stop controller's Rust cases,
   `cargo test --locked --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::`,
   built with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` set to
@@ -3787,8 +3784,7 @@ require:
   name `sys/kernel/overflowuid` is read as that file, since the reader tests
   the file system's type and the entry's kind and not which file of procfs
   it opened; that takes the right to mount in the pusher's mount namespace.
-  On a system that is not Linux the row compares the reported ids. The
-  row reads no mount's options, so an ID-mapped mount is the scratch
+  The row reads no mount's options, so an ID-mapped mount is the scratch
   check's test alone (Refs #557). A Cargo or rustup entry (`.cargo`, `.cargo/config.toml`,
   `.cargo/config`, `rust-toolchain`, `rust-toolchain.toml`) in a directory
   above the worktree is judged too, by the full test: the pushing user owns
@@ -3898,9 +3894,7 @@ require:
   whole `target` and then running `git worktree prune` clears every such
   worktree. `cargo clean`, or removing `target`, while a push runs this row
   deletes that push's worktree, its build and the lock file, so that push
-  fails and a later push takes a new lock beside it.
-  On a host other than Linux the row prints that the cases run on Linux alone
-  and runs nothing. A change at or under
+  fails and a later push takes a new lock beside it. A change at or under
   `crates/kestrike-tools/src/host_stop/`,
   `crates/kestrike-tools/src/host_stop_controller/`,
   `crates/kestrike-tools/src/gameday/`, the tool's root
@@ -3933,9 +3927,7 @@ require:
   selector library's judge, so a change to a
   file that judge loads (`scripts/test-inventory.json`,
   `scripts/test-registry.json`, `verification/obligations.json`) runs them at
-  a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`.
-  On a host other than Linux the row prints that the cases run on Linux alone
-  and runs nothing;
+  a tip that holds `crates/kestrike-tools/tests/suite_with_selection/mod.rs`;
 - the TLC runner and judge cases, including the `tools` integration cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
   This row builds into `target/tools` and runs last. The recorded documents under
@@ -3958,8 +3950,7 @@ require:
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
-  the command and which evidence to check. On other platforms the hook reports
-  that the row runs on Linux.
+  the command and which evidence to check.
 
 The five rows that run Rust cases name their inputs by one rule: the row's
 own modules and tool root, the directories its cases are written in and the
@@ -4155,14 +4146,8 @@ entry the tool's own block holds. These statements were
 measured on Linux with glibc 2.34. The bounds of the start behind a `fork`
 come from the standard library's source and from glibc's record of its
 `posix_spawnp`; cases start a child through that arm under made versions on
-glibc 2.34, and no host below the bounds ran it. On another system the
-standard library and the C library search the child's `PATH` for Git and for
-each check started by a bare name, so the candidates' spelling and the answer
-to a refused file are that C library's: the `posix_spawnp` and `execvp` of
-Apple's C library hand a file the kernel refuses with `ENOEXEC` to `/bin/sh`.
-The start on Apple's systems is unmeasured.
-The `cargo` of a row that builds into `target/tools`, which runs on Linux
-alone, starts otherwise: the
+glibc 2.34, and no host below the bounds ran it.
+The `cargo` of a row that builds into `target/tools` starts otherwise: the
 tool starts it behind a hook between `fork` and `exec` that passes the lock's
 descriptor, and a last hook calls `execve` on each candidate of the same list,
 in the child. The tool
@@ -4205,7 +4190,7 @@ their own; the Rust files get one listing for each of the line's two commits
 with every such path of that commit, the base's ahead of the tip's, and where
 those paths pass the count one listing for each run, in runs of at most 65,536
 bytes of path arguments, each path counted with its `:(literal)` prefix and a
-longer path listed alone. Both commands carry `core.precomposeUnicode=false`, so Git on macOS
+longer path listed alone. Both commands carry `core.precomposeUnicode=false`, under which Git
 asks for a path in the spelling the batch read's name has. A path with no
 entry in that tree reads as an absent file, and so do a submodule's entry
 whose id names no blob of this clone and a directory at the path of
@@ -4524,10 +4509,10 @@ reaped gets no signal. The `cargo` of a row that builds into `target/tools`
 is the one kind of leader the tool does not reap there: it polls for that `cargo`'s end for at most
 ten seconds and leaves its reap to the probe of its group, behind the worktree's removal. A compared
 command outside that kind, the contract check's launcher at the tip and the command of either chaos
-row at a base, is polled for the same ten seconds and reaped once the poll reads its end. On Apple's systems a `killpg` that fails with `EPERM`
-beside a leader that has ended reads as a group already ended, also where the
+row at a base, is polled for the same ten seconds and reaped once the poll reads its end. On Linux a `killpg`
+beside a leader that has ended reports success, also where the
 group's only live members are processes the tool may not signal, which then
-run on; Linux reports success in both cases. It removes the worktree once, and the removal runs to
+run on. It removes the worktree once, and the removal runs to
 its end, since a signal to the tool's process group does not reach it. It
 prints only a failed removal, a check or an add that could not be stopped,
 with the line of its kept worktree, a row's leader whose reap failed, and an
@@ -4548,8 +4533,7 @@ note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. No check
 has a time limit, and the reap behind the SIGKILL of a check other than a
 row's `cargo` and a compared command blocks until that leader has ended. On Linux the group's SIGKILL also reaches a process that a
-member of the group forks while it is delivered; on other systems such a
-process can run on.
+member of the group forks while it is delivered.
 A `git worktree add` that ends after registering a locked worktree whose
 directory lacks its `.git` file leaves that registration: the removal fails,
 the tool prints `pre-push: could not remove worktree <tree>: <reason>`, and
