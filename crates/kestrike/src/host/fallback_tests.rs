@@ -273,6 +273,8 @@ enum Behind {
     TickUnwinds,
     ServiceUnwinds,
     ReclaimUnwinds,
+    DrainUnwinds,
+    ResumeUnwinds,
     PollReturns,
 }
 
@@ -642,6 +644,27 @@ fn incarnation_through<S: Store, R>(
                 assert!(
                     owner.recovery_report().warm.cold_root,
                     "premise: {behind:?}: the stored answer stands"
+                );
+            }
+            Behind::DrainUnwinds | Behind::ResumeUnwinds => {
+                registry.borrow_mut().lost_unwinds = true;
+                let call = std::panic::AssertUnwindSafe(|| match behind {
+                    Behind::DrainUnwinds => owner.drain(crate::net::DrainStage::Fills, at),
+                    _ => _ = owner.resume(crate::failover::report::Resume::Deadline),
+                });
+                let unwound = std::panic::catch_unwind(call).is_err();
+                assert!(
+                    unwound && !registry.borrow().lost_unwinds,
+                    "premise: {behind:?}: the call unwound in its driver's loss query"
+                );
+                assert_eq!(
+                    (owner.poisoned(), owner.closing(), owner.lost()),
+                    (true, false, false),
+                    "premise: {behind:?}: the owner is poisoned, no close began and the volume is not lost"
+                );
+                assert!(
+                    !control.gone() && owner.recovery_report().warm.cold_root,
+                    "premise: {behind:?}: the driver latched no loss and the stored answer stands"
                 );
             }
             Behind::ReclaimUnwinds => {
@@ -2739,6 +2762,8 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
             Behind::TickUnwinds,
             Behind::ServiceUnwinds,
             Behind::ReclaimUnwinds,
+            Behind::DrainUnwinds,
+            Behind::ResumeUnwinds,
             Behind::PollReturns,
         ] {
             let row = format!("{area:?}, a live device and {behind:?}");
@@ -2758,7 +2783,11 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
                     };
                     assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
                     let exit = unbrought.exit.clone();
-                    let fresh = (behind == Behind::ReclaimUnwinds).then(|| {
+                    let poisoned = matches!(
+                        behind,
+                        Behind::ReclaimUnwinds | Behind::DrainUnwinds | Behind::ResumeUnwinds
+                    );
+                    let fresh = poisoned.then(|| {
                         let Custody::Owner(owner) = &mut unbrought.custody else {
                             panic!("{row}: the bring-up returns its owner");
                         };
@@ -2780,7 +2809,7 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
                 attempts: before.attempts + 1,
                 ..before
             };
-            if behind == Behind::ReclaimUnwinds {
+            if fresh.is_some() {
                 assert_eq!(
                     fresh,
                     Some(Some(Verdict::Hold(Held::Authority))),
