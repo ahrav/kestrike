@@ -208,3 +208,89 @@ fn a_directory_989_directories_below_the_tree_ends_the_summary_behind_its_headin
         "{reason}"
     );
 }
+
+const FEW: &str = "KESTRIKE_TOOLS_FEW_DESCRIPTORS";
+
+const LIMIT: u64 = 128;
+
+const DEEP: usize = 300;
+
+fn chain(src: &Path) -> Vec<PathBuf> {
+    let mut levels = Vec::with_capacity(DEEP);
+    let mut at = src.to_path_buf();
+    for _ in 0..DEEP {
+        fs::write(at.join("a"), "").expect("the file is written");
+        fs::create_dir(at.join("d")).expect("the directory is made");
+        fs::write(at.join("z"), "").expect("the file is written");
+        at.push("d");
+        levels.push(at.clone());
+    }
+    levels
+}
+
+fn followed(level: &Path) -> bool {
+    let parent = level.parent().expect("a level stands in a directory");
+    let last = fs::read_dir(parent).expect("the directory lists").last();
+    last.and_then(Result::ok).map(|entry| entry.path()) != Some(level.to_path_buf())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_chain_of_directories_with_later_siblings_is_summarized() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit` that the call fills.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0, "the descriptor limit is read");
+    let few = std::env::var_os(FEW).is_some();
+    assert_eq!(few, limit.rlim_cur == LIMIT, "{}", limit.rlim_cur);
+    let ended = with_row(
+        include_str!("report_recorded.json"),
+        "loom: no source",
+        |row| {
+            let src = row.dir.join("crates/kestrike/src");
+            fs::write(src.join("word_model.rs"), MODEL).expect("the model is written");
+            let levels = chain(&src);
+            let held = levels.iter().filter(|level| followed(level)).count();
+            let ended = ended(row);
+            for level in levels.iter().rev() {
+                fs::remove_dir(level).expect("the directory is removed");
+                for name in ["a", "z"] {
+                    fs::remove_file(level.with_file_name(name)).expect("the file is removed");
+                }
+            }
+            assert!(
+                u64::try_from(held).is_ok_and(|held| held > LIMIT),
+                "{held} of {DEEP} directories have a later sibling"
+            );
+            ended
+        },
+    );
+    assert_eq!(ended, Ok(credited()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_summary_walks_a_tree_deeper_than_the_descriptor_limit() {
+    let id = crate::restart::case_id(
+        module_path!(),
+        "a_chain_of_directories_with_later_siblings_is_summarized",
+    );
+    let mut limited = std::process::Command::new("/bin/sh");
+    limited
+        .args(["-c", &format!("ulimit -n {LIMIT} && exec \"$@\""), "sh"])
+        .arg(std::env::current_exe().expect("the test executable's path"))
+        .args(crate::restart::words(&id))
+        .env(FEW, "1")
+        .stdin(std::process::Stdio::null());
+    let output = crate::restart::bounded(limited, Duration::from_secs(300));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "the case ended with {} under {LIMIT} descriptors\n{}",
+        output.status,
+        crate::restart::reported(&id, &stdout, &String::from_utf8_lossy(&output.stderr))
+    );
+}

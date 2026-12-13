@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -48,17 +48,26 @@ fn step(directory: io::Result<bool>) -> io::Result<Step> {
     }
 }
 
-fn enters(entry: &fs::DirEntry) -> io::Result<bool> {
-    let kind = entry.file_type()?;
+type Entry = (PathBuf, io::Result<fs::FileType>);
+
+fn enters(path: &Path, kind: io::Result<fs::FileType>) -> io::Result<bool> {
+    let kind = kind?;
     if kind.is_symlink() {
-        fs::metadata(entry.path()).map(|_| false)
+        fs::metadata(path).map(|_| false)
     } else {
         Ok(kind.is_dir())
     }
 }
 
-fn listed(directory: &Path) -> Result<Vec<fs::DirEntry>, Stop> {
-    match fs::read_dir(directory).and_then(|entries| entries.collect::<io::Result<Vec<_>>>()) {
+/// A `fs::DirEntry` keeps its directory's stream open, so `listed` returns each entry's path
+/// and type lookup and closes the stream before it returns.
+fn listed(directory: &Path) -> Result<Vec<Entry>, Stop> {
+    let entries = fs::read_dir(directory).and_then(|listing| {
+        listing
+            .map(|entry| entry.map(|entry| (entry.path(), entry.file_type())))
+            .collect::<io::Result<Vec<_>>>()
+    });
+    match entries {
         Ok(entries) => Ok(entries),
         Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Vec::new()),
         Err(error) => Err(refused(directory, &error)),
@@ -74,12 +83,11 @@ fn walk(tree: &Path, visit: &mut dyn FnMut(&Path) -> Result<(), Stop>) -> Result
     visit(tree)?;
     let mut open = vec![listed(tree)?.into_iter()];
     while let Some(entries) = open.last_mut() {
-        let Some(entry) = entries.next() else {
+        let Some((path, kind)) = entries.next() else {
             open.pop();
             continue;
         };
-        let path = entry.path();
-        match step(enters(&entry)).map_err(|error| refused(&path, &error))? {
+        match step(enters(&path, kind)).map_err(|error| refused(&path, &error))? {
             Step::Leaf => {}
             Step::Leave => {
                 open.pop();
@@ -114,9 +122,10 @@ fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
         Ok(())
     })?;
     walk(tree, &mut |directory| {
-        for entry in listed(directory)? {
-            if entry.file_name().as_bytes().ends_with(b".rs") {
-                let text = read_text(&entry.path())?;
+        for (path, _) in listed(directory)? {
+            let name = path.file_name().unwrap_or_default();
+            if name.as_bytes().ends_with(b".rs") {
+                let text = read_text(&path)?;
                 sources.extend(blocks(&text, module).into_iter().map(str::to_owned));
             }
         }
@@ -355,7 +364,6 @@ pub(super) fn lines(
 mod tests {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
-    use std::path::PathBuf;
 
     use super::*;
     use crate::paths::tests::Scratch;
