@@ -10,9 +10,11 @@
 //! and ends it only at the model's terminal step, as written or as a device
 //! error. After every step it requires the PUT frames the owner sent each
 //! peer, the owner's live upload count, the device's outstanding commands and
-//! the key's visibility to equal what the model's state gives, and each
-//! range's write command to be outstanding on the device exactly while the
-//! model's range is `submitted`. At a
+//! the key's visibility to match the model state. At the DATA where the
+//! model submits both ranges, the replay attributes the upload's two write
+//! commands to their ranges; from then on the replay requires each attributed
+//! command to be outstanding on the device exactly while the model's range is
+//! `submitted`. At a
 //! trace's end it reads the key back and requires the bytes of the upload the
 //! model published. Range 0 of the model is the write that carries the
 //! record's header, the command at the lower device offset, and range 1 the
@@ -400,10 +402,10 @@ fn replies(ev: &Value) -> [Vec<String>; 2] {
 /// # Errors
 ///
 /// A trace that does not parse or whose model digest or length is wrong,
-/// or a directed trace whose recipe holds another number of entries than
-/// the trace holds steps; otherwise the first state whose recorded action
-/// differs from its event's, whose action and arguments differ from its
-/// recipe entry, whose production input fails (an unexpected reply, another
+/// or a nonempty recipe with more or fewer entries than the trace has
+/// steps; otherwise the first state whose recorded action differs from its
+/// event's, whose action and arguments differ from its entry of a nonempty
+/// recipe, whose production input fails (an unexpected reply, another
 /// number or order of accepted write commands, an invalidation that revokes
 /// another serial), or whose production frames, live upload count,
 /// outstanding device commands, delivered range commands or visibility
