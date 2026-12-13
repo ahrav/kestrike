@@ -2220,7 +2220,9 @@ passed `NAME`: both name the file of the working directory, and a `#!` command f
 the child holds the whole `PATH`. A wait that fails with `ECHILD`, as where SIGCHLD is ignored or carries
 `SA_NOCLDWAIT`, reads as exit 0 beside both streams, as the program read it; on a host whose C library
 sends the shared start through `fork`, as a glibc below 2.29 does for a command with a working
-directory, the start itself fails where SIGCHLD is ignored, and the summary ends with exit 1.
+directory, the start itself fails where SIGCHLD is ignored, and the summary ends with exit 1. On such a
+host a start that fails where SIGCHLD carries `SA_NOCLDWAIT` and is not ignored panics inside the
+standard library's wait for the child it forked, and the tool ends with exit 101.
 
 ### The quarantine lane
 
