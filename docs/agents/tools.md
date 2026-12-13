@@ -2179,7 +2179,9 @@ preemption bound, with `$LOOM` as the version. It walks that tree as the program
 directory ahead of the directories it holds, those in the order of the directory's listing, through no
 link, and it reads a file at the visit of its directory. A link's target is looked up: a lookup that
 fails with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF` passes the link by, one that a permission denies ends
-the walk of the link's directory, and any other error ends the summary with exit 1. The file `MODULE.rs`
+the walk of the link's directory, and any other error ends the summary with exit 1. An entry whose type
+the directory's listing leaves unknown is looked up by its whole path at its turn in the walk, and an
+error of that lookup ends as a link's does. The file `MODULE.rs`
 is looked up by its path, so it is found in a directory that can be searched and not listed. A directory
 989 or more directories below `src` ends the summary with exit 1, where the program ended in a
 `RecursionError`. Where the evidence holds a `pins.txt`, a credited checker

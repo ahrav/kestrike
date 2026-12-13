@@ -3,6 +3,7 @@
 //! the module under its crate's `src`, or the one inline `mod <module> {` block there.
 
 use std::collections::BTreeMap;
+use std::ffi::{CStr, CString, OsStr};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
@@ -48,26 +49,95 @@ fn step(directory: io::Result<bool>) -> io::Result<Step> {
     }
 }
 
-type Entry = (PathBuf, io::Result<fs::FileType>);
+/// The type a directory's listing gives for an entry. `Unknown` marks an entry whose type the
+/// file system leaves to a lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Directory,
+    Link,
+    Other,
+    Unknown,
+}
 
-fn enters(path: &Path, kind: io::Result<fs::FileType>) -> io::Result<bool> {
-    let kind = kind?;
-    if kind.is_symlink() {
-        fs::metadata(path).map(|_| false)
-    } else {
-        Ok(kind.is_dir())
+type Entry = (PathBuf, Kind);
+
+fn enters(path: &Path, kind: Kind) -> io::Result<bool> {
+    let kind = match kind {
+        Kind::Unknown => {
+            let found = fs::symlink_metadata(path)?.file_type();
+            if found.is_symlink() {
+                Kind::Link
+            } else if found.is_dir() {
+                Kind::Directory
+            } else {
+                Kind::Other
+            }
+        }
+        known => known,
+    };
+    match kind {
+        Kind::Link => fs::metadata(path).map(|_| false),
+        kind => Ok(kind == Kind::Directory),
     }
 }
 
-/// A `fs::DirEntry` keeps its directory's stream open, so `listed` returns each entry's path
-/// and type lookup and closes the stream before it returns.
+/// `listing` reads the entries of `directory` other than `.` and `..` to the listing's end and
+/// closes the stream before the walk descends. At the turn of an entry of `Kind::Unknown`,
+/// `enters` resolves its type by its whole path.
+fn listing(directory: &Path) -> io::Result<Vec<Entry>> {
+    let name = CString::new(directory.as_os_str().as_bytes())
+        .map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+    // SAFETY: `name` is a NUL-terminated path that outlives the call.
+    let stream = unsafe { libc::opendir(name.as_ptr()) };
+    if stream.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut entries = Vec::new();
+    let read = loop {
+        // SAFETY: `__errno_location` returns a writable pointer to the calling thread's `errno`.
+        // A null from `readdir` with `errno` still 0 is the end of the directory, and any other
+        // value is the read's error.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *libc::__errno_location() = 0;
+        }
+        // SAFETY: `__error()` returns a writable pointer to the calling thread's `errno`.
+        #[cfg(not(target_os = "linux"))]
+        unsafe {
+            *libc::__error() = 0;
+        }
+        // SAFETY: `stream` is an open directory stream that this loop alone reads.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            let error = io::Error::last_os_error();
+            break match error.raw_os_error() {
+                Some(0) => Ok(()),
+                _ => Err(error),
+            };
+        }
+        // SAFETY: `readdir` returned a live entry whose `d_name` is NUL-terminated. The raw place
+        // projection addresses the first byte of `d_name` even when the record holds fewer bytes
+        // than the field's declared length.
+        let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast::<libc::c_char>()) };
+        if name == c"." || name == c".." {
+            continue;
+        }
+        // SAFETY: `entry` is the live entry that this turn's `readdir` returned.
+        let kind = match unsafe { (*entry).d_type } {
+            libc::DT_DIR => Kind::Directory,
+            libc::DT_LNK => Kind::Link,
+            libc::DT_UNKNOWN => Kind::Unknown,
+            _ => Kind::Other,
+        };
+        entries.push((directory.join(OsStr::from_bytes(name.to_bytes())), kind));
+    };
+    // SAFETY: `stream` is open and closed here once.
+    unsafe { libc::closedir(stream) };
+    read.map(|()| entries)
+}
+
 fn listed(directory: &Path) -> Result<Vec<Entry>, Stop> {
-    let entries = fs::read_dir(directory).and_then(|listing| {
-        listing
-            .map(|entry| entry.map(|entry| (entry.path(), entry.file_type())))
-            .collect::<io::Result<Vec<_>>>()
-    });
-    match entries {
+    match listing(directory) {
         Ok(entries) => Ok(entries),
         Err(error) if error.kind() == ErrorKind::PermissionDenied => Ok(Vec::new()),
         Err(error) => Err(refused(directory, &error)),
@@ -76,12 +146,16 @@ fn listed(directory: &Path) -> Result<Vec<Entry>, Stop> {
 
 const DEEPEST: usize = 988;
 
-fn walk(tree: &Path, visit: &mut dyn FnMut(&Path) -> Result<(), Stop>) -> Result<(), Stop> {
+fn walk(
+    tree: &Path,
+    list: &dyn Fn(&Path) -> Result<Vec<Entry>, Stop>,
+    visit: &mut dyn FnMut(&Path) -> Result<(), Stop>,
+) -> Result<(), Stop> {
     if !is_dir(tree).map_err(|failed| refused(tree, failed.error()))? {
         return Ok(());
     }
     visit(tree)?;
-    let mut open = vec![listed(tree)?.into_iter()];
+    let mut open = vec![list(tree)?.into_iter()];
     while let Some(entries) = open.last_mut() {
         let Some((path, kind)) = entries.next() else {
             open.pop();
@@ -101,7 +175,7 @@ fn walk(tree: &Path, visit: &mut dyn FnMut(&Path) -> Result<(), Stop>) -> Result
             }
             Step::Enter => {
                 visit(&path)?;
-                open.push(listed(&path)?.into_iter());
+                open.push(list(&path)?.into_iter());
             }
         }
     }
@@ -111,7 +185,7 @@ fn walk(tree: &Path, visit: &mut dyn FnMut(&Path) -> Result<(), Stop>) -> Result
 fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
     let file = format!("{module}.rs");
     let mut sources = Vec::new();
-    walk(tree, &mut |directory| {
+    walk(tree, &listed, &mut |directory| {
         let path = directory.join(&file);
         match status(&path) {
             Ok(Some(_)) => sources.push(read_text(&path)?),
@@ -121,7 +195,7 @@ fn sources(tree: &Path, module: &str) -> Result<Vec<String>, Stop> {
         }
         Ok(())
     })?;
-    walk(tree, &mut |directory| {
+    walk(tree, &listed, &mut |directory| {
         for (path, _) in listed(directory)? {
             let name = path.file_name().unwrap_or_default();
             if name.as_bytes().ends_with(b".rs") {
@@ -432,12 +506,66 @@ mod tests {
         let mut expected = Vec::new();
         preorder(&scratch.0, &mut expected);
         let mut visited = Vec::new();
-        walk(&scratch.0, &mut |directory| {
+        walk(&scratch.0, &listed, &mut |directory| {
             visited.push(directory.to_path_buf());
             Ok(())
         })
         .expect("the tree is walked");
         assert_eq!(visited, expected);
         assert_eq!(visited.len(), 8);
+    }
+
+    fn below(base: &Path, length: usize) -> PathBuf {
+        let mut path = base.to_path_buf();
+        loop {
+            let left = length - path.as_os_str().len();
+            let taken = match left {
+                0 => return path,
+                257 => 255,
+                left => left.min(256),
+            };
+            path.push("d".repeat(taken - 1));
+        }
+    }
+
+    /// A lookup by a path of `PATH_MAX` bytes fails with `ENAMETOOLONG`, and an entry whose
+    /// type the listing leaves unknown takes that lookup by its whole path. When the listing
+    /// supplies an entry's type, `walk` uses that type directly.
+    #[test]
+    fn an_entry_of_unknown_type_is_looked_up_by_its_whole_path() {
+        const LONGER: usize = 100;
+        const ENTRY: &str = "entry";
+        let most = usize::try_from(libc::PATH_MAX).expect("a length fits");
+        let scratch = Scratch::new("loom-unknown");
+        let (short, long) = (scratch.0.join("a"), scratch.0.join("a".repeat(1 + LONGER)));
+        let made = below(&short, most - LONGER - 1 - ENTRY.len());
+        fs::create_dir_all(&made).expect("the directories are made");
+        fs::write(made.join(ENTRY), "").expect("the file is written");
+        fs::rename(&short, &long).expect("the directory takes its longer name");
+        let held = long.join(
+            made.strip_prefix(&short)
+                .expect("a path below the directory"),
+        );
+        let entry = held.join(ENTRY);
+        assert_eq!(entry.as_os_str().len(), most);
+        let given = listed(&held).expect("the directory lists");
+        assert_eq!(given.len(), 1, "{given:?}");
+        let unknown = |directory: &Path| {
+            let entries = listed(directory)?;
+            let untyped = entries.into_iter().map(|(path, _)| (path, Kind::Unknown));
+            Ok(untyped.collect())
+        };
+        let untyped = walk(&scratch.0, &unknown, &mut |_| Ok(()));
+        let typed = walk(&scratch.0, &listed, &mut |_| Ok(()));
+        fs::rename(&long, &short).expect("the directory takes its shorter name");
+        let stop = untyped.expect_err("the lookup of the entry fails");
+        let reason = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+        assert_eq!(
+            (stop.code, stop.stderr),
+            (1, format!("{}: {reason}", entry.display()))
+        );
+        if given[0].1 != Kind::Unknown {
+            typed.expect("an entry of a listed type is taken by that type");
+        }
     }
 }
