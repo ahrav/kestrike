@@ -1475,7 +1475,8 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
             "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
-            "why": "", "checkpoint_named": named, "seeded": [], "played": [], "first_publish": null,
+            "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
+            "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };
     let parsed =
@@ -1540,6 +1541,25 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         for open in [&warm, &refused] {
             assert!(composed(dir, 2, open.clone(), &base).is_err(), "{owner}");
         }
+    }
+    let whole: serde_json::Value =
+        serde_json::from_str(record("gated", false.into()).trim_end()).unwrap();
+    for (member, value) in [
+        ("why", serde_json::Value::Null),
+        ("why", "".into()),
+        ("seeded", serde_json::Value::Null),
+        ("seeded", serde_json::json!([1])),
+        ("played", serde_json::Value::Null),
+        ("first_publish", serde_json::Value::Null),
+    ] {
+        let mut partial = whole.clone();
+        match value {
+            serde_json::Value::Null => drop(partial.as_object_mut().unwrap().remove(member)),
+            value => partial[member] = value,
+        }
+        state::publish(dir, "cell-gated.2", line(partial).as_bytes()).unwrap();
+        let refused = composed(dir, 2, parsed("cold", OPENED_COLD), &base);
+        assert!(refused.is_err(), "{member}: {refused:?}");
     }
     let fixture = Opening {
         composition: Composition::Fixture,

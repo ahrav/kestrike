@@ -809,11 +809,18 @@ pub(crate) fn composed(
         None if opening.open == Opened::Refused => return Ok(opening),
         None => return Err(format!("{name} stands nowhere")),
     };
+    let strings = |member: &str| {
+        (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
+    };
+    let whole = value["why"].as_str().is_some_and(|why| !why.is_empty())
+        && strings("seeded")
+        && strings("played")
+        && value["first_publish"].is_object();
     let named = match (value["owner"].as_str(), value["checkpoint_named"].as_bool()) {
-        (Some(owner), Some(named)) if owner == opening.composition.words().0 => named,
+        (Some(owner), Some(named)) if whole && owner == opening.composition.words().0 => named,
         _ => {
             return Err(format!(
-                "{name} names another owner or holds no checkpoint_named"
+                "{name} names another owner, holds no checkpoint_named or lacks a member of its form"
             ));
         }
     };
