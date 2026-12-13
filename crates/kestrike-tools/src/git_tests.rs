@@ -1640,8 +1640,10 @@ mod communicate {
     #[cfg(target_os = "linux")]
     const SLEEPER: &str = "trap '' PIPE TERM; exec sleep 30";
 
-    /// `kernel_reaps` returns whether the kernel automatically reaps children of the calling
-    /// process when they exit.
+    /// `kernel_reaps` returns whether it claims a start: the one [`FLAGGED`] names, or else the
+    /// one [`IGNORED`] names. After claiming the [`FLAGGED`] start it sets SIGCHLD to `SIG_DFL`
+    /// with `SA_NOCLDWAIT` for the whole process. The returned value equals what [`unkept`] reads:
+    /// whether the kernel reaps the children of this process when they exit.
     ///
     /// # Panics
     ///
