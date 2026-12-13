@@ -289,7 +289,7 @@
              "AttachReply::Refused(refusal) => {": 1}},
   {"case": "a_committed_host_change_holds_a_live_attach_to_the_attachment_gauge_beside_a_debt",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
-   "region": [{"section": "## The capacity proof of step 4"}],
+   "region": [{"section": "## The capacity proof of step 4"}, {"after": " 9. has headroom in a fresh report"}],
    "in": ["A host with a live attach there passes on `headroom.recovery` alone while this item counts no attachment debt against it, and is held to `headroom.attachments` while it counts one",
           "A host with a live attach there that this item counts a debt against takes the role in two cases (`Zone::headroom` in `failover/zone_loop/plan.rs`)",
           "In the first, `headroom.attachments` reads room beyond what the host owes, as for a host with no live attach",

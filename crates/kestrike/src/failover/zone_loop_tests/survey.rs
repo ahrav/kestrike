@@ -839,6 +839,17 @@ fn a_live_attach_its_report_does_not_count_needs_one_slot_beside_its_host_s_debt
     }
     let other_role = vec![role_entry(1, volume(1), Unrecorded)];
     assert!(!admitted(3, other_role, 1), "an entry in another role");
+    let waiting = VolumeEntry {
+        role: Some(Unrecorded),
+        volume_state: Some(VolumeState::Active),
+        named: Some(false),
+        phase: Some(OwnerPhase::Standby),
+        ..VolumeEntry::unobserved(volume(1), shard(1))
+    };
+    assert!(
+        !admitted(3, vec![waiting], 1),
+        "a waiting process's entry in the role `Unrecorded`"
+    );
     let other_volume = vec![role_entry(1, volume(2), Standby)];
     assert!(
         !admitted(3, other_volume, 1),
@@ -861,6 +872,8 @@ fn a_live_attach_its_report_does_not_count_needs_one_slot_beside_its_host_s_debt
 /// ATTACH-DEBT: beside a debt, a candidate whose attach reads `Attach::Live` is held to what a new attach is held
 /// to: the census reservation of another shard that its report credits no standby entry, and the attachment the
 /// tick's earlier reservation on the host owes, each take a slot of their own.
+/// The plan charges zero slots for a reservation of the tick whose shard the host's report lists in the standby
+/// role on its active volume.
 #[test]
 fn a_live_attach_beside_a_debt_counts_the_reservations_and_charges_a_new_attach_counts() {
     use crate::failover::report::RecordedRole::Standby;
@@ -918,6 +931,12 @@ fn a_live_attach_beside_a_debt_counts_the_reservations_and_charges_a_new_attach_
     );
     let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
     assert_eq!(state_of(&summed, 2), refused);
+    mixed.reports.get_mut(&12).unwrap().entries = standby();
+    assert_eq!(
+        reserves(&plan_owing(&mixed, &bounds, &debt)),
+        [(1, 12), (2, 12)],
+        "the tick's reservation of the shard the report lists owes no slot"
+    );
 }
 
 /// SLOT-HOST beside ATTACH-DEBT: an entry host that displaces a live named standby takes each enrollment step only
@@ -950,6 +969,13 @@ fn an_entry_host_s_attach_request_waits_for_the_slot_its_host_s_debt_owes() {
     let short = plan_owing(&displacing(3), &bounds, &debt);
     assert_eq!(short.steps, []);
     assert_eq!(state_of(&short, 1).1, Some(Blocker::Headroom));
+    let enrolling = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Recorded,
+        host: host(12),
+    };
+    assert_eq!(state_of(&short, 1).0, enrolling);
+    assert_eq!((short.inflight, short.shards[0].unit), (1, Unit::Held));
     let unowed = plan_owing(&displacing(4), &bounds, &Debts::default());
     assert_eq!(unowed.steps, [request]);
     let enrolled_and_listed = |used: u64| {
@@ -970,12 +996,26 @@ fn an_entry_host_s_attach_request_waits_for_the_slot_its_host_s_debt_owes() {
     let full = plan_owing(&enrolled_and_listed(4), &bounds, &debt);
     assert_eq!(full.steps, []);
     assert_eq!(state_of(&full, 1).1, Some(Blocker::Headroom));
+    let earlier = |used: u64| {
+        let mut scene = displacing(used);
+        scene.shards[0].record.attempts += 1;
+        scene
+    };
+    let again = plan_owing(&earlier(2), &bounds, &debt);
+    assert_eq!(reserves(&again), [(1, 12)]);
+    let waits = plan_owing(&earlier(3), &bounds, &debt);
+    assert_eq!(waits.steps, []);
+    let refused = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&waits, 1), refused);
+    assert_eq!((waits.inflight, waits.shards[0].unit), (0, Unit::Absent));
 }
 
 /// ATTACH-DEBT: a debt refuses its own host alone. Hosts 12 and 16 each hold an enrolled live attach of shard 1's
 /// active volume and report every attachment slot used. With no debt the plan reserves host 12, the first in rank.
 /// A debt on host 12 moves the reservation to host 16, which no debt charges, with or without a standby entry in
 /// host 16's report.
+/// The plan reads a candidate's attach credit from that candidate's own report: the credit stands for a slot of
+/// that host's gauge.
 #[test]
 fn a_debt_on_the_first_live_candidate_moves_the_reservation_to_the_next_host() {
     use crate::failover::report::RecordedRole::Standby;
@@ -998,6 +1038,15 @@ fn a_debt_on_the_first_live_candidate_moves_the_reservation_to_the_next_host() {
         let moved = plan_owing(&two_live(listed), &bounds, &debts_on(12, 1));
         assert_eq!(reserves(&moved), [(1, 16)]);
     }
+    let mut one_free = two_live(vec![role_entry(1, volume(1), Standby)]);
+    let headroom = &mut one_free.reports.get_mut(&12).unwrap().host.headroom;
+    headroom.attachments = Gauge::known(3, 4);
+    let own = plan_owing(&one_free, &bounds, &debts_on(12, 1));
+    assert_eq!(
+        reserves(&own),
+        [(1, 16)],
+        "host 16's standby entry credits host 12 nothing"
+    );
 }
 
 #[test]
