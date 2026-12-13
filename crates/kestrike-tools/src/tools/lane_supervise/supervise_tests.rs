@@ -1,0 +1,230 @@
+use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
+use std::io;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::{
+    Cleared, End, Kernel, Request, TIMED_OUT, UNREAD, cleared, settled, stopped, supervised,
+};
+use crate::paths::tests::Scratch;
+use crate::process::{self, Environment, Held, Interrupt};
+
+const HANG: Duration = Duration::from_secs(60);
+
+type Reading<'a> = &'a dyn Fn(u32) -> io::Result<Held>;
+
+fn leader(program: &str, arguments: &[&str]) -> Child {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    process::session(&mut command);
+    process::exec_last(&mut command, Environment::Inherited)
+        .and_then(|()| command.spawn())
+        .expect("the leader starts")
+}
+
+fn ended(pid: u32) -> Held {
+    let began = Instant::now();
+    loop {
+        let read = process::held(pid).expect("the child's state reads");
+        if read != Held::Running {
+            return read;
+        }
+        assert!(began.elapsed() < HANG, "the child {pid} runs on");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn words(words: &[&str]) -> Vec<OsString> {
+    words.iter().map(OsString::from).collect()
+}
+
+fn requested<'a>(limit: Duration, shown: &str, command: &'a [OsString]) -> Request<'a> {
+    Request {
+        drain: false,
+        limit,
+        shown: shown.to_owned(),
+        program: &command[0],
+        arguments: &command[1..],
+    }
+}
+
+#[test]
+fn a_signal_comes_ahead_of_an_ended_child_and_a_last_reading_decides_an_expired_clock() {
+    let never = || -> io::Result<Held> { panic!("the last reading is taken") };
+    let shown = |end: End| format!("{end:?}");
+    assert_eq!(
+        shown(settled(None, Ok(Some(Held::Ended(7))), never)),
+        "Exited"
+    );
+    assert_eq!(shown(settled(None, Ok(Some(Held::Gone)), never)), "Gone");
+    assert_eq!(
+        shown(settled(Some(15), Ok(Some(Held::Ended(0))), never)),
+        "Signal(15)"
+    );
+    assert_eq!(shown(settled(Some(15), Ok(None), never)), "Signal(15)");
+    assert_eq!(
+        shown(settled(Some(15), Ok(Some(Held::Gone)), never)),
+        "Gone"
+    );
+    assert_eq!(
+        shown(settled(None, Ok(None), || Ok(Held::Ended(7)))),
+        "Exited"
+    );
+    assert_eq!(
+        shown(settled(None, Ok(None), || Ok(Held::Running))),
+        "Limit"
+    );
+    assert_eq!(shown(settled(None, Ok(None), || Ok(Held::Gone))), "Gone");
+    let refused = || io::Error::from_raw_os_error(libc::EPERM);
+    assert!(matches!(
+        settled(None, Ok(None), || Err(refused())),
+        End::Unread(_)
+    ));
+    assert!(matches!(
+        settled(Some(15), Err(refused()), never),
+        End::Unread(_)
+    ));
+}
+
+#[test]
+fn a_command_that_ends_between_the_last_reading_and_the_expired_clock_returns_its_own_status() {
+    let rows: [(&[&str], u8, &[&str]); 2] = [
+        (&["sh", "-c", "exit 7"], 7, &[]),
+        (
+            &["sleep", "600"],
+            TIMED_OUT,
+            &["deadline: sleep passed 0; stopping it"],
+        ),
+    ];
+    for (command, code, said) in rows {
+        let (calls, lines) = (Cell::new(0), RefCell::new(Vec::new()));
+        let held = |pid: u32| {
+            let call = calls.replace(calls.get() + 1);
+            match (call, code) {
+                (1, _) => Ok(Held::Running),
+                (2, 7) => Ok(ended(pid)),
+                _ => process::held(pid),
+            }
+        };
+        let kernel = Kernel {
+            held: &held,
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let command = words(command);
+        let request = requested(Duration::ZERO, "0", &command);
+        assert_eq!(supervised(&request, &kernel, &Interrupt::new()), code);
+        assert_eq!(*lines.borrow(), said, "{command:?}");
+        assert!(calls.get() >= 3, "{command:?}: the last reading was taken");
+    }
+}
+
+#[test]
+fn a_refused_state_reading_starts_no_command() {
+    let scratch = Scratch::new("lane-supervise");
+    let mark = scratch.0.join("ran");
+    let command = words(&[
+        "sh",
+        "-c",
+        ": > \"$1\"",
+        "sh",
+        mark.to_str().expect("UTF-8"),
+    ]);
+    let rows: [(Reading<'_>, &str); 2] = [
+        (
+            &|_| Err(io::Error::from_raw_os_error(libc::EPERM)),
+            "deadline: the kernel refused the state reading of a child: Operation not permitted \
+             (os error 1); sh is not started",
+        ),
+        (
+            &|_| Ok(Held::Running),
+            "deadline: the state reading of a child answered Running for this process's own ID; \
+             sh is not started",
+        ),
+    ];
+    for (held, said) in rows {
+        let lines = RefCell::new(Vec::new());
+        let kernel = Kernel {
+            held,
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let request = requested(Duration::from_secs(30), "30", &command);
+        assert_eq!(supervised(&request, &kernel, &Interrupt::new()), UNREAD);
+        assert_eq!(*lines.borrow(), [said]);
+        assert!(!mark.exists(), "the command started");
+    }
+    let request = requested(Duration::from_secs(30), "30", &command);
+    assert_eq!(supervised(&request, &Kernel::REAL, &Interrupt::new()), 0);
+    assert!(mark.exists(), "the command of the control ran");
+}
+
+#[test]
+fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
+    let mut child = leader("sleep", &["600"]);
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let signal = |group: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        if signal == libc::SIGTERM {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        (Kernel::REAL.signal)(group, signal)
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let began = Instant::now();
+    stopped(&kernel, &mut child, "sleep");
+    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+    assert!(
+        began.elapsed() < super::GRACE,
+        "a refused TERM holds no grace"
+    );
+    let said = format!(
+        "deadline: the TERM to the group of sleep ({}) was refused: Operation not permitted (os \
+         error 1); the group got its KILL",
+        child.id()
+    );
+    assert_eq!(*lines.borrow(), [said]);
+    let status = child.try_wait().expect("the leader's status reads");
+    assert_eq!(
+        status.and_then(|status| status.signal()),
+        Some(libc::SIGKILL)
+    );
+}
+
+#[test]
+fn an_absent_group_and_a_reaped_leader_get_no_further_signal() {
+    let mut child = leader("sleep", &["600"]);
+    let pid = child.id();
+    let sends = RefCell::new(Vec::new());
+    let absent = |_: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        Err(io::Error::from_raw_os_error(libc::ESRCH))
+    };
+    let kernel = Kernel {
+        signal: &absent,
+        ..Kernel::REAL
+    };
+    assert!(matches!(
+        cleared(&kernel, pid, &|| false),
+        Ok(Cleared::Signalled)
+    ));
+    assert_eq!(*sends.borrow(), [libc::SIGTERM], "ESRCH ends the signals");
+
+    child.kill().expect("the leader takes its KILL");
+    child.wait().expect("the leader is reaped");
+    sends.borrow_mut().clear();
+    let error = cleared(&kernel, pid, &|| false).expect_err("a reaped leader names no group");
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+    assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
+}

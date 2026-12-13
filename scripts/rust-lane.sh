@@ -160,9 +160,12 @@ unset COPY_PID
 # that runs a command and ahead of the line that names it in CHILD. While
 # STARTING is set the handler stops nothing: it leaves `stopped` there and
 # returns, and `deadline` runs the stop once CHILD names the tool. CHILD is the
-# tool `lane-supervise`, a child of this shell: the handler sends it TERM, the
-# tool stops the process group of its command and exits, and the handler waits
-# for the tool, so the lane exits with no child of its own left to list. The
+# launcher that becomes the tool `lane-supervise`, a child of this shell: the
+# handler sends it TERM, the tool stops the process group of its command and
+# exits, and the handler waits for it, so the lane exits with no child of its
+# own left to list. A TERM that reaches the launcher ahead of its `exec` ends
+# the launcher's shell alone: the build check it started runs on to its end,
+# outside the lane, and no command starts. The
 # tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
 # bounds that wait. The handler waits only where its `kill` found the tool.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
@@ -205,7 +208,8 @@ trap on_signal TERM INT
 # session and process group and is the command's only waiter. The tool stops the group when the limit passes and
 # exits 124. With --drain, the tool stops what remains of the group after the leader exits. The tool exits with
 # the command's status and with 125 for a limit it refuses or a command whose exit it could not read. The limit
-# counts on the monotonic clock from the command's start, behind the launcher's build of the tool. The tool
+# counts on the monotonic clock from the command's start, behind the launcher's build of the tool, which stands
+# under no limit of the lane: a cold build or a wait for Cargo's lock lengthens the step by its own time. The tool
 # takes the lane's TERM, stops the group and exits, so CHILD names the tool to the lane's stop handler. STARTING is
 # set from ahead of the tool's start until CHILD names it, and a stop the handler put off in between runs on the
 # line behind. The tool is this shell's child, so this shell's `wait` reaps it; the tool's own run ends within
@@ -661,8 +665,11 @@ workspace() {
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
   step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
   step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The tool build has a separate four-minute deadline, so the one-minute census step holds the launcher's check
-  # of the built tool and the census check. The build's line in the lane's output matches `step`'s timing format.
+  # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
+  # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
+  # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
+  # built tool and the tool's start, so the one-minute census step holds the same check and the census check.
+  # The step's line in the lane's output matches `step`'s timing format.
   began=$SECONDS
   deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
@@ -670,9 +677,9 @@ workspace() {
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
-  # The launcher builds the tools' binary in this step, so a failure of that build names the step `tool` and each
-  # later start of the tool finds the binary built. Exit 0 says that the tool was built, registered and started and
-  # that its child `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
+  # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
+  # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
+  # `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
   # 52 s and 54 s, and the deadline holds twice that.
   step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
@@ -2358,7 +2365,9 @@ fis() {
   fi
   local refusal begun=$SECONDS budget left
   local allowance=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))
-  # The check's launcher builds the tools binary, so a hung compile fails when the builds' allowance expires.
+  # `deadline` starts the check through the launcher, which builds the tools binary ahead of the check's limit.
+  # The build's seconds count from `begun`, so the campaign's budget holds them, and the workflow step's
+  # `timeout` alone bounds a compile that hangs.
   deadline "${allowance}s" bash scripts/tool.sh hardware-lane platform > "$EVIDENCE/fis-platform.txt" 2>&1 \
     || code=$?
   refusal=$(cat "$EVIDENCE/fis-platform.txt")
@@ -2428,7 +2437,7 @@ PLANTS_RUN_MINUTES=210
 
 # The plant store's run: the tool `plant-runner` (scripts/tool.sh) over every plant of verification/plants/, or
 # over the plants named as arguments, with the head's `campaign`, built here under the pinned stable. The
-# launcher's build of the tools crate falls inside the runner's deadline. The target cache is one a
+# launcher's build of the tools crate runs at the lane's first `deadline`, ahead of that step's limit. The target cache is one a
 # user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
 # run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
 # the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each

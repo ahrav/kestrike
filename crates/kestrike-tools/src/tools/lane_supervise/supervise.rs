@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::limit::limit;
 use super::members::live;
-use crate::process::{self, Environment, Held, INTERRUPT, POLL};
+use crate::process::{self, Environment, Held, INTERRUPT, Interrupt, POLL};
 
 pub const USAGE: &str = "usage: lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]";
 
@@ -26,6 +26,22 @@ const SLACK: Duration = Duration::from_secs(86_400);
 
 const SAID: Duration = Duration::from_secs(1);
 
+/// The calls a run makes for its child and its lines. The tool passes [`Kernel::REAL`], and a
+/// case replaces a call to script its answers.
+pub(super) struct Kernel<'a> {
+    pub(super) held: &'a dyn Fn(u32) -> io::Result<Held>,
+    pub(super) signal: &'a dyn Fn(libc::pid_t, libc::c_int) -> io::Result<()>,
+    pub(super) say: &'a dyn Fn(String),
+}
+
+impl Kernel<'static> {
+    pub(super) const REAL: Self = Self {
+        held: &process::held,
+        signal: &signal_group,
+        say: &say,
+    };
+}
+
 /// `say` waits up to [`SAID`] for a worker thread to write `line` to standard error.
 fn say(line: String) {
     let written = thread::Builder::new().spawn(move || {
@@ -35,6 +51,15 @@ fn say(line: String) {
         let _ = process::polled(SAID, POLL, &|| false, || {
             Ok(writer.is_finished().then_some(()))
         });
+    }
+}
+
+fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+    // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+    if unsafe { libc::killpg(group, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -57,34 +82,66 @@ fn code(status: ExitStatus) -> u8 {
     }
 }
 
-fn sent(pid: u32, signal: libc::c_int) -> io::Result<bool> {
+fn sent(kernel: &Kernel<'_>, pid: u32, signal: libc::c_int) -> io::Result<bool> {
     let group = libc::pid_t::try_from(pid)
         .ok()
         .filter(|group| *group > 1)
         .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    if process::held(pid)? == Held::Gone {
+    if (kernel.held)(pid)? == Held::Gone {
         return Err(io::Error::from_raw_os_error(libc::ECHILD));
     }
-    // SAFETY: `killpg` takes two integers and touches no memory of the caller.
-    if unsafe { libc::killpg(group, signal) } == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        Ok(false)
-    } else {
-        Err(error)
+    match (kernel.signal)(group, signal) {
+        Ok(()) => Ok(true),
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
-fn cleared(pid: u32, early: &dyn Fn() -> bool) -> io::Result<Option<io::Error>> {
-    if !sent(pid, libc::SIGTERM)? {
-        return Ok(None);
+/// What [`cleared`] did for a group whose leader it found unreaped.
+#[derive(Debug)]
+pub(super) enum Cleared {
+    /// The TERM found no member, or the group got its TERM and its KILL.
+    Signalled,
+    /// The group got its TERM and its KILL, and the grace ran to its bound with its last pass
+    /// over the members failed.
+    Unread(String),
+    /// The TERM was refused and the group got its KILL without a grace.
+    TermRefused(io::Error),
+}
+
+/// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits up to [`GRACE`] until the
+/// child has ended and a pass finds no other running member, and sends SIGKILL. `early` ends the
+/// wait. A refused SIGTERM skips the wait and the SIGKILL still goes out.
+///
+/// # Errors
+///
+/// `cleared` returns `ECHILD` and sends nothing further where a reading finds the child gone. It
+/// returns the error of a SIGKILL that was not sent, joined to the error of a refused SIGTERM, and
+/// the error of a state reading of the wait, behind the SIGKILL.
+pub(super) fn cleared(
+    kernel: &Kernel<'_>,
+    pid: u32,
+    early: &dyn Fn() -> bool,
+) -> io::Result<Cleared> {
+    let refused = match sent(kernel, pid, libc::SIGTERM) {
+        Ok(true) => None,
+        Ok(false) => return Ok(Cleared::Signalled),
+        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Err(error),
+        Err(error) => Some(error),
+    };
+    if let Some(refused) = refused {
+        return match sent(kernel, pid, libc::SIGKILL) {
+            Ok(_) => Ok(Cleared::TermRefused(refused)),
+            Err(killed) => Err(io::Error::new(
+                killed.kind(),
+                format!("the TERM was refused: {refused}; the KILL was not sent: {killed}"),
+            )),
+        };
     }
     let (root, own) = (Path::new("/proc"), std::process::id());
     let mut unread = None;
     let waited = process::polled(GRACE, PAUSE, early, || {
-        if process::held(pid)? == Held::Running {
+        if (kernel.held)(pid)? == Held::Running {
             unread = None;
             return Ok(None);
         }
@@ -92,23 +149,25 @@ fn cleared(pid: u32, early: &dyn Fn() -> bool) -> io::Result<Option<io::Error>> 
         unread = pass.as_ref().err().map(ToString::to_string);
         Ok(matches!(pass, Ok(false)).then_some(()))
     });
-    sent(pid, libc::SIGKILL)?;
+    sent(kernel, pid, libc::SIGKILL)?;
     let bound = waited?.is_none() && !early();
-    Ok(unread.filter(|_| bound).map(io::Error::other))
+    Ok(unread
+        .filter(|_| bound)
+        .map_or(Cleared::Signalled, Cleared::Unread))
 }
 
-fn reaped(child: &mut Child, name: &str) -> u8 {
+fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> u8 {
     let pid = child.id();
     match child.try_wait() {
         Ok(Some(status)) => code(status),
         Ok(None) => {
-            say(format!(
+            (kernel.say)(format!(
                 "deadline: the wait for {name} ({pid}) found it running behind its end; its exit is unknown"
             ));
             UNREAD
         }
         Err(error) => {
-            say(format!(
+            (kernel.say)(format!(
                 "deadline: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
             ));
             UNREAD
@@ -116,86 +175,127 @@ fn reaped(child: &mut Child, name: &str) -> u8 {
     }
 }
 
-fn clear(child: &Child, name: &str, early: &dyn Fn() -> bool) {
+fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> bool) {
     let pid = child.id();
-    match cleared(pid, early) {
-        Ok(None) => {}
-        Ok(Some(error)) => say(format!(
+    match cleared(kernel, pid, early) {
+        Ok(Cleared::Signalled) => {}
+        Ok(Cleared::Unread(error)) => (kernel.say)(format!(
             "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
             GRACE.as_secs()
         )),
-        Err(error) => say(format!(
+        Ok(Cleared::TermRefused(error)) => (kernel.say)(format!(
+            "deadline: the TERM to the group of {name} ({pid}) was refused: {error}; the group got its KILL"
+        )),
+        Err(error) => (kernel.say)(format!(
             "deadline: the group of {name} ({pid}) was not cleared: {error}"
         )),
     }
 }
 
-fn stopped(child: &mut Child, name: &str) {
-    clear(child, name, &|| false);
+pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) {
+    clear(kernel, child, name, &|| false);
     let pid = child.id();
     let ended = process::polled(REAP, POLL, &|| false, || {
-        Ok(Some(process::held(pid)?).filter(|held| *held != Held::Running))
+        Ok(Some((kernel.held)(pid)?).filter(|held| *held != Held::Running))
     });
     match ended {
         Ok(Some(Held::Ended(_))) => {
-            let _ = reaped(child, name);
+            let _ = reaped(kernel, child, name);
         }
-        Ok(Some(_)) => say(format!("deadline: another waiter reaped {name} ({pid})")),
-        Ok(None) => say(format!(
+        Ok(Some(_)) => (kernel.say)(format!("deadline: another waiter reaped {name} ({pid})")),
+        Ok(None) => (kernel.say)(format!(
             "deadline: {name} ({pid}) stays unreaped {} seconds behind its KILL",
             REAP.as_secs()
         )),
-        Err(error) => say(format!(
+        Err(error) => (kernel.say)(format!(
             "deadline: the state of {name} ({pid}) cannot be read: {error}"
         )),
     }
 }
 
-fn refused(reason: &str, name: &str) -> u8 {
-    say(format!("deadline: {reason}; {name} is not started"));
-    UNREAD
+/// `probed` asks `held` for this process's own ID, which names no child of it. `Gone` is the one
+/// answer that admits a start: it shows that the kernel answers the reading every later step
+/// makes of the command.
+fn probed(kernel: &Kernel<'_>) -> Result<(), String> {
+    match (kernel.held)(std::process::id()) {
+        Ok(Held::Gone) => Ok(()),
+        Ok(other) => Err(format!(
+            "the state reading of a child answered {other:?} for this process's own ID"
+        )),
+        Err(error) => Err(format!(
+            "the kernel refused the state reading of a child: {error}"
+        )),
+    }
 }
 
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    let (drain, rest) = match args.split_first() {
-        Some((first, rest)) if first == "--drain" => (true, rest),
-        _ => (false, args),
+/// How the wait for a command ended.
+#[derive(Debug)]
+pub(super) enum End {
+    Exited,
+    Gone,
+    Signal(i32),
+    Limit,
+    Unread(io::Error),
+}
+
+/// `settled` judges the wait's answer `waited`, `None` for a wait that its clock or a recorded
+/// signal ended, beside `recorded`, the signal read behind the wait. A failed reading comes
+/// first, then a child another waiter reaped, then the recorded signal, whatever the child's
+/// state. With no signal, the clock read that ended the wait stands behind the wait's last
+/// reading, so `last` takes one more: an ended child returns its own status, and a running one is
+/// past its limit.
+pub(super) fn settled(
+    recorded: Option<i32>,
+    waited: io::Result<Option<Held>>,
+    last: impl FnOnce() -> io::Result<Held>,
+) -> End {
+    let read = match waited {
+        Err(error) => return End::Unread(error),
+        Ok(Some(read)) => read,
+        Ok(None) if recorded.is_some() => Held::Running,
+        Ok(None) => match last() {
+            Ok(read) => read,
+            Err(error) => return End::Unread(error),
+        },
     };
-    let [text, program, arguments @ ..] = rest else {
-        say(format!("deadline: {USAGE}"));
+    match (read, recorded) {
+        (Held::Gone, _) => End::Gone,
+        (_, Some(signal)) => End::Signal(signal),
+        (Held::Ended(_), None) => End::Exited,
+        (Held::Running, None) => End::Limit,
+    }
+}
+
+pub(super) struct Request<'a> {
+    pub(super) drain: bool,
+    pub(super) limit: Duration,
+    pub(super) shown: String,
+    pub(super) program: &'a OsString,
+    pub(super) arguments: &'a [OsString],
+}
+
+/// `supervised` starts the request's command in a session of its own, waits for its end up to the
+/// limit or a signal recorded in `interrupt`, clears its group where [`settled`] says so, reaps it
+/// and returns the tool's exit code. The caller has installed the handlers that record into
+/// `interrupt` and is the command's only waiter.
+pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: &Interrupt) -> u8 {
+    let name = request.program.to_string_lossy();
+    if let Err(reason) = probed(kernel) {
+        (kernel.say)(format!("deadline: {reason}; {name} is not started"));
         return UNREAD;
-    };
-    let (name, shown) = (program.to_string_lossy(), text.to_string_lossy());
-    let Some(limit) = text
-        .to_str()
-        .and_then(limit)
-        .filter(|limit| admitted(*limit))
-    else {
-        let reason =
-            format!("the limit {shown} of {name} is no count of seconds, minutes, hours or days");
-        return refused(&reason, &name);
-    };
-    if let Err(error) = process::install_handlers() {
-        return refused(
-            &format!("the signal handlers were not installed: {error}"),
-            &name,
-        );
     }
-    if let Err(sentence) = process::refuse_ignored_sigchld() {
-        return refused(&sentence, &name);
-    }
-    if let Some(signal) = INTERRUPT.recorded() {
+    if let Some(signal) = interrupt.recorded() {
         return by_signal(signal);
     }
-    let mut command = Command::new(program);
-    command.args(arguments);
+    let mut command = Command::new(request.program);
+    command.args(request.arguments);
     process::session(&mut command);
     let started =
         process::exec_last(&mut command, Environment::Inherited).and_then(|()| command.spawn());
     let mut child = match started {
         Ok(child) => child,
         Err(error) => {
-            say(format!("deadline: {name} is not started: {error}"));
+            (kernel.say)(format!("deadline: {name} is not started: {error}"));
             return if error.kind() == io::ErrorKind::NotFound {
                 127
             } else {
@@ -204,41 +304,93 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
     };
     let pid = child.id();
-    let interrupted = || INTERRUPT.recorded().is_some();
-    let waited = process::polled(limit, POLL, &interrupted, || {
-        Ok(match process::held(pid)? {
-            Held::Running => None,
-            Held::Ended(_) => Some(true),
-            Held::Gone => Some(false),
-        })
+    let interrupted = || interrupt.recorded().is_some();
+    let waited = process::polled(request.limit, POLL, &interrupted, || {
+        Ok(Some((kernel.held)(pid)?).filter(|held| *held != Held::Running))
     });
-    match waited {
-        Ok(Some(true)) => {
-            if drain {
-                clear(&child, &name, &interrupted);
+    match settled(interrupt.recorded(), waited, || (kernel.held)(pid)) {
+        End::Exited => {
+            if request.drain {
+                clear(kernel, &child, &name, &interrupted);
             }
-            reaped(&mut child, &name)
+            reaped(kernel, &mut child, &name)
         }
-        Ok(Some(false)) => {
-            say(format!(
+        End::Gone => {
+            (kernel.say)(format!(
                 "deadline: another waiter reaped {name} ({pid}); its exit is unknown"
             ));
             UNREAD
         }
-        Ok(None) => {
-            let signal = INTERRUPT.recorded();
-            if signal.is_none() {
-                say(format!("deadline: {name} passed {shown}; stopping it"));
-            }
-            stopped(&mut child, &name);
-            signal.map_or(TIMED_OUT, by_signal)
+        End::Signal(signal) => {
+            stopped(kernel, &mut child, &name);
+            by_signal(signal)
         }
-        Err(error) => {
-            say(format!(
+        End::Limit => {
+            (kernel.say)(format!(
+                "deadline: {name} passed {}; stopping it",
+                request.shown
+            ));
+            stopped(kernel, &mut child, &name);
+            TIMED_OUT
+        }
+        End::Unread(error) => {
+            (kernel.say)(format!(
                 "deadline: the state of {name} ({pid}) cannot be read: {error}; stopping it"
             ));
-            stopped(&mut child, &name);
+            stopped(kernel, &mut child, &name);
             UNREAD
         }
     }
 }
+
+pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    let kernel = Kernel::REAL;
+    // A write to standard error past the soft file size limit then returns `EFBIG`, where the
+    // default action of SIGXFSZ would end the tool ahead of its stop of the command.
+    if let Err(error) = process::ignore_file_size_signal() {
+        (kernel.say)(format!(
+            "deadline: SIGXFSZ was not ignored: {error}; no command is started"
+        ));
+        return UNREAD;
+    }
+    let (drain, rest) = match args.split_first() {
+        Some((first, rest)) if first == "--drain" => (true, rest),
+        _ => (false, args),
+    };
+    let [text, program, arguments @ ..] = rest else {
+        (kernel.say)(format!("deadline: {USAGE}"));
+        return UNREAD;
+    };
+    let (name, shown) = (program.to_string_lossy(), text.to_string_lossy());
+    let refused = |reason: &str| {
+        (kernel.say)(format!("deadline: {reason}; {name} is not started"));
+        UNREAD
+    };
+    let Some(limit) = text
+        .to_str()
+        .and_then(limit)
+        .filter(|limit| admitted(*limit))
+    else {
+        return refused(&format!(
+            "the limit {shown} of {name} is no count of seconds, minutes, hours or days"
+        ));
+    };
+    if let Err(error) = process::install_handlers() {
+        return refused(&format!("the signal handlers were not installed: {error}"));
+    }
+    if let Err(sentence) = process::refuse_ignored_sigchld() {
+        return refused(&sentence);
+    }
+    let request = Request {
+        drain,
+        limit,
+        shown: shown.into_owned(),
+        program,
+        arguments,
+    };
+    supervised(&request, &kernel, &INTERRUPT)
+}
+
+#[cfg(test)]
+#[path = "supervise_tests.rs"]
+mod tests;

@@ -2314,18 +2314,28 @@ The ends:
   the signal's number for a command a signal ended. With `--drain` it first clears the group the command
   led: SIGTERM to the group, a wait of up to 30 seconds while a pass over `/proc` finds a running member
   of the group or fails, and SIGKILL. Without `--drain` the group's other members get no signal.
-- The limit passes: a reading of the command's state at or behind the limit that finds it running
+- The limit passes: once the clock reads the limit spent, the tool takes one more reading of the
+  command's state. A reading that finds it running
   prints `deadline: <command> passed <limit>; stopping it` on standard error, with the command's first
   word and the limit as given, and clears the group: SIGTERM, a wait of up to 30 seconds for the
   command's end and for the end of the group's other members, SIGKILL, and a reap inside 10 seconds.
   The tool exits 124. A command that the reading at the limit finds ended returns its own status,
   whatever the clock reads.
-- SIGTERM, SIGINT or SIGHUP reaches the tool while the command runs: the tool clears the group as at
-  the limit, prints no line of the limit, and exits 128 plus the signal's number. A signal that is
-  ignored when the tool starts stays ignored, for the tool and for the command.
+- SIGTERM, SIGINT or SIGHUP is recorded when the tool judges its wait for the command: the tool
+  clears the group as at the limit, prints no line of the limit, and exits 128 plus the signal's
+  number. The record comes ahead of an ended command: a signal recorded while the command ends
+  still reaches the group's other members, and the tool exits 128 plus the signal's number, with
+  `--drain` or without it. A signal recorded ahead of the start starts no command and gives the same
+  exit. A signal that arrives during a drain ends the drain's wait, the `KILL` goes out, and the
+  tool returns the command's status. A signal that arrives while the tool stops a command at its
+  limit changes nothing, and the tool exits 124. A signal that is ignored when the tool starts
+  stays ignored, for the tool and for the command.
 - Exit 125 with `deadline: <reason>; <command> is not started` and no start: a limit of another form,
   or one the monotonic clock cannot add to its reading with a day to spare; an ignored SIGCHLD or one
-  with `SA_NOCLDWAIT`; handlers that cannot be installed. A call without a limit or a command prints
+  with `SA_NOCLDWAIT`; handlers that cannot be installed; a kernel that refuses the state reading,
+  which the tool makes of its own ID ahead of the start and which must answer that the ID names no
+  child. On another system than Linux the tool prints `deadline: lane-supervise needs Linux` and
+  exits 125. A call without a limit or a command prints
   `deadline: usage: lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]` and exits 125.
 - Exit 127 with `deadline: <command> is not started: <error>` for a program that no file names, and
   126 for every other failed start.
@@ -2343,7 +2353,10 @@ signals. The pass over `/proc` for the group's other members runs only where the
 `/proc/self/status` holds the tool's one ID (`own_view` of the same file); a pass that fails counts as
 a member that runs, and the wait then lasts its 30 seconds and the tool says so. Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
-standard error takes no byte.
+standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
+at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
+default action. A `TERM` that the kernel refuses for the group skips the wait: the `KILL` goes out behind
+its own reading, and the tool's line says that the `TERM` was refused and the group got its `KILL`.
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it

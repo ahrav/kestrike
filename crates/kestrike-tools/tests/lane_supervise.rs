@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -203,9 +203,8 @@ fn a_term_to_the_tool_stops_the_group_and_the_tool_exits_143() {
         .spawn()
         .expect("the binary starts");
     let leader = case.awaited("leader");
-    let pid = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
-    // SAFETY: `pid` identifies the unreaped child, so the kernel cannot reuse that PID before the call.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let began = Instant::now();
+    signalled(&tool, libc::SIGTERM);
     let output = tool.wait_with_output().expect("the tool is waited for");
     assert_eq!(
         (
@@ -215,6 +214,7 @@ fn a_term_to_the_tool_stops_the_group_and_the_tool_exits_143() {
         ),
         (Some(128 + libc::SIGTERM), None, &b""[..])
     );
+    assert!(began.elapsed() < GRACE, "the leader's exit ends the grace");
     assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
     assert!(!running(leader.trim()), "the leader runs on");
     assert!(
@@ -414,4 +414,147 @@ fn a_standard_error_that_takes_no_byte_holds_no_stop() {
     assert_eq!(status.code(), Some(i32::from(TIMED_OUT)));
     assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
     drop(held);
+}
+
+/// `record` reads the state, the parent and the process group of `pid` from `/proc/<pid>/stat`.
+fn record(pid: &str) -> Option<(u8, i64, i64)> {
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let close = stat.iter().rposition(|&byte| byte == b')')?;
+    let rest = String::from_utf8_lossy(stat.get(close + 2..)?).into_owned();
+    let mut fields = rest.split(' ');
+    let state = *fields.next()?.as_bytes().first()?;
+    let parent = fields.next()?.parse().ok()?;
+    let group = fields.next()?.parse().ok()?;
+    Some((state, parent, group))
+}
+
+fn until(what: &str, holds: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !holds() {
+        assert!(began.elapsed() < HANG, "{what}");
+        thread::sleep(LOOK);
+    }
+}
+
+fn signalled(tool: &std::process::Child, signal: libc::c_int) {
+    let pid = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    // SAFETY: `pid` identifies the unreaped child, so the kernel cannot reuse that PID before the call.
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+}
+
+#[test]
+fn a_standard_error_at_the_file_size_limit_holds_no_stop() {
+    let case = Case::new();
+    let log = case.path("stderr");
+    fs::write(&log, vec![b'x'; 4096]).expect("the file is written");
+    let stderr = fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .expect("the file opens");
+    let quiet = "echo $$ > \"$SCRATCH/leader\"\nexec sleep 60 > /dev/null 2>&1\n";
+    let mut command = case.tool(&["1", "bash", "-c", quiet]);
+    command.stdout(Stdio::null()).stderr(stderr);
+    // SAFETY: the hook runs in the forked child ahead of `exec` and calls `getrlimit`, `setrlimit`
+    // and `signal`, which are async-signal-safe, on storage of its own.
+    unsafe {
+        command.pre_exec(|| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = 4096;
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let began = Instant::now();
+    let status = command.status().expect("the binary starts");
+    assert_eq!(
+        (status.code(), status.signal()),
+        (Some(i32::from(TIMED_OUT)), None)
+    );
+    assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+    assert!(
+        !running(case.awaited("leader").trim()),
+        "the command runs on"
+    );
+    let held = fs::metadata(&log).expect("the file stands").len();
+    assert_eq!(held, 4096, "the file took a byte past its limit");
+}
+
+#[test]
+fn a_signal_recorded_while_the_leader_ends_still_reaches_the_group() {
+    let case = Case::new();
+    let leaving = "sleep 600 > /dev/null 2>&1 &\necho $! > \"$SCRATCH/member\"\n\
+                   echo $$ > \"$SCRATCH/leader\"\n\
+                   until [ -e \"$SCRATCH/go\" ]; do sleep 0.05; done\nexit 5\n";
+    let tool = case
+        .tool(&["600", "bash", "-c", leaving])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let (leader, member) = (case.awaited("leader"), case.awaited("member"));
+    let id = tool.id().to_string();
+    signalled(&tool, libc::SIGSTOP);
+    until("the tool stops", || {
+        record(&id).is_some_and(|(state, _, _)| state == b'T')
+    });
+    signalled(&tool, libc::SIGTERM);
+    fs::write(case.path("go"), "").expect("the leader is released");
+    until("the leader ends unreaped", || {
+        record(leader.trim()).is_some_and(|(state, _, _)| state == b'Z')
+    });
+    assert!(running(member.trim()), "the member ended ahead of the stop");
+    signalled(&tool, libc::SIGCONT);
+    let output = tool.wait_with_output().expect("the tool is waited for");
+    assert_eq!(
+        (output.status.code(), output.stderr.as_slice()),
+        (Some(128 + libc::SIGTERM), &b""[..])
+    );
+    assert!(!running(member.trim()), "the member runs on");
+}
+
+const MEMBER: &str = "#!/bin/bash\ntrap ': > \"$SCRATCH/termed\"' TERM\necho $$ > \"$SCRATCH/member\"\n\
+                      while :; do sleep 0.1; done\n";
+
+#[test]
+fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped() {
+    let case = Case::new();
+    let member = case.path("member.sh");
+    fs::write(&member, MEMBER).expect("the member's script is written");
+    fs::set_permissions(&member, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    let leaving = "\"$SCRATCH/member.sh\" > /dev/null 2>&1 &\n\
+                   until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\n\
+                   echo $$ > \"$SCRATCH/leader\"\nexit 6\n";
+    let mut tool = case
+        .tool(&["--drain", "600", "bash", "-c", leaving])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the binary starts");
+    let (leader, member) = (case.awaited("leader"), case.awaited("member"));
+    until("the drain's TERM reaches the member", || {
+        case.path("termed").exists()
+    });
+    let own = i64::from(tool.id());
+    let group: i64 = leader.trim().parse().expect("the leader's ID is a count");
+    assert_eq!(
+        record(leader.trim()),
+        Some((b'Z', own, group)),
+        "the leader is the tool's unreaped child and leads its group while the group is signalled"
+    );
+    assert!(running(member.trim()), "the member ended at the TERM");
+    let began = Instant::now();
+    signalled(&tool, libc::SIGTERM);
+    let status = tool.wait().expect("the tool is waited for");
+    assert_eq!(status.code(), Some(6));
+    assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+    ended(member.trim());
 }
