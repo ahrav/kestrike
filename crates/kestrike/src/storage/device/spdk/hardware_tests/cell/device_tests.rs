@@ -3810,6 +3810,55 @@ fn the_device_rig_takes_no_queued_session_of_a_store_whose_removal_ended_behind_
     assert_eq!(leftovers(dir), ["soak-store"]);
 }
 
+/// Once removal renames `soak-store` to staging, `rig.authority()` returns `Err(Refused::new("store"))` for each session queued before the rename. `left` lists the directory entries after the cut; `behind` lists them after both refusals.
+#[test]
+fn the_device_rig_takes_no_queued_session_of_a_store_that_left_the_live_name() {
+    let rows: [(usize, &[&str], &[&str]); 4] = [
+        (
+            SYNC_BEHIND_STAGING,
+            &["soak-store.removed", RETIRING],
+            &["soak-store.removed", RETIRING],
+        ),
+        (SYNC_BEHIND_REMOVAL, &[RETIRING], &[]),
+        (MARKER_UNLINK, &[RETIRING], &[]),
+        (SYNC_BEHIND_UNLINK, &[], &[]),
+    ];
+    for (place, left, behind) in rows {
+        let (plan, scratch) = (plan(), BuildScratch::new());
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let env = crate::native::Environment::detached();
+        let own = crate::storage::gate_fixture::own();
+        let queued = authorities(&mut lock, 2);
+        assert!(
+            queued.iter().all(Result::is_ok),
+            "premise: the draw ahead of the removal gives its sessions: {place}"
+        );
+        let cut = Cut::new("soak-store InputOutputError");
+        assert_eq!(cut_removal(dir, place), Err(cut), "{place}");
+        assert_eq!(leftovers(dir), left, "{place}");
+
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        rig.closed = 3;
+        for _ in 0..2 {
+            let taken = rig.authority().map(|authority| authority.session().get());
+            assert_eq!(taken, Err(Refused::new("store")), "{place}");
+            assert!(rig.records.is_none() && rig.closed == 3, "{place}");
+        }
+        assert!(rig.authorities.is_empty());
+        drop(rig);
+        assert_eq!(leftovers(dir), behind, "{place}");
+
+        assert_eq!(remove_store(dir), Ok(()), "{place}");
+        let queued = authorities(&mut lock, 1);
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, queued);
+        let taken = VecDeque::from([rig.authority()]);
+        assert_eq!(numbers(&taken), [earlier[0]], "{place}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{place}");
+    }
+}
+
 fn handoff<'a, 'l>(rig: &mut Spdk<'a, 'l>, accepted: Pair) -> (Option<Pair>, Option<String>) {
     let handed = Cell::new(None);
     let refused = rig.start_by(

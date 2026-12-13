@@ -13,7 +13,8 @@ use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
     CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, STATE_REFUSED, Shape, condemned_at_draw,
-    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted, variant,
+    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
+    store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -228,16 +229,27 @@ fn taken(
     Ok(tenancy(lock, drawn)?.authority)
 }
 
-/// `tenancy` propagates refusals from [`drawable`] before a deferred draw can create or open the store. It maps `drawn.take` errors to `Refused::new("store")`. The caller invokes `tenancy` after [`drawn_behind_zero`] finishes retrying draws, so either refusal ends the open.
+/// `tenancy` checks [`drawable`] before a deferred take can create or open the store. For both deferred and eager draws, `tenancy` returns the session only if [`store_absent`] confirms an entry at the live store name after the take. [`drawn_behind_zero`] finishes retrying before `tenancy` runs, so each refusal ends the open.
 fn tenancy(
     lock: &OwnerLock,
     drawn: super::binding::Draw,
 ) -> Result<super::binding::Tenancy, Refused> {
     drawable(lock)?;
-    drawn.take(&lock.0).map_err(|error| {
+    let taken = drawn.take(&lock.0).map_err(|error| {
         noted("store", &error);
         Refused::new("store")
-    })
+    })?;
+    match store_absent(&super::binding::held_state(lock)) {
+        Ok(false) => Ok(taken),
+        Ok(true) => {
+            noted("store", &"the session's store left the live name");
+            Err(Refused::new("store"))
+        }
+        Err(cut) => {
+            noted("store", &cut.what);
+            Err(Refused::new("store"))
+        }
+    }
 }
 
 /// The authorities of `count` sessions drawn under `lock`, each taken as it is drawn: the queue a simulated rig takes its opens' authorities from.
