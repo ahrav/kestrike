@@ -3997,7 +3997,9 @@ fn unwrapped(refusal: &str) -> Box<dyn std::any::Any + Send> {
 
 #[test]
 fn a_draw_s_panic_carries_the_records_reason_for_each_text_of_the_table_and_for_no_other() {
-    let reason = |refusal: &str| refused_draw(unwrapped(refusal).as_ref()).reason;
+    let reason_in =
+        |refusal: &str, start: bool| refused_draw(unwrapped(refusal).as_ref(), start).reason;
+    let reason = |refusal: &str| reason_in(refusal, false);
     let of_records = Some(RECORDS_REFUSED.to_owned());
     let opener = include_str!("../../../../../soak/store.rs");
     for stated in &RECORDS {
@@ -4019,6 +4021,7 @@ fn a_draw_s_panic_carries_the_records_reason_for_each_text_of_the_table_and_for_
             }
         };
         assert_eq!(reason(&refusal), of_records, "{refusal}");
+        assert_eq!(reason_in(&refusal, true), None, "the start form: {refusal}");
         let longer = format!("{refusal}, and more");
         assert_eq!(reason(&longer), None, "{longer}");
         let later = format!("ahead of {refusal}");
@@ -4034,10 +4037,11 @@ fn a_draw_s_panic_carries_the_records_reason_for_each_text_of_the_table_and_for_
         assert_eq!(reason(other), None, "{other}");
     }
     let bare: Box<dyn std::any::Any + Send> = Box::new("soak watermark: invalid data");
-    assert_eq!(refused_draw(bare.as_ref()).reason, None);
+    assert_eq!(refused_draw(bare.as_ref(), false).reason, None);
     let rule = "soak store: the state directory must be private: the opened directory differs";
     let state = Some(super::owner::STATE_REFUSED.to_owned());
     assert_eq!(reason(rule), state);
+    assert_eq!(reason_in(rule, true), state, "the start form");
 }
 
 #[test]

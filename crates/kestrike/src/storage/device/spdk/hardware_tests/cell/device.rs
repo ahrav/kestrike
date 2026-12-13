@@ -403,13 +403,14 @@ pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result
         return VecDeque::new();
     }
     let admitted = drawable(lock).and_then(|()| begun(lock));
+    let start = super::binding::held_state(lock) == lock.0.state_dir();
     (0..count)
         .map(|_| {
             let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
                 .map(|drawn| Queued { drawn, of })
-                .map_err(|panic| refused_draw(panic.as_ref()))
+                .map_err(|panic| refused_draw(panic.as_ref(), start))
         })
         .collect()
 }
@@ -418,12 +419,12 @@ pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result
 const STATE_RULE: &str = "soak store: the state directory must be";
 
 /// `refused_draw` converts a draw panic into a `store` refusal. A message containing [`STATE_RULE`] yields reason [`STATE_REFUSED`]. Otherwise, a message matching `records_refused` yields [`RECORDS_REFUSED`].
-pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
+pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send), start: bool) -> Refused {
     let text = panic.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
     match text {
         Some(text) if text.contains(STATE_RULE) => Refused::store(STATE_REFUSED),
-        Some(text) if records_refused(text) => Refused::store(RECORDS_REFUSED),
+        Some(text) if !start && records_refused(text) => Refused::store(RECORDS_REFUSED),
         _ => Refused::new("store"),
     }
 }
