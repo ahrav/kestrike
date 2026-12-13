@@ -15,9 +15,10 @@ use kestrike_tools::python::hexdigest;
 use regex::Regex;
 
 use super::{
-    PLANTED_RECORD, WORD, archive_kept, borrowed, checkout, cleared, commands, digest, env_dump,
-    exists, holding, lane_run, made, member, names, object, parsed, planted_config, planted_note,
-    private_top, read_file, run_file, string, text, token, written,
+    PLANTED_RECORD, WORD, archive_kept, assert_one_home, assert_unresolved_start_refused, borrowed,
+    checkout, cleared, commands, digest, env_dump, exists, holding, home_rows, lane_run,
+    linked_start, made, member, names, object, parsed, planted_config, planted_note, private_top,
+    read_file, record_cargo, record_launcher, run_file, string, text, token, written,
 };
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::{bounded, executable};
@@ -86,6 +87,12 @@ fn key() -> String {
 /// `judge-genmc` run the checkout's tool; one start of `judge-genmc options` builds it ahead of the
 /// lane runs, whose [`LIMIT`] would otherwise also bound a cold build.
 fn genmc_toolchain(key: &str) -> Toolchain {
+    genmc_toolchain_running(key, "#!/usr/bin/env bash\nexit 0\n")
+}
+
+/// `genmc_toolchain_running` is [`genmc_toolchain`] with `genmc` as the text of the cached `genmc`,
+/// which the identity binds by its digest.
+fn genmc_toolchain_running(key: &str, genmc: &str) -> Toolchain {
     let lane = Lane::new();
     let mut build = lane.command("bash");
     build
@@ -105,7 +112,7 @@ fn genmc_toolchain(key: &str) -> Toolchain {
     let prefix = home.join(".cache/kestrike-genmc").join(key);
     made(&prefix.join("build/bin"));
     let binary = prefix.join("build/bin/genmc");
-    executable(&binary, "#!/usr/bin/env bash\nexit 0\n");
+    executable(&binary, genmc);
     let std = prefix.join("genmc-std");
     made(&std.join("src"));
     written(&std.join("src/lib.rs"), "pub use std::*;\n");
@@ -574,4 +581,61 @@ fn the_genmc_lane_refuses_an_evidence_path_that_is_a_link_or_holds_a_parent_step
     archive_kept(&chain.lane, "genmc", |evidence| {
         chain.run(&["genmc", "pr", "sb_sc"], &[("EVIDENCE", evidence)])
     });
+}
+
+/// GenMC builds the package its manifest names in that package's directory. This `genmc` starts
+/// Cargo there, so each case's run directory is a place the lane's Cargo starts in.
+const BUILDING: &str =
+    "#!/usr/bin/env bash\ncd -- \"$(dirname -- \"${@: -1}\")\" && exec cargo build\n";
+
+/// The lane starts the launcher and each case's `cargo check` in its starting directory, reads
+/// the Cargo configuration in `kernels` and has GenMC build in each run directory. The lane
+/// starts in a link, so the home a relative `CARGO_HOME` is anchored to is the physical one.
+#[test]
+fn the_genmc_lane_gives_every_start_of_the_launcher_and_of_cargo_one_cargo_home() {
+    let chain = genmc_toolchain_running(&key(), BUILDING);
+    let log = chain.lane.path("starts.txt");
+    record_launcher(&chain.top, top(), &log);
+    record_cargo(&chain.lane, &log);
+    let (link, physical) = linked_start(&chain.lane, &chain.top);
+    let run = run_file(&chain.lane, "    Checking genmc-kernels v0.0.0\n");
+    let package = physical.join(PACKAGE);
+    let places = [
+        ("launcher", physical.clone()),
+        ("cargo", physical.clone()),
+        ("cargo", package.join("kernels")),
+        ("cargo", package.join("run-join-production")),
+        ("cargo", package.join("run-sb_sc")),
+    ];
+    for (given, read) in home_rows(&chain.lane, &physical) {
+        let row = format!("CARGO_HOME={given:?}");
+        cleared(&log);
+        let mut env = borrowed(&chain.env);
+        env.extend([
+            ("STUB_RUN", run.as_os_str()),
+            ("CARGO_HOME", OsStr::new(&given)),
+            ("PWD", link.as_os_str()),
+        ]);
+        let step = lane_run(
+            &chain.lane,
+            &link,
+            &["genmc", "pr", "sb_sc", "join-production"],
+            &env,
+            LIMIT,
+        );
+        assert_eq!(step.code, Some(0), "{row}: {}", step.stderr);
+        for case in ["sb_sc", "join-production"] {
+            assert_eq!(
+                chain.lane.read(&format!("evidence/genmc-{case}.exit")),
+                "0\n",
+                "{row}: the build of {case} in its run directory"
+            );
+        }
+        assert_one_home(&log, &places, &read, &row);
+    }
+}
+
+#[test]
+fn the_genmc_lane_refuses_a_relative_cargo_home_where_its_starting_directory_does_not_resolve() {
+    assert_unresolved_start_refused(&Lane::new(), &["genmc", "pr"]);
 }

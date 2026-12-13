@@ -1,12 +1,16 @@
 #![cfg(target_os = "linux")]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use kestrike_tools::environ::Environ;
 use kestrike_tools::json;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::tools::cargo_config::{USAGE, answer};
@@ -14,6 +18,7 @@ use kestrike_tools::tools::json_field::document::Stop;
 
 use crate::plant_runner::roots::pinned_cargo;
 use crate::planted_support::{WORD, note, token, url};
+use crate::process_support::{Pinned, marker};
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable_private;
 
@@ -36,6 +41,29 @@ const LSE: &str = r#"{"cfg(target_arch = \"aarch64\")":{"rustdocflags":["-C","ta
 const VARIABLES: &str = "which Cargo or rustc reads as a compiler, flag, target, profile or \
                          source override";
 
+/// `exec` keeps the stand-in's process ID for the `sleep`, so SIGKILL to the ID in `state/pid`
+/// ends the `sleep` that holds Cargo's standard output open.
+const SLOW: &str = r#"#!/bin/bash
+state=${0%/*}/../state
+printf '%s\n' "$$" > "$state/pid"
+exec /bin/sleep "$(< "$state/seconds")"
+"#;
+
+/// `state/pid` names the background `sleep`, which inherits Cargo's standard output and keeps it
+/// open behind the stand-in's exit with code 0.
+const HOLDER: &str = r#"#!/bin/bash
+state=${0%/*}/../state
+/bin/sleep "$(< "$state/seconds")" &
+printf '%s\n' "$!" > "$state/pid"
+exit 0
+"#;
+
+const TOKEN: &str = "STAND_IN_CASE";
+const LIMIT: Duration = Duration::from_secs(60);
+const PAST_LIMIT: Duration = Duration::from_secs(90);
+const PROMPT: Duration = Duration::from_secs(10);
+const PAUSE: Duration = Duration::from_millis(5);
+
 struct Case(PathBuf);
 
 impl Drop for Case {
@@ -48,6 +76,41 @@ struct Ran {
     code: Option<i32>,
     out: String,
     err: String,
+}
+
+/// Dropping `Running` attempts to kill the tool and then waits for it, ignoring errors from both
+/// calls.
+struct Running {
+    tool: Child,
+    begun: Instant,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.tool.kill();
+        let _ = self.tool.wait();
+    }
+}
+
+impl Running {
+    /// `ended` returns the tool's wait status and the time from `begun` to the clock reading
+    /// taken after the poll that reported the tool's exit.
+    ///
+    /// # Panics
+    ///
+    /// `ended` panics if a poll fails, or if a poll reports the tool still running and the clock
+    /// reading taken after it is at or after `cutoff`.
+    fn ended(&mut self, cutoff: Instant) -> (ExitStatus, Duration) {
+        loop {
+            let polled = self.tool.try_wait().expect("the tool is polled");
+            let now = Instant::now();
+            if let Some(status) = polled {
+                return (status, now.duration_since(self.begun));
+            }
+            assert!(now < cutoff, "the tool still runs at its bound");
+            thread::sleep(PAUSE);
+        }
+    }
 }
 
 impl Case {
@@ -80,17 +143,20 @@ impl Case {
             .to_owned()
     }
 
-    fn ran(&self, args: &[&str], env: &[(&str, &str)]) -> Ran {
-        let output = Command::new(BINARY)
-            .arg(self.path("work"))
+    fn tool(&self, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut tool = Command::new(BINARY);
+        tool.arg(self.path("work"))
             .arg("cargo-config")
             .args(args)
             .env_clear()
             .env("PATH", self.path("bin"))
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .output()
-            .expect("the binary starts");
+            .stdin(Stdio::null());
+        tool
+    }
+
+    fn ran(&self, args: &[&str], env: &[(&str, &str)]) -> Ran {
+        let output = self.tool(args, env).output().expect("the binary starts");
         Ran {
             code: output.status.code(),
             out: String::from_utf8(output.stdout).expect("standard output is UTF-8"),
@@ -102,6 +168,67 @@ impl Case {
         fs::read_to_string(self.path("state/started"))
             .ok()
             .map(|text| text.lines().map(str::to_owned).collect())
+    }
+
+    fn stalling(script: &str, seconds: u64) -> Self {
+        let case = Self::new(b"", 0);
+        fs::remove_file(case.path("bin/cargo")).expect("the stand-in is removed");
+        executable_private(&case.path("bin/cargo"), script);
+        fs::write(case.path("state/seconds"), format!("{seconds}\n"))
+            .expect("the seconds are written");
+        case
+    }
+
+    fn root(&self) -> &str {
+        self.0.to_str().expect("the scratch path is UTF-8")
+    }
+
+    fn begun(&self, args: &[&str]) -> Running {
+        let stream = |name: &str| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(self.path(name))
+                .expect("a stream's file is made")
+        };
+        let mut tool = self.tool(args, &[(TOKEN, self.root())]);
+        tool.stdout(stream("state/out")).stderr(stream("state/err"));
+        let begun = Instant::now();
+        let tool = tool.spawn().expect("the binary starts");
+        Running { tool, begun }
+    }
+
+    fn streams(&self) -> (String, String) {
+        let read = |name: &str| fs::read_to_string(self.path(name)).expect("a stream's file reads");
+        (read("state/out"), read("state/err"))
+    }
+
+    /// A trailing line feed marks the PID in `state/pid` as complete.
+    fn stand_in(&self) -> Pinned {
+        let path = self.path("state/pid");
+        let begun = Instant::now();
+        let written = loop {
+            match marker(&path) {
+                Ok(bytes) if bytes.ends_with(b"\n") => break bytes,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => panic!("the stand-in's process ID reads: {error}"),
+            }
+            assert!(
+                begun.elapsed() < PROMPT,
+                "the stand-in wrote no process ID within {PROMPT:?}"
+            );
+            thread::sleep(PAUSE);
+        };
+        let written = String::from_utf8_lossy(&written);
+        let id: libc::pid_t = written
+            .trim_end()
+            .parse()
+            .unwrap_or_else(|error| panic!("the stand-in's process ID {written:?}: {error}"));
+        assert!(id > 0, "the stand-in's process ID {id}");
+        Pinned::carrying(id, TOKEN, OsStr::new(self.root()))
+            .unwrap_or_else(|error| panic!("the stand-in {id} is pinned: {error}"))
     }
 
     fn check(&self, env: &[(&str, &str)], assigned: &[&str]) -> Ran {
@@ -116,6 +243,25 @@ impl Case {
 
 fn refused(sentence: &str) -> String {
     format!("cargo-config: {sentence}\n")
+}
+
+fn late(work: &str, seconds: u64) -> String {
+    format!("cargo config get in '{work}' did not end within {seconds} seconds")
+}
+
+fn stopped(process: &Pinned) {
+    process
+        .signal(libc::SIGKILL)
+        .unwrap_or_else(|error| panic!("the process {} takes SIGKILL: {error}", process.pid));
+    let sent = Instant::now();
+    while !process.ended() {
+        assert!(
+            sent.elapsed() < PROMPT,
+            "the process {} runs {PROMPT:?} after SIGKILL",
+            process.pid
+        );
+        thread::sleep(PAUSE);
+    }
 }
 
 fn listed(directory: &Path) -> Vec<String> {
@@ -678,4 +824,94 @@ fn a_name_that_holds_a_line_feed_stays_inside_the_one_line_of_the_refusal() {
             ))
         )
     );
+}
+
+/// The 600-second `sleep` keeps the stand-in busy past `PAST_LIMIT` unless a signal ends it. The
+/// flag records whether the stand-in was reaped at the first check after the tool exited.
+fn limited(script: &str) -> (Pinned, bool) {
+    let case = Case::stalling(script, 600);
+    let (work, output) = (case.text("work"), case.text("out/cargo-config.json"));
+    let mut tool = case.begun(&["record", "--directory", &work, "--output", &output]);
+    let process = case.stand_in();
+    let cutoff = tool.begun + PAST_LIMIT;
+    let (status, elapsed) = tool.ended(cutoff);
+    let reaped = process.reaped();
+    let (out, err) = case.streams();
+    assert_eq!(
+        (status.code(), out.as_str(), err),
+        (Some(1), "", refused(&late(&work, 60)))
+    );
+    assert!(LIMIT <= elapsed && elapsed < PAST_LIMIT, "{elapsed:?}");
+    assert_eq!(listed(&case.path("out")), Vec::<String>::new());
+    (process, reaped)
+}
+
+#[test]
+fn record_refuses_a_cargo_that_runs_past_60_seconds_and_reaps_it_ahead_of_its_own_exit() {
+    let (cargo, reaped) = limited(SLOW);
+    assert!(reaped, "cargo {} is unreaped at the tool's exit", cargo.pid);
+}
+
+#[test]
+fn record_refuses_an_output_that_a_descendant_of_cargo_holds_open_past_60_seconds() {
+    let (holder, _) = limited(HOLDER);
+    stopped(&holder);
+}
+
+/// The 30-second `sleep` outlasts both limits unless a signal ends it.
+#[test]
+fn answer_gives_cargo_the_limit_of_its_argument_and_names_it_in_the_refusal() {
+    for (script, seconds, reaps) in [(SLOW, 2, true), (HOLDER, 1, false)] {
+        let case = Case::stalling(script, 30);
+        let (work, output) = (case.text("work"), case.text("out/cargo-config.json"));
+        let args = ["record", "--directory", &work, "--output", &output].map(OsString::from);
+        let environ: Environ = vec![
+            ("PATH".into(), case.path("bin").into()),
+            (TOKEN.into(), case.root().into()),
+        ];
+        let limit = Duration::from_secs(seconds);
+        let begun = Instant::now();
+        let (process, answered, elapsed) = thread::scope(|scope| {
+            let call = scope.spawn(|| {
+                let answered = answer(&args, &environ, limit);
+                (answered, begun.elapsed())
+            });
+            let process = case.stand_in();
+            let (answered, elapsed) = call.join().expect("the call returns");
+            (process, answered, elapsed)
+        });
+        let reaped = process.reaped();
+        assert_eq!(
+            answered,
+            Err(Stop::refused(late(&work, seconds))),
+            "{seconds} seconds"
+        );
+        assert!(limit <= elapsed && elapsed < limit + PROMPT, "{elapsed:?}");
+        assert_eq!(listed(&case.path("out")), Vec::<String>::new());
+        if reaps {
+            assert!(reaped, "cargo {} is unreaped at the return", process.pid);
+        } else {
+            stopped(&process);
+        }
+    }
+}
+
+#[test]
+fn a_sigterm_while_cargo_runs_ends_the_tool_by_the_signal_ahead_of_a_record() {
+    let case = Case::stalling(SLOW, 600);
+    let (work, output) = (case.text("work"), case.text("out/cargo-config.json"));
+    let mut tool = case.begun(&["record", "--directory", &work, "--output", &output]);
+    let cargo = case.stand_in();
+    let held = Pinned::child(&tool.tool);
+    let sent = held.signal(libc::SIGTERM).expect("the tool takes SIGTERM");
+    held.released();
+    assert!(sent, "the tool was reaped ahead of SIGTERM");
+    let (status, _) = tool.ended(Instant::now() + PROMPT);
+    let (out, err) = case.streams();
+    assert_eq!(
+        (status.signal(), status.code(), out.as_str(), err.as_str()),
+        (Some(libc::SIGTERM), None, "", "")
+    );
+    assert_eq!(listed(&case.path("out")), Vec::<String>::new());
+    stopped(&cargo);
 }
