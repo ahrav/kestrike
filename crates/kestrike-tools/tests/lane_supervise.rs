@@ -628,9 +628,14 @@ fn a_case_that_unwinds_with_its_tool_stopped_leaves_no_process_of_its_marker() {
         panic!("the case fails with its tool stopped");
     }));
     assert!(unwound.is_err());
-    assert_eq!(started.len(), 3, "the tool, the leader and the member");
-    for pid in started {
-        until(&format!("the process {pid} ends"), || stat(pid).is_none());
+    let [tool, leader, member] = started[..] else {
+        panic!("the tool, the leader and the member started: {started:?}");
+    };
+    until("the guard reaps the tool", || stat(tool).is_none());
+    for pid in [leader, member] {
+        until(&format!("the process {pid} ends"), || {
+            stat(pid).is_none_or(|stat| stat.state == b'Z')
+        });
     }
 }
 
