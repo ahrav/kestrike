@@ -14,7 +14,7 @@ use super::binding_tests::{
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     CHECKED, Hand, LIFECYCLE, Seen, Settle, Unit, Untaken, admitted_start, admitted_workload,
-    announced, answering, blank, ceased, ceasing, check_as, checked, chosen, custody_exit,
+    announced, answering, blank, ceased, ceasing, check_as, checked, checked_held, chosen, custody_exit,
     custody_held, end_published, end_published_by, entered, exit_told, fill_as, filled,
     held_beside, held_last, last_open, lifecycle, mark_cleared, open_published, opened_by,
     outside_state, owned, owner_as, patterned, peer, peer_rows, prelaunch, readied,
@@ -14181,4 +14181,37 @@ fn check_publishes_its_report_with_the_result_it_prints_and_under_cut_the_replac
         replacement.contains("nothing on the cell could start a replacement"),
         "{replacement}"
     );
+}
+
+#[test]
+fn check_publishes_its_report_in_the_directory_it_judged_where_another_directory_takes_its_path() {
+    let cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let dir = cell.dir().to_path_buf();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    let judged = dir.with_file_name("judged");
+    let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exercise = cell.exercise.clone();
+    let exit = checked_held(
+        exercise,
+        euid(),
+        &seen,
+        (listening, |_: &Exercise, _: &Pattern, _: &Opening| {
+            std::fs::rename(&dir, &judged).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+            Ok::<_, String>(&mut mem)
+        }),
+        &mut clock,
+        &mut out,
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(exit, 0, "{out}");
+    let report = state::read(&judged, &record_name("check", 1)).unwrap();
+    assert!(report.is_some(), "the judged directory holds the report");
+    let substitute: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(substitute.is_empty(), "{substitute:?}");
 }

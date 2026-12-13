@@ -2754,8 +2754,29 @@ pub(crate) fn check_as<C: Call>(
             boot: boot_id(),
             host_time: in_host_time(Path::new("/proc")).unwrap_or(false),
         };
-        checked(&exercise, &seen, seams, clock, out)
+        checked_held(exercise, owner, &seen, seams, clock, out)
     })
+}
+
+pub(crate) fn checked_held<C: Call>(
+    mut exercise: Exercise,
+    owner: u32,
+    seen: &Seen,
+    seams: (
+        impl FnOnce(&Path) -> Result<bool, String>,
+        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    ),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    out: &mut impl Write,
+) -> i32 {
+    let held = match state_held(&exercise.base.state, owner) {
+        Ok(held) => held,
+        Err(reason) => return usage(&reason),
+    };
+    exercise.base.state = pinned(&held);
+    let exit = checked(&exercise, seen, seams, clock, out);
+    drop(held);
+    exit
 }
 
 const LEDGER_TAKEN: &str = "the ledger's name was taken behind check's read of its absence";
