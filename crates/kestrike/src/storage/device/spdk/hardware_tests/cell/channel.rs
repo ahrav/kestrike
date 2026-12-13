@@ -413,7 +413,8 @@ pub(crate) fn socket_held(path: &Path) -> std::io::Result<std::fs::File> {
     if !entry.metadata()?.file_type().is_socket() {
         return Err(ErrorKind::AlreadyExists.into());
     }
-    let held = Path::new("/proc/self/fd").join(entry.as_raw_fd().to_string());
+    // The descriptor's number resolves in the calling thread's table, the table the open used.
+    let held = Path::new("/proc/thread-self/fd").join(entry.as_raw_fd().to_string());
     std::fs::set_permissions(held, std::fs::Permissions::from_mode(0o600))?;
     Ok(entry)
 }

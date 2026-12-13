@@ -1243,6 +1243,46 @@ fn the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refuse
 }
 
 #[test]
+fn socket_held_on_a_thread_with_a_descriptor_table_of_its_own_sets_the_mode_of_the_socket_it_opened()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let (path, other) = (scratch.path().join(SOCKET), scratch.path().join("other"));
+    let listener = UnixListener::bind(&path).unwrap();
+    let mode = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&other, b"sentinel").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let at = path.clone();
+    // The socket's entry opens at the number that the leader's table gives the sentinel.
+    let act = move |number| {
+        let entry = super::channel::socket_held(&at);
+        entry.map(|entry| entry.as_raw_fd() == number)
+    };
+    let Some(held) = super::commands_tests::with_private_descriptor_table(&other, act) else {
+        return;
+    };
+    assert_eq!(held.map_err(|error| error.kind()), Ok(true));
+    assert_eq!(
+        mode(&path),
+        0o600,
+        "the socket the thread opened takes the mode"
+    );
+    assert_eq!(
+        mode(&other),
+        0o644,
+        "the leader's file at that number keeps its mode"
+    );
+    drop(listener);
+}
+
+#[test]
 fn a_server_s_drop_leaves_an_entry_that_took_its_socket_s_name() {
     let scratch = Scratch::new();
     let path = scratch.path().join(SOCKET);

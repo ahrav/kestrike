@@ -8571,7 +8571,7 @@ fn a_clean_end_s_failed_line_behind_a_rebound_state_path_lands_in_the_held_direc
     }
 }
 
-fn with_private_descriptor_table<T: Send + 'static>(
+pub(crate) fn with_private_descriptor_table<T: Send + 'static>(
     other: &Path,
     act: impl FnOnce(libc::c_int) -> T + Send + 'static,
 ) -> Option<T> {
