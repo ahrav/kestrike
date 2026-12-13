@@ -403,14 +403,13 @@ pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result
         return VecDeque::new();
     }
     let admitted = drawable(lock).and_then(|()| begun(lock));
-    let start = super::binding::held_state(lock) == lock.0.state_dir();
     (0..count)
         .map(|_| {
             let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
                 .map(|drawn| Queued { drawn, of })
-                .map_err(|panic| refused_draw(panic.as_ref(), start))
+                .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
 }
@@ -418,45 +417,17 @@ pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result
 /// The store's opener panics with the text of its state-directory rule where the directory at the lock's state path fails that rule.
 const STATE_RULE: &str = "soak store: the state directory must be";
 
-/// `refused_draw` converts a draw panic into a `store` refusal. A message containing [`STATE_RULE`] yields reason [`STATE_REFUSED`]. Otherwise, a message matching `records_refused` yields [`RECORDS_REFUSED`].
-pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send), start: bool) -> Refused {
+/// The head form's `binding::records_refused` recognizes the soak's `RecordsRefused` payload by type. The start binding classifies every payload through the text and fallback branches.
+pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
+    if super::binding::records_refused(panic) {
+        return Refused::store(RECORDS_REFUSED);
+    }
     let text = panic.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
     match text {
         Some(text) if text.contains(STATE_RULE) => Refused::store(STATE_REFUSED),
-        Some(text) if !start && records_refused(text) => Refused::store(RECORDS_REFUSED),
         _ => Refused::new("store"),
     }
-}
-
-/// The opener's refusal texts that [`records_refused`] matches. `Advice` matches the operator step at the end of a refusal, and `Whole` matches a refusal's whole text.
-pub(super) enum Stated {
-    Advice(&'static str),
-    Whole(&'static str),
-}
-
-pub(super) const RECORDS: [Stated; 4] = [
-    Stated::Advice(
-        "; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory",
-    ),
-    Stated::Advice(
-        "; if another format version wrote the record, run the binary that wrote it; otherwise bind a replacement volume into a new state directory",
-    ),
-    Stated::Whole("soak watermark: invalid data"),
-    Stated::Whole("soak store: invalid data"),
-];
-
-/// `records_refused` recognizes `Advice` immediately before the panic text's final quote. It recognizes `Whole` in the same position only when an opening quote immediately precedes the entry.
-fn records_refused(text: &str) -> bool {
-    let Some(refusal) = text.strip_suffix('"') else {
-        return false;
-    };
-    RECORDS.iter().any(|stated| match stated {
-        Stated::Advice(advice) => refusal.ends_with(advice),
-        Stated::Whole(whole) => refusal
-            .strip_suffix(whole)
-            .is_some_and(|ahead| ahead.ends_with('"')),
-    })
 }
 
 pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {

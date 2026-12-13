@@ -11,9 +11,8 @@ use super::binding::{
 use super::commands::within;
 use super::commands_tests::{euid, listed};
 use super::device::{
-    Bound, RECORDS, Sessions, Spdk, Stated, allows_no_iommu, arena, attachable, authorities, drawn,
-    held_dir, held_dir_with, initialized, limits, refused_draw, started, taken_authorities,
-    unmarked,
+    Bound, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
+    held_dir_with, initialized, limits, refused_draw, started, taken_authorities, unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
@@ -3986,76 +3985,104 @@ fn a_draw_whose_read_of_the_marker_fails_is_cut_and_leaves_the_store_in_place() 
     assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
 }
 
-fn refusing(refusal: &str) -> Result<(), String> {
-    Err(refusal.to_owned())
-}
+const RECORD_DAMAGES: [(&str, Damage); 5] = [
+    ("a shard record that holds no item", |dir| {
+        std::fs::write(dir.join("soak-store/shard-1"), b"no record\n").unwrap();
+    }),
+    ("a shard record gone beside its mark", |dir| {
+        std::fs::remove_file(dir.join("soak-store/shard-1")).unwrap();
+    }),
+    ("a watermark that does not decode", |dir| {
+        std::fs::write(dir.join("soak-store/watermark"), b"no watermark\n").unwrap();
+    }),
+    ("a lost watermark log", |dir| {
+        std::fs::remove_file(dir.join("soak-store/watermark")).unwrap();
+    }),
+    (
+        "no shard record and a watermark that does not decode",
+        |dir| {
+            std::fs::remove_file(dir.join("soak-store/shard-1")).unwrap();
+            std::fs::write(dir.join("soak-store/watermark"), b"no watermark\n").unwrap();
+        },
+    ),
+];
 
-fn unwrapped(refusal: &str) -> Box<dyn std::any::Any + Send> {
-    let refusal = refusal.to_owned();
-    std::panic::catch_unwind(move || refusing(&refusal).unwrap()).unwrap_err()
+fn reasons(drawn: &VecDeque<Result<super::device::Queued, Refused>>) -> Vec<Option<String>> {
+    let reason = |drawn: &Result<super::device::Queued, Refused>| match drawn {
+        Ok(_) => Some("drawn".to_owned()),
+        Err(refused) => refused.reason.clone(),
+    };
+    drawn.iter().map(reason).collect()
 }
 
 #[test]
-fn a_draw_s_panic_carries_the_records_reason_for_each_text_of_the_table_and_for_no_other() {
-    let reason_in =
-        |refusal: &str, start: bool| refused_draw(unwrapped(refusal).as_ref(), start).reason;
-    let reason = |refusal: &str| reason_in(refusal, false);
+fn a_draw_carries_the_records_reason_for_the_opener_s_typed_refusal_and_none_for_its_i_o_fault() {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     let of_records = Some(RECORDS_REFUSED.to_owned());
-    let opener = include_str!("../../../../../soak/store.rs");
-    for stated in &RECORDS {
-        let (refusal, ahead) = match stated {
-            Stated::Advice(advice) => {
-                let step = advice.strip_prefix("; ").expect("an advice's semicolon");
-                let held = format!(": &str = \"{step}\";");
-                assert!(opener.contains(&held), "the opener holds no step {step}");
-                let refusal = format!("soak store: shard 1 names another volume{advice}");
-                (refusal, of_records.clone())
-            }
-            Stated::Whole(whole) => {
-                let (head, kind) = whole.split_once(": ").expect("a refusal's head");
-                let invalid = std::io::Error::from(std::io::ErrorKind::InvalidData);
-                assert_eq!(kind, invalid.to_string(), "{whole}");
-                let held = format!("\"{head}: {{error}}\"");
-                assert!(opener.contains(&held), "the opener holds no text {held}");
-                ((*whole).to_owned(), None)
-            }
-        };
-        assert_eq!(reason(&refusal), of_records, "{refusal}");
-        assert_eq!(reason_in(&refusal, true), None, "the start form: {refusal}");
-        let longer = format!("{refusal}, and more");
-        assert_eq!(reason(&longer), None, "{longer}");
-        let later = format!("ahead of {refusal}");
-        assert_eq!(reason(&later), ahead, "{later}");
+    for (row, damage) in RECORD_DAMAGES {
+        let scratch = BuildScratch::new();
+        let (mut lock, _) = stored(&scratch);
+        damage(scratch.path());
+        let drawn = authorities(&mut lock, 2);
+        assert_eq!(
+            reasons(&drawn),
+            [of_records.clone(), of_records.clone()],
+            "{row}"
+        );
     }
-    let others = [
-        "soak store: Input/output error (os error 5)",
-        "soak watermark: Input/output error (os error 5)",
-        "soak store: /state/soak-store is not a private directory of this user",
-        "soak session: Exhausted",
+    let sync = RecordStep::DirectorySync;
+    for passed in 0..2 {
+        let scratch = BuildScratch::new();
+        let (mut lock, _) = stored(&scratch);
+        let mut script = vec![(sync, Scripted::Pass); passed];
+        script.push((sync, Scripted::Errno(libc::EIO)));
+        let draw = || authorities(&mut lock, 1);
+        let (drawn, reached) = scripted(script, Box::new(|_| {}), draw);
+        let faulted = (sync, Some(Scripted::Errno(libc::EIO)));
+        assert_eq!(reached.last(), Some(&faulted), "{passed}: {reached:?}");
+        assert_eq!(reasons(&drawn), [None], "{passed}");
+    }
+}
+
+#[test]
+fn a_draw_s_panic_that_holds_the_opener_s_words_as_text_carries_no_reason_and_cuts_the_draw() {
+    let texts = [
+        "called `Result::unwrap()` on an `Err` value: \"soak watermark: invalid data\"",
+        "soak store: invalid data",
+        "soak store: shard 1 is absent while the watermark holds its mark; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory",
+        "soak store: shard 1 does not decode; if another format version wrote the record, run the binary that wrote it; otherwise bind a replacement volume into a new state directory",
+        RECORDS_REFUSED,
     ];
-    for other in others {
-        assert_eq!(reason(other), None, "{other}");
+    let plain = Refused::new("store");
+    for text in texts {
+        let owned: Box<dyn std::any::Any + Send> = Box::new(text.to_owned());
+        let borrowed: Box<dyn std::any::Any + Send> = Box::new(text);
+        for payload in [owned, borrowed] {
+            let refused = refused_draw(payload.as_ref());
+            assert_eq!(refused, plain, "{text}");
+            let cut = super::owner::redrawn(
+                || VecDeque::from([Err::<(), _>(refused.clone())]),
+                || panic!("a store was removed behind the text {text}"),
+            );
+            assert_eq!(cut, Err(UNANSWERED.to_owned()), "{text}");
+        }
     }
-    let bare: Box<dyn std::any::Any + Send> = Box::new("soak watermark: invalid data");
-    assert_eq!(refused_draw(bare.as_ref(), false).reason, None);
+    let number: Box<dyn std::any::Any + Send> = Box::new(5_u8);
+    assert_eq!(refused_draw(number.as_ref()), plain);
     let rule = "soak store: the state directory must be private: the opened directory differs";
-    let state = Some(super::owner::STATE_REFUSED.to_owned());
-    assert_eq!(reason(rule), state);
-    assert_eq!(reason_in(rule, true), state, "the start form");
+    let rule: Box<dyn std::any::Any + Send> = Box::new(rule.to_owned());
+    let state = Refused::store(super::owner::STATE_REFUSED);
+    assert_eq!(refused_draw(rule.as_ref()), state);
 }
 
 #[test]
 fn a_store_whose_records_give_no_session_is_removed_behind_its_draw_and_drawn_again() {
-    type Damage = fn(&Path);
-    let rows: [(&str, Damage); 2] = [
-        ("a shard record that holds no item", |dir| {
-            std::fs::write(dir.join("soak-store/shard-1"), b"no record\n").unwrap();
-        }),
-        ("a shard record gone beside its mark", |dir| {
-            std::fs::remove_file(dir.join("soak-store/shard-1")).unwrap();
-        }),
-    ];
-    for (row, damage) in rows {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    for (row, damage) in RECORD_DAMAGES {
         let scratch = BuildScratch::new();
         let dir = scratch.path();
         let (mut lock, earlier) = stored(&scratch);

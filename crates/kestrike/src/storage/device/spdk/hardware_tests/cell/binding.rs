@@ -661,6 +661,10 @@ pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
 
+pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
+    panic.is::<crate::soak::RecordsRefused>()
+}
+
 pub(crate) fn unstaged(_target: &Path) {}
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
