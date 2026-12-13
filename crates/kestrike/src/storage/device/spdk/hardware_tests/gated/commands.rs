@@ -414,15 +414,18 @@ fn tenure(
             }
         }
     };
-    let unready = (readying.into_inner()).and_then(|readying| readying.finished(PATIENCE).err());
-    let served = ended_clean(&tenured) && stopped == Stopped::Clean && unready.is_none();
+    let readied = (readying.into_inner()).map(|readying| readying.finished(PATIENCE));
+    let accepted = ended_clean(&tenured);
+    let served = accepted && stopped == Stopped::Clean && matches!(readied, Some(Ok(())));
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
-    for note in unready.iter().flatten() {
-        told(format_args!("{note}"));
+    match readied {
+        Some(Err(notes)) => notes.iter().for_each(|note| told(format_args!("{note}"))),
+        None if accepted => told(format_args!("the tenure wrote no ready record")),
+        Some(Ok(())) | None => {}
     }
     parted && served
 }
