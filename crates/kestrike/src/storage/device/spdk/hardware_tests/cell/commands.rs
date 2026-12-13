@@ -2952,7 +2952,7 @@ pub(crate) fn checked<C: Call>(
         },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
-    match super::exercise::judged(&scene, (ledger, &mut book), call, clock) {
+    match super::exercise::judged_under(&scene, (ledger, &mut book), call, clock, exercise.arm) {
         Ok((result, unanswered)) => {
             let report = check_report(exercise, last, &result, unanswered);
             if let Err(error) = state::publish(dir, &record_name("check", last), report.as_bytes())

@@ -1214,6 +1214,7 @@ fn the_workload_file_gives_the_pattern_and_the_owners_shape() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_BYTES".to_owned()));
@@ -1250,6 +1251,7 @@ fn the_kind_word_comes_with_the_pattern_and_shape_of_the_same_bytes() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     exercise.base.bytes = 1 << 30;
@@ -1310,7 +1312,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the cache's own owner of the cases gated::commands::owner and start,",
         "whose open records name gated and store.",
         "Each pair of words names the boundary of one volume on one host.",
-        "KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check judge the",
+        "KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the",
+        "event's inputs and judge the cycle with no rule of 4 to 7;",
     ] {
         assert!(
             unwrapped.contains(composed) || USAGE.contains(composed),
@@ -2131,6 +2134,7 @@ fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
         seed: SEED,
         keys: KEYS,
         event: Event::Plain,
+        arm: super::rules::Arm::Event,
         peer: None,
     };
     exercise.base.bytes = 1 << 30;

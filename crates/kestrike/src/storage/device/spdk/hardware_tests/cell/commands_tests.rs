@@ -183,6 +183,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
         seed: 7,
         keys: 12,
         event: Event::Successor,
+        arm: super::rules::Arm::Event,
         peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
     }
 }
@@ -6286,6 +6287,7 @@ impl Cell {
             seed: SEED,
             keys: KEYS,
             event: Event::Plain,
+            arm: super::rules::Arm::Event,
             peer: None,
         };
         Self {

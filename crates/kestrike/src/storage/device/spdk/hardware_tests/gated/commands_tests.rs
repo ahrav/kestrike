@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::super::cell::channel::{Call, Remote, Replied, Reply};
-use super::super::cell::exercise::{Scene, fill, judged};
+use super::super::cell::exercise::{Scene, fill, judged_under};
 use super::super::cell::ledger::{Book, Header, Ledger};
 use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::rules::{
-    Composition, Event, OPENED_COLD, OPENED_FRESH, OPENED_WARM, Opening, unjudged,
+    Arm, Composition, Event, OPENED_COLD, OPENED_FRESH, OPENED_WARM, Opening, unjudged,
 };
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
@@ -258,7 +258,13 @@ fn served<T: Send>(
 
 type Judged = Result<(serde_json::Value, u64), String>;
 
-fn judge(dir: &std::path::Path, call: &mut dyn Call, open: &Opening, event: Event) -> Judged {
+fn judge(
+    dir: &std::path::Path,
+    call: &mut dyn Call,
+    open: &Opening,
+    event: (Event, Arm),
+) -> Judged {
+    let (event, arm) = event;
     let acts = acts();
     let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
     let ledger = super::super::cell::ledger::LEDGER;
@@ -272,7 +278,7 @@ fn judge(dir: &std::path::Path, call: &mut dyn Call, open: &Opening, event: Even
         peer: None,
         start_us: None,
     };
-    judged(&scene, (ledger, &mut book), Some(call), &mut clock_us)
+    judged_under(&scene, (ledger, &mut book), Some(call), &mut clock_us, arm)
 }
 
 fn ledger(dir: &std::path::Path) -> Ledger {
@@ -357,11 +363,11 @@ fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passe
     let mut rig = rebooted(&rig, &fresh);
     let (second, results) = served(&setup, &mut rig, &mut doubled, |call, open| {
         [
-            (open.clone(), Event::Plain),
-            (planted_cold(open), Event::Plain),
-            (open.clone(), Event::Cut),
-            (raised(open), Event::Cut),
-            (raised(open), Event::Plain),
+            (open.clone(), (Event::Plain, Arm::Event)),
+            (planted_cold(open), (Event::Plain, Arm::Event)),
+            (open.clone(), (Event::Cut, Arm::Event)),
+            (raised(open), (Event::Cut, Arm::Event)),
+            (raised(open), (Event::Cut, Arm::Control)),
         ]
         .map(|(open, event)| {
             let mut planted = Resessioned(&mut *call, open.session);
@@ -419,7 +425,7 @@ fn a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         let (second, result) = served(&setup, &mut rig, &mut doubled, |call, open| {
-            judge(&dir, call, open, Event::Plain)
+            judge(&dir, call, open, (Event::Plain, Arm::Event))
         });
         let result = result.unwrap().0;
         assert_eq!(second.open, Opened::Warm, "{second:?}");
@@ -564,7 +570,7 @@ fn answered_under(
         .collect();
     change(&acts, &mut replies);
     let mut call = Answers(replies, SESSION);
-    judge(&setup.state, &mut call, open, Event::Plain).unwrap()
+    judge(&setup.state, &mut call, open, (Event::Plain, Arm::Event)).unwrap()
 }
 
 fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {
@@ -700,7 +706,8 @@ fn a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check
 }
 
 #[test]
-fn the_arm_word_event_or_unset_keeps_the_event_control_drops_it_and_another_word_is_refused() {
+fn the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused()
+ {
     let setup = owner_setup();
     let state = setup.state.to_str().unwrap().to_owned();
     let read = |arm: Option<&str>| {
@@ -721,11 +728,12 @@ fn the_arm_word_event_or_unset_keeps_the_event_control_drops_it_and_another_word
             };
             Some(std::ffi::OsString::from(value))
         };
-        super::super::cell::exercise::Exercise::read(&var).map(|exercise| exercise.event)
+        super::super::cell::exercise::Exercise::read(&var)
+            .map(|exercise| (exercise.event, exercise.arm))
     };
-    assert_eq!(read(None), Ok(Event::Cut));
-    assert_eq!(read(Some("event")), Ok(Event::Cut));
-    assert_eq!(read(Some("control")), Ok(Event::Plain));
+    assert_eq!(read(None), Ok((Event::Cut, Arm::Event)));
+    assert_eq!(read(Some("event")), Ok((Event::Cut, Arm::Event)));
+    assert_eq!(read(Some("control")), Ok((Event::Cut, Arm::Control)));
     for word in ["", "Control", "events", "none"] {
         assert_eq!(
             read(Some(word)),
@@ -733,6 +741,37 @@ fn the_arm_word_event_or_unset_keeps_the_event_control_drops_it_and_another_word
             "{word:?}"
         );
     }
+}
+
+#[test]
+fn the_control_arm_reads_a_successor_s_peer_variables() {
+    let setup = owner_setup();
+    let state = setup.state.to_str().unwrap().to_owned();
+    let read = |arm: &str| {
+        let var = |name: &str| {
+            let value = match name {
+                "KESTRIKE_CELL_RUN" => "made-run-1",
+                "KESTRIKE_CELL_CYCLE" => "4",
+                "KESTRIKE_CELL_DEVICE" => "/dev/nvme1n1",
+                "KESTRIKE_CELL_BYTES" => "1073741824",
+                "KESTRIKE_CELL_STATE" => state.as_str(),
+                "KESTRIKE_CELL_LIMIT_S" => "160",
+                "KESTRIKE_CELL_WC_MANIFEST" => "/etc/kestrike/wc.json",
+                "KESTRIKE_CELL_WORKLOAD" => "/etc/kestrike/workload.json",
+                "KESTRIKE_CELL_SEED" => "7",
+                "KESTRIKE_CELL_EVENT" => "successor",
+                "KESTRIKE_CELL_ARM" => arm,
+                "KESTRIKE_CELL_PEER_OPEN" => "/etc/kestrike/peer-open",
+                "KESTRIKE_CELL_PEER_LEDGER" => "/etc/kestrike/peer-ledger",
+                _ => return None,
+            };
+            Some(std::ffi::OsString::from(value))
+        };
+        let read = super::super::cell::exercise::Exercise::read(&var);
+        read.map(|exercise| (exercise.event, exercise.arm, exercise.peer.is_some()))
+    };
+    assert_eq!(read("event"), Ok((Event::Successor, Arm::Event, true)));
+    assert_eq!(read("control"), Ok((Event::Successor, Arm::Control, true)));
 }
 
 mod custody {

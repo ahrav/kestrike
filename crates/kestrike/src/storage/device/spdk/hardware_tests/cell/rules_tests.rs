@@ -6,8 +6,8 @@ use super::owner::Opened;
 use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
-    Answer, Boundary, Case, Cell, Event, Opening, Peer, Six, Takeover, Tenure, admitted, covered,
-    filled, follows, superseded, unjudged, unwritten,
+    Answer, Arm, Boundary, Case, Cell, Event, Opening, Peer, Six, Takeover, Tenure, admitted,
+    covered, filled, follows, superseded, unjudged, unwritten,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -761,6 +761,49 @@ fn rules_4_and_7_read_the_ledgers_generation_from_every_line_but_the_opens_own_r
         replace(&other_refill, &newest),
         Some("4"),
         "another session's refill sets the generation for a newer open"
+    );
+}
+
+#[test]
+fn the_control_arm_drops_the_event_s_rule_and_keeps_the_event_s_shaping_of_rule_3() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let at_three = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let misses = misses();
+    let hits: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    let judged = |open: &Opening, clean, answers: &[Answer], (event, arm)| {
+        let case = Case {
+            pattern: &pattern,
+            ledger: &at_three,
+            open,
+            clean,
+            answers,
+            event,
+            peer: None,
+            boundary: None,
+        };
+        case.verdict_under(arm).unwrap()
+    };
+    let same = opening(Opened::Cold, session(3, 4));
+    let behind_clean = |event| judged(&same, true, &misses, event);
+    assert_eq!(behind_clean((Event::Plain, Arm::Event)), Some("3"));
+    assert_eq!(behind_clean((Event::Replace, Arm::Event)), Some("4"));
+    assert_eq!(
+        behind_clean((Event::Replace, Arm::Control)),
+        None,
+        "the replace keeps rule 3's waiver of the warm open and drops rule 4"
+    );
+    let warm = opening(Opened::Warm, session(4, 2));
+    assert_eq!(
+        judged(&warm, false, &hits, (Event::Cut, Arm::Event)),
+        Some("7")
+    );
+    assert_eq!(
+        judged(&warm, false, &hits, (Event::Cut, Arm::Control)),
+        None
     );
 }
 

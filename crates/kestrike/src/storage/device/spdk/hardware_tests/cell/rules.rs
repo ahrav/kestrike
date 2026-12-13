@@ -228,6 +228,12 @@ impl Answer {
 }
 
 /// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arm {
+    Event,
+    Control,
+}
+
 pub(crate) struct Case<'c> {
     pub(crate) pattern: &'c Pattern,
     pub(crate) ledger: &'c Ledger,
@@ -702,7 +708,11 @@ impl Case<'_> {
     }
 
     pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
-        Ok(self.judged()?.verdict())
+        self.verdict_under(Arm::Event)
+    }
+
+    pub(crate) fn verdict_under(&self, arm: Arm) -> Result<Option<&'static str>, String> {
+        Ok(self.judged()?.verdict(arm))
     }
 }
 
@@ -818,9 +828,13 @@ impl Judged<'_> {
         Ok(())
     }
 
-    fn verdict(&self) -> Option<&'static str> {
+    fn verdict(&self, arm: Arm) -> Option<&'static str> {
         let case = self.case;
-        if case.open.open == Opened::Refused && case.event != Event::Return {
+        let event = match arm {
+            Arm::Event => case.event,
+            Arm::Control => Event::Plain,
+        };
+        if case.open.open == Opened::Refused && event != Event::Return {
             return Some("open");
         }
         let own = index(&case.ledger.lines, case.pattern.keys);
@@ -840,7 +854,7 @@ impl Judged<'_> {
             return Some("3");
         }
         let (generation, open) = (self.generation(), case.open.generation);
-        let (rule, holds) = match case.event {
+        let (rule, holds) = match event {
             Event::Plain => return None,
             Event::Replace => (
                 "4",

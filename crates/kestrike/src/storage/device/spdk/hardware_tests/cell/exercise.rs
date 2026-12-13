@@ -11,7 +11,7 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Composition, Event, Opening, Peer, admitted, unwritten};
+use super::rules::{Answer, Arm, Case, Composition, Event, Opening, Peer, admitted, unwritten};
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
 
@@ -108,8 +108,9 @@ Optional:
                              twice the count, and a count whose layout prefix reaches KESTRIKE_CELL_BYTES
                              is refused
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
-  KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check judge the
-                             cycle as with no event; every command refuses another word with exit 2
+  KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the
+                             event's inputs and judge the cycle with no rule of 4 to 7; every command
+                             refuses another word with exit 2
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
@@ -304,6 +305,7 @@ pub(crate) struct Exercise {
     pub(crate) seed: u64,
     pub(crate) keys: u64,
     pub(crate) event: Event,
+    pub(crate) arm: Arm,
     pub(crate) peer: Option<(PathBuf, PathBuf)>,
 }
 
@@ -321,9 +323,9 @@ impl Exercise {
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
-        let event = match reader.set("ARM")?.as_deref() {
-            None | Some("event") => event,
-            Some("control") => Event::Plain,
+        let arm = match reader.set("ARM")?.as_deref() {
+            None | Some("event") => Arm::Event,
+            Some("control") => Arm::Control,
             Some(_) => return Err(Reader::name("ARM")),
         };
         let successor = event == Event::Successor;
@@ -348,6 +350,7 @@ impl Exercise {
             seed,
             keys,
             event,
+            arm,
             peer,
         })
     }
@@ -1197,9 +1200,19 @@ fn issued(pattern: &Pattern, ledger: &Ledger, peer: Option<Peer<'_>>) -> Vec<Vec
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
 pub(crate) fn judged(
     scene: &Scene<'_>,
+    held: (Ledger, &mut Book),
+    call: Option<&mut dyn Call>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Result<(Value, u64), String> {
+    judged_under(scene, held, call, clock, Arm::Event)
+}
+
+pub(crate) fn judged_under(
+    scene: &Scene<'_>,
     (mut ledger, book): (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
+    arm: Arm,
 ) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
     let history = Case {
@@ -1319,7 +1332,7 @@ pub(crate) fn judged(
         peer: scene.peer,
         boundary: None,
     };
-    let failed = case.verdict()?;
+    let failed = case.verdict_under(arm)?;
     let timed = open.open == Opened::Warm || admitted;
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
