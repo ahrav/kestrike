@@ -590,8 +590,10 @@ step() {
     fi
     if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
       echo "$name: $name.txt in the evidence is a link or a file this step did not create; the lane prints none of its lines"
+    elif [ ! -f "/proc/self/fd/$log" ]; then
+      echo "$name: the log this step opened is not a regular file; the lane prints none of its lines"
     else
-      tail -n 40 "/proc/self/fd/$log"
+      tail -n 40 "/proc/self/fd/$log" || echo "$name: the lane could not read the log it opened"
     fi
     fail "$name failed; see $name.txt in the evidence"
   }

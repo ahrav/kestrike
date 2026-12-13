@@ -1573,11 +1573,39 @@ const TOKEN: &str = "token-of-the-link-s-target";
 const UNSHOWN: &str = "list: list.txt in the evidence is a link or a file this step did not create; \
                        the lane prints none of its lines";
 
+const FAILURE: &str = "::error::list failed; see list.txt in the evidence";
+
+fn step_program(body: &str) -> String {
+    let functions = cut(&lane_script(), &["fail", "step"]);
+    format!("set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{body}")
+}
+
+fn unshown(row: &str, body: &str, line: &str) {
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let mut command = bash(&lane, &step_program(body));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
+    assert_eq!(ran.code, Some(1), "{row}: {}", ran.stderr);
+    assert!(
+        !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
+        "{row}: {}{}",
+        ran.stdout,
+        ran.stderr
+    );
+    let lines = lines_of(&ran.stdout);
+    assert_eq!(lines[1..], [line, FAILURE], "{row}: {}", ran.stdout);
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(
+        target,
+        format!("{TOKEN}\n"),
+        "{row}: the step wrote the target"
+    );
+}
+
 #[test]
 fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() {
-    let functions = cut(&lane_script(), &["fail", "step"]);
-    let head = format!("set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}");
-    let failure = "::error::list failed; see list.txt in the evidence";
     let made = "rm -f \"$EVIDENCE/list.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"; exit 3";
     let rows = [
         (
@@ -1599,33 +1627,33 @@ fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() 
         ),
     ];
     for (row, body) in rows {
-        let lane = Lane::new();
-        let kept = lane.path("kept.txt");
-        fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
-        let mut command = bash(&lane, &format!("{head}{body}"));
-        command.env("KEPT", &kept);
-        let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
-        assert_eq!(ran.code, Some(1), "{row}: {}", ran.stderr);
-        assert!(
-            !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
-            "{row}: {}{}",
-            ran.stdout,
-            ran.stderr
-        );
-        let lines = lines_of(&ran.stdout);
-        assert_eq!(lines[1..], [UNSHOWN, failure], "{row}: {}", ran.stdout);
-        let target = fs::read_to_string(&kept).expect("the link's target reads");
-        assert_eq!(
-            target,
-            format!("{TOKEN}\n"),
-            "{row}: the step wrote the target"
-        );
+        unshown(row, &body, UNSHOWN);
     }
     let lane = Lane::new();
     let body = "set -o noclobber\nstep list bash -c 'echo printed; exit 3'\n";
-    let command = bash(&lane, &format!("{head}{body}"));
+    let command = bash(&lane, &step_program(body));
     let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
     assert_eq!(ran.code, Some(1), "{}", ran.stderr);
     let lines = lines_of(&ran.stdout);
-    assert_eq!(lines[1..], ["printed", failure], "{}", ran.stdout);
+    assert_eq!(lines[1..], ["printed", FAILURE], "{}", ran.stdout);
+}
+
+#[test]
+fn a_failed_step_whose_log_is_a_fifo_or_whose_tail_fails_ends_with_one_line() {
+    let rows = [
+        (
+            "a FIFO with a reader under noclobber",
+            "mkfifo \"$EVIDENCE/list.txt\"\ncat \"$EVIDENCE/list.txt\" > /dev/null &\n\
+             set -o noclobber\nstep list bash -c 'echo printed; exit 3'\n",
+            "list: the log this step opened is not a regular file; the lane prints none of its lines",
+        ),
+        (
+            "a tail that fails",
+            "tail() { return 1; }\nset -o noclobber\nstep list bash -c 'echo printed; exit 3'\n",
+            "list: the lane could not read the log it opened",
+        ),
+    ];
+    for (row, body, line) in rows {
+        unshown(row, body, line);
+    }
 }
