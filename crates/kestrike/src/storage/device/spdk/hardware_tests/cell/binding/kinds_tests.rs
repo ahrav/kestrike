@@ -984,7 +984,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
  {
     use super::super::super::commands_tests::{child_of, full_device};
     use super::super::super::inputs::USAGE;
-    use super::super::super::measure::{kind_gate, usage};
+    use super::super::super::measure::{kind_gate, queued, usage};
     type Pairs = Vec<(&'static str, &'static str)>;
     let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
     let eni = "KESTRIKE_CELL_ENI: the measure command binds no ENI";
@@ -1040,7 +1040,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
                 }
                 (Err(reason), Some(refused)) => {
                     assert_eq!(&reason, refused, "{kind:?}: {word}");
-                    assert_eq!(usage(&reason), 2, "{kind:?}: {word}");
+                    assert_eq!(queued(|| usage(&reason)), 2, "{kind:?}: {word}");
                 }
                 (gated, refused) => panic!(
                     "{kind:?}: {word}: {:?} where {refused:?} was expected",
@@ -1061,11 +1061,12 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
     let scratch = Scratch::new();
     let said = scratch.path().join("said");
     let ended = gate(std::fs::File::create_new(&said).unwrap());
-    let lines: String = (rows
+    let refused = rows
         .iter()
-        .filter_map(|(_, _, _, refused)| refused.as_ref()))
-    .map(|why| format!("measure: {why}\n{USAGE}\n"))
-    .collect();
+        .filter_map(|(_, _, _, refused)| refused.as_ref());
+    let lines: String = refused
+        .map(|why| format!("measure: {why}\n{USAGE}\n"))
+        .collect();
     let told = std::fs::read_to_string(&said).unwrap();
     assert_eq!((ended.success(), told), (true, lines), "{ended}");
     let unwritten = gate(full_device());
