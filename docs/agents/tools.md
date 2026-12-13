@@ -2392,7 +2392,10 @@ gives it; the first line of `--version` of `LLVM_CONFIG`, `CLANG` and `CXX`; and
 `TOOLCHAIN`, the fields `release`, `commit-hash` and `LLVM version` of its `rustc -vV`, the rustup name
 `NAME`, its path and the SHA-256 of its `rustc`. It exits 1 with `provision: <binary> loads no libLLVM`
 where `ldd` names none, 1 with `genmc-record: <reason>` where a file cannot be read, a command fails
-or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. The
+or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. A
+`RECIPE/patches` whose lookup fails otherwise than with `ENOENT`, `ENOTDIR`, `ELOOP` or `EBADF`, a
+permission error included, ends the record with exit 1, and one whose listing a permission denies holds
+no patch, as under the program; `reach-measure batches` lists `SCRATCH/prof` by the same rule. The
 case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
 record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
 `ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
