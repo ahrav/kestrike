@@ -375,6 +375,9 @@ fn the_fis_campaign_budget_is_what_the_build_left_of_the_step() {
         kill_after,
         toolchains_kill,
         toolchains.checked_mul(60).unwrap(),
+        crate::rust_lane_workflows::revision_bound(job)
+            .checked_mul(60)
+            .unwrap(),
         MARGIN_MINUTES * 60,
     ]
     .into_iter()

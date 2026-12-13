@@ -7,8 +7,9 @@
 //! interpreter's release, the command and each program's text, and under `rows` one object for
 //! each run: its `name`, the `program`, the `argv` the program got, the `files` and `dirs` of
 //! its directory, its `env`, the `tool` words of the Rust form, and the program's `stdout`,
-//! `stderr` and `code` with the files it left under `written`. A file of `bin/` whose name holds
-//! no dot is a stand-in for a command the program starts, made executable. A row whose program
+//! `stderr` and `code` with the files it left under `written`. A file of a directory named `bin`
+//! or `tools` whose name holds no dot is a stand-in for a command the program starts, made
+//! executable. A row whose program
 //! ended in a traceback holds the traceback's last line under `raised` in the place of
 //! `stderr`. `{dir}` stands for the row's directory in every text.
 
@@ -136,7 +137,9 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
                 let path = scratch.0.join(path.to_str().expect("a recorded path"));
                 fs::create_dir_all(path.parent().expect("a file stands in a directory"))
                     .expect("the file's directory is made");
-                let stand_in = path.parent().is_some_and(|bin| bin.ends_with("bin"))
+                let stand_in = path
+                    .parent()
+                    .is_some_and(|held| held.ends_with("bin") || held.ends_with("tools"))
                     && path.extension().is_none();
                 // A stand-in is written by a child process, so no thread of this process holds
                 // it open for writing while another forks: `execve` refuses such a file.
