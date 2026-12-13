@@ -73,12 +73,18 @@ restarts the zone's dwells and error runs, as
 is the least spacing between tick starts: a tick runs its reads in series,
 two EC2 listings of up to 10 s each and store reads of up to 1 s each for
 every shard, so a large zone or a slow endpoint makes a tick longer than
-`tick_us`, and the next tick then starts at once. A new loop's first tick
-whose reads return adds one store read for each listed volume that
-carries a layout tag and that no shard record names, and the records of
+`tick_us`, and the next tick then starts at once. For `debt_max_us` from
+its first tick, a new loop adds the restart read of ATTACH-DEBT
+(`crates/kestrike/src/failover/zone_loop/plan.rs`) to each tick whose
+store reads answered and whose volume listing read: one store read for
+each listed volume that carries a layout tag, that the tick read in no
+shard's records and that no earlier tick settled, and at most five for
 each shard the directory omits that such a volume's record names beside
-an attach event (ATTACH-DEBT in
-`crates/kestrike/src/failover/zone_loop/plan.rs`). A tick that takes longer
+one attach event. A tick whose volumes are all settled adds none, and a
+volume whose read fails is read again on the next such tick. While a
+volume stays unsettled in that time, the plan gives no new attachment
+slot: a replacement with no attach event and a standby that needs a new
+attach wait. A tick that takes longer
 than `tick_us` is named on standard error with its duration, the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts more than two tick periods after the

@@ -922,49 +922,67 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// The restart read of ATTACH-DEBT (`zone_loop::plan`): the records of each shard that `view`'s directory
-    /// omits and that a listed volume's record names beside one attach event, read as [`Self::shard_records`]
-    /// reads a listed shard's, with whether every read of the call returned. `None` when `view` holds no volume
-    /// listing.
+    /// One pass of the restart read of ATTACH-DEBT (`zone_loop::plan`): the records of each shard that `view`'s
+    /// directory omits and that an unsettled volume's record names beside one attach event, read as
+    /// [`Self::shard_records`] reads a listed shard's, with whether the pass left every volume settled. `None`
+    /// when `view` holds no volume listing.
     ///
-    /// The read rests on the zone's volume listing and on the shard a volume record names. It reads the record
-    /// of each listed volume whose row states a layout, as the row of a created replacement does ahead of its
-    /// attach record (LAYOUT-LISTED in `zone_loop::replace`), and that `view` holds in no shard's records: one
-    /// read a volume, ascending. A record that names a shard the directory omits and holds one attach event
-    /// `reconcile::unused` admits selects that shard, and each selected shard costs at most the five reads of
-    /// its records. A failed read leaves its shard unselected or unread and clears the flag.
+    /// The pass rests on the zone's volume listing and on the shard a volume record names. Its volumes are the
+    /// listed ones whose row states a layout, as the row of a created replacement does ahead of its attach
+    /// record (LAYOUT-LISTED in `zone_loop::replace`), that `view` holds in no shard's records and that no
+    /// earlier pass settled. It reads each volume's record, ascending. A volume settles when that read returns
+    /// no record, or a record that selects no shard: one that names none, or holds no single attach event
+    /// `reconcile::unused` admits. A record that selects a shard settles its volume once the shard's records
+    /// read: in `view` for a shard the directory lists, and by this pass, once a pass and at most five reads,
+    /// for a shard it omits. A read that fails, bytes that do not decode and a shard whose records are unread
+    /// leave the volume for the next pass.
     pub(super) fn omitted(&mut self, view: &ZoneView) -> Option<(Vec<ShardView>, bool)> {
         let listed = view.volumes.as_ref().ok()?;
         let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
-        let (named, settled) = Lookup::named(read, |_| true);
-        let unnamed: BTreeSet<VolumeId> = (listed.iter())
+        let (named, retired) = Lookup::named(read, |_| true);
+        let due: BTreeSet<VolumeId> = (listed.iter())
             .filter(|row| row.layout.is_some())
             .map(|row| row.volume)
-            .filter(|volume| !named.contains(volume) && !settled.contains(volume))
+            .filter(|volume| !named.contains(volume) && !retired.contains(volume))
+            .filter(|volume| !self.survey.settled.contains(volume))
             .collect();
-        let directory = view.directory.shards();
-        let omits = |shard: &Shard| {
-            directory
-                .binary_search_by_key(shard, |entry| entry.shard)
-                .is_err()
-        };
+        let mut omitted: Vec<ShardView> = Vec::new();
         let mut whole = true;
-        let mut shards = BTreeSet::new();
-        for volume in unnamed {
+        for volume in due {
             let held = present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume)));
-            whole &= held.is_ok();
-            let Ok(Some(held)) = held else {
-                continue;
+            let selected =
+                held.map(|held| held.and_then(|held| held.shard.filter(|_| attached(&held))));
+            let settled = match selected {
+                Ok(None) => true,
+                Ok(Some(shard)) => self.surveyed(view, shard, &mut omitted),
+                Err(_) => false,
             };
-            let attached = (held.events.first()).is_some_and(|event| unused(&held, event.host));
-            shards.extend(held.shard.filter(|shard| attached && omits(shard)));
+            if settled {
+                self.survey.settled.insert(volume);
+            }
+            whole &= settled;
         }
-        let mut views = Vec::with_capacity(shards.len());
-        for shard in shards {
-            let records = self.shard_records(shard, &[], &BTreeSet::new());
-            whole &= records.is_ok();
-            views.push(ShardView { shard, records });
-        }
-        Some((views, whole))
+        Some((omitted, whole))
     }
+
+    /// Whether `shard`'s records are read: in `view` for a shard the directory lists, and in `omitted` for any
+    /// other, which this reads and adds on the pass's first call for the shard. `omitted` stays ascending.
+    fn surveyed(&mut self, view: &ZoneView, shard: Shard, omitted: &mut Vec<ShardView>) -> bool {
+        if let Ok(at) = view.shards.binary_search_by_key(&shard, |held| held.shard) {
+            return view.shards[at].records.is_ok();
+        }
+        let at = omitted.binary_search_by_key(&shard, |held| held.shard);
+        let at = at.unwrap_or_else(|at| {
+            let records = self.shard_records(shard, &[], &BTreeSet::new());
+            omitted.insert(at, ShardView { shard, records });
+            at
+        });
+        omitted[at].records.is_ok()
+    }
+}
+
+/// Whether `held` holds one attach event `reconcile::unused` admits under that event's host, the record of a
+/// volume whose attachment can owe a slot (ATTACH-DEBT in `zone_loop::plan`).
+fn attached(held: &VolumeRecord) -> bool {
+    (held.events.first()).is_some_and(|event| unused(held, event.host))
 }
