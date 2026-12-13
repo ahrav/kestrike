@@ -563,17 +563,19 @@ fn settled(root: &crate::store::HeldDir) -> io::Result<()> {
     root.sync()
 }
 
-/// `settled_behind` syncs `root` and removes [`PENDING`] where `corpus`
-/// then gives `corpus` and `corpus.old` gives `old`, `None` being a
-/// vacant name.
+/// `settled_behind` removes [`PENDING`] only after `root.sync()` succeeds
+/// and both entries match their expected identities. `None` denotes a
+/// vacant name. `settled_behind` checks `corpus` last, so an identity
+/// mismatch at `corpus` keeps the record if it persists until that final
+/// check.
 fn settled_behind(
     root: &crate::store::HeldDir,
     corpus: Option<(u64, u64)>,
     old: Option<(u64, u64)>,
 ) -> io::Result<()> {
     root.sync()?;
-    unmoved(root, &entry("corpus"), corpus)?;
     unmoved(root, &entry("corpus.old"), old)?;
+    unmoved(root, &entry("corpus"), corpus)?;
     settled(root)
 }
 

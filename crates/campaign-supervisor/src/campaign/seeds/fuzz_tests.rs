@@ -3846,3 +3846,62 @@ fn a_swap_whose_lookup_of_the_merge_s_name_fails_behind_its_record_names_the_ori
     assert_eq!(names(&root), ["corpus"]);
     assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
 }
+
+/// Moves the directory at `corpus` under `root` to `corpus.new` and the
+/// one at `from` to `corpus`, as another party's renames would.
+fn displaced(root: &Path, from: &str) {
+    let held = root.join("held");
+    std::fs::rename(root.join("corpus"), &held).unwrap();
+    std::fs::rename(root.join(from), root.join("corpus")).unwrap();
+    std::fs::rename(&held, root.join("corpus.new")).unwrap();
+}
+
+/// Requires that a start on `root` ends held with the root as it stood
+/// and the replaced corpus at `corpus.new`.
+fn held_beside_the_original_at_the_merge_s_name(root: &Path, label: &str) {
+    let before = snapshot(root);
+    let held = recovered(root).expect_err(label);
+    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{label}: {held}");
+    assert_eq!(
+        snapshot(root),
+        before,
+        "{label}: the next start changed the root"
+    );
+    assert_eq!(snapshot(&root.join("corpus.new")), corpus("old"), "{label}");
+}
+
+#[test]
+fn a_settling_removes_no_record_where_the_original_left_corpus_at_one_of_its_lookups() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for lookup in 1..=3 {
+        let merged = merged_root(&root);
+        let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
+        let watched = root.clone();
+        let (mut lookups, mut away) = (0, false);
+        let script = crate::step::Script {
+            nth: Some((Step::Check, 6, Outcome::Errno(libc::EIO))),
+            observe: Some(Box::new(move |step| {
+                let recorded = std::fs::read_to_string(watched.join("corpus.swap"))
+                    .is_ok_and(|record| record.starts_with("original "));
+                lookups += usize::from(step == Step::Check && recorded);
+                if lookups == lookup && !away {
+                    away = true;
+                    displaced(&watched, "corpus.new");
+                }
+            })),
+            ..Default::default()
+        };
+        let label = format!("the original left `corpus` at lookup {lookup} behind its record");
+        swapped_under(script, &root, &merged)
+            .expect("the swap returns")
+            .expect_err(&label);
+        assert_eq!(
+            std::fs::read_to_string(root.join("corpus.swap")).ok(),
+            Some(Swap::Original(original).text()),
+            "{label}: the record"
+        );
+        held_beside_the_original_at_the_merge_s_name(&root, &label);
+    }
+}
