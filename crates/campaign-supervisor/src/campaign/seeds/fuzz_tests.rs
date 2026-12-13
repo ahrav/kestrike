@@ -3414,19 +3414,7 @@ fn a_start_that_reads_the_merged_corpus_at_two_names_under_a_swap_s_record_names
     let case = Case::new();
     let root = case.root.join("fuzz");
     installed_root(&root);
-    let (from, to) = (root.join("corpus"), root.join("corpus.new"));
-    let mut checks = 0;
-    let moved = crate::store::fixture::observed(
-        move |step| {
-            checks += usize::from(step == Step::Check);
-            if checks == 3 && from.exists() {
-                std::fs::rename(&from, &to).unwrap();
-            }
-        },
-        || recovered(&root),
-    );
-    let held = moved.expect_err("one directory read at `corpus` and at `corpus.new` is kept");
-    assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
+    read_at_two_names(&root);
     held_with_the_merged_corpus(&root, "behind a corpus read at two names");
 }
 
@@ -3655,7 +3643,7 @@ fn a_swap_exchanges_nothing_where_corpus_is_vacant_behind_its_second_rename() {
 
 /// A start on `root` that reads the directory at `corpus` a second time
 /// at `corpus.new`, where `corpus` moves at the start's third lookup.
-fn read_at_two_names(root: &Path) -> io::Error {
+fn read_at_two_names(root: &Path) {
     let (from, to) = (root.join("corpus"), root.join("corpus.new"));
     let mut checks = 0;
     let moved = crate::store::fixture::observed(
@@ -3669,7 +3657,6 @@ fn read_at_two_names(root: &Path) -> io::Error {
     );
     let held = moved.expect_err("one directory read at `corpus` and at `corpus.new` is kept");
     assert_eq!(held.kind(), io::ErrorKind::InvalidData, "{held}");
-    held
 }
 
 #[test]
