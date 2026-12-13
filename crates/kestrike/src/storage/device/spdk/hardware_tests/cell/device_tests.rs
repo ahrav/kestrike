@@ -2533,7 +2533,7 @@ fn a_sessions_draw_under_a_lock_whose_path_names_another_directory_is_cut_and_re
     substituted.restored().unwrap();
 }
 
-/// The removal behind a refused draw stays in the directory the lock holds. Another directory, whose marker names its live store, takes the lock's path at the removal's first record step, the start of its marker's publish, behind the draw's read of that path and the removal's admission of the store. The refused store leaves the held directory, and the directory at the path keeps its store, its marker and every byte. The second draw opens no store under a path that names another directory, so the draw is cut.
+/// The removal behind a refused draw stays in the directory the lock holds. Another directory, whose marker names its live store, takes the lock's path at the removal's first record step, the start of its marker's publish, behind the draw's read of that path and the removal's admission of the store. The refused store leaves the held directory, and the directory at the path keeps its store, its marker and every byte. The second draw's opener refuses a path that names another directory, so the draw is cut with that refusal.
 #[test]
 fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the_lock_s_path_behind_its_read()
  {
@@ -2572,7 +2572,7 @@ fn a_refused_draw_removes_the_store_of_the_held_directory_when_another_takes_the
         reached.ends_with(&RETIREMENT),
         "the refused store's removal ran whole: {reached:?}"
     );
-    assert_eq!(drawn, Err(Cut::new("the soak store refuses a session")));
+    assert_eq!(drawn, Err(Cut::new(super::owner::STATE_REFUSED)));
     assert_eq!(standing(&root), theirs, "the directory at the lock's path");
     assert_eq!(leftovers(&moved), Vec::<String>::new());
 
@@ -2677,6 +2677,37 @@ fn a_draw_whose_state_directory_the_store_s_opener_refuses_is_cut_and_removes_no
         taken.len() == 2 && earlier[2] < taken[0] && taken[0] < taken[1],
         "{taken:?} behind {earlier:?}"
     );
+}
+
+/// `redrawn` names the state directory's refusal in either draw. In the first draw it returns ahead of the reset; in the second draw, behind a reset that a plain store refusal earned, it returns the same reason in place of the plain store's.
+#[test]
+fn a_redraw_names_a_state_directory_refusal_of_its_first_and_of_its_second_draw() {
+    let plain = || Err::<(), _>(Refused::new("store"));
+    let state = || {
+        let mut refused = Refused::new("store");
+        refused.reason = Some(super::owner::STATE_REFUSED.to_owned());
+        Err::<(), _>(refused)
+    };
+    type Batch = fn() -> Result<(), Refused>;
+    let rows: [(Batch, Batch, usize, usize, &str); 3] = [
+        (state, plain, 1, 0, super::owner::STATE_REFUSED),
+        (plain, state, 2, 1, super::owner::STATE_REFUSED),
+        (plain, plain, 2, 1, "the soak store refuses a session"),
+    ];
+    for (first, second, draws, resets, why) in rows {
+        let (mut drawn, mut reset) = (0, 0);
+        let draw = || {
+            drawn += 1;
+            let batch = if drawn == 1 { first } else { second };
+            VecDeque::from([Ok(()), batch()])
+        };
+        let redrawn = super::owner::redrawn(draw, || {
+            reset += 1;
+            Ok(())
+        });
+        assert_eq!(redrawn, Err(why.to_owned()));
+        assert_eq!((drawn, reset), (draws, resets), "{why}");
+    }
 }
 
 /// A draw of no session makes no store, so it leaves a marker that names no directory to the draw that makes one. `authorities`, `taken_authorities` and `Sessions::draw` of a count of zero give an empty queue, reach no record step and leave every entry of the state directory as it stood, and `Sessions::draw` drops the sessions of the draw before it. The next draw of two sessions removes the marker and gives the first sessions of a new store.
