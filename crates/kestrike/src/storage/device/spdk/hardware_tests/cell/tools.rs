@@ -67,6 +67,25 @@ pub(crate) fn children_awaited() -> Result<(), String> {
     }
 }
 
+/// `Printed` writes directly to descriptor 1, so `flush` returns `Ok(())`. `Printed::write` propagates kernel errors, including `EBADF` when descriptor 1 is open read-only. In a harness, where descriptor 1 carries libtest's writes alone, the bytes go to libtest's capture and the write returns their count.
+pub(crate) struct Printed;
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if super::said::kept(format_args!("{}", String::from_utf8_lossy(bytes))) {
+            return Ok(bytes.len());
+        }
+        // SAFETY: `bytes` is readable for `bytes.len()` bytes through the call, and `write` reads that range alone.
+        let written =
+            unsafe { libc::write(libc::STDOUT_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+        usize::try_from(written).map_err(|_| io::Error::last_os_error())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `memory_file` asks `create` for a memory file that admits seals and carries the execute right. A kernel that does not know `MFD_EXEC` refuses the flag with `EINVAL` and gives every memory file that right, so `create` is called once more without the flag; any other refusal is returned as it is.
 pub(crate) fn memory_file(
     mut create: impl FnMut(libc::c_uint) -> io::Result<File>,
@@ -191,6 +210,24 @@ impl Tools {
     }
 }
 
+/// `Pinned` holds a copy of an input file's bytes in an anonymous memory file whose seals refuse every write, growth and shrinking through any descriptor. A reader of [`Pinned::path`] therefore reads the copied bytes while the `Pinned` lives, whatever is written at the input's own path.
+pub(crate) struct Pinned(File);
+
+impl Pinned {
+    pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
+        let mut image = memory_file(anonymous)?;
+        image.write_all(bytes)?;
+        sealed(&image)?;
+        Ok(Self(image))
+    }
+
+    /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
+    pub(crate) fn path(&self) -> PathBuf {
+        let (process, descriptor) = (std::process::id(), self.0.as_raw_fd());
+        PathBuf::from(format!("/proc/{process}/fd/{descriptor}"))
+    }
+}
+
 pub(crate) fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(digest.len() * 2);
@@ -240,6 +277,10 @@ pub(crate) fn sha256_through(file: &File) -> io::Result<String> {
         Hashed::Whole(digest) => Ok(digest),
         Hashed::Longer | Hashed::Late => Err(io::ErrorKind::FileTooLarge.into()),
     }
+}
+
+pub(crate) fn built() -> io::Result<String> {
+    sha256_through(&File::open("/proc/self/exe")?)
 }
 
 pub(crate) fn sha256_of(bytes: &[u8]) -> String {
@@ -566,7 +607,8 @@ fn captured(
                 .arg(&inputs.top)
                 .args(words)
                 .stdin(Stdio::null())
-                .stdout(out);
+                .stdout(out)
+                .stderr(super::said::child_error());
             let quiet = super::binding::spawn_quiet();
             let spawned = match cloexec_above_stderr() {
                 Ok(()) => command.spawn(),

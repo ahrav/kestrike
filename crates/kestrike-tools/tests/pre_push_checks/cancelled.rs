@@ -284,31 +284,20 @@ fn two_signals_in_a_row_remove_the_worktree_once() {
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
 
-/// A check whose leader exited and was reaped gets no signal when a later check is cancelled: the child it
-/// left in its group runs on, while the running check's group ends. The judges' Cargo row, the later
-/// check, runs on Linux alone, so the case does too.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_leader_that_ended_before_the_signal_gets_none() {
+fn a_completed_contract_check_stops_its_group_before_the_next_check() {
     let (fx, head) = hanging("# linger", "# hang");
     let tool = fx.start(&Fixture::input(&[(&head, &fx.base)]));
-    let lingering = process_id(&fx.logged(".lingering"));
     let leader = process_id(&fx.logged(".leader"));
+    let lingering = fx.lines(".lingering");
     signal(tool.id(), libc::SIGTERM);
     let run = finished(tool);
-    let sampled = alive(lingering) && !zombie(lingering);
-    // SAFETY: `kill` takes two integers and touches no memory of the caller; the lingering child is this
-    // process's adopted child on Linux, unreaped, so its id names it.
-    unsafe { libc::kill(lingering, libc::SIGTERM) };
-    let mut status = 0;
-    // SAFETY: `waitpid` writes the status into `status`, which outlives the call; it reaps the child where
-    // this process is its subreaper and returns at once where it is not this process's child.
-    let reaped = unsafe { libc::waitpid(lingering, &mut status, 0) } == lingering;
-    let survived = if reaped {
-        libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGTERM
-    } else {
-        sampled
-    };
+    assert_eq!(lingering.len(), 2);
+    let ended = lingering.iter().all(|line| {
+        let pid = line.parse().expect("the stand-in records its child PID");
+        !alive(pid) || zombie(pid)
+    });
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
     let announced = announced(&head, &second());
     assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
@@ -319,11 +308,8 @@ fn a_leader_that_ended_before_the_signal_gets_none() {
         run.stderr
     );
     assert!(group_ended(leader), "the running check's group ends");
-    assert!(
-        survived,
-        "the child of the reaped leader received no signal"
-    );
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
+    assert!(ended, "the completed contract arm stopped its child");
+    assert_eq!(fx.ran(), [CONTRACT_CHECK, CONTRACT_CHECK, JUDGES_RUN]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
@@ -676,16 +662,13 @@ fn a_signal_during_the_removal_after_passing_checks_exits_with_the_signal() {
     );
     let run = fx.push_signalled(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(128 + libc::SIGTERM), "{}", run.stderr);
-    let announced = announced(&head, &second());
-    assert!(last_announced(&run.stderr, &announced), "{}", run.stderr);
-    assert_eq!(
-        run.stderr.matches(announced.as_str()).count(),
-        1,
+    assert!(
+        run.stderr.contains("findings: tip 0, base 0"),
         "{}",
         run.stderr
     );
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN]);
-    assert_eq!(invoked(&fx), ["remove"]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
+    assert_eq!(invoked(&fx), ["remove", "remove"]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }

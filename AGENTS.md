@@ -108,10 +108,38 @@ block device.
   `crates/campaign-supervisor/src/protocol/summary.rs`, also run
   `cargo test -p kestrike-tools --lib -- chaos_`, the cases of the chaos
   libraries, which hold the judges' copies of the supervisor's tables to those
-  four files. The hook runs those cases on Linux alone.
+  four files.
   With `git config --local core.hooksPath .githooks`, the pre-push hook runs
-  each of them on the pushed tips that need it; no CI job runs them. See
+  three rows on the pushed tips that need them: the contract check
+  (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)
+  and, on Linux alone, the receipt replay
+  (`bash scripts/tool.sh chaos-receipt-replay`) and the judges' row
+  (`cargo test --locked --package kestrike-tools --lib -- chaos_`). No CI job
+  runs those three rows. For each ref that selects the contract check or the
+  judges' row, the hook runs the same row at the ref's base (the remote's
+  reported commit, or the origin/main merge base for a new ref) and compares
+  the two results. A validator finding that the base's output lacks refuses
+  the push. A chaos case that fails at the tip refuses the push as new only
+  where the base's report names the same case as passed; where the base's
+  report names it as failed, the failure passes the comparison. A failing case
+  that the base ignored or did not run leaves the comparison incomplete, and
+  an incomplete comparison refuses the push, as does a missing base or a
+  report from either side that is cut short. See
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
+  The row runs at a base that the tip's history holds and whose tree holds
+  the row's marker file wherever the tip's tree holds it; against any other
+  base every finding at the tip is new and a failing case leaves the
+  comparison incomplete. The same holds for the contract check against a
+  base whose tree holds the ledger and no entry at the validator's tool
+  root, a commit older than the validator.
+  The Linux integration case
+  `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
+  is not a hook row. It runs in `cargo test -p kestrike-tools --test tools`,
+  a test target of CI's workspace suite. It starts the built harness through a
+  copy of the launcher with stand-ins for `rustup`, Cargo and rustc, and needs
+  a user service manager that grants
+  `systemd-run --user --scope -p Delegate=yes`. A real launcher build needs
+  `rustup` and the workflow's pinned toolchain.
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run

@@ -1,16 +1,15 @@
-//! The forked holder retains the descriptors it inherits until the release pipe closes.
+//! Each stand-in writer case runs in a restarted test executable.
 
 mod cases {
     use std::fs::{self, File};
     use std::io::{self, Write};
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::super::{Start, bounded, started_again};
+    use super::super::{Holder, Start, bounded, started_again};
     use crate::stand_in::{LIMIT, executable, install, install_with, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
@@ -18,87 +17,6 @@ mod cases {
 
     /// The longest run of a case's restarted test executable.
     const RESTART: Duration = Duration::from_secs(300);
-
-    /// `Holder` models another test thread's child between `fork` and `execve`. The child exits
-    /// when the release pipe closes.
-    struct Holder {
-        id: libc::pid_t,
-        release: Option<io::PipeWriter>,
-    }
-
-    impl Holder {
-        fn forked() -> Self {
-            let (wait, release) = io::pipe().expect("the pipe is made");
-            let (wait_fd, release_fd) = (wait.as_raw_fd(), release.as_raw_fd());
-            // SAFETY: after `fork`, the child makes async-signal-safe calls alone until its
-            // `_exit`.
-            let id = unsafe { libc::fork() };
-            if id == 0 {
-                // SAFETY: `close`, `read` and `_exit` are async-signal-safe. The descriptors are
-                // the child's inherited copies and the byte is on its own stack. On this path
-                // `last_os_error` reads `errno` and allocates nothing. `_exit` bypasses inherited
-                // exit handlers.
-                unsafe {
-                    libc::close(release_fd);
-                    let mut byte = 0u8;
-                    while libc::read(wait_fd, (&raw mut byte).cast(), 1) < 0
-                        && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
-                    {
-                    }
-                    libc::_exit(0);
-                }
-            }
-            assert!(
-                id > 0,
-                "the holder is forked: {}",
-                io::Error::last_os_error()
-            );
-            Self {
-                id,
-                release: Some(release),
-            }
-        }
-
-        /// `release` records whether `Holder` still owes a wait. Taking `release` makes
-        /// subsequent `reap` calls return `None`.
-        fn reap(&mut self) -> Option<libc::c_int> {
-            drop(self.release.take()?);
-            let mut status = 0;
-            loop {
-                // SAFETY: `waitpid` writes the status into a local of this frame; the holder is
-                // this process's child and stands unreaped while `release` is held.
-                let reaped = unsafe { libc::waitpid(self.id, &mut status, 0) };
-                if reaped == self.id {
-                    return Some(status);
-                }
-                if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    return None;
-                }
-            }
-        }
-
-        /// `released` verifies that the holder survived the start, then releases and reaps it.
-        fn released(mut self) {
-            let id = libc::id_t::try_from(self.id).expect("a process id is positive");
-            // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a
-            // pointer to a local. `WNOHANG` returns at once and `WNOWAIT` leaves the holder
-            // waitable, so `si_pid` reads 0 for a running holder.
-            let running = unsafe {
-                let mut info: libc::siginfo_t = std::mem::zeroed();
-                let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-                libc::waitid(libc::P_PID, id, &mut info, options) == 0 && info.si_pid() == 0
-            };
-            let status = self.reap();
-            assert!(running, "the holder stood across the start");
-            assert_eq!(status, Some(0), "the released holder exits 0");
-        }
-    }
-
-    impl Drop for Holder {
-        fn drop(&mut self) {
-            self.reap();
-        }
-    }
 
     fn start(file: &Path) -> io::Result<ExitStatus> {
         Command::new(file)

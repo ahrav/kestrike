@@ -16,6 +16,10 @@
 //! retires the affected rows and records the reason for each retirement.
 
 use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Write as _;
+use std::process::Command;
+use std::time::Duration;
 
 use kestrike_tools::chaos_harness::reach::probe;
 use kestrike_tools::chaos_harness::{Judge, Start, run_scenario};
@@ -23,9 +27,10 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
 use super::support::{
-    Outcome, Tree, document, found, items_of, object, replayed, string, text_of,
+    Outcome, Tree, document, found, items_of, object, replayed, snapshot, string, text_of,
     unruled as adapted, with_exit, with_text,
 };
+use crate::restart::{Holder, Start as Token, bounded, started_again};
 
 /// The judge scripts a recorded ledger row can name.
 const JUDGES: [&str; 6] = [
@@ -114,6 +119,81 @@ fn the_fence_probe_gives_each_recorded_row() {
         assert_eq!(text_of(row, "tool"), "chaos/harness/reach.py");
     }
     assert_eq!(replayed(&document, &probed, &adapted), rows);
+}
+
+/// Each edit in this probe row writes a stand-in.
+const WINDOW_ROW: &str = "identity";
+const WINDOW: &str = "chaos_recorded::harness::a_stand_in_starts_beside_a_fork_during_its_write_and_is_busy_where_this_process_wrote_it";
+/// The environment variable named by `WINDOW_AT` identifies the window's start directory.
+const WINDOW_AT: &str = "KESTRIKE_TOOLS_CHAOS_PROBE_WINDOW";
+const WINDOW_LIMIT: Duration = Duration::from_secs(120);
+
+/// A holder inherits every descriptor its process holds at the fork, so `window` runs in a test
+/// executable that runs this case alone.
+fn window() {
+    let (document, _) = document("neutral_probe_recorded.json");
+    let row = document.rows().find(|row| text_of(row, "id") == WINDOW_ROW);
+    let row = row.expect("the document holds the row");
+    let mut holders = Vec::new();
+    let tree = Tree::build_beside(&document, row, &mut || holders.push(Holder::forked()));
+    let before = snapshot(&tree.root);
+    assert_eq!(
+        holders.len(),
+        items_of(row, "edits").len(),
+        "a holder is forked in the write of each stand-in"
+    );
+    let beside = probed(&tree, row).differs(&tree, &before, row, &adapted);
+    for holder in holders {
+        holder.released();
+    }
+    assert_eq!(beside, [""; 0], "the stand-ins start beside the holders");
+
+    let id = tree.below("bin/id");
+    let text = fs::read(&id).expect("the stand-in reads");
+    let mut file = File::create(&id).expect("the stand-in opens for writing");
+    file.write_all(&text).expect("the stand-in is written");
+    let holder = Holder::forked();
+    drop(file);
+    let busy = probed(&tree, row);
+    holder.released();
+    assert_ne!(
+        busy.differs(&tree, &before, row, &adapted),
+        [""; 0],
+        "this kernel starts a file that is held open for writing, so the case cannot show the \
+         window"
+    );
+    let refused = with_text(row, "stderr", "reach: cannot run id: OSError\n");
+    let refused = with_exit(&with_text(&refused, "stdout", ""), 2);
+    assert_eq!(busy.differs(&tree, &before, &refused, &adapted), [""; 0]);
+    assert_eq!(
+        probed(&tree, row).differs(&tree, &before, row, &adapted),
+        [""; 0],
+        "the same stand-in starts once the holder has ended"
+    );
+}
+
+/// A holder forked while the shared writer's child writes a stand-in leaves the row its recorded
+/// answer. A holder forked while this process holds `bin/id` open for writing makes the probe's
+/// start of `id` fail. The probe writes `reach: cannot run id: OSError` to stderr and exits with
+/// status 2.
+#[test]
+fn a_stand_in_starts_beside_a_fork_during_its_write_and_is_busy_where_this_process_wrote_it() {
+    if started_again(WINDOW_AT).is_some() {
+        return window();
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command.args(["--exact", WINDOW, "--nocapture", "--test-threads", "1"]);
+    let start = Token::of(&mut command, WINDOW_AT);
+    let output = bounded(command, WINDOW_LIMIT);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let shown = format!(
+        "{}\n{stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    assert!(stdout.contains("test result: ok. 1 passed"), "{shown}");
+    assert!(start.taken(), "the window left its token: {shown}");
 }
 
 #[test]

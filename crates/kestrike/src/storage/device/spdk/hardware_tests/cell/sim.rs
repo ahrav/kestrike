@@ -70,6 +70,8 @@ pub(crate) struct SingleReach<'a> {
     pub(crate) reach: super::binding::Reach,
     pub(crate) records: Option<super::binding::Records>,
     pub(crate) failed: Option<String>,
+    /// The consecutive due reads that found the record window closed, which `binding::read_step` counts.
+    pub(crate) closed: u32,
     pub(crate) turn: Option<Turn<'a>>,
 }
 
@@ -186,7 +188,7 @@ impl<'a> Rig<'a> for Sim<'a> {
         if let Some(reach) = &mut self.reach
             && reach.failed.is_none()
             && let Some(records) = &mut reach.records
-            && let Err(failure) = super::binding::read_step(volume, records)
+            && let Err(failure) = super::binding::read_step(volume, records, &mut reach.closed)
         {
             reach.failed = Some(format!("{failure:?}"));
             let _ = volume.close();
@@ -251,6 +253,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if let Some(reach) = &mut self.reach {
             let drawn = (reach.draw)();
             reach.records = drawn.records;
+            reach.closed = 0;
             return Ok(drawn.authority);
         }
         if let Some(drawn) = &mut self.drawn {

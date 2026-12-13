@@ -17,9 +17,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::fixture::{
-    EXPIRED, LIVE, Live, QUIET, inotify_premise, output_quiet, quiet_noting, quiet_within,
-    spawn_quiet, status_quiet, tools_from,
+    EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, inotify_premise, not_run, output_quiet,
+    quiet_noting, quiet_within, run_body, spawn_quiet, status_quiet, tools_from,
 };
+use crate::exact_child::{self, ExactChild, Outcome};
 
 /// How long a test holds its state before it reads what the other thread
 /// did. A child started at once makes its directory, and a membership let in
@@ -278,28 +279,33 @@ fn held_within(case: &str, spawn: HeldSpawn, watch: Duration, report: Duration) 
 
 /// After `waitid` reports a child of this process with no exit event, `kill_unreaped_child` attempts `SIGKILL`
 /// through the same process descriptor and returns whether the signal was sent. The descriptor is opened from the
-/// number `pid`, so the check establishes parentage alone: a reused number that names another running child of this
-/// process passes it. `kill_unreaped_child` returns `false` when `waitid` reports an exit event.
+/// number `pid` through [`kept_threads::descriptor::of_child`], so a reused number that names another running
+/// child of this process passes the check. `kill_unreaped_child` returns `false` when the open is refused or
+/// `waitid` reports an exit event. When a filter makes `pidfd_open` return 0, `kill_unreaped_child` preserves the
+/// existing descriptor 0.
 fn kill_unreaped_child(case: &str, pid: libc::pid_t) -> bool {
     one_case_child(case);
+    let opened = u32::try_from(pid)
+        .map_err(io::Error::other)
+        .and_then(kept_threads::descriptor::of_child);
+    let Ok(descriptor) = opened else {
+        return false;
+    };
+    let fd = descriptor.as_raw_fd();
     // SAFETY: A null `siginfo_t` pointer selects `kill` semantics for `pidfd_send_signal`. `waitid` receives a
-    // writable, zero-initialized `siginfo_t` in this frame. All-zero bytes are valid for `siginfo_t`. `close`
-    // receives the descriptor returned by `pidfd_open`. `si_pid()` reads the initialized `si_pid` field. After a
-    // successful `waitid`, a zero `si_pid` means `waitid` observed no exit event.
+    // writable, zero-initialized `siginfo_t` in this frame. All-zero bytes are valid for `siginfo_t`. `descriptor`
+    // keeps `fd` open across both calls. `si_pid()` reads the initialized `si_pid` field. After a successful
+    // `waitid`, a zero `si_pid` means `waitid` observed no exit event.
     unsafe {
-        let fd = match libc::c_int::try_from(libc::syscall(libc::SYS_pidfd_open, pid, 0)) {
-            Ok(fd) if fd >= 0 => fd,
-            _ => return false,
-        };
         let mut info: libc::siginfo_t = std::mem::zeroed();
         let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         let ours = libc::waitid(libc::P_PIDFD, fd.unsigned_abs(), &mut info, flags) == 0;
         let running = ours && info.si_pid() == 0;
-        let null = std::ptr::null::<libc::siginfo_t>();
-        let sent =
-            running && libc::syscall(libc::SYS_pidfd_send_signal, fd, libc::SIGKILL, null, 0) == 0;
-        libc::close(fd);
-        sent
+        let (signal, none): (libc::c_long, libc::c_long) = (libc::SIGKILL.into(), 0);
+        let sent = [libc::c_long::from(fd), signal, none, none, none, none];
+        let [first, second, third, fourth, fifth, sixth] = sent;
+        let call = libc::SYS_pidfd_send_signal;
+        running && libc::syscall(call, first, second, third, fourth, fifth, sixth) == 0
     }
 }
 
@@ -420,6 +426,36 @@ fn kill_unreaped_child_signals_a_running_child_and_no_ended_one() {
             status.signal(),
             Some(libc::SIGKILL),
             "the running child's status: {status}"
+        );
+    });
+}
+
+/// A filter answers `pidfd_open` with 0, the number of the case's standard input.
+/// `kill_unreaped_child` returns `false` and preserves the file referenced by descriptor 0.
+#[test]
+fn kill_unreaped_child_owns_no_descriptor_zero_from_pidfd_open() {
+    use std::os::unix::fs::MetadataExt;
+    let id = "bind::fixture_tests::kill_unreaped_child_owns_no_descriptor_zero_from_pidfd_open";
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let zero = || fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+        let before = zero().expect("premise: descriptor 0 is open");
+        let quiet = spawn_quiet();
+        let running = Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        drop(quiet);
+        let mut running = running.unwrap();
+        super::tool_tests::refuse(libc::SYS_pidfd_open, 0);
+        let sent = kill_unreaped_child(id, libc::pid_t::try_from(running.id()).unwrap());
+        let after = zero().ok();
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(!sent, "a signal went through descriptor 0");
+        assert_eq!(
+            after,
+            Some(before),
+            "the refused open closed or replaced descriptor 0"
         );
     });
 }
@@ -994,4 +1030,53 @@ fn a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_no
     let launcher = fs::canonicalize(launcher).unwrap();
     assert_eq!(launcher, top.join("scripts/tool.sh"));
     assert_eq!(tool, "binder_fixtures");
+}
+
+#[test]
+fn a_not_run_path_fails_the_case_s_child_where_the_body_is_required() {
+    const ID: &str =
+        "bind::fixture_tests::a_not_run_path_fails_the_case_s_child_where_the_body_is_required";
+    const WITHHELD: &str = "KESTRIKE_TEST_WITHHELD_PREMISE";
+    if exact_child::is_child(ID) {
+        run_body(ID, Duration::ZERO, || {
+            if std::env::var_os(WITHHELD).is_some() {
+                not_run("the premise this case withholds");
+            }
+        });
+        return;
+    }
+    let child = |required: bool, withheld: bool| {
+        let withheld = withheld.then_some((WITHHELD, "1"));
+        let child = if required {
+            let env: Vec<_> = withheld.into_iter().chain([(REQUIRE_BODY, "1")]).collect();
+            ExactChild::spawn(ID, &env)
+        } else {
+            ExactChild::spawn_under("env", &["-u", REQUIRE_BODY], ID, withheld.as_slice())
+        };
+        child
+            .unwrap_or_else(|error| panic!("spawn {ID}: {error}"))
+            .finish_observed(Instant::now() + Duration::from_secs(60))
+    };
+    let (outcome, _) = child(true, true);
+    let refusal = format!(
+        "not run where {REQUIRE_BODY} requires the case's body: the premise this case withholds"
+    );
+    assert!(
+        matches!(&outcome, Outcome::Failed { stderr, .. } if stderr.contains(&refusal)),
+        "a `not run` path under {REQUIRE_BODY}: {outcome:?}"
+    );
+    let (outcome, stderr) = child(false, true);
+    assert!(
+        matches!(&outcome, Outcome::Completed { reports } if *reports == [exact_child::entered(ID)])
+            && stderr.contains(&"not run: the premise this case withholds".to_owned()),
+        "control: the same path with {REQUIRE_BODY} unset passes with no report of its body's \
+         end: {outcome:?}, {stderr:?}"
+    );
+    let (outcome, _) = child(true, false);
+    assert!(
+        matches!(&outcome, Outcome::Completed { reports }
+            if *reports == [exact_child::entered(ID), body_ran(ID)]),
+        "control: a body that returns with no `not run` path reports its end under \
+         {REQUIRE_BODY}: {outcome:?}"
+    );
 }

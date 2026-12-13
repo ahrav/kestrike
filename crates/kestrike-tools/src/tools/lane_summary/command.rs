@@ -6,6 +6,7 @@ use std::path::Path;
 use super::NAME;
 use super::report::{Host, command, report};
 use super::scans::{barriers, tag_compare};
+use crate::environ::Environ;
 use crate::text::Text;
 use crate::tools::json_field::document::{Stop, finish};
 
@@ -41,10 +42,11 @@ pub fn answer(args: &[OsString], host: &Host<'_>) -> Result<String, Stop> {
 /// process's environment and the commands of its `PATH` as the summary's surroundings.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let top = Path::new(".");
+    let environ: Environ = std::env::vars_os().collect();
     let host = Host {
         top,
         env: &|name| std::env::var_os(name),
-        run: &|words| command(top, words),
+        run: &|words| command(top, &environ, words),
     };
     finish(NAME, || answer(args, &host))
 }

@@ -36,6 +36,10 @@ const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
+/// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
+const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
+/// The refusal's words for a record whose stored instance ID `instance_id` rejects.
+const UNFORMED_INSTANCE: &str = "a stored instance ID that is empty or malformed";
 
 #[derive(Debug)]
 pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
@@ -43,8 +47,9 @@ pub(crate) struct OwnerLock(pub(crate) bind::OwnerLock);
 #[derive(Debug, Clone)]
 pub(crate) struct Host(pub(crate) bind::Host);
 
+/// `Recorded` holds the volume section of a mappings record beside the whole record it was read from or written in. Two values are equal only where their whole records are, so a record admitted against an earlier `Recorded` is that record in every section.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Recorded(NvmeBinding);
+pub(crate) struct Recorded(NvmeBinding, Mappings);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resolved(Controller);
@@ -332,9 +337,11 @@ fn standing(
     if serial_of(&nvme.volume).as_deref() != Some(nvme.serial.as_str()) {
         return Err("the mappings file records a serial of another volume ID".to_owned());
     }
+    let recorded = Recorded(nvme.clone(), mappings.clone());
     match check {
-        Ok(()) => Ok((Recorded(nvme.clone()), true)),
-        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((Recorded(nvme.clone()), false)),
+        Ok(()) => Ok((recorded, true)),
+        Err(MappingsError::Boot) if boot_id(&mappings.boot) => Ok((recorded, false)),
+        Err(MappingsError::Boot) => Err(format!("the mappings file: {UNFORMED_BOOT}")),
         Err(error) => Err(format!("the mappings file: {error:?}")),
     }
 }
@@ -529,7 +536,7 @@ fn canonical_bdf(bdf: &str) -> bool {
         && (b'0'..=b'7').contains(&bytes[11])
 }
 
-/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
+/// `format_3_serial` requires exactly one line per key in `FORMAT_3_KEYS` and exactly one `=` per line. `instance` has the form `instance_id` accepts and `boot` the form `boot_id` accepts. `wc.modules` is empty or a `;`-separated list whose every entry `bind::WcModule::parse` accepts, and `nvme.original_driver` equals `KERNEL_DRIVER`. It returns
 /// the serial of `nvme.volume`.
 fn format_3_serial(text: &str) -> Result<String, String> {
     let refused = |why: String| format!("the mappings record of format 3: {why}");
@@ -549,8 +556,8 @@ fn format_3_serial(text: &str) -> Result<String, String> {
         given => Err(refused(format!("{}={given}", FORMAT_3_KEYS[at]))),
     };
     valid(0, &|format| format == "3")?;
-    valid(1, &|instance| !instance.is_empty())?;
-    valid(2, &|boot| !boot.is_empty())?;
+    valid(1, &instance_id)?;
+    valid(2, &boot_id)?;
     (3..6).try_for_each(|at| value(at).map(drop))?;
     let listed = |modules: &str| {
         modules
@@ -589,6 +596,12 @@ fn mappings_serial(
 /// format 4 record that `standing` admits or a valid format 3 record. It returns `Err` for every other record.
 pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, |mappings| {
+        if !boot_id(&mappings.boot) {
+            return Err(format!("the mappings record: {UNFORMED_BOOT}"));
+        }
+        if !instance_id(&mappings.instance) {
+            return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
+        }
         standing(mappings, Ok(())).map(|(recorded, _)| recorded.serial().to_owned())
     })
 }
@@ -597,6 +610,9 @@ pub(crate) fn recorded_serial(state: &Path) -> Result<Option<String>, String> {
 fn exercised(mappings: &Mappings) -> Result<String, String> {
     if !boot_id(&mappings.boot) {
         return Err("the mappings record: a stored boot ID that is empty or malformed".to_owned());
+    }
+    if !instance_id(&mappings.instance) {
+        return Err(format!("the mappings record: {UNFORMED_INSTANCE}"));
     }
     let nvme = volume_alone(mappings)?;
     let (held, rule) = match nvme.kind {
@@ -618,6 +634,13 @@ fn exercised(mappings: &Mappings) -> Result<String, String> {
 /// `exercise_serial` is the read ahead of the exercise's `fill` and `check`. It returns `Ok(None)` for a missing mappings record of `state` and `Ok(Some(serial))` for a format 4 record that `exercised` admits or a valid format 3 record. It returns `Err` for every other record.
 pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
+}
+
+pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
+    match Mappings::read_regular(&bind::mappings_path(state)) {
+        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
+        Err(_) => Ok(()),
+    }
 }
 
 pub(crate) fn read_bytes(
@@ -878,7 +901,7 @@ impl Binder {
     ) -> Result<Option<Recorded>, Unbound> {
         let request = request(serial, &manifest.wc, allow_no_iommu);
         match (self.product_at(self.state_dir.clone(), SysfsKernel)).bind(&request) {
-            Ok(mappings) => Ok(mappings.nvme.map(Recorded)),
+            Ok(mappings) => Ok(mappings.nvme.clone().map(|nvme| Recorded(nvme, mappings))),
             Err(error) => Err(Unbound {
                 why: error.to_string(),
                 unrestored: matches!(error, BindError::Unrestored(_)),
@@ -908,9 +931,13 @@ impl Binder {
         serial: &str,
         whole: Option<&Recorded>,
     ) -> Result<Recorded, String> {
+        let state = lock.0.state_dir();
+        if !fs::canonicalize(&self.state_dir).is_ok_and(|own| own == state) {
+            return Err("release: the owner lock is of another state directory".to_owned());
+        }
         let (instance, boot) =
             (self.host.instance_and_boot()).ok_or("release: the host's identity")?;
-        marked(&self.state_dir, &boot).map_err(|blocked| format!("release: {blocked}"))?;
+        marked(state, &boot).map_err(|blocked| format!("release: {blocked}"))?;
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let live = (self.host.shown(serial))
@@ -1023,14 +1050,22 @@ impl Host {
         fs::create_dir_all(proc.join("self")).unwrap();
         fs::write(identity.join("board_asset_tag"), instance).unwrap();
         fs::write(random.join("boot_id"), boot).unwrap();
-        fs::write(proc.join("self/mounts"), "/dev/root / xfs rw 0 0\n").unwrap();
-        Self(bind::Host {
+        let host = Self(bind::Host {
             root: root.to_owned(),
             sys,
             proc,
             dev: root.join("dev"),
             ..bind::Host::system()
-        })
+        });
+        host.mounts("/dev/root / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+        host
+    }
+
+    pub(crate) fn mounts(&self, table: &str) {
+        let records = bind::fixture::mountinfo(table, "/");
+        let task = self.0.proc.join("thread-self");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(task.join("mountinfo"), records).unwrap();
     }
 
     pub(crate) fn proc(&self) -> &Path {
@@ -1209,9 +1244,36 @@ pub(crate) fn filtered(filter: &[libc::sock_filter]) {
 }
 
 pub(crate) use crate::failover::records::Reach;
-pub(crate) use crate::soak::{
-    Draw, Records, Tenancy, begin_replay, draw, format, read_step, window_open,
-};
+use crate::soak::{CLOSED_READS, SoakFailure, Step};
+pub(crate) use crate::soak::{Draw, Records, Tenancy, begin_replay, draw, format, window_open};
+
+/// `read_step` runs the soak's read step and counts in `closed` the consecutive due reads that found the record
+/// window closed. A renewing read resets the count, and a read that is not due leaves it.
+///
+/// # Errors
+///
+/// The soak's read step's errors, and [`SoakFailure::Unrenewed`] at `CLOSED_READS` consecutive closed reads, the
+/// bound at which the soak ends a run whose window stays closed.
+pub(crate) fn read_step<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+    records: &mut Records,
+    closed: &mut u32,
+) -> Result<(), SoakFailure> {
+    let store = match crate::soak::read_step(volume, records)? {
+        Step::Idle => return Ok(()),
+        Step::Renewed => {
+            *closed = 0;
+            return Ok(());
+        }
+        Step::Closed { store } => store,
+    };
+    *closed = closed.saturating_add(1);
+    let reads = *closed;
+    match reads >= CLOSED_READS {
+        true => Err(SoakFailure::Unrenewed { reads, store }),
+        false => Ok(()),
+    }
+}
 
 macro_rules! head_form {
     ($($tokens:tt)*) => {
@@ -1219,3 +1281,6 @@ macro_rules! head_form {
     };
 }
 pub(crate) use head_form;
+
+mod held_log;
+pub(crate) use held_log::HeldLog;

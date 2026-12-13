@@ -27,7 +27,16 @@ fn checks_run_on_the_pushed_commit_not_the_working_tree() {
     fs::write(fx.repo.join(VALIDATOR), STUB).expect("the working copy is written");
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(run.failures(), [contract_command()], "{}", run.stderr);
+    assert_eq!(
+        run.failures(),
+        [format!(
+            "{}: tip {}: incomplete validator output or unexpected exit Some(4)",
+            contract_command(),
+            &head[..12]
+        )],
+        "{}",
+        run.stderr
+    );
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
@@ -97,7 +106,7 @@ fn a_ref_line_with_an_option_as_a_field_exits_2_before_any_git_read() {
     let run = finished(fx.start(&valid));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(trace.exists(), "no Git command started");
-    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
     fx.unset("GIT_TRACE");
     assert_eq!(fx.worktrees(), 1);
 }

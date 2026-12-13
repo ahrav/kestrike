@@ -4,7 +4,7 @@
 //! symlinks, as the program interpreter and the dynamic loader do when
 //! they open the same paths. [`canonical_host`] resolves host path symlinks too.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -301,7 +301,7 @@ pub(super) fn read_host_sized(
 /// `AlreadyExists` when an entry, a dangling symlink included, has the
 /// path; `InvalidInput` for a path with no final name; any failed
 /// resolution of the parent.
-pub fn new_path(path: &Path) -> io::Result<PathBuf> {
+fn new_path(path: &Path) -> io::Result<PathBuf> {
     let absolute = step::call(Step::Open, || std::path::absolute(path))?;
     let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -310,6 +310,66 @@ pub fn new_path(path: &Path) -> io::Result<PathBuf> {
     match step::call(Step::Stat, || resolved.symlink_metadata()) {
         Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(resolved),
+        Err(error) => Err(error),
+    }
+}
+
+/// `Vacant` identifies a name that was vacant when [`vacant_entry`]
+/// looked it up in its parent directory. It holds the handle of that
+/// parent, and [`Vacant::create_dir`] creates the directory relative to
+/// the held parent.
+#[derive(Debug)]
+pub struct Vacant {
+    parent: fs::File,
+    name: CString,
+    path: PathBuf,
+}
+
+impl Vacant {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// [`Vacant::create_dir`] creates the directory relative to the held
+    /// parent.
+    ///
+    /// # Errors
+    ///
+    /// As [`make`].
+    pub fn create_dir(&self) -> io::Result<NewDir> {
+        let label = self.path.display().to_string();
+        let (held, status) = make(&self.parent, &self.name, &label)?;
+        Ok(NewDir {
+            held,
+            identity: (status.dev(), status.ino()),
+        })
+    }
+}
+
+/// [`vacant_entry`] opens the parent of `path` and returns a [`Vacant`]
+/// for the final name in the opened parent.
+pub fn vacant_entry(path: &Path) -> io::Result<Vacant> {
+    let absolute = step::call(Step::Open, || std::path::absolute(path))?;
+    let (Some(above), Some(name)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let nul = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let spelled = CString::new(above.as_os_str().as_encoded_bytes()).map_err(nul)?;
+    let entry = CString::new(name.as_encoded_bytes()).map_err(nul)?;
+    let parent = step::call(Step::Open, || sys::open_dir_nofollow(&spelled))?;
+    let seen = step::call(Step::Stat, || {
+        sys::open_beneath(&parent, &entry, libc::O_PATH | libc::O_NOFOLLOW, 0)
+    });
+    match seen {
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            Err(io::ErrorKind::AlreadyExists.into())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vacant {
+            parent,
+            name: entry,
+            path: lexical(above).join(name),
+        }),
         Err(error) => Err(error),
     }
 }
@@ -390,19 +450,136 @@ pub(crate) fn open_evidence(path: &Path) -> Result<(Opened, std::fs::File), supe
         .map_err(super::Error::Unreadable)
 }
 
-/// The directory handle's permission change clears the inherited set-group-ID bit.
+/// A directory that [`create_dir`] made, held open from the checks of
+/// [`made`] on. The handle keeps the directory's device and inode from
+/// reuse, so the identity names this directory for as long as the value
+/// lives, whatever entry holds its name.
+#[derive(Debug)]
+pub struct NewDir {
+    held: fs::File,
+    identity: (u64, u64),
+}
+
+impl NewDir {
+    /// Device and inode of the held directory.
+    pub fn identity(&self) -> (u64, u64) {
+        self.identity
+    }
+
+    pub fn create_dir(&self, name: &super::Name) -> io::Result<NewDir> {
+        let (held, status) = make(&self.held, name.as_c_str(), name.as_str())?;
+        Ok(NewDir {
+            held,
+            identity: (status.dev(), status.ino()),
+        })
+    }
+
+    pub fn named_by(&self, path: &Path) -> io::Result<bool> {
+        let spelled: PathBuf = path.components().collect();
+        if spelled.file_name().is_none() {
+            return Ok(false);
+        }
+        super::dir::names(&spelled, self.identity)
+    }
+
+    pub fn sync_filesystem(&self) -> io::Result<()> {
+        step::call(Step::Sync, || sys::sync_filesystem(&self.held))
+    }
+}
+
+/// Creates the directory `path` with mode 0700 and returns it held open.
+/// The call opens the path's parent once, with no symlink followed in any
+/// component, and makes and opens the path's last name through that
+/// handle, so the directory it opens is an entry of the directory it
+/// made the name in. [`made`] checks the opened directory's owner, its
+/// mode bits (0700 plus the parent's set-group-ID bit), its default ACL
+/// and its emptiness; the handle's permission change then clears the
+/// inherited set-group-ID bit. A caller that goes on by the path compares
+/// the directory it reaches with [`NewDir::identity`].
 ///
 /// # Errors
 ///
-/// The call returns `AlreadyExists` when an entry has the path.
+/// `InvalidInput` for a path that ends in a slash, whose last name is `.`
+/// or `..`, or that holds a NUL byte; nothing is made.
+/// `ELOOP` when a component of the parent's path is a symlink, and any
+/// other failed open of the parent.
+/// `AlreadyExists` when an entry has the path.
+/// `InvalidData` when [`made`] rejects the opened directory, which the
+/// call leaves unchanged.
 /// A failed open, status query or permission change after creation leaves the new directory in place.
-pub fn create_dir(path: &Path) -> io::Result<()> {
-    step::call(Step::Mkdir, || DirBuilder::new().mode(0o700).create(path))?;
-    let dir = step::call(Step::Open, || {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
+pub fn create_dir(path: &Path) -> io::Result<NewDir> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let (parent, name) = match bytes.iter().rposition(|byte| *byte == b'/') {
+        Some(0) => (&b"/"[..], &bytes[1..]),
+        Some(at) => (&bytes[..at], &bytes[at + 1..]),
+        None => (&b"."[..], bytes),
+    };
+    if name.is_empty() || name == b"." || name == b".." {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("directory path {} has no last name", path.display()),
+        ));
+    }
+    let nul = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let (parent, name) = (
+        CString::new(parent).map_err(nul)?,
+        CString::new(name).map_err(nul)?,
+    );
+    let parent = step::call(Step::Open, || sys::open_dir_nofollow(&parent))?;
+    let (held, status) = make(&parent, &name, &path.display().to_string())?;
+    Ok(NewDir {
+        held,
+        identity: (status.dev(), status.ino()),
+    })
+}
+
+/// Creates the directory `name` in `parent` as [`make`] does and returns
+/// the handle of the directory that passed [`make`]'s checks, as a
+/// directory beneath `parent`'s state directory. A caller that needs the
+/// directory it made uses this handle: a later open of `name` gives
+/// whatever directory holds the name then.
+///
+/// # Errors
+///
+/// `AlreadyExists` when `parent` has an entry `name`, which the call
+/// leaves unchanged. `InvalidData` when [`made`] refuses the opened
+/// directory, which the call leaves unchanged.
+pub(crate) fn create_dir_beneath(
+    parent: &super::Dir,
+    name: &super::Name,
+) -> io::Result<super::Dir> {
+    let (file, status) = make(&parent.file, name.as_c_str(), name.as_str())?;
+    Ok(super::Dir {
+        file,
+        ino: status.ino(),
+        state: parent.state,
+    })
+}
+
+/// Makes the directory `name` in `parent` with mode 0700, opens it
+/// beneath `parent` under the confined resolution, and returns the opened
+/// directory with the status [`made`] read through it.
+///
+/// `mkdirat` reports creation status; the subsequent open resolves `name`
+/// again and supplies the descriptor that [`made`] validates against
+/// `parent`. [`made`] and `created` operate on the same opened directory.
+/// [`made`] checks the parent's attributes as they stand at validation
+/// time. [`made`] also accepts an empty directory of the effective user,
+/// renamed onto `name` between the `mkdirat` and the open, whose mode
+/// bits lie within 0700 and the parent's set-group-ID bit and which
+/// carries a default ACL only when `parent` has one. `label` identifies
+/// the directory in validation errors.
+///
+/// # Errors
+///
+/// `AlreadyExists` when `parent` has an entry `name`; `InvalidData` when
+/// [`made`] refuses the opened directory; any failed creation, open,
+/// status query, listing or permission change.
+fn make(parent: &fs::File, name: &CStr, label: &str) -> io::Result<(fs::File, fs::Metadata)> {
+    step::call(Step::Mkdir, || sys::mkdir(parent, name, 0o700))?;
+    let file = step::call(Step::Open, || {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        sys::open_beneath(parent, name, flags, 0)
     })
     .map_err(|error| {
         io::Error::new(
@@ -410,6 +587,74 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
             format!("directory created; opening it failed: {error}"),
         )
     })?;
+    let status = made(&file, label, parent)?;
+    created(&file)?;
+    Ok((file, status))
+}
+
+/// [`made`] admits `file` as a directory that a `mkdir` with mode 0700 by
+/// this process in `parent` could have just made: the effective user owns
+/// it, its mode bits lie within 0700 and the set-group-ID bit, and it is
+/// empty. [`made`] checks the opened directory through `file` and its
+/// inheritance constraints through `parent`: it admits the set-group-ID
+/// bit only if `parent` has it, and a default ACL on `file` only if
+/// `parent` has one. `label` identifies `file` in validation errors.
+/// [`made`] returns the status it read through `file`.
+///
+/// # Errors
+///
+/// [`made`] returns `InvalidData` with `label` and the property that
+/// failed validation. It adds operation context to status, attribute and
+/// listing errors and preserves their `ErrorKind`.
+fn made(file: &fs::File, label: &str, parent: &fs::File) -> io::Result<fs::Metadata> {
+    let refused = |property: String| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("directory entry {label}: the opened directory {property}"),
+        )
+    };
+    let failed = |reading: &str, error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!("directory created; reading {reading} failed: {error}"),
+        )
+    };
+    let status =
+        step::call(Step::Stat, || file.metadata()).map_err(|error| failed("its status", error))?;
+    if status.uid() != sys::euid() {
+        return Err(refused(format!("has owner {}", status.uid())));
+    }
+    let above = step::call(Step::Stat, || parent.metadata())
+        .map_err(|error| failed("its parent's status", error))?;
+    let admitted = 0o700 | (above.mode() & libc::S_ISGID);
+    let acl = step::call(Step::Stat, || sys::has_default_acl(parent))
+        .map_err(|error| failed("its parent's default ACL", error))?;
+    let mode = status.mode() & 0o7777;
+    if mode & !admitted != 0 {
+        return Err(refused(format!("has mode {mode:04o}")));
+    }
+    if !acl
+        && step::call(Step::Stat, || sys::has_default_acl(file))
+            .map_err(|error| failed("its default ACL", error))?
+    {
+        return Err(refused("has a default ACL".into()));
+    }
+    let mut buffer = vec![0; 4 << 10];
+    loop {
+        let filled = step::call(Step::List, || sys::entries(file, &mut buffer))
+            .map_err(|error| failed("its entries", error))?;
+        if filled == 0 {
+            return Ok(status);
+        }
+        if sys::names(&buffer[..filled]).any(|name| name != b"." && name != b"..") {
+            return Err(refused("holds an entry".into()));
+        }
+    }
+}
+
+/// `created` clears the set-group-ID bit and removes any default ACL from
+/// the directory held by `dir`.
+fn created(dir: &fs::File) -> io::Result<()> {
     let mode = step::call(Step::Stat, || dir.metadata())
         .map_err(|error| {
             io::Error::new(
@@ -429,7 +674,7 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
             format!("directory created; setting its mode failed: {error}"),
         )
     })?;
-    step::call(Step::Chmod, || sys::clear_default_acl(&dir)).map_err(|error| {
+    step::call(Step::Chmod, || sys::clear_default_acl(dir)).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("directory created; clearing its default ACL failed: {error}"),
@@ -485,34 +730,6 @@ pub fn create_dirs(path: &Path) -> io::Result<()> {
         })?;
     }
     Ok(())
-}
-
-/// Removes the empty directory `path` and makes the removal durable with
-/// its parent's `fsync`.
-///
-/// # Errors
-///
-/// `DirectoryNotEmpty` when it holds an entry; any failed removal or
-/// `fsync`.
-pub fn remove_dir(path: &Path) -> io::Result<()> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    let parent = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    let name = CString::new(name.as_encoded_bytes())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let parent = step::call(Step::Open, || {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(parent)
-    })?;
-    step::call(Step::Unlink, || sys::rmdir(&parent, &name))?;
-    step::call(Step::Sync, || parent.sync_all())
 }
 
 /// Resolves an existing host path to its absolute canonical path for a worker
@@ -638,13 +855,6 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     step::call(Step::Sync, || parent.sync_all())
 }
 
-/// Syncs pending changes across the filesystem containing host path
-/// `path`, including changes outside the subtree rooted at `path`.
-pub fn sync_filesystem_host(path: &Path) -> io::Result<()> {
-    let opened = step::call(Step::Open, || fs::File::open(path))?;
-    step::call(Step::Sync, || crate::sys::sync_filesystem(&opened))
-}
-
 /// Removes the file at host path `path` when one is there.
 ///
 /// # Errors
@@ -658,16 +868,127 @@ pub fn remove_host(path: &Path) -> io::Result<()> {
 }
 
 /// Removes the directory tree at host path `path` and unlinks each symlink
-/// in the tree. A missing `path` counts as removed.
+/// in the tree. A missing `path` counts as removed, as does an entry that
+/// another process removes during the walk.
+///
+/// # Errors
+///
+/// `ENOTDIR` when `path` names a file that is neither a directory nor a
+/// symlink; the file stays.
+/// `EXDEV` when `path` or a directory of the tree is a mount point; the
+/// entries behind the mount stay.
+/// An error of kind `Other` when the tree descends more than
+/// [`TREE_DEPTH`] directory levels below `path`.
+/// Entries removed before a failure stay removed.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
-    match step::call(Step::Unlink, || fs::remove_dir_all(path)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+    step::call(Step::Unlink, || removed(path))
+}
+
+/// The most directory levels [`remove_tree`] descends below its path.
+const TREE_DEPTH: usize = 256;
+
+fn removed(path: &Path) -> io::Result<()> {
+    let above = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| CString::new(name.as_encoded_bytes()).ok())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let parent = match fs::File::open(above) {
+        Err(error) if absent(&error) => return Ok(()),
+        parent => parent?,
+    };
+    let kind = match sys::open_beneath(&parent, &name, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+        Err(error) if absent(&error) => return Ok(()),
+        top => top?.metadata()?.file_type(),
+    };
+    if !kind.is_dir() && !kind.is_symlink() {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
     }
+    remove_entry(&parent, &name, TREE_DEPTH + 1)
+}
+
+fn remove_entry(parent: &fs::File, name: &CStr, depth: usize) -> io::Result<()> {
+    let gone = |result: io::Result<()>| match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    match sys::unlink(parent, name) {
+        Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {}
+        result => return gone(result),
+    }
+    if depth == 0 {
+        return Err(io::Error::other(format!(
+            "the tree is deeper than the {TREE_DEPTH} levels a removal descends"
+        )));
+    }
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir = match sys::open_beneath(parent, name, flags, 0) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        dir => dir?,
+    };
+    let mut entries = Vec::new();
+    let mut buffer = vec![0; 32 << 10];
+    loop {
+        // `getdents64` returns `ENOENT` for a directory removed while held.
+        let filled = match sys::entries(&dir, &mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            filled => filled?,
+        };
+        if filled == 0 {
+            break;
+        }
+        for entry in sys::names(&buffer[..filled]).filter(|&name| name != b"." && name != b"..") {
+            entries.push(CString::new(entry).map_err(io::Error::other)?);
+        }
+    }
+    for entry in entries {
+        remove_entry(&dir, &entry, depth - 1)?;
+    }
+    gone(sys::rmdir(parent, name))
 }
 
 pub fn rename_host(from: &Path, to: &Path) -> io::Result<()> {
     step::call(Step::Rename, || fs::rename(from, to))
+}
+
+/// [`HeldDir::moved`] and [`HeldDir::exchanged`] resolve entry names
+/// relative to the open directory.
+#[derive(Debug)]
+pub struct HeldDir(fs::File);
+
+impl HeldDir {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let open = || OpenOptions::new().read(true).custom_flags(flags).open(path);
+        step::call(Step::Open, open).map(Self)
+    }
+
+    /// Moves entry `from` to the vacant name `to`.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `to` names an entry; both entries stay.
+    pub fn moved(&self, from: &super::Name, to: &super::Name) -> io::Result<()> {
+        let (from, to) = (from.as_c_str(), to.as_c_str());
+        step::call(Step::Rename, || {
+            sys::rename(&self.0, from, &self.0, to, true)
+        })
+    }
+
+    pub fn exchanged(&self, first: &super::Name, second: &super::Name) -> io::Result<()> {
+        let (first, second) = (first.as_c_str(), second.as_c_str());
+        step::call(Step::Rename, || sys::exchange(&self.0, first, second))
+    }
+}
+
+/// Returns whether `path` names the directory with the given
+/// `(device, inode)` identity.
+pub fn named_host(path: &Path, identity: (u64, u64)) -> io::Result<bool> {
+    super::dir::names(path, identity)
 }
 
 /// Whether host path `path` names an entry, a dangling symlink included.

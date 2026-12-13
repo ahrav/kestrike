@@ -17,7 +17,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const WITHIN: Duration = Duration::from_secs(300);
-const WORDS: [&str; 12] = [
+const WORDS: [&str; 13] = [
     "trees",
     "identity",
     "judge",
@@ -30,6 +30,7 @@ const WORDS: [&str; 12] = [
     "blocked-cases",
     "outcomes",
     "properties",
+    "sources",
 ];
 const RUN_VARIABLES: [&str; 4] = [
     "GITHUB_RUN_ID",
@@ -126,7 +127,7 @@ fn last_line(text: &str) -> &str {
 }
 
 #[test]
-fn help_names_the_twelve_words_with_nothing_on_standard_error() {
+fn help_names_the_thirteen_words_with_nothing_on_standard_error() {
     let ended = ran(&["-h"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
     let listed = format!("{{{}}}", WORDS.join(","));
@@ -134,7 +135,7 @@ fn help_names_the_twelve_words_with_nothing_on_standard_error() {
 }
 
 #[test]
-fn a_word_outside_the_twelve_and_a_word_without_its_arguments_exit_2() {
+fn a_word_outside_the_thirteen_and_a_word_without_its_arguments_exit_2() {
     let rows = [
         (
             vec!["frobnicate"],
@@ -160,6 +161,14 @@ fn a_word_outside_the_twelve_and_a_word_without_its_arguments_exit_2() {
         (
             vec!["judge"],
             "judge-quint: error: judge needs its arguments; see the usage",
+        ),
+        (
+            vec!["sources"],
+            "judge-quint: error: sources needs --revision",
+        ),
+        (
+            vec!["sources", "--shard", "0", "--revision", ""],
+            "judge-quint: error: --shard selects a shard, names its artifact or records its producer identity",
         ),
         (
             vec!["shard", "--shard", "2"],
@@ -188,6 +197,45 @@ fn a_word_outside_the_twelve_and_a_word_without_its_arguments_exit_2() {
             ended.err
         );
     }
+}
+
+#[test]
+fn sources_passes_a_clean_checkout_with_nothing_printed_and_refuses_at_exit_2_with_one_line() {
+    let scratch = Scratch::new();
+    let isolated = [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ];
+    let mut init = Command::new("git");
+    init.arg("-C")
+        .arg(&scratch.0)
+        .args(["init", "--quiet", "--template="])
+        .envs(isolated);
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            init.env_remove(name);
+        }
+    }
+    let made = init.output().expect("git starts");
+    assert!(made.status.success(), "{made:?}");
+    let args = ["sources", "--revision", ""];
+    let ended = ran_at(&scratch.0, &args, &isolated);
+    assert_eq!(
+        (ended.code, ended.out.as_str(), ended.err.as_str()),
+        (Some(0), "", "")
+    );
+    fs::create_dir(scratch.0.join("scripts")).expect("the directory is made");
+    fs::write(scratch.0.join("scripts/tool.sh"), "").expect("the file is written");
+    let ended = ran_at(&scratch.0, &args, &isolated);
+    assert_eq!(
+        (ended.code, ended.out.as_str(), ended.err.as_str()),
+        (
+            Some(2),
+            "",
+            "judge-quint: the sources the Quint lane builds differ from the commit: ?? \
+             scripts/tool.sh\n"
+        )
+    );
 }
 
 #[test]
@@ -808,7 +856,12 @@ fn the_lane_and_the_workflows_join_start_the_tool_for_each_of_the_judges_words()
         .filter_map(|line| line.split_once("bash scripts/tool.sh judge-quint "))
         .filter_map(|(_, rest)| rest.split_whitespace().next())
         .collect();
-    assert_eq!(starts, ["trees", "judge", "artifact", "shard", "identity"]);
+    assert_eq!(
+        starts,
+        [
+            "trees", "judge", "artifact", "shard", "identity", "sources", "sources"
+        ]
+    );
     let workflow = fs::read_to_string(tree().join(".github/workflows/agent-checks.yml"))
         .expect("the workflow reads");
     assert!(workflow.contains(

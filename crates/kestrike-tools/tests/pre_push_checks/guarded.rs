@@ -69,7 +69,15 @@ fn a_chaos_record_with_an_account_number_fails_the_push() {
     let head = fx.commit(&files);
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, super::chaos_checks::JUDGES_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [
+            CONTRACT_CHECK,
+            CONTRACT_CHECK,
+            super::chaos_checks::JUDGES_RUN,
+            super::chaos_checks::JUDGES_RUN
+        ]
+    );
     for (path, _, shown) in refused {
         assert_eq!(
             run.stderr.matches(&failed(shown, &head, REFUSED)).count(),
@@ -298,7 +306,7 @@ fn a_chaos_change_reads_every_record_of_the_tip_from_any_directory() {
         &[],
     ));
     assert_eq!(run.code, Some(1), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK]);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
     let line = failed("chaos/runs/old/run.json", &head, REFUSED);
     assert!(run.stderr.contains(&line), "{line}: {}", run.stderr);
 }

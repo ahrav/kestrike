@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 
 use crate::exit::Sim;
 use crate::record::Held;
@@ -109,8 +110,11 @@ pub enum Error {
     /// The build or a probe before the build failed, exit 3.
     Build(String),
     /// A build input or output changed or vanished, a closing checkout probe failed,
-    /// output creation or removal failed, or publication or its verification failed, exit 4.
+    /// output creation failed, or publication or its verification failed, exit 4.
     Incomplete(String),
+    /// The store refused to open the output directory; the directory's
+    /// path accompanies the refusal.
+    Refused(PathBuf, Refusal),
     /// The archive's store failed to open for a reason other than a
     /// refusal, or failed after it opened, exit 4; the output directory
     /// stays in place.
@@ -123,6 +127,7 @@ impl Error {
         match self {
             Self::Interrupted(_) => Sim::Interrupted,
             Self::Invalid(invalid) => invalid.exit(false),
+            Self::Refused(..) => Sim::Rejected,
             Self::Build(_) => Sim::BuildFailure,
             Self::Incomplete(_) | Self::Store(_) => Sim::Incomplete,
         }
@@ -182,6 +187,11 @@ impl fmt::Display for Error {
             Self::Invalid(invalid) => invalid.fmt(f),
             Self::Build(why) => write!(f, "build failure: {why}"),
             Self::Incomplete(why) => write!(f, "incomplete archive: {why}"),
+            Self::Refused(output, refusal) => write!(
+                f,
+                "the output {} is refused and stays in place: {refusal:?}",
+                output.display()
+            ),
             Self::Store(error) => error.fmt(f),
         }
     }

@@ -441,6 +441,9 @@ fn command(
 }
 
 /// A recorded signal takes precedence over exit 120 from a failed standard-stream write or flush.
+///
+/// The caller is the only waiter for the Java children a run starts and keeps SIGCHLD waitable
+/// until `run` returns, the premise `run_case` of `tla_check/run.rs` states.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     run_at(
         top,

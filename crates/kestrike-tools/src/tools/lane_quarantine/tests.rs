@@ -68,9 +68,11 @@ fn another_count_of_operands_is_refused_with_the_usage() {
 fn a_started_command_reads_the_end_of_input() {
     use crate::tools::json_field::replay_support::rerun_with_open_input;
 
-    let name = "tools::lane_quarantine::tests::a_started_command_reads_the_end_of_input";
-    if let Some(passed) = rerun_with_open_input(name) {
-        assert!(passed, "the command waited on the lane's standard input");
+    let name = "a_started_command_reads_the_end_of_input";
+    if let Some(second) = rerun_with_open_input(module_path!(), name) {
+        if let Err(report) = second {
+            panic!("{report}");
+        }
         return;
     }
     let words = ["/bin/sh", "-c", "read -r line; echo $?"].map(OsString::from);
@@ -83,4 +85,39 @@ fn a_started_command_reads_the_end_of_input() {
         let ended = started(Path::new("."), &start, None).expect("the shell starts");
         assert_eq!((ended.code, ended.stdout.as_slice()), (0, &b"1\n"[..]));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_node_named_unknown_gives_the_heading_an_empty_word() {
+    use std::os::unix::process::CommandExt;
+
+    const START: &str = "KESTRIKE_TOOLS_QUARANTINE_NAMES";
+    const NAME: &str = "a_node_named_unknown_gives_the_heading_an_empty_word";
+    if crate::restart::started_again(START).is_some() {
+        let held = std::fs::read_to_string("/proc/sys/kernel/hostname");
+        assert_eq!(held.expect("the node name reads"), "unknown\n");
+        let (node, machine) = super::host::names().expect("uname answers");
+        let kernel = crate::hardware_host::Kernel::read().expect("the kernel's values read");
+        assert_eq!(node, "");
+        assert_eq!(&machine, kernel.machine());
+        assert_ne!(machine, "");
+        return;
+    }
+    let executable = std::env::current_exe().expect("the test executable");
+    let mut role = std::process::Command::new(executable);
+    // SAFETY: `pre_exec` runs the hook in the forked child before `exec`; the hook must use only
+    // async-signal-safe operations.
+    unsafe {
+        role.pre_exec(|| {
+            const NODE: &[u8] = b"unknown";
+            if libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS) != 0
+                || libc::sethostname(NODE.as_ptr().cast(), NODE.len()) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    crate::restart::rerun(role, module_path!(), NAME, START);
 }

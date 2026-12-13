@@ -1423,6 +1423,13 @@ impl Config {
         matches!(self.profile, Profile::Hostile(of, _) if of == plant)
     }
 
+    fn admits(&self) -> Result<(), bounds::Refused> {
+        let mut started = self.shape;
+        let wide = self.scenario.repairs() && self.planted(Plant::WideCap);
+        started.reconcilers = started.reconcilers.saturating_add(u8::from(wide));
+        self.scenario.admits(&started)
+    }
+
     fn planted_at(&self, plant: Plant, at: usize) -> bool {
         self.profile == Profile::Hostile(plant, at as u32)
     }
@@ -2360,10 +2367,7 @@ fn play_within(
     config.shape.check().map_err(Stopped::Shape)?;
     bounds::tenures(config.slots()).map_err(Stopped::Shape)?;
     bounds::requests(config.requests).map_err(Stopped::Shape)?;
-    config
-        .scenario
-        .admits(&config.shape)
-        .map_err(Stopped::Shape)?;
+    config.admits().map_err(Stopped::Shape)?;
     // Each owner of a host scenario acknowledges an INVALIDATE of object 1, and a GET draws among the others. In the
     // drawn cycles each return of a shard also acknowledges an INVALIDATE of an object of its own, and the next
     // recovery's sweep or a GET needs an object outside them: `cycles::objects` covers every return the slot ledger

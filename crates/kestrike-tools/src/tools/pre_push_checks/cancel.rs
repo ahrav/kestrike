@@ -9,7 +9,9 @@
 //! SIGKILL, and the reap comes last. Off Linux a process that a member forks while the group's SIGKILL is
 //! delivered can run on. A
 //! leader already reaped gets no signal. A row's `cargo` stays unreaped behind its SIGKILL: [`kept`] polls
-//! for its end for at most [`KILL_WAIT`] and reports a leader that still runs then as not stopped. [`install`] sets SIGCHLD to its default disposition
+//! for its end for at most [`KILL_WAIT`] and reports a leader that still runs then as not stopped.
+//! [`comparison`] polls its leader to the same bound and reaps it after its exit. [`install`] sets
+//! SIGCHLD to its default disposition
 //! before the tool starts any child, so the kernel keeps each ended child until the tool reaps it.
 //!
 //! [`install`] blocks [`SIGNALS`] while it registers their handlers. Unblocking [`SIGNALS`] permits
@@ -36,11 +38,13 @@ const SIGNALS: [i32; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQ
 
 const GROUP_WAIT: Duration = Duration::from_secs(1);
 
-/// The longest [`kept`] polls behind its SIGKILL for the leader's end: ten seconds. A process ends on
+/// The longest [`kept`] and [`comparison`] poll behind a SIGKILL for the leader's end: ten seconds. A
+/// process ends on
 /// SIGKILL when it next leaves the kernel, within milliseconds on an idle host, and ten seconds cover a
 /// host whose load delays that by seconds. A leader held in an uninterruptible kernel wait, as on a file
 /// system whose server gives no answer, ends only when that wait does, which no bound of the tool's
-/// covers: at this bound [`kept`] returns [`Unwaited::Unstopped`] and the person who interrupted the push
+/// covers: at this bound [`kept`] and [`comparison`] return [`Unwaited::Unstopped`] and the
+/// person who interrupted the push
 /// has the prompt back.
 const KILL_WAIT: Duration = Duration::from_secs(10);
 
@@ -118,9 +122,11 @@ fn code(signal: i32) -> u8 {
 /// Why a check gave no exit status.
 pub(super) enum Unwaited {
     /// On a recorded signal, `wait` sent SIGKILL to the check's group and leader, then reaped the leader,
-    /// and [`kept`] sent both and then saw the leader's end; the field is the exit code.
+    /// [`kept`] sent both and then saw the leader's end, and [`comparison`] sent
+    /// both, saw the leader's end and reaped it; the field is the exit code.
     Cancelled(u8),
-    /// The SIGKILL or the wait behind it failed, or the wait of [`kept`] reached [`KILL_WAIT`], so the
+    /// The SIGKILL or the wait behind it failed, or the wait of [`kept`] or of [`comparison`] reached
+    /// [`KILL_WAIT`], so the
     /// check's group may still run and its leader may stand unreaped. The fields are the exit code,
     /// `128 + n` for a recorded signal and 1 for a stop that followed a failed probe with no signal
     /// recorded, and the error, which then names the probe's failure before the stop's.
@@ -172,13 +178,14 @@ fn killed(target: Target<'_>) -> io::Result<()> {
 }
 
 /// `kept_by` is [`kept`] with `probe` in place of [`state`], `kill` in place of the two SIGKILLs, and a
-/// clock that `clock` starts once the leader's SIGKILL is sent.
-fn kept_by<C: Clock>(
+/// clock that `clock` starts once the leader's SIGKILL is sent. It returns what `probe` reads of the
+/// ended leader.
+fn kept_by<T, C: Clock>(
     child: &mut Child,
-    probe: impl Fn(&Child) -> io::Result<Option<bool>>,
+    probe: impl Fn(&Child) -> io::Result<Option<T>>,
     kill: impl Fn(Target<'_>) -> io::Result<()>,
     clock: impl Fn() -> C,
-) -> Result<bool, Unwaited> {
+) -> Result<T, Unwaited> {
     let stop = |child: &mut Child, exited: bool| {
         halt(child, exited, &kill, |child| {
             within(child, &probe, KILL_WAIT, &mut clock())
@@ -295,6 +302,11 @@ fn ended(child: &Child) -> io::Result<bool> {
 /// neither blocks nor reaps. A poll that a signal interrupts reads as a child that runs, so the
 /// caller reads its deadline before the next poll.
 fn state(child: &Child) -> io::Result<Option<bool>> {
+    Ok(status(child)?.map(|code| code == 0))
+}
+
+/// The exit code or negated signal of a waitable leader. The probe preserves its process ID.
+fn status(child: &Child) -> io::Result<Option<i32>> {
     let pid = libc::id_t::from(child.id());
     // SAFETY: `info` is a zeroed `siginfo_t` that outlives the call; `waitid` writes it only where a
     // child changed state, so a zero `si_signo` reads as no change.
@@ -314,7 +326,11 @@ fn state(child: &Child) -> io::Result<Option<bool>> {
         }
         // SAFETY: `waitid` filled `info` for a child that ended, so its status field is set.
         let status = unsafe { info.si_status() };
-        return Ok(Some(info.si_code == libc::CLD_EXITED && status == 0));
+        return Ok(Some(if info.si_code == libc::CLD_EXITED {
+            status
+        } else {
+            -status
+        }));
     }
     let error = io::Error::last_os_error();
     if error.kind() == io::ErrorKind::Interrupted {
@@ -344,6 +360,55 @@ fn terminal(code: libc::c_int) -> bool {
 /// `killpg` fails otherwise, or the kill or the reap of the leader fails; the first error is returned.
 pub(super) fn stop(child: &mut Child, exited: bool) -> io::Result<()> {
     halt(child, exited, killed, |child| child.wait().map(drop))
+}
+
+/// `comparison` reads a comparison leader's exit while its PID is reserved, then sends SIGKILL to
+/// that leader and its group, reaps the leader and returns its exit code or negated signal. After
+/// the reap, the system may reuse the leader's PID. On a recorded signal, `comparison` sends both
+/// SIGKILLs and polls for up to [`KILL_WAIT`]. It reaps the leader if the poll observes its exit.
+///
+/// # Errors
+///
+/// `comparison` returns [`Unwaited::Cancelled`] when it reaps the leader in response to a recorded
+/// signal. It returns [`Unwaited::Unstopped`] when the leader still runs [`KILL_WAIT`] after its
+/// SIGKILL, which leaves the leader unreaped, and when a SIGKILL, a poll or the reap fails; the
+/// code is 1 when the failure follows the leader's own exit. It returns [`Unwaited::Failed`] as
+/// [`kept`] does.
+pub(super) fn comparison(child: &mut Child) -> Result<i32, Unwaited> {
+    comparison_by(child, status, killed, || Monotonic(Instant::now()))
+}
+
+/// After the leader's SIGKILL, `clock` starts the [`KILL_WAIT`] deadline for polling the leader's
+/// exit. A leader that `probe` reports as running at that deadline stays unreaped.
+fn comparison_by<C: Clock>(
+    child: &mut Child,
+    probe: impl Fn(&Child) -> io::Result<Option<i32>>,
+    kill: impl Fn(Target<'_>) -> io::Result<()>,
+    clock: impl Fn() -> C,
+) -> Result<i32, Unwaited> {
+    let stop = |child: &mut Child, exited: bool| {
+        halt(child, exited, &kill, |child| {
+            within(child, &probe, KILL_WAIT, &mut clock())?;
+            child.wait().map(drop)
+        })
+    };
+    let code = watched(child, &probe, || true, stop)?;
+    stop(child, true).map_err(|error| Unwaited::Unstopped(1, error))?;
+    Ok(code)
+}
+
+/// `kept_comparison` reads a comparison leader's exit as [`comparison`] does and sends SIGKILL to
+/// its group and to the leader, and leaves the leader unreaped as [`kept`] does. The leader's
+/// process id therefore names the leader and its group until [`lingering`] reaps the leader.
+///
+/// # Errors
+///
+/// Those of [`kept`], and [`Unwaited::Unstopped`] with the code 1 where a SIGKILL behind the
+/// leader's exit returns an error that [`halt`] propagates.
+pub(super) fn kept_comparison(child: &mut Child) -> Result<i32, Unwaited> {
+    let code = kept_by(child, status, killed, || Monotonic(Instant::now()))?;
+    halt(child, true, killed, |_| Ok(())).map_err(|error| Unwaited::Unstopped(1, error))?;
+    Ok(code)
 }
 
 fn signal_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {

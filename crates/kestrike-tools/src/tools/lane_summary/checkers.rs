@@ -185,15 +185,19 @@ fn kani(summary: &Summary<'_>, result: &Value, out: &mut String) -> Result<(), S
     let mut slowest = Vec::new();
     for (place, member) in listed.iter().enumerate() {
         let seconds = Number::of(members(&member.1, &["seconds"])?, "a harness's seconds")?;
-        slowest.push((seconds, place, member));
+        let unordered = matches!(seconds, Number::Real(real) if real.is_nan());
+        slowest.push((unordered, seconds, place, member));
     }
-    // A stable sort by the seconds, largest first: equal seconds keep the report's order.
+    // A total order: numbers first, largest first, then `NaN`; ties keep the report's order.
     slowest.sort_by(|left, right| {
-        super::values::order(&right.0, &left.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(left.1.cmp(&right.1))
+        left.0
+            .cmp(&right.0)
+            .then_with(|| {
+                super::values::order(&right.1, &left.1).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then(left.2.cmp(&right.2))
     });
-    for (seconds, _, (name, counts)) in slowest.into_iter().take(10) {
+    for (_, seconds, _, (name, counts)) in slowest.into_iter().take(10) {
         let (checks, covers) = (at(counts, "checks")?, at(counts, "covers")?);
         let took = seconds.fixed(1)?;
         line(

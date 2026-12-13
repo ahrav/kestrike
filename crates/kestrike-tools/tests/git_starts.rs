@@ -74,6 +74,10 @@ const MAKERS: &[(&str, &str)] = &[
     // These name their program by a path: one `host_stop::find` selected, the test executable's
     // own, or a fixed one.
     (
+        "src/heap.rs",
+        "a_refused_nested_retry_scope_leaves_the_outer_scope_as_it_stood",
+    ),
+    (
         "src/hit_gate/replay_support.rs",
         "every_recorded_seam_row_is_used",
     ),

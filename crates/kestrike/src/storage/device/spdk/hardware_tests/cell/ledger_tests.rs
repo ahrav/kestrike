@@ -5,8 +5,8 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use super::binding::{RecordStep, SCRIPT, Script, Scripted, spawn_quiet};
 use super::ledger::{
     BOUNDS, Book, Bounds, CHANGED, FAILED_SYNCS, FAULT, Fault, Header, LEDGER, LEFT, LINKED,
-    LOOKED, Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, REREAD, SCANNED, TAKEN,
-    Unread, WRITTEN, lock_refusal, refusal, streamed,
+    LOOKED, Ledger, MAX_LEDGER, MEMORY, MOVED, RENAMED, REPAIR_SYNCS, REREAD, RESIZED, SCANNED,
+    TAKEN, Unread, WRITTEN, lock_refusal, refusal, streamed,
 };
 use super::ops::Op;
 use super::owner_tests::{Scratch, scripted};
@@ -207,6 +207,7 @@ fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
     let refused = book.append(Op::Fill, 3, 1, SESSION).unwrap_err();
     assert!(refused.contains("past its size"), "{refused}");
     assert_eq!(std::fs::read(&path).unwrap(), b"");
+    file().set_len(MAX_LEDGER - 100).unwrap();
     let mut book = Book::unlocked(file(), &path, 12, MAX_LEDGER - 100);
     assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
     assert!(
@@ -315,22 +316,19 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
         session: SESSION,
     };
     let row = serde_json::to_string(&line).unwrap().len() as u64 + 1;
+    let size = Err("the line would take the ledger past its size".to_owned());
     let mut over = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
-    assert!(over.append(Op::Fill, 3, 1, SESSION).is_err());
+    assert_eq!(over.append(Op::Fill, 3, 1, SESSION), size);
     assert_eq!(
         std::fs::read(&path).unwrap(),
         b"",
         "the refusal writes nothing"
     );
-    assert_eq!(
-        over.append(Op::Fill, 3, 1, SESSION)
-            .map(|line| line.seq)
-            .ok(),
-        None
-    );
+    assert_eq!(over.append(Op::Fill, 3, 1, SESSION), size);
+    file().set_len(MAX_LEDGER - row).unwrap();
     let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
-    assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_LEDGER);
 }
 
 #[test]
@@ -356,12 +354,21 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     let size = "the line would take the ledger past its size";
     let short = Book::unlocked(file(), &path, 12, MAX_LEDGER - row + 1);
     assert_eq!(short.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
+    assert_eq!(std::fs::read(&path).unwrap(), b"", "a book one byte short");
+    file().set_len(MAX_LEDGER - row).unwrap();
+    let ahead = planted(&path);
+    let blocks = std::fs::metadata(&path).unwrap().blocks();
     let mut exact = Book::unlocked(file(), &path, 12, MAX_LEDGER - row);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Ok(()));
+    let unwritten = std::fs::metadata(&path).unwrap();
     assert_eq!(
-        std::fs::read(&path).unwrap(),
-        b"",
-        "a book one byte short and a book with exactly the room"
+        (
+            unwritten.len(),
+            unwritten.blocks(),
+            unwritten.modified().unwrap()
+        ),
+        (MAX_LEDGER - row, blocks, ahead),
+        "a book with exactly the room: the file keeps its length, its blocks and its modification time"
     );
     for (op, key, version) in [(Op::Get, 3, 1), (Op::Fill, 12, 1), (Op::Fill, 3, 0)] {
         let asked = exact.room(op, key, version, SESSION).unwrap_err();
@@ -369,8 +376,9 @@ fn a_books_room_for_a_row_is_read_with_the_ledgers_bytes_unchanged() {
     }
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
     assert_eq!(exact.room(Op::Fill, 3, 1, SESSION), Err(size.to_owned()));
-    assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_LEDGER);
 
+    file().set_len(row).unwrap();
     let mut roomy = Book::unlocked(file(), &path, 12, row);
     assert_eq!(roomy.append(Op::Fill, 4, 1, SESSION + 2).unwrap().seq, 0);
     assert_eq!(roomy.room(Op::Fill, 5, 1, SESSION + 2), Ok(()));
@@ -1324,6 +1332,25 @@ fn the_ledgers_reader_retries_an_interrupted_read_and_returns_any_other_read_err
     assert_eq!(refusal(Unread::Header), "the ledger holds no header line");
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    Read,
+    FirstLookup,
+    Rereads,
+    LastLookup,
+}
+
+impl At {
+    fn plant(self, hook: Box<dyn FnOnce()>) {
+        match self {
+            Self::Read => SCANNED.set(Some(hook)),
+            Self::FirstLookup => LOOKED.set(Some(hook)),
+            Self::Rereads => REREAD.set(Some(hook)),
+            Self::LastLookup => REREAD.set(Some(Box::new(move || LOOKED.set(Some(hook))))),
+        }
+    }
+}
+
 fn torn_behind_one_row(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>) {
     let path = dir.join(LEDGER);
     let mut book = Book::create(dir, &header()).unwrap();
@@ -1540,6 +1567,66 @@ fn a_held_book_refuses_room_and_append_where_the_ledgers_name_is_unread() {
         1,
         "the refusal leaves the book usable"
     );
+}
+
+#[test]
+fn a_held_book_refuses_room_and_append_while_its_file_is_of_another_length_than_its_rows_left() {
+    let _quiet = spawn_quiet();
+    const ROW: &[u8] =
+        b"{\"seq\":1,\"op\":\"fill\",\"key\":9,\"version\":1,\"session\":12884901890}\n";
+    type Change = fn(&std::fs::File, u64);
+    let changes: [(&str, Change); 4] = [
+        ("one whole row more", |other, len| {
+            other.write_all_at(ROW, len).unwrap()
+        }),
+        ("one byte more", |other, len| {
+            other.write_all_at(b"x", len).unwrap()
+        }),
+        ("one byte less", |other, len| {
+            other.set_len(len - 1).unwrap()
+        }),
+        ("no byte", |other, _| other.set_len(0).unwrap()),
+    ];
+    for (change, changed) in changes {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(LEDGER);
+        let mut book = Book::create(&dir, &header()).unwrap();
+        assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+        let standing = std::fs::read(&path).unwrap();
+        let len = standing.len() as u64;
+        let other = OpenOptions::new().write(true).open(&path).unwrap();
+        changed(&other, len);
+        let stood = std::fs::read(&path).unwrap();
+        assert_ne!(stood, standing, "{change}");
+        assert_eq!(
+            book.room(Op::Fill, 4, 1, SESSION),
+            Err(RESIZED.to_owned()),
+            "{change}"
+        );
+        assert_eq!(
+            book.append(Op::Fill, 4, 1, SESSION),
+            Err(RESIZED.to_owned()),
+            "{change}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            stood,
+            "{change}: the refusal writes nothing at the book's offset"
+        );
+        other.set_len(len).unwrap();
+        other.write_all_at(&standing, 0).unwrap();
+        assert_eq!(book.room(Op::Fill, 4, 1, SESSION), Ok(()), "{change}");
+        assert_eq!(
+            book.append(Op::Fill, 4, 1, SESSION).unwrap().seq,
+            1,
+            "{change}: the refusal leaves the book usable once its file is of the book's length"
+        );
+        let appended = std::fs::read(&path).unwrap();
+        assert!(appended.starts_with(&standing) && appended.len() > standing.len());
+        assert!(appended.ends_with(b"\"key\":4,\"version\":1,\"session\":12884901890}\n"));
+    }
 }
 
 #[test]
@@ -1837,23 +1924,33 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
     let stands = |tail: &str| [whole.as_slice(), tail.as_bytes()].concat();
     let fed = format!("{row}\n");
     let cases = [
-        (stands(&row), row.len(), "a line feed added behind the tail"),
+        (
+            stands(&row),
+            row.len(),
+            true,
+            "a line feed added behind the tail",
+        ),
         (
             stands(&format!("{row} ")),
             row.len(),
+            false,
             "the tail's last byte",
         ),
-        (whole.clone(), 0, "a whole row behind a whole ledger"),
+        (whole.clone(), 0, true, "a whole row behind a whole ledger"),
     ];
-    let behind = |at: &'static str| (cases.iter()).map(move |case| (at, case));
-    let lengthened =
-        |at: &'static str| behind(at).filter(|(_, (_, _, what))| *what != "the tail's last byte");
-    let rows = behind("its read")
-        .chain(behind("its first lookup"))
-        .chain(lengthened("its rereads"))
-        .chain(lengthened("its last lookup"));
-    for (at, (standing, kept, what)) in rows {
-        let what = format!("behind {at}, {what}");
+    let behind = |at: At| (cases.iter()).map(move |case| (at, case));
+    let lengthened = |at: At| behind(at).filter(|(_, (_, _, longer, _))| *longer);
+    let rows = behind(At::Read)
+        .chain(behind(At::FirstLookup))
+        .chain(lengthened(At::Rereads))
+        .chain(lengthened(At::LastLookup));
+    for (at, (standing, kept, longer, what)) in rows {
+        let what = format!("behind {at:?}, {what}");
+        assert_eq!(
+            *longer,
+            standing.len() < stands(&fed).len(),
+            "{what}: the row's writer lengthens the ledger"
+        );
         std::fs::write(&path, standing).unwrap();
         let more = fed[*kept..].to_owned();
         let at_byte = (whole.len() + kept) as u64;
@@ -1866,12 +1963,9 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
             drop(file);
             planted(&target);
         });
-        match at {
-            "its read" => SCANNED.set(Some(hook)),
-            "its first lookup" => LOOKED.set(Some(hook)),
-            "its rereads" => REREAD.set(Some(hook)),
-            _ => REREAD.set(Some(Box::new(move || LOOKED.set(Some(hook))))),
-        }
+        at.plant(hook);
+        let ahead_of_the_reread = at == At::FirstLookup && *longer;
+        FAULT.set(ahead_of_the_reread.then_some(Fault::Reread));
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
         assert!(
@@ -1879,6 +1973,11 @@ fn an_open_refuses_a_ledger_whose_tail_or_length_changes_between_its_read_and_it
             "{what}: the open ran the writer"
         );
         assert_eq!(refused, Err(MOVED.to_owned()), "{what}");
+        assert_eq!(
+            FAULT.take(),
+            ahead_of_the_reread.then_some(Fault::Reread),
+            "{what}: the first compare of the length ends the open ahead of its reread"
+        );
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
         assert_eq!(modified, planted, "no write behind the writer's: {what}");
@@ -1905,10 +2004,10 @@ fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_chang
     let (whole, torn) = torn_behind_one_row(dir);
     let short = whole.len() - 3;
     for (at, standing) in [
-        ("its read", &whole),
-        ("its read", &torn),
-        ("its rereads", &whole),
-        ("its rereads", &torn),
+        (At::Read, &whole),
+        (At::Read, &torn),
+        (At::Rereads, &whole),
+        (At::Rereads, &torn),
     ] {
         std::fs::write(&path, standing).unwrap();
         let target = path.clone();
@@ -1918,25 +2017,26 @@ fn an_open_refuses_a_ledger_cut_into_its_last_whole_row_behind_its_read_as_chang
             drop(file);
             planted(&target);
         });
-        match at {
-            "its read" => SCANNED.set(Some(hook)),
-            _ => REREAD.set(Some(hook)),
-        }
+        at.plant(hook);
         REPAIR_SYNCS.set(0);
         let (refused, steps) = steps_of(vec![], || Book::open(dir, &header()).map(drop));
         assert!(
-            SCANNED.take().is_none() && REREAD.take().is_none(),
-            "behind {at}: the open ran the cut"
+            SCANNED.take().is_none() && REREAD.take().is_none() && LOOKED.take().is_none(),
+            "behind {at:?}: the open ran the cut"
         );
-        assert_eq!(refused, Err(MOVED.to_owned()), "behind {at}");
+        assert_eq!(refused, Err(MOVED.to_owned()), "behind {at:?}");
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         let planted = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-        assert_eq!(modified, planted, "behind {at}: no write behind the cut");
-        assert_eq!(std::fs::read(&path).unwrap(), whole[..short], "behind {at}");
-        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at}");
+        assert_eq!(modified, planted, "behind {at:?}: no write behind the cut");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            whole[..short],
+            "behind {at:?}"
+        );
+        assert_eq!(REPAIR_SYNCS.get(), 0, "behind {at:?}");
         assert!(
             steps.is_empty(),
-            "behind {at}: no directory sync: {steps:?}"
+            "behind {at:?}: no directory sync: {steps:?}"
         );
     }
 }

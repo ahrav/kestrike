@@ -339,7 +339,7 @@ fn a_tip_with_no_cargo_row_keeps_its_worktree_under_the_scratch_parent() {
 /// This case requires Linux because the judges' Cargo row runs only on Linux.
 #[cfg(target_os = "linux")]
 #[test]
-fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout() {
+fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
     let fx = Fixture::checking();
     let held = fx.commit(&[(HOST_STOP_CASES, "")]);
     let head = fx.commit(&[
@@ -353,26 +353,45 @@ fn every_check_of_a_tip_with_the_row_runs_in_the_one_worktree_under_the_checkout
     ));
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(fx.ran(), [CONTRACT_CHECK, JUDGES_RUN, HOST_STOP_RUN]);
+    assert_eq!(
+        fx.ran(),
+        [
+            CONTRACT_CHECK,
+            CONTRACT_CHECK,
+            JUDGES_RUN,
+            JUDGES_RUN,
+            HOST_STOP_RUN
+        ]
+    );
     assert_eq!(
         fx.lines(".lock"),
-        ["yes", "yes"],
-        "the rows' cargo holds the lock's descriptor"
+        ["yes", "no", "yes"],
+        "only shared-target cargo processes inherit the descriptor"
     );
     assert_eq!(
         fx.lines(".fds"),
-        ["yes"],
-        "the contract check, a row that builds the tools, holds the lock's descriptor"
+        ["no"],
+        "the contract uses a private target"
     );
     assert_eq!(
         fx.lines(".git"),
-        ["add no", "remove no"],
+        [
+            "add no",
+            "add no",
+            "remove no",
+            "add no",
+            "remove no",
+            "remove no"
+        ],
         "Git's children hold no descriptor of the lock"
     );
     let logged = fs::read_to_string(fx.logged(".where")).expect("the check logs its directory");
     let mut lines = logged.lines();
     let directory = lines.next().expect("the directory is logged");
-    assert_eq!(fx.cargo_dirs(), [directory, directory]);
+    let dirs = fx.cargo_dirs();
+    assert_eq!(dirs.len(), 3);
+    assert_eq!([dirs[0].as_str(), dirs[2].as_str()], [directory; 2]);
+    assert_ne!(dirs[1], directory);
     in_own(&fx, directory);
     assert_eq!(lines.next(), Some("drwx------"), "{logged}");
     assert!(fx.left().is_empty(), "{:?}", fx.left());

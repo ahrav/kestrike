@@ -144,7 +144,7 @@ pub const ORDER: [Row; 12] = [
             CLAIM,
         ],
         held: Some(CONTRACT),
-        tools_target: true,
+        tools_target: false,
         image: false,
     },
     Row {

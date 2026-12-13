@@ -9,8 +9,11 @@ use super::declared::{
     INVENTORY, fuzz_seconds, isa, loom_crate, loom_modules, miri_controls, qualified,
     quint_apalache, quint_archives, quint_prefix, tlc_digests, tlc_prefix, tlc_urls, verus,
 };
+use super::listed::other_features;
+use super::unheld::unheld;
 use crate::text::Text;
 use crate::tools::json_field::document::{Stop, finish};
+use crate::verify_receipts::LANE_SCRIPT;
 
 pub const USAGE: &str = "\
 usage: lane-read loom-modules | miri-controls
@@ -19,7 +22,9 @@ usage: lane-read loom-modules | miri-controls
        lane-read verus FILE | tlc-urls FILE | tlc-digests FILE | tlc-prefix FILE
        lane-read quint-archives FILE | quint-apalache FILE | quint-prefix FILE
        lane-read build-record FILE | check-record FILE | test-executable FILE
-       lane-read worker-executables FILE";
+       lane-read worker-executables FILE
+       lane-read other-features WHOLE PART
+       lane-read unheld FILE";
 
 /// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
 ///
@@ -62,6 +67,8 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         }),
         ("test-executable", [file]) => test_executable(file),
         ("worker-executables", [file]) => target_executables(file, "sim_worker"),
+        ("other-features", [whole, part]) => other_features(whole, part),
+        ("unheld", [file]) => unheld(OsStr::new(LANE_SCRIPT), file),
         _ => Err(Stop::exit(2, USAGE)),
     }
 }

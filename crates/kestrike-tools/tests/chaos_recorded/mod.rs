@@ -16,7 +16,8 @@
 //! locales of its rows: three whose codecs in Python differ from the C library's tables, three
 //! whose codesets Python reports as unknown encodings at its start, and those of the argument
 //! rows.
-//! `limits` starts the built judge tools under the address space limits of their recorded rows.
+//! `limits` starts the built judge tools under the address space limits of their recorded rows,
+//! each moved by the size of the built image.
 //! A case reads the checkout and writes under a scratch directory of its own.
 //!
 //! Each row holds a rule of a frozen script. A change that departs from such a rule by intent
