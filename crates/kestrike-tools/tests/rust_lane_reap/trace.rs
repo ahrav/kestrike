@@ -443,6 +443,34 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
     })
 }
 
+/// `run_to_the_reap` holds `tool`, a pidfd, across every stop, so the probe reads the tool's reap
+/// whatever process takes the tool's ID afterwards.
+fn run_to_the_reap(shell: libc::pid_t, tool: &Pinned, limit: Instant) -> Result<(), String> {
+    let exited = || Ok(record(tool.pid)?.filter(|stat| stat.state == b'Z'));
+    awaited(limit, "the tool's exit", exited)?;
+    trace(libc::PTRACE_SYSCALL, shell, 0);
+    loop {
+        let code = stopped(shell, limit)?;
+        let signal = code & 0xff;
+        let held = || {
+            let probed = tool.signal(0);
+            probed.map_err(|error| format!("the probe of the tool {}: {error}", tool.pid))
+        };
+        let reaped = signal == SYSCALL_STOP && !held()?;
+        within(limit, "the shell's reap of the tool")?;
+        if reaped {
+            return Ok(());
+        }
+        let event = code >> 8 != 0;
+        let passed = if event || signal == SYSCALL_STOP || signal == libc::SIGTERM {
+            0
+        } else {
+            usize::try_from(signal).expect("a stop's signal is a byte")
+        };
+        trace(libc::PTRACE_SYSCALL, shell, passed);
+    }
+}
+
 /// `stop_as_the_shell_s_wait_takes_the_tool_s_exit` stops the shell of a lane whose command still
 /// runs at the one point where the shell's `wait` drops an exit. Bash leaves a `wait` for a trapped
 /// signal by a jump out of its signal handler. Where the kernel has ended the shell's `wait4` with
@@ -463,7 +491,7 @@ fn located(lane: &Lane, step: &mut Step, limit: Instant) -> Result<Located, Stri
 ///    shell can reap.
 /// 5. The shell runs from one stop to the next. The helper suppresses `SIGTERM` and forwards every
 ///    other signal to the shell.
-/// 6. At the system call stop where `/proc` shows no process at the tool's id, the exit of the
+/// 6. At the first system call stop where the pidfd of step 4 reports the tool reaped, the exit of the
 ///    `wait4` that reaped it, the helper sends the shell `SIGTERM` and detaches.
 ///
 /// [`HANG`] from the call bounds the waits of all steps together.
@@ -540,27 +568,9 @@ pub(super) fn stop_as_the_shell_s_wait_takes_the_tool_s_exit(
         )),
         Err(error) => Err(error),
     };
+    let reaped = sent.and_then(|()| run_to_the_reap(shell, &pinned, limit));
     pinned.released();
-    sent?;
-    let exited = || Ok(record(tool.pid)?.filter(|stat| stat.state == b'Z'));
-    awaited(limit, "the tool's exit", exited)?;
-    trace(libc::PTRACE_SYSCALL, shell, 0);
-    loop {
-        let code = stopped(shell, limit)?;
-        let signal = code & 0xff;
-        let reaped = signal == SYSCALL_STOP && record(tool.pid)?.is_none();
-        within(limit, "the shell's reap of the tool")?;
-        if reaped {
-            break;
-        }
-        let event = code >> 8 != 0;
-        let passed = if event || signal == SYSCALL_STOP || signal == libc::SIGTERM {
-            0
-        } else {
-            usize::try_from(signal).expect("a stop's signal is a byte")
-        };
-        trace(libc::PTRACE_SYSCALL, shell, passed);
-    }
+    reaped?;
     match held.signal(libc::SIGTERM) {
         Ok(true) => {}
         sent => return Err(format!("the stopped shell {shell} takes SIGTERM: {sent:?}")),
