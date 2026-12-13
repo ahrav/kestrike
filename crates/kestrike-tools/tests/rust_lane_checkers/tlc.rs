@@ -1,11 +1,12 @@
 //! These cases check the TLC lane's run limit and reported durations. Each case runs the `pr`
 //! profile of `tlc` over a cached tool entry. A stand-in launcher delays `judge-tlc` identity and
-//! judgment and runs a shell command in place of `tla-check`. A stand-in `sleep` records the timer's
-//! limit and start second.
+//! judgment, runs a shell command in place of `tla-check`, and records the limit and the start second
+//! of each command the lane starts through the tool `lane-supervise`.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::classes::NONSPACE;
@@ -54,15 +55,12 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
     written(&entry.join("tla2tools.jar"), "");
     let sleep = tool("sleep");
     let launcher = format!(
-        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\nesac\nexec {} \"$@\"\n",
-        tool("bash")
-    );
-    let timer = format!(
-        "#!/usr/bin/env bash\n{} +%s >> \"$STUB_TIMER\"\nprintf \"%s\\n\" \"$1\" >> \"$STUB_LIMITS\"\nexec {sleep} \"$@\"\n",
-        tool("date")
+        "#!/bin/sh\ncase \"${{1:-}} ${{2:-}} ${{3:-}}\" in\n  'scripts/tool.sh judge-tlc identity') exec {sleep} {identity} ;;\n  'scripts/tool.sh judge-tlc judge') exec {sleep} {judgment} ;;\n  'scripts/tool.sh tla-check '*) {run} ;;\n  *'/scripts/tool.sh lane-supervise '*)\n    {date} +%s >> \"$STUB_TIMER\"\n    printf \"%s\\n\" \"$3\" >> \"$STUB_LIMITS\"\n    shift\n    exec {supervisor} . \"$@\" ;;\nesac\nexec {} \"$@\"\n",
+        tool("bash"),
+        date = tool("date"),
+        supervisor = quoted(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
     );
     executable(&lane.bin().join("bash"), &launcher);
-    executable(&lane.bin().join("sleep"), &timer);
     written(&lane.path("timer"), "");
     let began = fs::metadata(lane.path("timer"))
         .expect("the timer file stands")

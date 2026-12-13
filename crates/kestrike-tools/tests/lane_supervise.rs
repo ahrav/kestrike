@@ -1,0 +1,417 @@
+//! `Case::tool` invokes `lane-supervise` through Cargo's test-built `kestrike-tools` binary in the
+//! case's scratch directory.
+
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kestrike_tools::temp_dir::make_temp_dir;
+use kestrike_tools::tools::lane_supervise::{GRACE, REAP, TIMED_OUT, UNREAD, USAGE};
+
+use crate::scratch_support::scratch_root;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+const HANG: Duration = Duration::from_secs(60);
+
+const LOOK: Duration = Duration::from_millis(10);
+
+struct Case(PathBuf);
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Ran {
+    code: Option<i32>,
+    out: String,
+    err: String,
+    took: Duration,
+}
+
+impl Case {
+    fn new() -> Self {
+        let root = scratch_root()
+            .canonicalize()
+            .expect("the scratch root resolves");
+        Self(make_temp_dir("lane-supervise-", &root).expect("the scratch is made"))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn text(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.path(name)).ok()
+    }
+
+    fn tool(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(".")
+            .arg("lane-supervise")
+            .args(args)
+            .env("SCRATCH", &self.0)
+            .current_dir(&self.0)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn ran(&self, args: &[&str]) -> Ran {
+        let began = Instant::now();
+        let output = self.tool(args).output().expect("the binary starts");
+        Ran {
+            code: output.status.code(),
+            out: String::from_utf8(output.stdout).expect("standard output is UTF-8"),
+            err: String::from_utf8(output.stderr).expect("standard error is UTF-8"),
+            took: began.elapsed(),
+        }
+    }
+
+    fn awaited(&self, name: &str) -> String {
+        let began = Instant::now();
+        loop {
+            match self.text(name) {
+                Some(text) if text.ends_with('\n') => return text,
+                _ => assert!(began.elapsed() < HANG, "{name} was not written"),
+            }
+            thread::sleep(LOOK);
+        }
+    }
+}
+
+fn running(pid: &str) -> bool {
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            let close = stat.iter().rposition(|&byte| byte == b')');
+            close.and_then(|close| stat.get(close + 2)) != Some(&b'Z')
+        }
+        Err(_) => false,
+    }
+}
+
+fn ended(pid: &str) {
+    let began = Instant::now();
+    while running(pid) {
+        assert!(began.elapsed() < HANG, "the process {pid} still runs");
+        thread::sleep(LOOK);
+    }
+}
+
+fn quiet(mut command: Command) -> (Option<i32>, Duration) {
+    let began = Instant::now();
+    let status = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("the binary starts");
+    (status.code(), began.elapsed())
+}
+
+#[test]
+fn a_command_s_exit_status_is_the_tool_s() {
+    let rows = [
+        ("exit 0", 0),
+        ("exit 7", 7),
+        ("exit 124", 124),
+        ("exit 255", 255),
+        ("kill -SEGV $$", 128 + libc::SIGSEGV),
+        ("kill -KILL $$", 128 + libc::SIGKILL),
+        ("kill -TERM $$", 128 + libc::SIGTERM),
+    ];
+    for (text, code) in rows {
+        let case = Case::new();
+        let ran = case.ran(&["30s", "bash", "-c", &format!("echo printed; {text}")]);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err.as_str()),
+            (Some(code), "printed\n", ""),
+            "{text}"
+        );
+    }
+}
+
+const TRAPPING: &str = "trap 'echo stopped > \"$SCRATCH/stopped\"; exit 3' TERM\n\
+                        sleep 600 &\necho $! > \"$SCRATCH/member\"\necho $$ > \"$SCRATCH/leader\"\nwait\n";
+
+#[test]
+fn a_command_that_passes_its_limit_gets_term_and_the_tool_exits_124() {
+    let case = Case::new();
+    let ran = case.ran(&["0.5", "bash", "-c", TRAPPING]);
+    assert_eq!(
+        (ran.code, ran.err.as_str()),
+        (
+            Some(i32::from(TIMED_OUT)),
+            "deadline: bash passed 0.5; stopping it\n"
+        ),
+        "{}",
+        ran.out
+    );
+    assert!(ran.took >= Duration::from_millis(500), "{:?}", ran.took);
+    assert!(
+        ran.took < GRACE,
+        "the leader's exit ends the grace: {:?}",
+        ran.took
+    );
+    assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
+    for name in ["leader", "member"] {
+        assert!(!running(case.awaited(name).trim()), "the {name} runs on");
+    }
+}
+
+const IGNORING: &str = "trap '' TERM\necho $$ > \"$SCRATCH/leader\"\nwhile :; do sleep 0.1; done\n";
+
+#[test]
+fn a_command_that_ignores_term_gets_kill_at_the_end_of_the_grace() {
+    let case = Case::new();
+    let ran = case.ran(&["0.2", "bash", "-c", IGNORING]);
+    assert_eq!(
+        (ran.code, ran.err.as_str()),
+        (
+            Some(i32::from(TIMED_OUT)),
+            "deadline: bash passed 0.2; stopping it\n"
+        )
+    );
+    assert!(
+        ran.took >= GRACE,
+        "the KILL came ahead of the grace: {:?}",
+        ran.took
+    );
+    assert!(ran.took < GRACE + REAP + REAP, "{:?}", ran.took);
+    assert!(
+        !running(case.awaited("leader").trim()),
+        "the leader runs on"
+    );
+}
+
+#[test]
+fn a_term_to_the_tool_stops_the_group_and_the_tool_exits_143() {
+    let case = Case::new();
+    let tool = case
+        .tool(&["600", "bash", "-c", TRAPPING])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+    let leader = case.awaited("leader");
+    let pid = libc::pid_t::try_from(tool.id()).expect("a process id fits pid_t");
+    // SAFETY: `pid` identifies the unreaped child, so the kernel cannot reuse that PID before the call.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    let output = tool.wait_with_output().expect("the tool is waited for");
+    assert_eq!(
+        (
+            output.status.code(),
+            output.status.signal(),
+            output.stderr.as_slice()
+        ),
+        (Some(128 + libc::SIGTERM), None, &b""[..])
+    );
+    assert_eq!(case.text("stopped").as_deref(), Some("stopped\n"));
+    assert!(!running(leader.trim()), "the leader runs on");
+    assert!(
+        !running(case.awaited("member").trim()),
+        "the member runs on"
+    );
+}
+
+#[test]
+fn a_drained_command_leaves_no_member_and_an_undrained_one_keeps_its_member() {
+    let leaving = "sleep 3 &\necho $! > \"$SCRATCH/member\"\nexit 5\n";
+    for drain in [true, false] {
+        let case = Case::new();
+        let mut args = vec!["30s", "bash", "-c", leaving];
+        if drain {
+            args.insert(0, "--drain");
+        }
+        let (code, took) = quiet(case.tool(&args));
+        assert_eq!(code, Some(5), "drain {drain}");
+        assert!(took < Duration::from_secs(2), "drain {drain}: {took:?}");
+        let member = case.awaited("member");
+        assert_eq!(running(member.trim()), !drain, "drain {drain}");
+        ended(member.trim());
+    }
+}
+
+#[test]
+fn a_drained_member_that_ignores_term_gets_kill_at_the_end_of_the_drain() {
+    let case = Case::new();
+    let leaving = "bash -c 'trap \"\" TERM; echo $$ > \"$SCRATCH/member\"; while :; do sleep 0.1; done' &\n\
+                   until [ -s \"$SCRATCH/member\" ]; do sleep 0.01; done\nexit 6\n";
+    let (code, took) = quiet(case.tool(&["--drain", "30s", "bash", "-c", leaving]));
+    assert_eq!(code, Some(6));
+    assert!(
+        took >= GRACE,
+        "the KILL came ahead of the drain's bound: {took:?}"
+    );
+    assert!(took < GRACE + REAP, "{took:?}");
+    ended(case.awaited("member").trim());
+}
+
+const MARKING: &str = "echo ran > \"$SCRATCH/ran\"";
+
+#[test]
+fn a_limit_of_another_form_starts_no_command() {
+    let refused = [
+        "1line",
+        "",
+        ".5",
+        "1e3",
+        "inf",
+        "-1",
+        "1ms",
+        "18446744073709551616",
+        "9223372036854775807",
+        "99999999999999999999d",
+    ];
+    for limit in refused {
+        let case = Case::new();
+        let ran = case.ran(&[limit, "bash", "-c", MARKING]);
+        let line = format!(
+            "deadline: the limit {limit} of bash is no count of seconds, minutes, hours or days; \
+             bash is not started\n"
+        );
+        assert_eq!(
+            (ran.code, ran.err),
+            (Some(i32::from(UNREAD)), line),
+            "{limit:?}"
+        );
+        assert_eq!(case.text("ran"), None, "{limit:?}");
+    }
+    for limit in ["000001", "1s", "1m", "1h", "1d", "0.5", "2.", "999999h"] {
+        let case = Case::new();
+        let ran = case.ran(&[limit, "bash", "-c", MARKING]);
+        assert_eq!((ran.code, ran.err.as_str()), (Some(0), ""), "{limit:?}");
+        assert_eq!(case.text("ran").as_deref(), Some("ran\n"), "{limit:?}");
+    }
+}
+
+#[test]
+fn a_fractional_limit_counts_in_the_unit_of_its_number() {
+    let case = Case::new();
+    let ran = case.ran(&["0.02m", "sleep", "600"]);
+    assert_eq!(
+        (ran.code, ran.err.as_str()),
+        (
+            Some(i32::from(TIMED_OUT)),
+            "deadline: sleep passed 0.02m; stopping it\n"
+        )
+    );
+    assert!(ran.took >= Duration::from_millis(1200), "{:?}", ran.took);
+    assert!(ran.took < Duration::from_secs(20), "{:?}", ran.took);
+}
+
+#[test]
+fn a_call_without_a_command_is_refused() {
+    let rows: [&[&str]; 4] = [&[], &["5"], &["--drain"], &["--drain", "5"]];
+    for args in rows {
+        let ran = Case::new().ran(args);
+        assert_eq!(
+            (ran.code, ran.out.as_str(), ran.err),
+            (Some(i32::from(UNREAD)), "", format!("deadline: {USAGE}\n")),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn an_ignored_sigchld_is_refused_ahead_of_any_start() {
+    let case = Case::new();
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("--ignore-signal=CHLD")
+        .arg(BINARY)
+        .args([".", "lane-supervise", "30s", "bash", "-c", MARKING])
+        .env("SCRATCH", &case.0)
+        .current_dir(&case.0)
+        .stdin(Stdio::null());
+    let output = command.output().expect("env starts");
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).as_ref()
+        ),
+        (
+            Some(i32::from(UNREAD)),
+            "deadline: SIGCHLD is ignored, so the child's exit cannot be read; bash is not started\n"
+        )
+    );
+    assert_eq!(case.text("ran"), None);
+}
+
+#[test]
+fn a_program_that_does_not_start_exits_127_or_126_with_its_reason() {
+    let case = Case::new();
+    let plain = case.path("plain");
+    fs::write(&plain, "#!/bin/sh\n").expect("the file is written");
+    fs::set_permissions(&plain, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+    let rows: [(&Path, i32); 3] = [
+        (Path::new("/nonexistent/program"), 127),
+        (&plain, 126),
+        (&case.0, 126),
+    ];
+    for (program, code) in rows {
+        let name = program.to_str().expect("the path is UTF-8");
+        let ran = case.ran(&["30s", name]);
+        assert_eq!(
+            (ran.code, ran.out.as_str()),
+            (Some(code), ""),
+            "{name}: {}",
+            ran.err
+        );
+        let opening = format!("deadline: {name} is not started: ");
+        assert!(ran.err.starts_with(&opening), "{name}: {}", ran.err);
+        assert_eq!(ran.err.matches('\n').count(), 1, "{name}: {}", ran.err);
+    }
+}
+
+/// `full` returns the read and write ends of a full pipe. Keeping the read end open and idle
+/// makes writes block.
+fn full() -> (File, File) {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` is storage for the two descriptors `pipe2` writes.
+    assert_eq!(
+        unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
+        0
+    );
+    // SAFETY: `pipe2` returned two open descriptors that no other owner holds.
+    let (read, mut write) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let block = [0_u8; 4096];
+    loop {
+        match write.write(&block) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("the pipe fills: {error}"),
+        }
+    }
+    // SAFETY: `write` is an open descriptor, and `F_SETFL` with 0 clears `O_NONBLOCK` on it.
+    assert_eq!(
+        unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFL, 0) },
+        0
+    );
+    (read, write)
+}
+
+#[test]
+fn a_standard_error_that_takes_no_byte_holds_no_stop() {
+    let case = Case::new();
+    let (held, taking) = full();
+    let began = Instant::now();
+    let status = case
+        .tool(&["0.3", "sleep", "600"])
+        .stdout(Stdio::null())
+        .stderr(taking)
+        .status()
+        .expect("the binary starts");
+    assert_eq!(status.code(), Some(i32::from(TIMED_OUT)));
+    assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+    drop(held);
+}

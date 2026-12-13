@@ -321,8 +321,8 @@ cases fail at their limit of 120 seconds.
 The cases of `crates/kestrike-tools/tests/rust_lane/` and of the entries `rust_lane_*` beside it run
 `scripts/rust-lane.sh` over stand-ins. The lane script starts no interpreter. It
 reads its declarations and a build's messages through the tools `json-field` and `lane-read`, credits a
-fuzz run through `fuzz-credit`, writes a scan's and a lane's summary through `lane-summary` and runs
-the quarantine lane through `lane-quarantine` ([The lane's reads](#the-lanes-reads)): a case whose lane runs in the checkout starts them through the
+fuzz run through `fuzz-credit`, writes a scan's and a lane's summary through `lane-summary`, runs
+the quarantine lane through `lane-quarantine` ([The lane's reads](#the-lanes-reads)) and runs each command of a `deadline` through `lane-supervise` ([The tool lane-supervise](#the-tool-lane-supervise)): a case whose lane runs in the checkout starts them through the
 launcher, the cases of `rust_lane_hosts.rs`, `rust_lane_native.rs` and `rust_lane_checker_tools.rs` that
 run a copy of the script in a root of their own link the checkout's launcher into that root, and the stand-in
 `bash` of `rust_lane_quint.rs` starts the tools' binary that `crates/kestrike-tools/tests/rust_lane/tool.rs`
@@ -573,7 +573,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` in both, 16, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` of `crates/kestrike-tools/src/test_run/run.rs`, the count of the tool `reproduce-test`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/run.rs` | `scripts/tool.sh` | The files the launcher builds the tool from, which a run's `HEAD` check holds against `HEAD`: `JUDGING` in the Rust module lists `crates/kestrike-tools`, the root `Cargo.toml`, `.cargo/config.toml`, `scripts/tool.sh`, `.github/workflows/agent-checks.yml`, whose `STABLE` pin the launcher reads, and the root `Cargo.lock`, from which the launcher's `cargo build --locked` resolves the tool's dependencies. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/runner.rs` | `scripts/rust-lane.sh` | The paths the GenMC lane builds from a case's name: the directory `run-<case>` beside the kernel package, which the lane removes and makes, and the evidence files `genmc-<case>.*` and `check-<case>.txt`. `Runner::genmc` in the Rust module holds each name to `is_case_name` of `crates/kestrike-tools/src/genmc/names.rs` before it starts the lane; the lane script takes the name as given. `Runner::genmc` also holds the comparison of roots that the row of `crates/kestrike-tools/src/genmc/evidence.rs` lists. |
-| `crates/kestrike-tools/tests/mount_cases/` | `scripts/rust-lane.sh` | The run of the cases that mount outside the hold. The cases read the list `MOUNT_CASE` from the script's text and cut the functions `deadline`, `fail`, `summary`, `standing` and `unheld_case` from it by name, so the script holds each as `<name>() {` at a line's start with `}` alone on its closing line; `stop_group`, which `deadline` calls past its limit, is a stand-in in the cases' program, and the launcher is one too: it starts the tools binary Cargo built for the cases with the case's directory as the top, where `scripts/rust-lane.sh` holds the case's declaration. Held in both: the lane's one start of `lane-read unheld` on `unheld.txt` of the evidence, behind the run and the comparison of the files and ahead of the run's exit status; the two line forms the tool requires of `unheld.txt`, `test <case> ... ok` and `body ran <case>` (`body` of `mod.rs`, and `output` of `lane.rs`, which writes them as libtest's `--show-output` does); the command's words behind `cargo`, `+$STABLE test --locked --workspace --lib -- --exact`, the listed names and `--show-output`, with `KESTRIKE_REQUIRE_BODY=1` in its environment; the three listings the lane requires in the evidence ahead of the run, `list.txt`, `ignored.txt` and `selection.json` (`LISTINGS`); the line `unheld took <seconds> s of its 60s deadline`; and each failure's sentence, which `lane.rs` writes out, the tool's line with `, in a run that exited <status>; see unheld.txt in the evidence` behind it among them. |
+| `crates/kestrike-tools/src/tools/lane_supervise/` | `scripts/rust-lane.sh` | The run of a lane's command under a limit. `deadline` of the lane script starts `bash "$LAUNCHER" lane-supervise` with its own words, `--drain` first where the caller gave it, then the limit and the command, and returns the tool's exit; the lane reads 124 as a command stopped at its limit (`step` writes it to `exit.txt`, and each lane's own failure sentence names the deadline) and 125 as an exit that was not read, `TIMED_OUT` and `UNREAD` of the Rust module. The limit's forms: `seconds_of` of the lane script admits one to six digits and at most one of `s`, `m` and `h` for `KANI_TOTAL`, which the Kani lane then hands to `deadline` as written, and `limit` of the Rust module admits each of them. The grace of 30 seconds and the reap of 10 seconds, `GRACE` and `REAP` of the Rust module, which the comments of `deadline` and `on_signal` state as the bound of the shell's two waits for the tool. The line `deadline: <command> passed <limit>; stopping it`, which the cases of `crates/kestrike-tools/tests/rust_lane_deadline.rs` and `crates/kestrike-tools/tests/rust_lane_suite.rs` read from a lane's output. |
+| `crates/kestrike-tools/tests/mount_cases/` | `scripts/rust-lane.sh` | The run of the cases that mount outside the hold. The cases read the list `MOUNT_CASE` from the script's text and cut the functions `deadline`, `fail`, `summary`, `standing` and `unheld_case` from it by name, so the script holds each as `<name>() {` at a line's start with `}` alone on its closing line; the launcher is a stand-in in the cases' program: it starts the tools binary Cargo built for the cases with the case's directory as the top, where `scripts/rust-lane.sh` holds the case's declaration, and it starts the tool `lane-supervise` of that binary for the cut `deadline` whatever tools binary a case names. Held in both: the lane's one start of `lane-read unheld` on `unheld.txt` of the evidence, behind the run and the comparison of the files and ahead of the run's exit status; the two line forms the tool requires of `unheld.txt`, `test <case> ... ok` and `body ran <case>` (`body` of `mod.rs`, and `output` of `lane.rs`, which writes them as libtest's `--show-output` does); the command's words behind `cargo`, `+$STABLE test --locked --workspace --lib -- --exact`, the listed names and `--show-output`, with `KESTRIKE_REQUIRE_BODY=1` in its environment; the three listings the lane requires in the evidence ahead of the run, `list.txt`, `ignored.txt` and `selection.json` (`LISTINGS`); the line `unheld took <seconds> s of its 60s deadline`; and each failure's sentence, which `lane.rs` writes out, the tool's line with `, in a run that exited <status>; see unheld.txt in the evidence` behind it among them. |
 | `crates/kestrike-tools/tests/rust_lane_text.rs` | `scripts/rust-lane.sh` | `measured_run` and `measured_comment` read the `<LANE>_MEASURED_SECONDS` declaration and the comments directly above it. `tlc_allowance` multiplies the factor of the TLC lane's `allowance` line by the declared measure. The cases of `crates/kestrike-tools/tests/rust_lane_checkers/tlc.rs` read the allowance and comments. |
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable under which a `not run` path fails, `KESTRIKE_REQUIRE_BODY`: `REQUIRE_BODY` in the Rust module, which fails for any value, and the one command of `unheld_case` that sets it. The five names of `MOUNT_CASE` are the names the cases' own `run_body` calls state, which `each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body` of `crates/kestrike-tools/tests/mount_cases/lane.rs` holds. |
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable `KESTRIKE_REPLAY_TOOLS` and the words of a start through it: the function `quint` of the lane script sets the variable to the one binary its fresh build leaves, `<directory>/<host>/debug/kestrike-tools`, and `tools` of the Rust module reads it and starts that binary as `<binary> <top> <tool> <arguments>`, with the checkout's canonical top ahead of the tool's name, as the launcher starts it. A name that differs between the two leaves the replay tests on the launcher's shared build. `the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one` in `crates/kestrike-tools/tests/rust_lane_quint.rs` holds the lane's side under stand-ins; `a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top` in `crates/kestrike/src/failover/detect_route_replay_tests.rs` starts a writer under the variable in a child process and reads the stand-in binary's record of its words and working directory; `a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_none_is_named` in `crates/kestrike/src/bind/fixture_tests.rs` holds the words of both starts. |
@@ -2288,3 +2289,75 @@ scratch `CARGO_HOME`. The lane's cases hold the three lanes to the tool: the sta
 `STUB_CARGO_CONFIG_FILE` names, and writes `STUB_CARGO_NOTE` to standard error. The cases of
 `crates/kestrike-tools/tests/weaken_orderings/configuration.rs` hold the run of `weaken-orderings` to the
 projection and to a refusal with none of Cargo's output.
+
+## The tool lane-supervise
+
+```sh
+bash scripts/tool.sh lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]
+```
+
+`deadline` of `scripts/rust-lane.sh` starts each of its commands through this tool, by the launcher's
+path from the lane's starting directory, and waits for the tool. The tool ports no script, so its name
+follows no script's stem. It starts `COMMAND` as its own child at the head of a new session and process
+group, with the tool's standard streams, environment, working directory and descriptors, and is that
+child's only waiter. `--drain` is read as the first word alone.
+
+`LIMIT` is one or more digits, an optional `.` with zero or more digits behind it, and at most one of
+`s`, `m`, `h` and `d`; without a unit it counts seconds. A fraction counts in the unit of its number, so
+`1.5m` is 90 seconds, and a part below a nanosecond rounds up to one. Every form that `seconds_of` of
+the lane script admits is such a limit. The limit counts on the monotonic clock from the return of the
+command's start.
+
+The ends:
+
+- The command ends inside the limit: the tool reaps it and exits with its exit status, or with 128 plus
+  the signal's number for a command a signal ended. With `--drain` it first clears the group the command
+  led: SIGTERM to the group, a wait of up to 30 seconds while a pass over `/proc` finds a running member
+  of the group or fails, and SIGKILL. Without `--drain` the group's other members get no signal.
+- The limit passes: a reading of the command's state at or behind the limit that finds it running
+  prints `deadline: <command> passed <limit>; stopping it` on standard error, with the command's first
+  word and the limit as given, and clears the group: SIGTERM, a wait of up to 30 seconds for the
+  command's end and for the end of the group's other members, SIGKILL, and a reap inside 10 seconds.
+  The tool exits 124. A command that the reading at the limit finds ended returns its own status,
+  whatever the clock reads.
+- SIGTERM, SIGINT or SIGHUP reaches the tool while the command runs: the tool clears the group as at
+  the limit, prints no line of the limit, and exits 128 plus the signal's number. A signal that is
+  ignored when the tool starts stays ignored, for the tool and for the command.
+- Exit 125 with `deadline: <reason>; <command> is not started` and no start: a limit of another form,
+  or one the monotonic clock cannot add to its reading with a day to spare; an ignored SIGCHLD or one
+  with `SA_NOCLDWAIT`; handlers that cannot be installed. A call without a limit or a command prints
+  `deadline: usage: lane-supervise [--drain] LIMIT COMMAND [ARGUMENT ...]` and exits 125.
+- Exit 127 with `deadline: <command> is not started: <error>` for a program that no file names, and
+  126 for every other failed start.
+- Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
+  failed, or the reap found it running. The line names the command and its ID.
+
+A caller cannot tell the tool's 124, 125, 126 and 127 from a command's own exit of the same number, and
+the launcher's own 127 reads as the command's.
+
+Each state reading is `waitid` with `WNOHANG | WNOWAIT` on the child's ID (`held` of
+`crates/kestrike-tools/src/process.rs`). It reads no `/proc` record and reports a command ended once
+its last thread has. Each signal goes to the group by the child's ID directly behind such a reading
+that finds the child unreaped, so the ID names the child's group, and a reading of `ECHILD` ends the
+signals. The pass over `/proc` for the group's other members runs only where the `NStgid` line of
+`/proc/self/status` holds the tool's one ID (`own_view` of the same file); a pass that fails counts as
+a member that runs, and the wait then lasts its 30 seconds and the tool says so. Every wait reads the
+monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
+standard error takes no byte.
+
+The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
+the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
+where the `kill` found it. Each ends when the tool does: inside the limit, 30 seconds of grace and 10
+seconds of reap, or 30 seconds of drain, and up to one second for each line the tool writes. The
+launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
+
+Limits. A member of the group under another user ID, or one that left the group, gets no signal the
+tool can send. A `/proc` mounted with `hidepid` hides a member of another user from the pass. A command
+that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits. A tool that
+SIGKILL ends leaves its command running.
+
+The cases of `crates/kestrike-tools/tests/lane_supervise.rs` run the built binary over the host's `bash`
+and `sleep`; two of them take 30 seconds each, the length of the grace. The lane's cases start the
+tool through the launcher or through a stand-in launcher: `supervising` of
+`crates/kestrike-tools/tests/rust_lane/tool.rs` gives a stand-in the line that starts the tool of the
+binary Cargo built for the test executable.

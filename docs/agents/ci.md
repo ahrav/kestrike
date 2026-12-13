@@ -61,10 +61,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `select-tests` among them. A held process cannot mount, even in its
    own user namespace, so the five cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
-   `not run` path held and pass without their bodies. The six cases of
-   `crates/kestrike-tools/tests/rust_lane/group_number.rs` that start a
-   PID namespace with a `/proc` of its own print `not run` under the
-   hold and pass without their bodies too; no step runs them outside it.
+   `not run` path held and pass without their bodies.
    The same holds for seven cases of
    `crates/kept-threads/src/descriptor_tests.rs`,
    `a_thread_names_itself_under_a_read_only_proc`,
