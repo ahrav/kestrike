@@ -57,7 +57,9 @@ maintainers of the same day stood, and it was given after the commit `60a70541d7
 that retired the twelve pairs. The pairs are the fifteen this note names by run id, each
 `stale-receipt` at this note's tip. Each commit named below as the place where the
 retired evidence stands keeps the files the tree held, and two of each run's five files
-there do not verify against the retired receipts. Where a later section of this note
+there do not verify against the retired receipts:
+`chaos/loop/findings/retired-evidence-digests.md` holds that finding, which stays open.
+Where a later section of this note
 says that a `row-changed-after-run` comes from the row change of 10 December, the
 difference it names stood at the import already.
 
@@ -420,14 +422,22 @@ receipt, by the SHA-256 of its file as the probe wrote it and by its verdict:
 
 Each verdict is the receipt's `refused`, true in all four, with its `exit_status`. The
 tree shows the four refusals by the lines above and these digests alone, and it keeps
-the five `stale-probe` findings. **The fence record of the remade runs is unverified
-from the repository until a follow commits the four receipts with an identity line
-that names no role.** That follow also clears the five `stale-probe` lines; the line of
-`ks-no-workflow-file-push` clears as "The claim" below states. A receipt committed with
-another identity line has another digest than the one above. Read once on 13 December
-2026, in a scratch copy of the tree that holds this paragraph, with the four files in
+the five `stale-probe` findings. The four files stay on the host unchanged, as host
+evidence. Their place: the evidence the campaign keeps for #1613, in the set named
+`reduced-token-2235`, each file named for its fence. No copy of them is committed,
+since an edited identity line changes the digest: a receipt committed with another
+identity line has another digest than the one above. **The fence record of the remade
+runs is unverified from the repository** until a follow probes the four fences again
+under the reduced token and commits receipts whose identity line names no role, as new
+receipts. If the host files stop matching the digests above before that follow lands,
+the twelve runs are made again. "Answers of 13 December 2026 on the corrected cause and
+on the fence receipts" below holds the delegate's answer in full, with the follow's
+owner and minute. Read once on 13 December
+2026, in a scratch copy of the tree of `2a94fa851794`, with the four files in
 place of the tree's: the contract check printed 4 lines, the tree's 8 without the
-`stale-probe` lines of those four fences.
+`stale-probe` lines of those four fences. What the contract check prints for a receipt
+of a new probe is not read; the line of `ks-no-workflow-file-push` clears as "The
+claim" below states.
 
 The delegate's waiver of 11 December names one fence, `ks-no-workflow-file-push`; its
 point 5 asks that the four other fences be refused under the reduced token before the
@@ -581,10 +591,14 @@ Both scratch copies held the `Cargo.lock` of the live build, byte for byte. The 
 archive's build record reads `dirty` false; the ordering control's reads `dirty` true,
 for its one changed line.
 
-**The verdicts.** Each retired verdict stands beside the verdict of its replacement, one
-row a receipt, each read from the field `key.outcome` of the receipt. All 28 are equal:
+**The verdicts.** Each retired receipt's recorded verdict stands beside the verdict of
+its replacement's receipt, one row a receipt, each read from the field `key.outcome` of
+the receipt: the retired ones at `main` `d05a6694032d`, the replacements in the tree.
+All 28 are equal. A retired verdict is the one its receipt recorded; two of each
+retired run's five evidence files do not hash to that receipt's digests
+(`chaos/loop/findings/retired-evidence-digests.md`):
 
-| Retired run | Replacement | Mode, defect | Row | Retired verdict | Replacement's verdict |
+| Retired run | Replacement | Mode, defect | Row | Retired receipt's recorded verdict | Replacement receipt's verdict |
 | --- | --- | --- | --- | --- | --- |
 | `upload-live` | `upload-live-1212b` | live | `ks-bound-record-passes-its-checks` | held | held |
 | `upload-live` | `upload-live-1212b` | live | `ks-upload-no-fault` | held | held |
@@ -696,7 +710,9 @@ the remade runs stand while the four fence receipts of 22:35 UTC are outside the
 repository ("Answer on the fence `ks-no-workflow-file-push`"). The answer of 04:28 UTC,
 under a ruling of 03:13 UTC made in the owner's place, set down the three pairs of
 `ks-escape-2075`, which the amendment of 20:02 UTC and the word of 23:13 UTC had kept,
-so the second reading is replaced; the section below records it.
+so the second reading is replaced. "The three pairs of `ks-escape-2075`, set down on
+13 December 2026" and "Answers of 13 December 2026 on the corrected cause and on the
+fence receipts" below record the answers.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
 harness's build digests. A change on `main` to a file those digests hash whole, such as
@@ -754,6 +770,70 @@ its rows change, neither of which the answer orders, and the five `stale-probe` 
 under `chaos/loop/stops/app-identity-1212.md`. `chaos/loop/stops/2075-fix-record.md`
 still asks which run records the fix of #298 and has no answer in the tree.
 
+## Answers of 13 December 2026 on the corrected cause and on the fence receipts
+
+This section holds
+the answer of the owner's delegate, the side session, of 13 December 2026 at 04:50 UTC, recorded outside the repository.
+The maintainers relayed its text to the helper session of #1613 that wrote this
+section. That session read the relayed text and not the record, and the owner did not
+write it. The answer takes two questions that followed from this note's correction of
+13 December, and says yes to each. The maintainers had ruled on both that day, in the
+owner's place and provisionally, because the delegate had given no word; the answer
+stands in the place of both rulings. It was given after the commit `60a70541d764`,
+which retired the twelve pairs and added their replacements.
+
+**1. The twelve pairs stand retired under the corrected cause.** The answer has four
+points:
+
+- (a) The cause is as "The finding" of this note corrects it. The 34 receipts were
+  stale at the import `bf21339884be` and at `7592e8ab22ec`, with the same 60 lines, and
+  the commits of 10 December added only the five `stale-probe` lines. For these twelve
+  pairs the answer replaces conditions 1 and 2 of the first answer, and it accepts this
+  late note for the staleness that stood from the import.
+- (b) `run.json` and `sweep-status.json` of each of the fifteen runs, the three runs of
+  `ks-escape-2075` among them, do not hash to the digests their receipts record, and no
+  session knows why. The retirement does not close that. It goes to
+  `chaos/loop/findings/` as a finding of its own, with a named owner, each file's
+  expected and actual SHA-256 and the commits that hold the bytes:
+  `chaos/loop/findings/retired-evidence-digests.md`, whose owner is the lead of #1613.
+  It stays open.
+- (c) The verdict carry reads each retired receipt's recorded verdict against its
+  replacement's. The table under "The remake of 12 December 2026" has that form: both
+  columns are the field `key.outcome` of the receipts, 28 rows, all equal.
+- (d) The pass condition at the tip: every evidence file of the twelve runs whose ids
+  end in `-1212b` hashes to the digest its receipt records. Read once on an aarch64
+  Linux worker on 13 December 2026, on the run and receipt directories as the commit
+  that holds this section has them: the 28 receipts record 140 digests of the 60
+  evidence files, and each equals the SHA-256 of its file.
+
+**2. The twelve replacement runs stand, as attested and unverified from the
+repository.** The answer's points:
+
+- The four fence receipts of 12 December 2026 at 22:35 UTC stay on the host unchanged,
+  as host evidence. "Answer on the fence `ks-no-workflow-file-push`" above gives the
+  SHA-256 of each and names their place: the evidence the campaign keeps for #1613, the
+  set named `reduced-token-2235`, each file named for its fence.
+- Hand-edited copies of those four files are not committed, since an edited identity
+  line changes the digest.
+- A follow probes the four fences again under the reduced token and commits receipts
+  whose identity line names no role, as new receipts. Its owner is the lead of #1613.
+  Its minute is the landing of the pull request that holds this section: the follow is
+  placed then, and its receipts are due within 24 hours of that landing.
+- Until the follow lands, **the fence record of the twelve runs is unverified from the
+  repository**, and the note and the claim say so. This note says so here and under
+  "Answer on the fence `ks-no-workflow-file-push`". The claim stays unrendered:
+  `chaos/READINESS.md` is byte for byte the file `main` has, because the validator does
+  not exit 0 at this tip and a render that exits 1 writes no claim. So the claim says
+  nothing of the remade runs or of their fence record, and the sentence stands in this
+  note alone until a render exits 0.
+- If the host files stop matching their digests before the follow lands, the twelve
+  runs are made again.
+- The answer approves neither the identity the probes ran under nor a change to the
+  guide.
+
+The commit that holds this section writes text alone. It changes no run, receipt,
+digest, ledger row, judge, harness file, frozen path, status or claim.
+
 ## The plan behind the answer
 
 The plan this note proposed with its first text stands at `e7823834960b`. It spoke of
@@ -762,8 +842,9 @@ commit that adds its valid replacement with every receipt's outcome equal row by
 The three pairs of `ks-escape-2075` stayed in the tree under
 `chaos/loop/stops/escape-pairs-1210.md` in the remake's commit, and nothing in the
 answers above lets a session remove them. The delegate's answer of 13 December 2026 at
-04:28 UTC did: the section above records it. "The remake of 12 December 2026" records
-what was done for the twelve.
+04:28 UTC did: "The three pairs of `ks-escape-2075`, set down on 13 December 2026"
+above records it. "The remake of 12 December 2026" records what was done for the
+twelve.
 
 ## The replay's lines
 

@@ -120,6 +120,9 @@ removed the directories of `record-escape-live-1125b`, `record-loop-1-1125b` and
 evidence files and six receipts. They stand at `main`
 `d05a6694032da241f4e1bc9c7f2b60374734ea69`. Undo: restore the six directories from that
 commit, which brings back the nine lines of the runs and the six of the replay.
+`run.json` and `sweep-status.json` of each of the three runs do not hash to the digests
+their receipts record. `chaos/loop/findings/retired-evidence-digests.md` holds that
+finding with each digest. It stays open, and this retirement does not close it.
 
 The answer takes none of the three options as written. No run is made, no status
 changes and no record of the fix of #298 replaces the pairs. The second half of this
