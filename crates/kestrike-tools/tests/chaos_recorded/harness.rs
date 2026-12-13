@@ -27,7 +27,7 @@ use kestrike_tools::environ::Environ;
 use kestrike_tools::json::Object;
 
 use super::support::{
-    Outcome, Tree, document, found, items_of, object, replayed, snapshot, string, text_of,
+    Outcome, Tree, document, found, items_of, object, replayed, snapshot, string, text_of, unnamed,
     unruled as adapted, with_exit, with_text,
 };
 use crate::restart::{Holder, Start as Token, bounded, started_again};
@@ -118,7 +118,7 @@ fn the_fence_probe_gives_each_recorded_row() {
     for row in document.rows() {
         assert_eq!(text_of(row, "tool"), "chaos/harness/reach.py");
     }
-    assert_eq!(replayed(&document, &probed, &adapted), rows);
+    assert_eq!(replayed(&document, &probed, &unnamed), rows);
 }
 
 /// Each edit in this probe row writes a stand-in.
@@ -142,7 +142,7 @@ fn window() {
         items_of(row, "edits").len(),
         "a holder is forked in the write of each stand-in"
     );
-    let beside = probed(&tree, row).differs(&tree, &before, row, &adapted);
+    let beside = probed(&tree, row).differs(&tree, &before, row, &unnamed);
     for holder in holders {
         holder.released();
     }
@@ -157,16 +157,16 @@ fn window() {
     let busy = probed(&tree, row);
     holder.released();
     assert_ne!(
-        busy.differs(&tree, &before, row, &adapted),
+        busy.differs(&tree, &before, row, &unnamed),
         [""; 0],
         "this kernel starts a file that is held open for writing, so the case cannot show the \
          window"
     );
     let refused = with_text(row, "stderr", "reach: cannot run id: OSError\n");
     let refused = with_exit(&with_text(&refused, "stdout", ""), 2);
-    assert_eq!(busy.differs(&tree, &before, &refused, &adapted), [""; 0]);
+    assert_eq!(busy.differs(&tree, &before, &refused, &unnamed), [""; 0]);
     assert_eq!(
-        probed(&tree, row).differs(&tree, &before, row, &adapted),
+        probed(&tree, row).differs(&tree, &before, row, &unnamed),
         [""; 0],
         "the same stand-in starts once the holder has ended"
     );

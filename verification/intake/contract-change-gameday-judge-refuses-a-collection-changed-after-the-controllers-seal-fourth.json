@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-gameday-judge-refuses-a-collection-changed-after-the-controllers-seal-fourth",
+  "kind": "contract-change",
+  "changed": "The invariants of the obligation records gameday-judge-refuses-a-collection-changed-after-the-controllers-seal and gameday-judge-refuses-a-package-list-past-the-fleet-directorys-bound, in their LIMITS clauses, with the first record's reference and the second record's no_control. Each said that the workspace job runs the game-day cases of the tools library under crates/kestrike-tools/src/gameday/. Each now says that the pre-push hook runs those cases on the pushed tips that need them and that the workspace job runs them with every case of the crate once its workflow is enabled; the LIMITS clauses add that no CI job runs them until then. The first record's statements on the host stop controller's Rust cases are unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property each record states is unchanged: the cases it credits, their verdicts and their controls stand as they were. The change corrects who runs the tools library's game-day cases, which exercise the judge's other refusals: the workflow of the workspace job is disabled, so the pre-push hook is their one standing runner until that workflow is enabled."
+  }
+}

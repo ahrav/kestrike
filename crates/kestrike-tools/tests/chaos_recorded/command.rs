@@ -61,8 +61,8 @@ use kestrike_tools::tools;
 use super::judges::{now, receipt};
 use super::named;
 use super::support::{
-    Document, Outcome, PLACE, Part, Tree, document, items_of, object, rules, snapshot, string,
-    text_of, top, with_exit, with_text,
+    Document, Outcome, PLACE, Part, Tree, document, items_of, object, probe_words, rules, snapshot,
+    string, text_of, top, with_exit, with_text,
 };
 use super::terminal::{drained, terminal};
 use crate::restart::executable;
@@ -492,7 +492,9 @@ fn usages() -> &'static BTreeMap<String, String> {
 /// `named` gives the text the tool owes on a stream for the script's `recorded` text. It writes
 /// the tool name in place of `python3 -I -B {script}`, `{file}` in `usage: {file} `, and `{file}`
 /// in line-leading `{file}: `. In place of the first usage block it writes the block of
-/// [`usages`] for the script when both blocks hold the same whitespace-separated words.
+/// [`usages`] for the script when both blocks hold the same whitespace-separated words. For the
+/// reach probe (`tools::chaos_reach_probe::NAME`), `named` applies [`probe_words`] before comparing
+/// usage blocks.
 pub(super) fn named(row: &Object, recorded: &str) -> String {
     let (script, tool) = (text_of(row, "tool"), tool_of(row));
     let file = script.rsplit('/').next().unwrap_or(script);
@@ -500,6 +502,10 @@ pub(super) fn named(row: &Object, recorded: &str) -> String {
     let owed = recorded
         .replace(&format!("python3 -I -B {script}"), tool)
         .replace(&format!("usage: {file} "), &format!("usage: {tool} "));
+    let owed = match tool == tools::chaos_reach_probe::NAME {
+        true => String::from_utf8(probe_words(owed.as_bytes())).expect("the text stays UTF-8"),
+        false => owed,
+    };
     let owed: String = owed
         .split_inclusive('\n')
         .map(|line| match line.strip_prefix(&lead) {

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-volume-record-writers-keep-pairs-and-awaiting-attaches-within-one-pair-cap",
+  "kind": "contract-change",
+  "changed": "One new record of verification/obligations.json, volume-record-writers-keep-pairs-and-awaiting-attaches-within-one-pair-cap, and the two tests and the control it lists, the_record_writers_under_one_pair_cap_reach_no_live_unenrolled_attach_at_pair_cap, the_record_writers_under_a_lowered_pair_cap_reach_it and negative_control_a_recorder_that_reads_a_wider_pair_cap_fails_the_one_cap_run of crates/kestrike/src/failover/zone_loop_tests/reclaim.rs. No invariant of an existing record changes, and no production code, rule text or model changes. The record states the premise of the capacity end: under one pair cap the writers of a volume record keep its pairs plus its live attaches that await enrollment within Bounds::pair_cap, so no live attach that awaits enrollment reads Closed::PairCap, and a pair cap lowered inside a run reaches that reading.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "volume-record-writers-keep-pairs-and-awaiting-attaches-within-one-pair-cap",
+    "reason": "Its invariant states the new contract. The attach rule was pinned at single records, by standby_attaches_awaiting_enrollment_count_against_the_pair_cap and the_closed_cause_follows_the_attach_rule of failover::reconcile_tests; no record stated its consequence over a history of writes, on which the capacity end of Zone::crowded rests when it frees a full volume's attach for a new attach alone. The property could stand as a clause of zone-loop-attach-reclaim, the record of that end; it is a record of its own so that this change alters no existing invariant. The record's control is the one-cap run with one planted writer, a record_standby that reads a wider pair cap, which fails at the run's assertion on the sum; its reference names the two plants in production code under which the tests fail and the limits of a seeded run."
+  }
+}

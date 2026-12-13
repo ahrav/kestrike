@@ -14,7 +14,7 @@ invariant enters the ledger only with the place where its property is agreed, as
 [An agreed property](simulation.md#an-agreed-property) lists them, and with a judge, an
 oracle outside the code under test, a witness and a control. The contract follows the
 skill `chaos-enrollment` of plugin `chaos-testing`, and
-[#297](https://github.com/ahrav/kestrike/issues/297) specifies it.
+the chaos-contract specification specifies it.
 
 ## Words
 
@@ -93,7 +93,10 @@ the row's `probe.identity` and `probe.command` as written, with the campaign's
 credentials, and removes the earlier receipt first. For the four credential fences
 of the contract's base both strings start `bash scripts/tool.sh chaos-reach-probe` from the
 working tree, which builds the probe from the checkout's sources. The commands the probe
-starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists.
+starts, `id`, `aws` and `gh`, inherit the environment, which `trusted_base` lists. The probe
+writes `<role>` for the name of the campaign's AWS role and `<instance>` for an EC2 instance
+id in each line it writes, so a fence receipt holds those words in its identity line and in
+its recorded refusal.
 
 The fifth fence, `ks-run-keeps-earlier-runs`, is a boundary of the harness. It is
 probed by the harness's dry-run form on an existing run id,
@@ -206,9 +209,9 @@ the copy and counts the hold only when it passes again. The committed ledger and
 claim keep `open` or `broken`. A scenario is
 `broken` when a live run broke one of its invariants, and its receipt then holds the
 full rule text. A sweep counts toward a hold only with `profiles.<profile>.replays`
-above zero for each of the scenario's profiles (#297, "Verdict mapping"), and with no
+above zero for each of the scenario's profiles (chaos-contract, "Verdict mapping"), and with no
 suspect of class `replay differs` anywhere in its own record, a control or a history
-the sweep ran beside the scenario's profiles included (#297, R24).
+the sweep ran beside the scenario's profiles included (chaos-contract, R24).
 
 After the freeze a status of `held` or `fixed` is set as a record: a pull request's
 first lines and its entry in the loop's log give the contract check's exit with the
@@ -262,7 +265,7 @@ owner" there lists that part of A1, ask the owner or the workstream's lead for t
 answer, and go on with work that runs no scenario. Building the archive and the
 harness's `--dry-run` start no sweep.
 
-The rehearsal's sweeps started before `chaos/interview.md` held that answer, on #297's
+The rehearsal's sweeps started before `chaos/interview.md` held that answer, on chaos-contract's
 milestones and the workstream lead's decisions. A1 of that file records which sweeps
 and on what footing. The thirteen sweeps of 25 November 2026 (eleven runs made again,
 one run of an earlier series and one fixture) also started before the file held it, on
@@ -327,7 +330,7 @@ bash scripts/tool.sh <judge tool> <row> --evidence chaos/runs/<run-id> \
 ## How a judge decides
 
 The judges under `crates/kestrike-tools/src/chaos_judges/core/` read only the evidence
-copies, and the verdict mapping of [#297](https://github.com/ahrav/kestrike/issues/297)
+copies, and the verdict mapping of the chaos-contract specification
 ("Verdict mapping") defines each verdict. The documentation of `invariant.rs` there, and
 beside it `Evidence::check` of `record.rs`, `trusted`, `witnessed`, `reached` and
 `validity` of `verdicts.rs` and `judge` of `judge.rs`, state the conditions a verdict
@@ -373,7 +376,7 @@ flags, no `alarm` and no missed run, the records that `trusted` checks with the 
 set aside, and each profile of the scenario with runs, a replay and suspects of class
 violation only. The row's reach minimums and the covered-pass floor are the invariant
 judge's to read, and neither reach judge asks for a caught control. A valid reach run can
-therefore record a sweep exit of 1, as the control run `reach-control-1212b` does. The
+therefore record a sweep exit of 1, as the control run `reach-control-1213c` does. The
 invariant judge reads the two flags and each profile's `covered` and `reached` counts. It
 reports broken when the sweep lists a profile of the scenario under `unreached` or
 `no_pass`; held when the sweep exited 0 with neither flag and each profile has the row's
@@ -536,7 +539,7 @@ stood before it. The rehearsal's records stay at the paths above.
 ## What remains for the owner
 
 The freeze, who sets a status after it and who runs the harness after the rehearsal are
-ruled: OQ-1 of #297, on the owner's behalf by the owner's delegate, 25 November 2026
+ruled: OQ-1 of chaos-contract, on the owner's behalf by the owner's delegate, 25 November 2026
 (`chaos/interview.md`, "Ruled for the owner").
 
 - **The freeze** is the full commit id of each merge into `main` that changes a frozen
@@ -563,9 +566,9 @@ What remains for the owner is the list of `chaos/interview.md`, "Open for the ow
 - **The approval of each exclusion** (OQ-4, with OQ-4.1 to OQ-4.4).
 - **A scheduled contract check with the freeze id** (OQ-7). A workflow job that runs
   the validator with `--freeze-commit <freeze id>` and `--check-claim chaos/READINESS.md`
-  on the scheduled tier. [Pull request blotter pull request 2126](blotter pull request 2126),
-  the pull request of #304, states its workflow lines,
-  since no session of this work changes a workflow file.
+  on the scheduled tier. The job is proposed and no workflow holds it: the
+  change that rehearsed the escape scenario states the workflow lines it would
+  take, since no session of this work changes a workflow file.
 - **Who else uses the host on which the owner runs the loop afterwards,** and when (the
   second part of A1). No scenario run starts on that host before the owner answers.
 - **The fleets for a fence probe** from a session the owner runs (A5).
@@ -584,7 +587,7 @@ What remains for the owner is the list of `chaos/interview.md`, "Open for the ow
 
 ## Production builds
 
-A change to the contract keeps production builds as they were (#297, R23). It shows
+A change to the contract keeps production builds as they were (chaos-contract, R23). It shows
 this by R23's first arm: the diff holds no file of a shipped crate's non-test build
 and no manifest, lockfile, build script or Cargo configuration. A diff where
 `git diff --name-only BASE...HEAD` lists only files under `chaos/` and `docs/`,

@@ -200,7 +200,7 @@ pub fn member_row(
         for key in ["nominal", "large_object"] {
             ceilings.insert(key, judgment_at(h, key, "the policy's h")?.clone());
         }
-        row.insert("source", word("#137"));
+        row.insert("source", word("real-path-qualification"));
         row.insert("ceilings", Value::Object(ceilings));
         row.insert(
             "boundary",
@@ -311,8 +311,8 @@ fn citation(cite: &Value, judging: &Judging) -> Result<Value, Refusal> {
     let mut out = Object::new();
     out.insert("source", Value::String(source));
     out.insert(
-        "issue",
-        judgment_at(cited, "issue", "the cited source")?.clone(),
+        "origin",
+        judgment_at(cited, "origin", "the cited source")?.clone(),
     );
     out.insert("item", Value::String(item));
     out.insert("verdict", verdict);

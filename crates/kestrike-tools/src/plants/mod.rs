@@ -11,9 +11,8 @@
 //! leave those ancestors, and every earlier refusal leaves no path.
 //!
 //! A plant is a patch, `plant.patch`, and its record, `plant.json`. The record holds the `row` (a
-//! fixed defect's row in the table of fixed defects, or the next free row), the `fix` (`pull_request`
-//! and `commit`: the fix that removed the defect, or the pull request that added the plant and the
-//! commit its branch was cut from), the `files` the patch changes, a sentence of what the patch
+//! fixed defect's row in the table of fixed defects, or the next free row), the `fix` (`commit`: the
+//! fix that removed the defect, or the commit the plant's branch was cut from), the `files` the patch changes, a sentence of what the patch
 //! `restores` (the fixed defect, or the condition of the head that the patch removes or narrows),
 //! the `proof` (a test that passes at the head and fails on the plant), the `expected` profiles a
 //! run sweeps for the plant, and the `miss_cause` (null, or the cause of a miss with its evidence).

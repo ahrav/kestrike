@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-cycles-keep-fleet-oracles-under-legal-faults-fourth",
+  "kind": "contract-change",
+  "changed": "The invariants of the obligation records fleet-cycles-keep-fleet-oracles-under-legal-faults, fleet-scenarios-end-in-their-required-outcomes and fleet-restart-host-loss-and-replay-checks-pass-on-their-scheduled-roots.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-cycles-keep-fleet-oracles-under-legal-faults",
+    "reason": "Its invariant states the new contract of the drawn cycles: the crash-window census credits the response site only from a crash window whose owners held a GET and the persistence site only from one whose owners held an INVALIDATE, and over roots 1 to 8 it reads both required sites covered, where it read both as gaps; a run reaches six situations, the two new ones being the background workload and the crash windows that the census's sites equal; and on root 1's report a workload that held no INVALIDATE or ran in one span fewer, the persistence site credited while every crash window held no INVALIDATE and a crash with no window each read unrun by their own witness. Its limits state the kinds the draw leaves out and the settle phase's start after the returning restarts. The other two records gain statements of the tests that judge a property they already state, the sweeps' refusal of a run that misses its entry's outcome: the workspace case of runs that stop before they run and the scheduled case of the runs that miss."
+  }
+}
