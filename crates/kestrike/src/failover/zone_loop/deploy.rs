@@ -91,6 +91,10 @@
 //!   records of its shard: another spare supersedes the replacement, whose step raises `Spare`, or the
 //!   replacement's record reads `Retired` or `Deleted`, whose step raises `Foreign`. A hosted step counts where
 //!   the survey lacks its shard's records; a created volume whose record the survey lacks reads short of retired.
+//!   A hosted step also counts as none where the survey's records stop it ahead of its attach, naming and flip:
+//!   its receipt names a generation past the shard record's next (`plan::next_generation`), or
+//!   `plan::complete_loss` refuses the survey's judgement under the configured loss run. Every other hosted step
+//!   counts, also one that the checks of its attaching host or the step's own reads stop.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -111,10 +115,11 @@ use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
-use crate::failover::zone_loop::evidence::HostEvidence;
+use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, hold_due, inert, need_of, owner_hold,
+    Moves, Plan, Step, Survey, complete_loss, hold_due, inert, need_of, next_generation,
+    owner_hold, pending,
 };
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -381,6 +386,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
+    /// DESIGNATING for `survey`, under the loss run `ZoneLoop::replace` reads.
+    pub(crate) fn designates(&self, survey: &Survey) -> bool {
+        designating(survey, loss_run(self.bounds.config().loss_ticks))
+    }
+
     pub(super) fn deploy(&mut self, survey: &Survey, now_us: u64, sink: &mut impl RequestSink) {
         let Ok(view) = &survey.observation().zone else {
             return;
@@ -388,7 +398,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if self.deploy.is_none() {
             return;
         }
-        let observation = self.gate_view(survey, view, now_us, designating(survey));
+        let observation = self.gate_view(survey, view, now_us, self.designates(survey));
         let Some(deploy) = &mut self.deploy else {
             return;
         };
@@ -547,7 +557,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Option<Vec<(Shard, Option<Blocker>)>> {
         let view = survey.observation().zone.as_ref().ok()?;
-        let observation = self.gate_view(survey, view, now_us, designating(survey));
+        let observation = self.gate_view(survey, view, now_us, self.designates(survey));
         let blockers = (observation.shards.iter()).map(|fact| (fact.shard, fact.blocker));
         Some(blockers.collect())
     }
@@ -560,7 +570,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(crate) fn gate_answers(&self, survey: &Survey, now_us: u64) -> Option<[GateAnswer; 2]> {
         let view = survey.observation().zone.as_ref().ok()?;
         let deploy = self.deploy.as_ref()?;
-        let designating = designating(survey);
+        let designating = self.designates(survey);
         let answer = |every: bool| {
             let mut observation = self.view_of(survey, view, now_us, designating, every);
             if !every {
@@ -614,12 +624,19 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
-/// `designating` skips a `Replace` for which `plan::inert` holds on the survey's records of its shard (DESIGNATING).
-pub(super) fn designating(survey: &Survey) -> bool {
+/// `designating` skips a `Replace` that the survey's records of its shard stop, as DESIGNATING lists them, with
+/// `needed` the loss run of `complete_loss`.
+fn designating(survey: &Survey, needed: u32) -> bool {
     let view = survey.observation().zone.as_ref().ok();
     let stopped = |shard: Shard, host: Host| {
         let records = view.and_then(|view| records(view, shard));
-        records.is_some_and(|records| inert(records, host))
+        records.is_some_and(|records| {
+            let waits = pending(records).is_some_and(|receipt| {
+                !next_generation(&records.record, receipt)
+                    || !complete_loss(&records.judgement, needed)
+            });
+            inert(records, host) || waits
+        })
     };
     (survey.plan().steps.iter()).any(|step| match *step {
         Step::Designate { .. } => true,

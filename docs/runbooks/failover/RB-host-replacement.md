@@ -308,8 +308,9 @@ For the shard of each role, the named host:
    the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry that
    names it, one for each shard record that names it owner, one for each record that names it standby while the
    shard has no census entry or its entry names another host, and one for each pending replacement whose created
-   volume's first attach event names it (read the zone's replacement receipts and the replacement or spare volume
-   record each names);
+   volume's first attach event names it, unless it owns that replacement's shard or that volume's record reads
+   `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record each
+   names; a volume record you could not read holds the role);
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
    `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every

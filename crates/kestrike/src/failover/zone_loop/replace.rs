@@ -161,7 +161,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
 use crate::failover::zone_loop::plan::{
-    complete_loss, hold_due, listed_layout, names_other_spare, pending, unissuable,
+    complete_loss, hold_due, listed_layout, names_other_spare, next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::sources::{AttachReply, Attacher};
 use crate::net::ownership::Shard;
@@ -295,7 +295,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             return self.decide(gate, (shard, &record), others, budget);
         };
-        if Some(receipt.request.generation.get()) != record.generation.get().checked_add(1) {
+        if !next_generation(&record, &receipt) {
             return (self.conflicted(), None);
         }
         if receipt.held {

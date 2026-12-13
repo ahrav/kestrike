@@ -2094,31 +2094,36 @@ pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
-/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role.
+/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
+/// while that record reads short of retired (`retired`).
 fn attacher(records: &ShardRecords) -> Option<Host> {
-    made(records)?.events.first().map(|event| event.host)
+    let volume = created(records, made(records)?)?;
+    volume.events.first().map(|event| event.host)
 }
 
-/// `made` follows the volume ID in the pending receipt across the survey's replacement and spare records.
-fn made(records: &ShardRecords) -> Option<&VolumeRecord> {
-    let made = pending(records).and_then(|receipt| receipt.phase.volume())?;
-    [records.replacement.as_ref(), records.spare.as_ref()]
-        .into_iter()
-        .flatten()
-        .find(|volume| volume.volume == made)
+fn made(records: &ShardRecords) -> Option<VolumeId> {
+    pending(records).and_then(|receipt| receipt.phase.volume())
+}
+
+/// The record the survey read of `made`, the volume a shard's pending receipt records as created.
+pub(crate) fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
+    let read = [held.replacement.as_ref(), held.spare.as_ref()];
+    let mut read = read.into_iter().flatten();
+    read.find(|volume| volume.volume == made)
 }
 
 /// The plan excludes the attach host from future role holders when the volume identified by `made(records)` has
 /// state `VolumeState::Retired` or higher. `SuccessorRule::State` refuses a write that moves a volume's state
 /// backward. `retired` returns `false` when the survey lacks a matching volume record.
 pub(crate) fn retired(records: &ShardRecords) -> bool {
-    made(records).is_some_and(|volume| volume.state >= VolumeState::Retired)
+    let volume = made(records).and_then(|made| created(records, made));
+    volume.is_some_and(|volume| volume.state >= VolumeState::Retired)
 }
 
 /// Whether the survey's records stop the created replacement's `Replace` step ahead of every effect on `host`.
 pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
-    let made = pending(records).and_then(|receipt| receipt.phase.volume());
-    made.is_some_and(|made| names_other_spare(&records.record, made, host)) || retired(records)
+    let named = |made| names_other_spare(&records.record, made, host);
+    made(records).is_some_and(named) || retired(records)
 }
 
 /// Whether `record` names a spare other than `volume` under its attaching `host`. The plan and the `Replace` step
@@ -2132,6 +2137,10 @@ pub(crate) fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Ho
 /// a complete view whose run of complete views is at least `needed` (`loss_run`).
 pub(crate) fn complete_loss(judged: &VolumeJudgement, needed: u32) -> bool {
     judged.health == Some(Health::Lost) && judged.complete && judged.streak >= needed
+}
+
+pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
+    Some(receipt.request.generation.get()) == record.generation.get().checked_add(1)
 }
 
 pub(crate) fn hold_due(records: &ShardRecords) -> bool {

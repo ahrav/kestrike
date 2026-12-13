@@ -208,7 +208,8 @@ use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
 use crate::failover::zone_loop::plan::{
-    Step, Survey, complete_loss, displaced, drained, hold_due, listed_layout, pending, unissuable,
+    Step, Survey, complete_loss, created, displaced, drained, hold_due, listed_layout,
+    next_generation, pending, unissuable,
 };
 use crate::failover::zone_loop::replace::{self, Replaced};
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -619,13 +620,6 @@ impl Staged {
     }
 }
 
-/// The record the survey read of `made`, the volume a shard's pending receipt records as created.
-fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
-    let read = [held.replacement.as_ref(), held.spare.as_ref()];
-    let mut read = read.into_iter().flatten();
-    read.find(|volume| volume.volume == made)
-}
-
 /// `landed` checks the first listing row matching `made` against the instance that `view.directory` names for
 /// the host of the volume's first event (`attachments::check`). `None` is unread: the listing failed or holds
 /// no row matching `made`, `created(held, made)` returns `None`, the matching record has no events, or
@@ -981,7 +975,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let Some(receipt) = pending(held) else {
             return false;
         };
-        if Some(receipt.request.generation.get()) != held.record.generation.get().checked_add(1) {
+        if !next_generation(&held.record, receipt) {
             return false;
         }
         let needed = loss_run(self.bounds.config().loss_ticks);

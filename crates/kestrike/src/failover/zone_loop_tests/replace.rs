@@ -2360,7 +2360,6 @@ fn a_failing_rejection_yields_its_write_while_its_listing_verdict_alternates() {
 /// names no host and the plan designates nothing, while the step still raises the `Layout` alarm.
 #[test]
 fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothing() {
-    use crate::failover::zone_loop::deploy::designating;
     let (mut cell, _) = lost_zone();
     let replacement = recorded(&mut cell);
     let attacher = record_of(&cell, replacement).events[0].host;
@@ -2372,7 +2371,7 @@ fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothi
     };
     let survey = cell.survey();
     assert_eq!(host_of(&survey), Some(Some(attacher)));
-    assert!(designating(&survey));
+    assert!(cell.zone.designates(&survey));
     cell.actuate(&survey);
     cell.after_actuate();
     let held = cell.bounds.config().replacement;
@@ -2386,7 +2385,7 @@ fn a_refused_replacement_with_an_attach_event_names_no_host_and_designates_nothi
     for _ in 0..10 {
         let survey = cell.survey();
         assert_eq!(host_of(&survey), Some(None));
-        assert!(!designating(&survey));
+        assert!(!cell.zone.designates(&survey));
         let outcomes = cell.actuate(&survey);
         alarmed += usize::from(replace_verdict(&outcomes) == Some(alarm));
         cell.after_actuate();
@@ -3797,7 +3796,6 @@ fn queue_handoff(cell: &mut Cell) {
 #[test]
 fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
     use crate::failover::rollout::{Decision, Reason as Hold};
-    use crate::failover::zone_loop::deploy::designating;
     for superseded in [false, true] {
         let case = format!("superseded {superseded}");
         let (mut cell, _lost) = lost_zone();
@@ -3814,7 +3812,7 @@ fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
         let survey = super::deploy::surveyed_as(&mut cell, |_| {});
         let outcomes = cell.actuate(&survey);
         assert_eq!(replace_host(&outcomes), Some(attacher), "{case}");
-        assert_eq!(designating(&survey), !superseded, "{case}");
+        assert_eq!(cell.zone.designates(&survey), !superseded, "{case}");
         let decisions = cell.zone.deployed().unwrap().decisions.clone();
         if superseded {
             assert_eq!(
@@ -3840,14 +3838,22 @@ fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
 fn an_attach_event_written_after_the_survey_acts_on_the_planned_host_alone() {
     use crate::failover::records::ERA;
     use crate::failover::rollout::{Decision, Reason as Hold};
-    use crate::failover::zone_loop::deploy::designating;
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Row {
         Requests,
         Names,
         Differs,
+        DiffersNames,
+        Same,
     }
-    for row in [Row::Requests, Row::Names, Row::Differs] {
+    let rows = [
+        Row::Requests,
+        Row::Names,
+        Row::Differs,
+        Row::DiffersNames,
+        Row::Same,
+    ];
+    for row in rows {
         let case = format!("{row:?}");
         let (mut cell, lost) = lost_zone();
         let replacement = created(&mut cell);
@@ -3858,31 +3864,32 @@ fn an_attach_event_written_after_the_survey_acts_on_the_planned_host_alone() {
             .find(|host| *host != owner);
         let (planned, recorded) = match row {
             Row::Requests | Row::Names => (None, owner),
-            Row::Differs => (Some(owner), another.unwrap()),
+            Row::Differs | Row::DiffersNames => (Some(owner), another.unwrap()),
+            Row::Same => (Some(owner), owner),
         };
+        let listed = super::directory::instance(recorded.get());
         if planned.is_none() {
             cell.fixture.headroom.attachments = gauge(64);
         }
         if row == Row::Names {
-            let instance = super::directory::instance(owner.get());
-            cell.fixture.world.attach(replacement, instance);
+            cell.fixture.world.attach(replacement, listed);
         }
         let survey = super::deploy::surveyed_as(&mut cell, |_| {});
         assert_eq!(replace_hosts(&survey), [(1, planned)], "{case}");
-        assert_eq!(designating(&survey), planned.is_some(), "{case}");
+        assert_eq!(cell.zone.designates(&survey), planned.is_some(), "{case}");
         let written = peer(&cell).record_attach(replacement, recorded, ERA);
         assert!(written.is_ok(), "{case}: {written:?}");
+        if row == Row::DiffersNames {
+            cell.fixture.world.attach(replacement, listed);
+        }
         let before = record_of(&cell, replacement);
         assert_eq!(attachers(&cell, replacement), [recorded], "{case}");
+        let sent = |cell: &Cell| {
+            let calls = cell.attach_calls().into_iter();
+            let ours = calls.filter(|(volume, _)| *volume == replacement);
+            ours.map(|(_, instance)| instance).collect::<Vec<_>>()
+        };
         let outcomes = cell.actuate(&survey);
-        assert_eq!(
-            replace_step(&outcomes, 1),
-            (planned, Verdict::Wait(Reason::Moved), None),
-            "{case}"
-        );
-        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
-        assert_eq!(cell.shard(1).spare, None, "{case}");
-        assert_eq!(record_of(&cell, replacement), before, "{case}");
         let decisions = cell.zone.deployed().unwrap().decisions.clone();
         match planned {
             None => assert!(
@@ -3891,20 +3898,40 @@ fn an_attach_event_written_after_the_survey_acts_on_the_planned_host_alone() {
             ),
             Some(_) => assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}"),
         }
+        let requested = Some(Replaced::Requested(AttachReply::Accepted));
+        if row == Row::Same {
+            let acted = (planned, Verdict::Advance, requested);
+            assert_eq!(replace_step(&outcomes, 1), acted, "{case}");
+            assert_eq!(sent(&cell), [listed], "{case}");
+            continue;
+        }
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (planned, Verdict::Wait(Reason::Moved), None),
+            "{case}"
+        );
+        assert_eq!(sent(&cell), [], "{case}");
+        assert_eq!(cell.shard(1).spare, None, "{case}");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
         cell.after_actuate();
         let next = super::deploy::surveyed_as(&mut cell, |_| {});
         assert_eq!(replace_hosts(&next), [(1, Some(recorded))], "{case}");
-        assert!(designating(&next), "{case}");
+        assert!(cell.zone.designates(&next), "{case}");
         let outcomes = cell.actuate(&next);
-        let effect = match row {
-            Row::Names => Replaced::Named,
-            Row::Requests | Row::Differs => Replaced::Requested(AttachReply::Accepted),
+        let names = matches!(row, Row::Names | Row::DiffersNames);
+        let effect = match names {
+            true => Some(Replaced::Named),
+            false => requested,
         };
         assert_eq!(
             replace_step(&outcomes, 1),
-            (Some(recorded), Verdict::Advance, Some(effect)),
+            (Some(recorded), Verdict::Advance, effect),
             "{case}"
         );
+        match names {
+            true => assert_eq!(cell.shard(1).spare, Some((replacement, recorded)), "{case}"),
+            false => assert_eq!(sent(&cell), [listed], "{case}"),
+        }
     }
 }
 
@@ -3913,7 +3940,6 @@ fn an_attach_event_written_after_the_survey_acts_on_the_planned_host_alone() {
 #[test]
 fn a_retired_replacement_holds_no_handoff_of_another_shard() {
     use crate::failover::rollout::{Decision, Reason as Hold};
-    use crate::failover::zone_loop::deploy::designating;
     let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
     for retired in [false, true] {
         let case = format!("retired {retired}");
@@ -3936,7 +3962,7 @@ fn a_retired_replacement_holds_no_handoff_of_another_shard() {
         queue_handoff(&mut cell);
         let survey = super::deploy::surveyed_as(&mut cell, |_| {});
         assert_eq!(replace_hosts(&survey), [(1, Some(attacher))], "{case}");
-        assert_eq!(designating(&survey), !retired, "{case}");
+        assert_eq!(cell.zone.designates(&survey), !retired, "{case}");
         let mut unread = survey.clone();
         let view = unread.edit().observation.zone.as_mut().unwrap();
         let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
@@ -3948,7 +3974,20 @@ fn a_retired_replacement_holds_no_handoff_of_another_shard() {
             Some(replacement),
             "{case}"
         );
-        assert!(designating(&unread), "{case}: a missing record");
+        assert!(cell.zone.designates(&unread), "{case}: a missing record");
+        let mut named = survey.clone();
+        let view = named.edit().observation.zone.as_mut().unwrap();
+        let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
+        let Ok(Some(records)) = &mut seen.unwrap().records else {
+            panic!("{case}: the survey read shard 1");
+        };
+        records.spare = records.replacement.take();
+        records.record.spare = Some((replacement, attacher));
+        assert_eq!(
+            cell.zone.designates(&named),
+            !retired,
+            "{case}: named spare"
+        );
         let outcomes = cell.actuate(&survey);
         let decisions = cell.zone.deployed().unwrap().decisions.clone();
         if !retired {
@@ -3975,6 +4014,86 @@ fn a_retired_replacement_holds_no_handoff_of_another_shard() {
             receipt(&cell, 1).and_then(|held| held.phase.volume()),
             Some(replacement),
             "{case}: the receipt keeps the retired volume as created"
+        );
+    }
+}
+
+/// The gate admits shard 2's handoff when either condition blocks shard 1's hosted replacement step: a receipt
+/// past the next generation, or a loss short of its run of complete views.
+#[test]
+fn a_step_the_survey_s_records_stop_holds_no_handoff_of_another_shard() {
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    use crate::failover::zone_loop::evidence::loss_run;
+    use crate::failover::zone_loop::plan::{complete_loss, next_generation};
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Row {
+        Acts,
+        Ahead,
+        Unconfirmed,
+    }
+    for row in [Row::Acts, Row::Ahead, Row::Unconfirmed] {
+        let case = format!("{row:?}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = created(&mut cell);
+        let before = record_of(&cell, replacement);
+        if row == Row::Unconfirmed {
+            let unknown = condition(ListedVolumeState::InUse, VolumeStatus::InsufficientData);
+            cell.fixture.world.volume(volume(2), unknown);
+            let (_, outcomes) = cell.tick();
+            let waited = replace_verdict(&outcomes);
+            assert_eq!(waited, Some(Verdict::Wait(Reason::Unconfirmed)), "{case}");
+            cell.fixture.world.volume(volume(2), in_use());
+        }
+        queue_handoff(&mut cell);
+        let mut survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        if row == Row::Ahead {
+            let view = survey.edit().observation.zone.as_mut().unwrap();
+            let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
+            let Ok(Some(records)) = &mut seen.unwrap().records else {
+                panic!("{case}: the survey read shard 1");
+            };
+            let ahead = lost.generation.get() + 2;
+            records.receipt.as_mut().unwrap().request.generation =
+                crate::net::ownership::ShardGeneration::new(ahead).unwrap();
+        }
+        assert_eq!(replace_hosts(&survey), [(1, Some(lost.owner))], "{case}");
+        let view = survey.observation().zone.as_ref().unwrap();
+        let held = records(view, shard(1)).unwrap();
+        let needed = loss_run(cell.bounds.config().loss_ticks);
+        let stops = (
+            !next_generation(&held.record, held.receipt.as_ref().unwrap()),
+            !complete_loss(&held.judgement, needed),
+        );
+        let expected = (row == Row::Ahead, row == Row::Unconfirmed);
+        assert_eq!(stops, expected, "{case}: one stop a row");
+        assert_eq!(cell.zone.designates(&survey), row == Row::Acts, "{case}");
+        let outcomes = cell.actuate(&survey);
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        let verdict = match row {
+            Row::Acts => {
+                assert_eq!(effects(&outcomes), [Replaced::Recorded], "{case}");
+                assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
+                continue;
+            }
+            Row::Ahead => Verdict::Alarm(Reason::Step(ReconcileError::Conflict)),
+            Row::Unconfirmed => Verdict::Wait(Reason::Unconfirmed),
+        };
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(lost.owner), verdict, None),
+            "{case}"
+        );
+        assert!(
+            matches!(decisions[..], [Decision::Admitted(_)]),
+            "{case}: {decisions:?}"
+        );
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        let now = cell.shard(1);
+        assert_eq!(
+            (now.generation, now.spare),
+            (lost.generation, None),
+            "{case}"
         );
     }
 }
