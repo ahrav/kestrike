@@ -58,6 +58,11 @@ pub const DETACH_SETTLE_FLOOR_US: u64 = 120_000_000;
 /// attachment. `debt_max_us` must exceed `detach_settle_us`, so the two listings a settle time apart that end a
 /// debt fit inside the debt's bound.
 pub const DEBT_MAX_US: u64 = 3 * DETACH_SETTLE_US;
+
+pub fn debt_max_default(detach_settle_us: u64) -> u64 {
+    DEBT_MAX_US.max(detach_settle_us.saturating_mul(3))
+}
+
 /// Default: how long an attached host may stay unenrolled before the loop treats its enrollment as stuck, 300 s.
 pub const ENROLL_STUCK_US: u64 = 300_000_000;
 /// Default: how long an issued create waits for its volume to list, 300 s.
@@ -169,7 +174,8 @@ pub struct ZoneConfig {
     pub attach_settle_us: u64,
     pub attach_stuck_us: u64,
     pub detach_settle_us: u64,
-    /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`).
+    /// The longest time one attachment debt charges its host (ATTACH-DEBT in `zone_loop::plan`). It must exceed
+    /// `detach_settle_us`; [`debt_max_default`] derives the default from that value.
     pub debt_max_us: u64,
     pub enroll_stuck_us: u64,
     pub create_settle_us: u64,

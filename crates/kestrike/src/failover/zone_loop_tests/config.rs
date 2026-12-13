@@ -499,9 +499,31 @@ fn each_relation_validates_at_its_inside_edge() {
 }
 
 #[test]
+fn the_default_debt_bound_passes_its_relation_at_each_settle_time_below_u64_max() {
+    assert_eq!(debt_max_default(DETACH_SETTLE_US), DEBT_MAX_US);
+    let validated = |settle_us: u64| {
+        let mut config = config_of(8);
+        config.detach_settle_us = settle_us;
+        config.debt_max_us = debt_max_default(settle_us);
+        config.validate().err()
+    };
+    for (settle_us, bound_us) in [
+        (DETACH_SETTLE_FLOOR_US + 1, DEBT_MAX_US),
+        (DEBT_MAX_US / 3 + 1, DEBT_MAX_US + 3),
+        (DEBT_MAX_US, 3 * DEBT_MAX_US),
+        (u64::MAX / 3 + 1, u64::MAX),
+        (u64::MAX - 1, u64::MAX),
+    ] {
+        assert_eq!(debt_max_default(settle_us), bound_us, "{settle_us}");
+        assert_eq!(validated(settle_us), None, "{settle_us}");
+    }
+    assert_eq!(validated(u64::MAX), Some(ConfigRefusal::DebtMax));
+}
+
+#[test]
 fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
     type Change = fn(&mut ZoneConfig);
-    let cases: [(Change, ConfigRefusal); 27] = [
+    let cases: [(Change, ConfigRefusal); 28] = [
         (
             |c| {
                 c.name.clear();
@@ -648,9 +670,16 @@ fn the_first_failed_check_in_the_documented_order_names_the_refusal() {
         (
             |c| {
                 c.detach_settle_us = DETACH_SETTLE_FLOOR_US;
-                c.create_backoff_max_us = c.create_backoff_us - 1;
+                c.debt_max_us = 1;
             },
             ConfigRefusal::DetachSettle,
+        ),
+        (
+            |c| {
+                c.debt_max_us = c.detach_settle_us;
+                c.create_backoff_max_us = c.create_backoff_us - 1;
+            },
+            ConfigRefusal::DebtMax,
         ),
         (
             |c| {

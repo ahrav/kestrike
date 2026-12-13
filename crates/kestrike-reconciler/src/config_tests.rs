@@ -4,7 +4,9 @@ use std::os::unix::fs::PermissionsExt;
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
-use kestrike::failover::zone_loop::config::{ConfigRefusal, Controller, Field, TICK_US};
+use kestrike::failover::zone_loop::config::{
+    ConfigRefusal, Controller, DEBT_MAX_US, Field, TICK_US,
+};
 use kestrike::failover::zone_loop::directory::{
     Color, DirectoryRefusal, DirectoryState, Placement,
 };
@@ -56,6 +58,54 @@ fn a_limit_present_in_the_file_replaces_its_default() {
         (1, 3)
     );
     assert_eq!(config.loss_ticks, 3);
+}
+
+#[test]
+fn an_absent_debt_bound_is_the_larger_of_its_default_and_three_settle_times() {
+    let scratch = Scratch::new("debt-absent");
+    for (settle_us, bound_us) in [
+        (None, DEBT_MAX_US),
+        (Some(DEBT_MAX_US / 3 - 1), DEBT_MAX_US),
+        (Some(DEBT_MAX_US / 3 + 1), DEBT_MAX_US + 3),
+        (Some(DEBT_MAX_US), 3 * DEBT_MAX_US),
+        (Some(u64::MAX - 1), u64::MAX),
+    ] {
+        let path = scratch.config(|config| {
+            if let Some(settle_us) = settle_us {
+                config["detach_settle_us"] = json!(settle_us);
+            }
+        });
+        let service = match load(&path) {
+            Ok(service) => service,
+            Err(error) => panic!("{settle_us:?}: {error:?}"),
+        };
+        assert_eq!(
+            service.bounds.config().debt_max_us,
+            bound_us,
+            "{settle_us:?}"
+        );
+    }
+}
+
+#[test]
+fn a_debt_bound_the_file_gives_is_validated_as_given() {
+    let scratch = Scratch::new("debt-given");
+    let given = |bound_us: u64| {
+        scratch.config(|config| {
+            config["detach_settle_us"] = json!(DEBT_MAX_US);
+            config["debt_max_us"] = json!(bound_us);
+        })
+    };
+    let service = load(&given(DEBT_MAX_US + 1)).unwrap();
+    assert_eq!(service.bounds.config().debt_max_us, DEBT_MAX_US + 1);
+    for (bound_us, refusal) in [
+        (DEBT_MAX_US, "zone configuration refused: DebtMax"),
+        (DEBT_MAX_US - 1, "zone configuration refused: DebtMax"),
+        (0, "zone configuration refused: Zero(DebtMaxUs)"),
+    ] {
+        let error = load(&given(bound_us)).err().map(|error| error.to_string());
+        assert_eq!(error.as_deref(), Some(refusal), "{bound_us}");
+    }
 }
 
 #[test]
