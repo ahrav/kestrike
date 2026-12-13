@@ -1238,10 +1238,13 @@ A run goes through these steps:
    probes the archived worker with `-merge=1` and `-help=1`: a worker that
    refuses a merge exits 2, and a probe that cannot run or passes 60
    seconds exits 4. It restores the corpus when a kill cut a merge's
-   swap: where `corpus.swap` stands, `corpus/` is kept only when it is
-   the directory that file records, and a root that holds another
-   directory at `corpus/` beside `corpus.old/` ends the run with exit 4
-   and every corpus directory as it stands. An entry at `corpus` or
+   swap: where `corpus.swap` stands and `corpus/` is the directory that
+   file records, `corpus/` is kept and `corpus.old/` removed; another
+   directory at `corpus/` is kept where no `corpus.old/` stands, and
+   beside `corpus.old/` it ends the run with exit 4
+   and every corpus directory as it stands; with no `corpus/`,
+   `corpus.old/` comes back by rename, and a root with neither ends the
+   run with exit 4. An entry at `corpus` or
    `corpus.old` that is no directory ends the run with exit 4 before
    anything is renamed or removed. It makes `findings.jsonl`
    and the key counts agree with the
