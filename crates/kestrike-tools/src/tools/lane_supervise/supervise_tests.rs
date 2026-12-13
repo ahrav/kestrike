@@ -113,6 +113,77 @@ fn a_signal_recorded_during_the_last_reading_stops_the_group_with_the_signal_s_c
     assert_eq!(ends, [stopped.clone(), stopped]);
 }
 
+/// The drain and deadline cases inject `EPERM` when `supervised` sends `SIGKILL`. The SIGTERM case
+/// injects `EPERM` into each state reading after `SIGKILL`. Each case returns `UNREAD`.
+#[test]
+fn a_clearing_or_a_reap_that_fails_gives_the_code_of_an_unread_exit() {
+    let rows: [(&[&str], bool, u64, bool); 3] = [
+        (&["sh", "-c", "exit 5"], true, 30, false),
+        (&["sleep", "600"], false, 0, false),
+        (&["sleep", "600"], false, 30, true),
+    ];
+    let refusal = || io::Error::from_raw_os_error(libc::EPERM);
+    let ends = rows.map(|(command, drain, limit, unread)| {
+        let interrupt = Interrupt::new();
+        let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let group = Cell::new(0);
+        let held = behind_the_probe(|pid, given| match (given, unread) {
+            (0, true) => {
+                interrupt.record(libc::SIGTERM);
+                Ok(Held::Running)
+            }
+            (0, false) if limit == 0 => Ok(Held::Running),
+            (_, true) if sends.borrow().contains(&libc::SIGKILL) => Err(refusal()),
+            _ => process::held(pid),
+        });
+        let signal = |to: libc::pid_t, signal: libc::c_int| {
+            group.set(to);
+            sends.borrow_mut().push(signal);
+            if signal == libc::SIGKILL && !unread {
+                return Err(refusal());
+            }
+            (Kernel::REAL.signal)(to, signal)
+        };
+        let kernel = Kernel {
+            held: &held,
+            signal: &signal,
+            say: &|line| lines.borrow_mut().push(line),
+        };
+        let command = words(command);
+        let request = Request {
+            drain,
+            ..requested(Duration::from_secs(limit), "0", &command)
+        };
+        let code = supervised(&request, &kernel, &interrupt);
+        if unread {
+            // SAFETY: a null status pointer makes `waitpid` store nothing, and `group` holds the
+            // ID of the command, which the row leaves unreaped.
+            unsafe { libc::waitpid(group.get(), std::ptr::null_mut(), 0) };
+        }
+        let named = format!("({})", group.get());
+        let lines = lines.into_inner();
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|line| line.replace(&named, "(ID)"))
+            .collect();
+        (code, lines)
+    });
+    let refused = "Operation not permitted (os error 1)";
+    let said = [
+        vec![format!(
+            "deadline: the group of sh (ID) was not cleared: {refused}"
+        )],
+        vec![
+            "deadline: sleep passed 0; stopping it".to_owned(),
+            format!("deadline: the group of sleep (ID) was not cleared: {refused}"),
+        ],
+        vec![format!(
+            "deadline: the state of sleep (ID) cannot be read: {refused}"
+        )],
+    ];
+    assert_eq!(ends, said.map(|lines| (UNREAD, lines)));
+}
+
 #[test]
 fn a_signal_comes_ahead_of_an_ended_child_and_a_last_reading_decides_an_expired_clock() {
     let never = || -> io::Result<Held> { panic!("the last reading is taken") };

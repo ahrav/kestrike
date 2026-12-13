@@ -180,64 +180,74 @@ pub(super) fn cleared(
         .map_or(Cleared::Signalled, Cleared::Unread))
 }
 
-fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> u8 {
+fn reaped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> Option<u8> {
     let pid = child.id();
     match child.try_wait() {
-        Ok(Some(status)) => code(status),
+        Ok(Some(status)) => Some(code(status)),
         Ok(None) => {
             (kernel.say)(format!(
                 "deadline: the wait for {name} ({pid}) found it running behind its end; its exit is unknown"
             ));
-            UNREAD
+            None
         }
         Err(error) => {
             (kernel.say)(format!(
                 "deadline: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
             ));
-            UNREAD
+            None
         }
     }
 }
 
-fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> bool) {
+fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> bool) -> bool {
     let pid = child.id();
-    match cleared(kernel, pid, early) {
-        Ok(Cleared::Signalled) => {}
-        Ok(Cleared::Unread(error)) => (kernel.say)(format!(
-            "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
-            GRACE.as_secs()
-        )),
-        Ok(Cleared::TermRefused(error)) => (kernel.say)(format!(
-            "deadline: the TERM to the group of {name} ({pid}) was refused: {error}; the group got its KILL"
-        )),
-        Ok(Cleared::Gone) => (kernel.say)(format!(
-            "deadline: the group of {name} ({pid}) was not cleared: another waiter reaped {name}"
-        )),
-        Err(error) => (kernel.say)(format!(
-            "deadline: the group of {name} ({pid}) was not cleared: {error}"
-        )),
-    }
+    let (line, signalled) = match cleared(kernel, pid, early) {
+        Ok(Cleared::Signalled) => return true,
+        Ok(Cleared::Unread(error)) => (
+            format!(
+                "deadline: the group of {name} ({pid}) got its KILL {} seconds behind its TERM with its members unread: {error}",
+                GRACE.as_secs()
+            ),
+            true,
+        ),
+        Ok(Cleared::TermRefused(error)) => (
+            format!(
+                "deadline: the TERM to the group of {name} ({pid}) was refused: {error}; the group got its KILL"
+            ),
+            true,
+        ),
+        Ok(Cleared::Gone) => (
+            format!(
+                "deadline: the group of {name} ({pid}) was not cleared: another waiter reaped {name}"
+            ),
+            false,
+        ),
+        Err(error) => (
+            format!("deadline: the group of {name} ({pid}) was not cleared: {error}"),
+            false,
+        ),
+    };
+    (kernel.say)(line);
+    signalled
 }
 
-pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) {
-    clear(kernel, child, name, &|| false);
+pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> bool {
+    let signalled = clear(kernel, child, name, &|| false);
     let pid = child.id();
     let ended = process::polled(REAP, POLL, &|| false, || {
         Ok(Some((kernel.held)(pid)?).filter(|held| *held != Held::Running))
     });
-    match ended {
-        Ok(Some(Held::Ended(_))) => {
-            let _ = reaped(kernel, child, name);
-        }
-        Ok(Some(_)) => (kernel.say)(format!("deadline: another waiter reaped {name} ({pid})")),
-        Ok(None) => (kernel.say)(format!(
+    let line = match ended {
+        Ok(Some(Held::Ended(_))) => return reaped(kernel, child, name).is_some() && signalled,
+        Ok(Some(_)) => format!("deadline: another waiter reaped {name} ({pid})"),
+        Ok(None) => format!(
             "deadline: {name} ({pid}) stays unreaped {} seconds behind its KILL",
             REAP.as_secs()
-        )),
-        Err(error) => (kernel.say)(format!(
-            "deadline: the state of {name} ({pid}) cannot be read: {error}"
-        )),
-    }
+        ),
+        Err(error) => format!("deadline: the state of {name} ({pid}) cannot be read: {error}"),
+    };
+    (kernel.say)(line);
+    false
 }
 
 /// `probed` asks `held` for this process's own ID, which names no child of it. `Gone` is the one
@@ -336,10 +346,9 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     });
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
-            if request.drain {
-                clear(kernel, &child, &name, &interrupted);
-            }
-            reaped(kernel, &mut child, &name)
+            let signalled = !request.drain || clear(kernel, &child, &name, &interrupted);
+            let code = reaped(kernel, &mut child, &name);
+            code.filter(|_| signalled).unwrap_or(UNREAD)
         }
         End::Gone => {
             (kernel.say)(format!(
@@ -348,16 +357,22 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
             UNREAD
         }
         End::Signal(signal) => {
-            stopped(kernel, &mut child, &name);
-            by_signal(signal)
+            if stopped(kernel, &mut child, &name) {
+                by_signal(signal)
+            } else {
+                UNREAD
+            }
         }
         End::Limit => {
             (kernel.say)(format!(
                 "deadline: {name} passed {}; stopping it",
                 request.shown
             ));
-            stopped(kernel, &mut child, &name);
-            TIMED_OUT
+            if stopped(kernel, &mut child, &name) {
+                TIMED_OUT
+            } else {
+                UNREAD
+            }
         }
         End::Unread(error) => {
             (kernel.say)(format!(
