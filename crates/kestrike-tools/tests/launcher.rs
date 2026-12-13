@@ -532,7 +532,7 @@ fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) 
 enum Pin {
     Read,
     NoneSingle,
-    /// The pin read, with a NUL byte read as 0x02, that the list then does not name.
+    /// `NotInstalled` carries the literal `STABLE` value when the installed-toolchain lookup fails.
     NotInstalled(&'static str),
 }
 
@@ -614,7 +614,7 @@ fn the_pin_is_read_by_the_line_rule() {
         (
             "NUL in the value",
             lf.replace(&quoted, "\"1.99\0.0\""),
-            Pin::NotInstalled("1.99\u{2}.0"),
+            Pin::NoneSingle,
         ),
         (
             "value with a tab",
@@ -632,14 +632,39 @@ fn the_pin_is_read_by_the_line_rule() {
             Pin::NoneSingle,
         ),
         (
-            "a control byte in the value",
-            lf.replace(&quoted, "\"1.99\u{2}.0\u{7f}\""),
-            Pin::NotInstalled("1.99\u{2}.0\u{7f}"),
+            "the byte 0x02 in the value",
+            lf.replace(&quoted, "\"1.99\u{2}.0\""),
+            Pin::NoneSingle,
         ),
         (
-            "bytes above ASCII in the value",
-            lf.replace(&quoted, "\"1.99\u{a0}.0\u{2003}\""),
-            Pin::NotInstalled("1.99\u{a0}.0\u{2003}"),
+            "the byte 0x1f ahead of the value",
+            lf.replace(&quoted, "\"\u{1f}1.99.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "the byte 0x7f behind the value",
+            lf.replace(&quoted, "\"1.99.0\u{7f}\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "U+00A0 in the value",
+            lf.replace(&quoted, "\"1.99\u{a0}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "U+2003 in the value",
+            lf.replace(&quoted, "\"1.99\u{2003}.0\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "U+2003 alone",
+            lf.replace(&quoted, "\"\u{2003}\""),
+            Pin::NoneSingle,
+        ),
+        (
+            "a letter above ASCII in the value",
+            lf.replace(&quoted, "\"1.99.0-\u{e9}\""),
+            Pin::NoneSingle,
         ),
         (
             "an empty value on the line before",
@@ -655,6 +680,11 @@ fn the_pin_is_read_by_the_line_rule() {
             "a glob value",
             lf.replace(&quoted, "\"*\""),
             Pin::NotInstalled("*"),
+        ),
+        (
+            "the first and the last ASCII graphic byte",
+            lf.replace(&quoted, "\"!~\""),
+            Pin::NotInstalled("!~"),
         ),
         (
             "the closing quote at the end",
@@ -711,23 +741,23 @@ fn the_pin_is_read_by_the_line_rule() {
     refused_early(&tree, "no pin and no rustup", &output, &line);
 }
 
-/// What the launcher makes of a pin under one locale: it builds with the pin, it reads the pin and
-/// finds it in no line of rustup's list, or it refuses the workflow.
-#[derive(Clone, Copy)]
+/// `Taken` records the launcher's outcome for a pin under the selected locale. `Other` carries the
+/// exit code and standard error for all other launcher outcomes.
+#[derive(Debug, PartialEq)]
 enum Taken {
     Builds,
-    Listed,
     Refused,
+    Other(Option<i32>, String),
 }
 
 /// The chaos digests hash the pin's line where every byte of the pin is ASCII graphic, 0x21 to 0x7E, and
 /// the launcher builds with such a pin under the C locale and under `C.UTF-8` alike. The digests refuse a
-/// workflow whose pin holds another byte, whatever the launcher makes of it: the launcher reads a pin
-/// with U+2003 or with a byte that is no UTF-8 under the C locale and refuses it under `C.UTF-8`, and it
-/// refuses a pin with a tab under both. The case fails on a host whose bash reads a letter of two bytes
+/// workflow whose pin holds another byte, and the launcher refuses it under both locales: a pin with
+/// U+2003, with a byte that is no UTF-8, with a tab or with a DEL byte. The build and the binary get the
+/// caller's `LC_ALL`. The case fails on a host whose bash reads a letter of two bytes
 /// as one character under the C locale or as two under `C.UTF-8`.
 #[test]
-fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
+fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
     use kestrike_tools::chaos_contract::projection::Input;
     use kestrike_tools::python::hexdigest;
 
@@ -747,33 +777,31 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
             "{locale}: the characters bash counts in a letter of two bytes"
         );
     }
-    let rows: [(&str, &[u8], bool, [Taken; 2]); 4] = [
-        (
-            "a plain pin",
-            PIN.as_bytes(),
-            true,
-            [Taken::Builds, Taken::Builds],
-        ),
+    let rows: [(&str, &[u8], bool, bool); 6] = [
+        ("a plain pin", PIN.as_bytes(), true, false),
         (
             "a pin with U+2003",
             "1.99\u{2003}.0".as_bytes(),
             false,
-            [Taken::Listed, Taken::Refused],
+            false,
         ),
         (
             "a pin with a byte that is no UTF-8",
             b"1.99\xff.0",
             false,
-            [Taken::Listed, Taken::Refused],
-        ),
-        (
-            "a pin with a tab",
-            b"1.99\t.0",
             false,
-            [Taken::Refused, Taken::Refused],
+        ),
+        ("a pin with a tab", b"1.99\t.0", false, false),
+        ("a pin with a DEL byte", b"1.99\x7f.0", false, false),
+        (
+            "a pin with U+212A, which lowercases to `k`, where `nocasematch` is set",
+            "1.99\u{212a}.0".as_bytes(),
+            false,
+            true,
         ),
     ];
-    for (row, pin, hashed, taken) in rows {
+    let (mut taken, mut expected) = (Vec::new(), Vec::new());
+    for (row, pin, hashed, folds) in rows {
         let workflow = [
             &b"name: checks\nenv:\n  STABLE: \""[..],
             pin,
@@ -792,55 +820,74 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
                 assert!(refusal.reason().contains("no single STABLE"), "{row}");
             }
         }
-        for ((locale, _), taken) in locales.into_iter().zip(taken) {
-            let row = format!("{row} under {locale}");
-            assert!(
-                !hashed || matches!(taken, Taken::Builds),
-                "{row}: the launcher builds with each pin the digests hash"
-            );
+        for (locale, _) in locales {
+            let case = format!("{row} under {locale}");
             let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
             fs::write(tree.workflow(), &workflow).expect("the row's workflow is written");
+            let file = tree.at("startup.sh").display().to_string();
+            let mark = tree.at("folds");
+            let mut caller = vec![("LC_ALL", locale)];
+            if folds {
+                let startup = format!(
+                    "shopt -s nocasematch\n[[ a == A ]] && : > '{}'\n",
+                    mark.display()
+                );
+                fs::write(&file, startup).expect("the startup file is written");
+                caller.push(("BASH_ENV", file.as_str()));
+            }
             let output = tree.start(
                 &tree.launcher(),
                 &tree.at("caller"),
                 &tree.default_path(),
-                &[("LC_ALL", locale)],
+                &caller,
                 &["scan-weakened-tests"],
             );
-            match taken {
-                Taken::Builds => {
-                    ran(&row, &output, 2);
+            assert_eq!(
+                mark.exists(),
+                folds,
+                "{case}: the startup file leaves its mark where `[[ a == A ]]` holds at its end"
+            );
+            let line = format!(
+                "{} pins no single STABLE toolchain",
+                tree.workflow().display()
+            );
+            let made = match output.status.code() {
+                Some(7) => {
+                    ran(&case, &output, 2);
                     assert_eq!(
                         tree.take_log(),
                         tree.resolved(text(pin), ("unset", "unset"), 2),
-                        "{row}"
+                        "{case}"
                     );
+                    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+                    built_with(&tree, &caller, &rustc, WRAPPER);
+                    let mut binary: BTreeMap<String, String> = caller
+                        .iter()
+                        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                        .collect();
+                    binary.insert("PATH".to_owned(), tree.default_path());
+                    assert_eq!(tree.environment("binary.env"), binary, "{case}");
+                    Taken::Builds
                 }
-                Taken::Listed => {
-                    let line = [
-                        &b"tool.sh: the pinned toolchain "[..],
-                        pin,
-                        format!("-{HOST} is not installed; install it with: ").as_bytes(),
-                        b"rustup toolchain install ",
-                        pin,
-                        b"\n",
-                    ]
-                    .concat();
-                    assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
-                    assert_eq!(output.stderr, line, "{row}: {output:?}");
-                    assert!(output.stdout.is_empty(), "{row}: {output:?}");
-                    assert_eq!(tree.take_log(), tree.resolved_until(2), "{row}");
+                Some(127) if output.stderr == format!("tool.sh: {line}\n").as_bytes() => {
+                    refused_early(&tree, &case, &output, &line);
+                    Taken::Refused
                 }
-                Taken::Refused => {
-                    let line = format!(
-                        "{} pins no single STABLE toolchain",
-                        tree.workflow().display()
-                    );
-                    refused_early(&tree, &row, &output, &line);
-                }
-            }
+                code => Taken::Other(code, String::from_utf8_lossy(&output.stderr).into_owned()),
+            };
+            taken.push((case.clone(), made));
+            let agreed = if hashed {
+                Taken::Builds
+            } else {
+                Taken::Refused
+            };
+            expected.push((case, agreed));
         }
     }
+    assert_eq!(
+        taken, expected,
+        "the launcher builds with each pin the digests hash and refuses each pin they refuse"
+    );
 }
 
 /// The launcher follows workflow symlinks and checks the target type before opening the file, so it
