@@ -1642,7 +1642,7 @@ kani() {
   # seconds on an aarch64 host. They share one total on the run record's
   # monotonic clock: each gets the whole seconds that remain. A batch that fails
   # is judged with the rest, so the run goes on to the next; the total running
-  # out, or an interrupt, stops it. The judge reads each batch's argv, so the
+  # out, an interrupt, or a batch that exits 125 stops it. The judge reads each batch's argv, so the
   # record and the run share one array, and reads kani-run.json, which records
   # each batch as its child exits. Behind each batch the lane writes the line a
   # step writes, under the batch's stem, with the seconds the total left it as
@@ -1682,7 +1682,7 @@ kani() {
       bash scripts/tool.sh judge-kani record timeout --evidence "$EVIDENCE" --index $((index + 1))
       break
     fi
-    [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
+    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   echo "kani-run took $((SECONDS - opened)) s of its $KANI_TOTAL deadline"
   bash scripts/tool.sh judge-kani record complete --evidence "$EVIDENCE"
@@ -1718,6 +1718,7 @@ kani_compare() {
     code=0
     deadline "$KANI_TOTAL" "${argv[@]}" > "$EVIDENCE/compare-$arm.txt" 2>&1 || code=$?
     printf '%s\n' "$code" > "$EVIDENCE/compare-$arm.exit"
+    [ "$code" -ne 125 ] && [ "$code" -ne 130 ] && [ "$code" -ne 143 ] || break
   done
   code=0
   bash scripts/tool.sh judge-kani compare --evidence "$EVIDENCE" > "$EVIDENCE/compare.json" 2> "$EVIDENCE/compare.txt" || code=$?

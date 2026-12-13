@@ -2506,7 +2506,9 @@ The ends:
   behind the `KILL`, where a pass that still fails counts as such a member. The tool reaps a command
   that has ended. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
-  that failed. The lane's Kani loop breaks on 124, 130 and 143 and goes on behind 125.
+  that failed. The lane's Kani loop breaks on 124, 125, 130 and 143, and `kani-compare` ends behind an
+  arm that exits 125, 130 or 143: the batches and the two arms run in one target directory, where a
+  member of a group that was not cleared can still run.
 
 A caller cannot tell the tool's 124, 125, 126 and 127 from a command's own exit of the same number, and
 the launcher's own 127 reads as the command's.
