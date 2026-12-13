@@ -4165,8 +4165,13 @@ another commit, the row is selected when that commit's tree and the tip's
 hold different entries at `chaos`. Where the listing or the merge base
 gives no commit, the row is selected. A row selected this way runs at the
 tip and then refuses its comparison as above, so a record of `origin/main`
-that stands behind the remote cannot drop the row. The row is also
-selected by a directory alone. The paths that differ between two commits
+that stands behind the remote cannot drop the row. An updated ref whose
+remote commit this clone lacks selects the row at every tip that holds the
+ledger, as it selects the contract check. The plan lists that ref's changed
+paths against the tip's merge base with `origin/main`, which shows nothing
+about the tree the destination holds, so equal `chaos` entries there leave
+the row selected, and the row refuses the missing base as above. The row is
+also selected by a directory alone. The paths that differ between two commits
 name files, so they leave out a directory that one tree holds with no file
 below it. For a ref with a base, at a tip that holds the ledger, where
 those paths selected no replay, the plan reads the entry at `chaos` of the

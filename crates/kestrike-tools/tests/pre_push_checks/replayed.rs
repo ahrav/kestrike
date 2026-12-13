@@ -691,6 +691,45 @@ fn an_old_tip_this_clone_lacks_refuses_the_row_of_a_clean_tip() {
     assert_eq!(fx.worktrees(), 1);
 }
 
+/// A missing old tip selects the replay even when the pushed tip and its merge base with
+/// `origin/main` have identical `chaos` trees. The replay check refuses the push when
+/// `git merge-base --is-ancestor` fails on the missing old tip. The merge base with
+/// `origin/main` is an ancestor of the tip in one pass and the tip itself in the other. With
+/// `clean` as the old tip, the hook skips replay and accepts the same pushed tip.
+#[test]
+fn an_old_tip_this_clone_lacks_selects_the_row_at_an_equal_chaos_tree() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let tip = fx.commit(&[("unrelated", "u\n")]);
+    let entry = |commit: &str| fx.git(&["rev-parse", &format!("{commit}:chaos")]);
+    assert_eq!(entry(&clean), entry(&tip));
+    fx.git(&["update-ref", "refs/remotes/origin/main", &clean]);
+    let run = fx.push(&[(&tip, &clean)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(!run.stderr.contains(REPLAY), "{}", run.stderr);
+    let lacked = "1".repeat(40);
+    for main in [&clean, &tip] {
+        fx.git(&["update-ref", "refs/remotes/origin/main", main]);
+        let run = fx.push(&[(&tip, &lacked)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let [failure] = refused(&run)[..] else {
+            panic!("one failure names the replay: {}", run.stderr);
+        };
+        let start = format!(
+            "refs/heads/x: remote base {}: git merge-base --is-ancestor {lacked} {tip} ended \
+             with ",
+            &lacked[..12]
+        );
+        assert!(failure.starts_with(&start), "{}", run.stderr);
+        let compared = format!(
+            "{REPLAY}: refs/heads/x: remote base {}: diagnostics: ",
+            &lacked[..12]
+        );
+        assert!(!run.stderr.contains(&compared), "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+    }
+}
+
 const DIFFERS: &str = "the checkout differs from its commit: ";
 
 /// The hook's worktrees take the sparse patterns of the clone's own. Patterns that leave out a

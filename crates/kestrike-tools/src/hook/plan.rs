@@ -213,7 +213,9 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads. Only a line whose own checks hold `Check::Admit` reads the admission's base,
-    /// before its pushed commits. A line with a base, at a tip that holds the ledger, whose
+    /// before its pushed commits. A line whose remote commit this clone lacks, at a tip that holds
+    /// the ledger, selects the receipt replay, and the row's comparison refuses that commit as its
+    /// base. Every other line with a base, at a tip that holds the ledger, whose
     /// changed files selected no receipt replay reads the entry at `chaos` of both trees, as
     /// [`chaos_differs`] states, and selects the replay where the two differ, as they do in a
     /// directory alone. A line that makes a new ref and still selected no receipt replay asks the
@@ -276,6 +278,9 @@ impl Plan {
             // The fallback diff cannot exclude a change to a chaos input at the missing remote tip.
             if ledger && !checks.contains(&Check::Contract) {
                 checks.push(Check::Contract);
+            }
+            if ledger && !checks.contains(&Check::Replay) {
+                checks.push(Check::Replay);
             }
             if !checks.contains(&Check::Judges) && holds_check(reads, &local, Check::Judges)? {
                 checks.push(Check::Judges);

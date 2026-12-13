@@ -93,12 +93,23 @@ fn a_contract_only_push_refuses_a_base_without_a_complete_report() {
         let run = fx.push(&[(&tip, base)]);
         assert_eq!(run.code, Some(1), "{}", run.stderr);
         let failures = run.failures();
-        assert_eq!(failures.len(), 1, "{}", run.stderr);
+        // A base this clone lacks selects the receipt replay too. The replay runs on Linux,
+        // where it refuses that base with the contract check's reason.
+        let replayed = base == missing && cfg!(target_os = "linux");
+        assert_eq!(failures.len(), 1 + usize::from(replayed), "{}", run.stderr);
         assert!(
             failures[0].contains("chaos-validate-contract") && failures[0].contains(reason),
             "{}",
             run.stderr
         );
+        if replayed {
+            assert!(
+                failures[1].starts_with("bash scripts/tool.sh chaos-receipt-replay: ")
+                    && failures[1].contains(reason),
+                "{}",
+                run.stderr
+            );
+        }
         assert_eq!(fx.worktrees(), 1);
     }
 }
@@ -113,11 +124,21 @@ fn an_unavailable_old_tip_refuses_even_when_origin_main_equals_the_tip() {
     let run = fx.push(&[(&tip, missing)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     let failures = run.failures();
-    assert_eq!(failures.len(), 2, "{}", run.stderr);
+    assert_eq!(failures.len(), 3, "{}", run.stderr);
     assert!(failures.iter().all(|line| {
         line.contains("remote base 0123456789ab: git merge-base --is-ancestor")
             && line.ends_with("ended with exit status: 128")
     }));
+    for row in [
+        contract_command(),
+        "bash scripts/tool.sh chaos-receipt-replay".to_owned(),
+        JUDGES_RUN.to_owned(),
+    ] {
+        let named = failures
+            .iter()
+            .filter(|line| line.starts_with(&format!("{row}: refs/heads/x: ")));
+        assert_eq!(named.count(), 1, "{row}: {}", run.stderr);
+    }
     assert_eq!(fx.worktrees(), 1);
 }
 
