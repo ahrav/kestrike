@@ -768,6 +768,30 @@ fn a_link_left_at_a_log_name_of_the_kani_lane_keeps_its_target_s_bytes() {
     }
 }
 
+#[test]
+fn a_fifo_left_at_a_log_name_of_the_kani_lane_is_replaced_by_a_file() {
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    for name in LOGS {
+        let planted = Command::new("mkfifo")
+            .arg(fixture.evidence.join(name))
+            .status()
+            .expect("mkfifo starts");
+        assert!(planted.success(), "{name}: {planted}");
+    }
+    let step = fixture.run("pr", &[]);
+    assert_eq!(step.code, Some(0), "{step:?}");
+    for name in LOGS {
+        match fs::symlink_metadata(fixture.evidence.join(name)) {
+            Ok(entry) => assert!(entry.file_type().is_file(), "{name} is no regular file"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                assert_eq!(name, "judged.txt", "the lane wrote no {name}");
+            }
+            Err(error) => panic!("{name}: {error}"),
+        }
+    }
+}
+
 /// The `cargo-kani` stand-in plants the symlink on its first invocation.
 #[test]
 fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
