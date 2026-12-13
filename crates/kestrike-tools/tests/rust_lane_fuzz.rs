@@ -36,10 +36,11 @@ while [[ $1 != -- ]]; do shift; done
 shift
 if [[ $target == planted ]]; then
   printf '%s\n' 'fuzz: audited and tore down planted: planted: complete violation' '==1== ERROR: libFuzzer: deadly signal' >&2
-  exit 1
+  exit "${STUB_PLANTED_EXIT:-1}"
 fi
 for arg do
   if [[ $arg == -max_total_time=* ]]; then
+    : >> "$STUB_FUZZ_PLAN/timed"
     corpus=${!#}
     [[ -d $corpus ]] || exit 1
     entries=$(find -H "$corpus" -mindepth 1 -maxdepth 1 -printf x) || exit 1
@@ -353,4 +354,49 @@ fn a_seed_pass_without_a_counts_line_fails_with_its_exit_code() {
         "{reason:?}"
     );
     assert_eq!(newlines(lane.read("evidence/exit.txt")), "2\n");
+}
+
+/// Exit 124 indicates a deadline stop; 125 indicates an unread exit status. The control requires
+/// the worker's own nonzero exit.
+#[test]
+fn the_wrong_byte_control_is_refused_at_an_exit_of_124_or_125() {
+    for (code, credited) in [("124", false), ("125", false), ("1", true)] {
+        let lane = Lane::new();
+        let plan = lane.path("plan");
+        fs::DirBuilder::new().mode(0o700).create(&plan).unwrap();
+        for (target, passed) in [("campaign", 3), ("record", 7), ("wire", 9)] {
+            fs::write(plan.join(format!("{target}.line")), format!("fuzz: {target} executed=500 pass=300 unsuccessful=0 invalid=200 incomplete=0 unsupported=0 failure=0 nonseed_pass={passed}\n")).unwrap();
+        }
+        let (step, _) = campaign(
+            &lane,
+            Answers {
+                worker: Some(PLANNED),
+                ..Default::default()
+            },
+            &[
+                ("STUB_FUZZ_PLAN", plan.as_os_str()),
+                ("STUB_PLANTED_EXIT", OsStr::new(code)),
+            ],
+        );
+        let timed = plan.join("timed").exists();
+        if credited {
+            assert_eq!(step.code, Some(0), "{code}: {step:?}");
+            assert!(timed, "{code}: no timed run followed the control");
+            continue;
+        }
+        assert_eq!(step.code, Some(1), "{code}: {step:?}");
+        assert_eq!(
+            newlines(lane.read("evidence/failure.txt")),
+            format!(
+                "the wrong-byte control ended with {code}, the deadline's stop (124) or an exit \
+                 that was not read (125); a control passes on its own nonzero exit alone; see \
+                 campaign-control.txt\n"
+            )
+        );
+        assert_eq!(
+            newlines(lane.read("evidence/exit.txt")),
+            format!("{code}\n")
+        );
+        assert!(!timed, "{code}: a timed run followed the refused control");
+    }
 }
