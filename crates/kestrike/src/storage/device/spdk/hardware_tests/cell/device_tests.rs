@@ -1825,7 +1825,9 @@ fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let (lock, _) = began.unwrap().unwrap();
     let locked = std::fs::canonicalize(&state).unwrap();
     assert_ne!(given, locked);
-    let read = read_in.take().map(|read| std::fs::canonicalize(read).unwrap());
+    let read = read_in
+        .take()
+        .map(|read| std::fs::canonicalize(read).unwrap());
     assert_eq!(read, Some(locked.clone()));
     assert_eq!(held_dir(&lock, &given), Err(private()));
     std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();

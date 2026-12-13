@@ -643,10 +643,13 @@ pub(crate) fn start_record(
 }
 
 thread_local! {
+    /// [`open_record`] takes `authority` and `coverage` from the calling thread's composition, which starts at `Fixture`.
     static COMPOSED: std::cell::Cell<Composition> = const { std::cell::Cell::new(Composition::Fixture) };
 }
 
-pub(crate) struct Composed(Composition);
+/// `Composed` restores the earlier composition of its thread at its drop, on return and on unwind.
+#[must_use = "the earlier composition is restored when this guard drops"]
+pub(crate) struct Composed(Composition, std::marker::PhantomData<*const ()>);
 
 impl Drop for Composed {
     fn drop(&mut self) {
@@ -655,7 +658,7 @@ impl Drop for Composed {
 }
 
 pub(crate) fn composing(composition: Composition) -> Composed {
-    Composed(COMPOSED.replace(composition))
+    Composed(COMPOSED.replace(composition), std::marker::PhantomData)
 }
 
 pub(crate) fn composition() -> Composition {

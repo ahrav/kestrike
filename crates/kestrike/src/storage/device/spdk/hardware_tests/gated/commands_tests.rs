@@ -1073,13 +1073,18 @@ fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience
 #[test]
 fn a_composition_s_guard_restores_the_earlier_composition_at_its_drop_and_through_an_unwind() {
     use super::super::cell::exercise::{composing, composition};
-    let earlier = composition();
+    let earlier = Composition::Cache { named: true };
+    let _outer = composing(earlier);
     let cache = Composition::Cache { named: false };
     {
         let _composed = composing(cache);
         assert_eq!(composition(), cache);
     }
-    assert_eq!(composition(), earlier);
+    assert_eq!(
+        composition(),
+        earlier,
+        "the outer guard's composition, not Fixture"
+    );
     let unwound = std::panic::catch_unwind(|| {
         let _composed = composing(cache);
         panic!("an unwind behind the composition");

@@ -1307,7 +1307,6 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
             "The owner runs from the kestrike test build; no shipped binary serves here."
         )
     );
-    assert!(USAGE.contains("no shipped binary serves here"));
     let unwrapped = USAGE.replace('\n', " ");
     for composed in [
         "the fixture owner of the cases cell::commands::owner and start, which runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,",
