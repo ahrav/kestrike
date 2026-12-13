@@ -905,11 +905,11 @@ fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file()
     let read = |given: &std::collections::HashMap<String, String>| {
         checked(&|name| given.get(name).cloned().map(Into::into))
     };
-    let copied = on_low_cpus(|| read(&candidate).map(|checked| checked.tools.is_ok()));
+    let copied = on_low_cpus(|| read(&candidate).map(|preflight| preflight.tools.is_ok()));
     assert_eq!(copied, Ok(true), "premise: the copy is made with no filter");
     let filtered = on_low_cpus(|| {
         super::tools_tests::refuse_calls(&[libc::SYS_memfd_create]);
-        let tools_refused = read(&baseline).map(|checked| checked.tools.is_err());
+        let tools_refused = read(&baseline).map(|preflight| preflight.tools.is_err());
         (tools_refused, read(&candidate).err())
     });
     let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
@@ -3085,7 +3085,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
     }
 }
 
-/// `command` alone composes these steps, and it runs only on a cell. Its text hands the plan that `sized` returns for the staged tape to the tenures and to the five phases, reads the first plan nowhere else, checks the tools file behind each tool's run, and reads the limit behind the publication of the samples.
+/// On a cell, `command` uses the first plan only for sizing and passes the plan `sized` returns for the staged tape to the tenures and all five phases. It checks the tools file after each tool run, reads the limit after publishing the samples, and drops the sealed targets copy exactly once, after judging and printing the record.
 #[test]
 fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_each_tool() {
     let source = include_str!("measure.rs");
@@ -3157,6 +3157,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("limit_reached =", 1),
         ("checked(var)", 1),
         ("drop(targets)", 1),
+        ("let targets", 0),
         ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");

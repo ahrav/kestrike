@@ -898,7 +898,10 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
     for (restored, after) in [(false, rewrite), (true, first)] {
         std::fs::write(&targets, first).unwrap();
         for output in [&seen, &there] {
-            let _ = std::fs::remove_file(output);
+            match std::fs::remove_file(output) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
+                _ => {}
+            }
         }
         let restore = match restored {
             true => format!("; cat {} > {}", path(&kept), path(&targets)),
@@ -915,9 +918,10 @@ fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_pre
         stand_in(&read.inputs, &body);
         let judging = (&read.inputs, &sh());
         let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
-        let read_back = |path: &Path| std::fs::read(path).unwrap();
+        let read_back = |path: &Path| String::from_utf8(std::fs::read(path).unwrap()).unwrap();
         let reads = (read_back(&there), read_back(&seen), read_back(&targets));
-        let wanted = (rewrite.to_vec(), first.to_vec(), after.to_vec());
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        let wanted = (text(rewrite), text(first), text(after));
         assert_eq!(
             (lines, reads),
             (Ok(Vec::new()), wanted),
