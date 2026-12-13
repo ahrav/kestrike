@@ -120,8 +120,13 @@ Every other field of `ZoneConfig` in
 `crates/kestrike/src/failover/zone_loop/config.rs` but `controller` may be
 given under its own name (`tick_us`, `loss_ticks`, `host_hold` as
 `{"numerator": 1, "denominator": 4}`, and so on). An absent field takes the
-owner default the constant of the same name states, and an absent
-`population_cap` is the directory's shard count when the service starts.
+owner default the constant of the same name states, an absent
+`population_cap` is the directory's shard count when the service starts,
+and an absent `debt_max_us` is the larger of its owner default, 900 s, and
+three times the `detach_settle_us` in force. The service refuses to start
+on a `debt_max_us` of zero, with
+`zone configuration refused: Zero(DebtMaxUs)`, and on one at or below
+`detach_settle_us`, with `zone configuration refused: DebtMax`.
 The file takes no `controller` field and refuses one as an unknown field.
 `ZoneConfig::controller` states whether a deploy controller serves the
 loop. The service opens no deploy phase, so its loop runs with

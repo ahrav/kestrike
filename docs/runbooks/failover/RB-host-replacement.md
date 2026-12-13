@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 37 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -380,5 +380,27 @@ For the shard of each role, the named host:
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
-   (`Census::pending`; read the census record `standbys#<zone number>`). A host with room for one more attach
-   takes one role of the list.
+   (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each attachment
+   debt the loop holds against it (ATTACH-DEBT in `failover/zone_loop/plan.rs`). Count the debts from the
+   records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
+   shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
+   generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Count one
+   debt against the host where that record's first event is an attach that names the host. The loop starts the
+   debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
+   alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
+   of two reports of the host from one boot, the second of a later sequence, each with a known
+   `headroom.attachments` gauge and an entry of the volume; the second of two volume listings
+   `detach_settle_us` or more apart that both omit the host's instance on the volume; a survey that reads the
+   shard's records with no pending receipt that names the volume; and `debt_max_us` after the debt started. A
+   sighting of the instance between the two listings, in a listing or in the replacement step's own read of the
+   volume's attachments, starts that pair again, and so does an attach request of that step that the control
+   plane does not refuse, whether it accepts it, answers it as already listed or leaves its outcome unknown; a
+   failed listing counts as no listing. The loop keeps its
+   debts in memory and no record or status field shows one. For a shard that every survey of the last
+   `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
+   leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
+   the directory omits, or one that a survey of that time left unread, the loop holds a debt up to
+   `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
+   not bound what it charges. For each such shard, count one debt against the host of each attach record of the
+   shard's replacement volumes seen within the last `debt_max_us`, whatever its receipt reads now, or stop and
+   hold the pass for `debt_max_us`. A host with room for one more attach takes one role of the list.
