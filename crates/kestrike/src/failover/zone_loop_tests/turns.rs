@@ -1507,6 +1507,7 @@ fn a_due_detach_keeps_its_place_across_one_survey_that_omits_its_shard_at_a_sett
  {
     let mut config = config_of(8);
     config.detach_settle_us = config.attach_stuck_us + config.tick_us;
+    config.debt_max_us = 3 * config.detach_settle_us;
     config.enroll_inflight_max = 1;
     let (settle_us, tick_us) = (config.detach_settle_us, config.tick_us);
     let wide = config.clone().validate().unwrap();

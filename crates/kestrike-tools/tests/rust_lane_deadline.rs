@@ -897,3 +897,177 @@ fn a_limit_counts_on_no_clock_of_the_shell() {
     };
     assert!(ended - began >= 1.0, "{}", ended - began);
 }
+
+type Started<'a> = &'a [(&'a str, &'a str)];
+
+fn started_lane(lane: &Lane, env: Started) -> (Run, Option<Vec<String>>) {
+    let dump = lane.path("rustup-env");
+    executable(
+        &lane.bin().join("rustup"),
+        "#!/usr/bin/env bash\n[ -e \"$LANE_ENV\" ] || env > \"$LANE_ENV\"\n",
+    );
+    let root = directory(lane, "root");
+    let mut command = lane.lane(&root, &top().join("scripts/rust-lane.sh"), &["toolchains"]);
+    command.envs(env.iter().copied()).env("LANE_ENV", &dump);
+    let ran = lane.run(command);
+    let lines = present(&dump)
+        .then(|| lines_of(&fs::read_to_string(&dump).expect("the stand-in's environment reads")));
+    fs::remove_dir_all(&root).expect("the lane's starting directory is removed");
+    let _ = fs::remove_file(&dump);
+    (ran, lines)
+}
+
+#[test]
+fn a_lane_started_in_posix_mode_runs_its_commands_outside_it() {
+    let lane = Lane::new();
+    let rows: [Started; 2] = [
+        &[("POSIXLY_CORRECT", "y"), ("SHELLOPTS", "braceexpand")],
+        &[("SHELLOPTS", "posix")],
+    ];
+    for env in rows {
+        let (ran, lines) = started_lane(&lane, env);
+        assert_eq!(ran.code, Some(0), "{env:?}: {}", ran.stderr);
+        let lines = lines.unwrap_or_else(|| panic!("{env:?}: the stand-in rustup did not run"));
+        let options = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("SHELLOPTS="))
+            .unwrap_or_else(|| panic!("{env:?}: the lane exports SHELLOPTS: {lines:?}"));
+        assert!(
+            options.split(':').any(|option| option == "errexit"),
+            "{env:?}: {options}"
+        );
+        assert!(
+            !options.split(':').any(|option| option == "posix"),
+            "{env:?}: {options}"
+        );
+        let exported: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("POSIXLY_CORRECT="))
+            .collect();
+        assert_eq!(exported, Vec::<&String>::new(), "{env:?}");
+    }
+}
+
+#[test]
+fn a_lane_whose_posix_mode_stays_on_refuses_to_run() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let (head, _) = script
+        .split_once("\nset -Eeuo pipefail\n")
+        .expect("the lane script sets its options");
+    assert_eq!(head.matches("\nset +o posix\n").count(), 1, "{head}");
+    let rows = [
+        (head.to_owned(), 0, "posix 1\n", ""),
+        (
+            head.replace("\nset +o posix\n", "\n:\n"),
+            2,
+            "",
+            "rust-lane.sh: POSIX mode stays on behind `set +o posix`; \
+             a timed read of the lane can lose its timeout there\n",
+        ),
+    ];
+    for (head, code, stdout, stderr) in rows {
+        let program = format!("{head}\nshopt -qo posix\necho \"posix $?\"\n");
+        let mut command = bash(&lane, &program);
+        command.env("POSIXLY_CORRECT", "y");
+        let ran = waited(
+            command,
+            Streams::Piped,
+            PAUSED,
+            "the head of the lane script",
+        );
+        assert_eq!(ran.code, Some(code), "{}", ran.stderr);
+        assert_eq!(ran.stdout, stdout, "{}", ran.stderr);
+        assert_eq!(ran.stderr, stderr);
+    }
+}
+
+const TOKEN: &str = "token-of-the-link-s-target";
+
+const UNSHOWN: &str = "list: list.txt in the evidence is a link or a file this step did not create; \
+                       the lane prints none of its lines";
+
+const FAILURE: &str = "::error::list failed; see list.txt in the evidence";
+
+fn step_program(body: &str) -> String {
+    let functions = cut(&lane_script(), &["fail", "step"]);
+    format!("set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{body}")
+}
+
+fn unshown(row: &str, body: &str, line: &str) {
+    let lane = Lane::new();
+    let kept = lane.path("kept.txt");
+    fs::write(&kept, format!("{TOKEN}\n")).expect("the link's target is written");
+    let mut command = bash(&lane, &step_program(body));
+    command.env("KEPT", &kept);
+    let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
+    assert_eq!(ran.code, Some(1), "{row}: {}", ran.stderr);
+    assert!(
+        !ran.stdout.contains(TOKEN) && !ran.stderr.contains(TOKEN),
+        "{row}: {}{}",
+        ran.stdout,
+        ran.stderr
+    );
+    let lines = lines_of(&ran.stdout);
+    assert_eq!(lines[1..], [line, FAILURE], "{row}: {}", ran.stdout);
+    let target = fs::read_to_string(&kept).expect("the link's target reads");
+    assert_eq!(
+        target,
+        format!("{TOKEN}\n"),
+        "{row}: the step wrote the target"
+    );
+}
+
+#[test]
+fn a_failed_step_prints_no_line_of_a_file_that_a_link_at_its_log_name_reaches() {
+    let made = "rm -f \"$EVIDENCE/list.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"; exit 3";
+    let rows = [
+        (
+            "a symbolic link under noclobber",
+            "ln -s \"$KEPT\" \"$EVIDENCE/list.txt\"\nset -o noclobber\nstep list false\n"
+                .to_owned(),
+        ),
+        (
+            "a hard link under noclobber",
+            "ln \"$KEPT\" \"$EVIDENCE/list.txt\"\nset -o noclobber\nstep list false\n".to_owned(),
+        ),
+        (
+            "a link the command makes under noclobber",
+            format!("set -o noclobber\nstep list bash -c '{made}'\n"),
+        ),
+        (
+            "a link the command makes",
+            format!("step list bash -c '{made}'\n"),
+        ),
+    ];
+    for (row, body) in rows {
+        unshown(row, &body, UNSHOWN);
+    }
+    let lane = Lane::new();
+    let body = "set -o noclobber\nstep list bash -c 'echo printed; exit 3'\n";
+    let command = bash(&lane, &step_program(body));
+    let ran = waited(command, Streams::Piped, PAUSED, "the step's shell");
+    assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+    let lines = lines_of(&ran.stdout);
+    assert_eq!(lines[1..], ["printed", FAILURE], "{}", ran.stdout);
+}
+
+#[test]
+fn a_failed_step_whose_log_is_a_fifo_or_whose_tail_fails_ends_with_one_line() {
+    let rows = [
+        (
+            "a FIFO with a reader under noclobber",
+            "mkfifo \"$EVIDENCE/list.txt\"\ncat \"$EVIDENCE/list.txt\" > /dev/null &\n\
+             set -o noclobber\nstep list bash -c 'echo printed; exit 3'\n",
+            "list: the log this step opened is not a regular file; the lane prints none of its lines",
+        ),
+        (
+            "a tail that fails",
+            "tail() { return 1; }\nset -o noclobber\nstep list bash -c 'echo printed; exit 3'\n",
+            "list: the lane could not read the log it opened",
+        ),
+    ];
+    for (row, body, line) in rows {
+        unshown(row, body, line);
+    }
+}

@@ -405,7 +405,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let checked = match surveyed {
             Some(Err(mismatch)) if mismatch.retires() => Err(mismatch),
             _ => match effects.attachments(&volume) {
-                Ok(listed) => check(&listed, &instance, []),
+                Ok(listed) => {
+                    if listed.iter().any(|id| id == instance.as_str()) {
+                        self.survey.debts.sighted(volume);
+                    }
+                    check(&listed, &instance, [])
+                }
                 Err(Unlisted) => {
                     let verdict = match refused {
                         Some(refusal) => self.failed(refusal),
@@ -599,7 +604,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
     /// `observed`'s tenure and spare slot (`Self::shard_unmoved`), for a host `admits` admits on the tick's view. An
-    /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY).
+    /// `observed` that names another spare raises `Spare` with no write (ATTACH-ENTRY). A write that returns `Ok`
+    /// starts the host's debt (ATTACH-DEBT in `zone_loop::plan`).
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
@@ -628,6 +634,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         match self.reconciler.record_attach(volume, host, era) {
             Ok(_) => {
+                let owed = (observed.shard, host);
+                self.survey.debts.owe(volume, owed, tick.now_us);
                 self.telemetry.events.attached(AttachOutcome::Recorded);
                 (Verdict::Advance, Some(Replaced::Recorded))
             }
@@ -661,6 +669,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Budget), None);
         }
         let reply = effects.attach(volume, instance);
+        if let AttachReply::Accepted | AttachReply::AlreadyListed | AttachReply::Unknown = reply {
+            self.survey.debts.sighted(volume);
+        }
         let requested = self.request(volume, 0, shard, now_us);
         let verdict = match reply {
             AttachReply::Accepted | AttachReply::AlreadyListed => {

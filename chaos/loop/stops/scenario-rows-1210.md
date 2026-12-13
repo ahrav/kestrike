@@ -899,7 +899,10 @@ repository.** The answer's points:
   three of them, as "A departure from the guide" above states. The follow's owner is the
   lead of #1613.
   Its minute is the landing of the pull request that holds this section: the follow is
-  placed then, and its receipts are due within 24 hours of that landing.
+  placed then, and its receipts are due within 24 hours of that landing. The follow's
+  owner replaced that due time on 13 December 2026 at 13:37 UTC:
+  `chaos/loop/stops/app-identity-1212.md` holds the one that stands, under "The terms
+  read against this note", term (7).
 - Until the follow lands, **the fence record of the twelve runs is unverified from the
   repository**, and the note and the claim say so. This note says so here and under
   "Answer on the fence `ks-no-workflow-file-push`". The claim stays unrendered:

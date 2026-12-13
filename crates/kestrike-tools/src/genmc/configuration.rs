@@ -6,9 +6,19 @@ use std::sync::LazyLock;
 use crate::json::{Object, Text, Value};
 use crate::python::equal;
 
-/// `paths` overrides a dependency's source with a local directory.
-pub const SHAPING_TABLES: [&str; 7] = [
-    "profile", "target", "unstable", "patch", "source", "paths", "resolver",
+/// `paths` overrides a dependency's source with a local directory. `host` configures the linker
+/// and compiler flags for host builds, including build scripts and proc macros, and
+/// `target-applies-to-host` selects whether `target` applies to those builds.
+pub const SHAPING_TABLES: [&str; 9] = [
+    "profile",
+    "target",
+    "unstable",
+    "patch",
+    "source",
+    "paths",
+    "resolver",
+    "host",
+    "target-applies-to-host",
 ];
 
 pub const SHAPING_BUILD_KEYS: [&str; 8] = [
@@ -157,8 +167,8 @@ const SHAPING_VARIABLES: [&str; 8] = [
 
 /// `shapes_as_variable` matches names in [`SHAPING_VARIABLES`]; `CARGO_BUILD_<KEY>` for each key of
 /// [`SHAPING_BUILD_KEYS`]; `CARGO_<TABLE>` and each name that starts with `CARGO_<TABLE>_` for each
-/// member of [`SHAPING_TABLES`], which covers `CARGO_TARGET_DIR`; and each name that starts with
-/// `CARGO_ENV_`. `<KEY>` and `<TABLE>` are in upper case with `_` for each `-`.
+/// member of [`SHAPING_TABLES`], which covers `CARGO_TARGET_DIR` and `CARGO_HOST_LINKER`; and each
+/// name that starts with `CARGO_ENV_`. `<KEY>` and `<TABLE>` are in upper case with `_` for each `-`.
 pub fn shapes_as_variable(name: &str) -> bool {
     let upper = |key: &str| key.to_ascii_uppercase().replace('-', "_");
     if SHAPING_VARIABLES.contains(&name) {
