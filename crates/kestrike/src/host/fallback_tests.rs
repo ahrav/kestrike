@@ -275,6 +275,8 @@ enum Behind {
     ReclaimUnwinds,
     DrainUnwinds,
     ResumeUnwinds,
+    LostUnwinds,
+    MutationOpenUnwinds,
     PollReturns,
 }
 
@@ -659,12 +661,37 @@ fn incarnation_through<S: Store, R>(
                 );
                 assert_eq!(
                     (owner.poisoned(), owner.closing(), owner.lost()),
-                    (true, false, false),
-                    "premise: {behind:?}: the owner is poisoned, no close began and the volume is not lost"
+                    (true, false, true),
+                    "premise: {behind:?}: the owner is poisoned, no close began, and the volume reads the unwound query as a loss"
                 );
                 assert!(
                     !control.gone() && owner.recovery_report().warm.cold_root,
                     "premise: {behind:?}: the driver latched no loss and the stored answer stands"
+                );
+            }
+            Behind::LostUnwinds | Behind::MutationOpenUnwinds => {
+                registry.borrow_mut().lost_unwinds = true;
+                let call = std::panic::AssertUnwindSafe(|| match behind {
+                    Behind::LostUnwinds => _ = owner.lost(),
+                    _ => _ = owner.cover_open(),
+                });
+                let unwound = std::panic::catch_unwind(call).is_err();
+                assert!(
+                    unwound && !registry.borrow().lost_unwinds,
+                    "premise: {behind:?}: the call unwound in its driver's loss query"
+                );
+                assert_eq!(
+                    (control.gone(), owner.poisoned(), owner.closing()),
+                    (false, false, false),
+                    "premise: {behind:?}: the driver latched no loss, no turn of the owner unwound and no close began"
+                );
+                assert!(
+                    owner.recovery_report().warm.cold_root,
+                    "premise: {behind:?}: the stored answer stands"
+                );
+                assert!(
+                    owner.lost(),
+                    "{behind:?}: a shared loss query that unwound leaves the volume lost"
                 );
             }
             Behind::ReclaimUnwinds => {
@@ -2764,6 +2791,8 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
             Behind::ReclaimUnwinds,
             Behind::DrainUnwinds,
             Behind::ResumeUnwinds,
+            Behind::LostUnwinds,
+            Behind::MutationOpenUnwinds,
             Behind::PollReturns,
         ] {
             let row = format!("{area:?}, a live device and {behind:?}");
@@ -2809,7 +2838,7 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
                 attempts: before.attempts + 1,
                 ..before
             };
-            if fresh.is_some() {
+            if behind == Behind::ReclaimUnwinds {
                 assert_eq!(
                     fresh,
                     Some(Some(Verdict::Hold(Held::Authority))),
@@ -2826,6 +2855,13 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
                     "{row}: the checkpoint stays named"
                 );
             } else if behind != Behind::PollReturns {
+                if let Some(fresh) = fresh {
+                    assert_eq!(
+                        fresh,
+                        Some(Verdict::Hold(Held::Root)),
+                        "{row}: a verdict taken behind the unwound loss query holds for the loss, which answers ahead of the poison"
+                    );
+                }
                 assert_eq!(fallen, Fallback::Held(Held::Root), "{row}");
                 assert!(
                     !answer && lost,

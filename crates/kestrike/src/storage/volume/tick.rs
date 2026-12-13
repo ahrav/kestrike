@@ -73,7 +73,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while reads held every command of the share.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
-        let armed = mem::replace(&mut self.armed, true);
+        let armed = self.armed.replace(true);
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         if armed || self.lost_at_turn(out) {
             self.lost = true;
@@ -98,7 +98,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
         }
         withdrawal.returned();
-        self.armed = false;
+        self.armed.set(false);
     }
 
     /// Requires `poll_terminals` earlier in this turn, whose deadline sample this call keeps. Polls the device again, so a command that completed since `poll_terminals` applies in this turn with the terminals that call collected, then advances work; the work step samples the deadlines again before it applies a terminal or submits a Report.
@@ -122,7 +122,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.authority_ready();
         self.recovery.tick_at(now);
         self.observe_transition();
-        let armed = mem::replace(&mut self.armed, true);
+        let armed = self.armed.replace(true);
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
         if armed || self.lost_at_turn(out) {
@@ -133,7 +133,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         let report = self.tick(now, out);
         withdrawal.returned();
-        self.armed = false;
+        self.armed.set(false);
         if self.lost {
             let _ = self
                 .storage
@@ -175,7 +175,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
 
     /// [`observe_driver_loss`](Self::observe_driver_loss) for a caller outside a turn, for which an unwound tick or close counts as a loss.
     pub(crate) fn observe_loss_between_ticks(&mut self) -> bool {
-        if self.armed && !self.lost {
+        if self.armed.get() && !self.lost {
             self.lost = true;
             self.halt_metadata();
         }

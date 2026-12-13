@@ -1572,7 +1572,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             #[cfg(test)]
             reclaim_plant::submitted(preempt.ended());
             let submitted = self.submit_ordered(|_| ReservationCommand::PreemptEnded(preempt));
-            self.authority.preempt = self.sent(submitted);
+            // ENDED-PREEMPT: an accepted preempt's token is recorded ahead of the driver's loss query, and the volume is armed across that query, so a query that unwinds leaves the outstanding preempt recorded and the volume lost.
+            self.authority.preempt = submitted.as_ref().ok().copied();
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let _ = self.sent(submitted);
+            withdrawal.returned();
+            self.armed.set(armed);
             if self.lost {
                 return Vec::new();
             }
