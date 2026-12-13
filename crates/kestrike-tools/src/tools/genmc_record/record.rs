@@ -5,10 +5,11 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Stdio};
 
 use super::NAME;
 use super::listing::listed;
+use crate::environ::Environ;
 use crate::genmc::identity::tree;
 use crate::json::{self, Object, Value};
 use crate::paths::{join, pure_os};
@@ -30,18 +31,25 @@ pub struct Host<'h> {
     pub start: &'h dyn Fn(&[&OsStr]) -> Ended,
 }
 
-/// `started` runs `words` in `top` with this process's environment and the null device as its
-/// standard input, and captures its standard output and its standard error.
+/// The child's environment and the search for a program named without a `/` follow the rules
+/// [`crate::git::spawned`] states for `environ`. Reads from the child's stdin return EOF
+/// immediately.
 ///
 /// # Errors
 ///
-/// `started` returns the error of a program that cannot start or of a failed wait.
-pub fn started(top: &Path, words: &[&OsStr]) -> Ended {
-    let output = Command::new(words[0])
-        .args(&words[1..])
-        .current_dir(top)
-        .stdin(Stdio::null())
-        .output()?;
+/// `started` propagates errors from [`crate::git::spawned`], reading stdout or stderr, and
+/// waiting for the child.
+pub fn started(top: &Path, environ: &Environ, words: &[&OsStr]) -> Ended {
+    let output = crate::git::spawned(environ, words[0], |command| {
+        command
+            .args(&words[1..])
+            .current_dir(top)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        Ok(())
+    })
+    .and_then(Child::wait_with_output)?;
     Ok((returncode(output.status), output.stdout, output.stderr))
 }
 
@@ -241,13 +249,14 @@ pub fn answer(args: &[OsString], host: &Host<'_>) -> Result<String, Stop> {
     Ok(format!("{}\n", json::line_sorted(&identity)))
 }
 
-/// `run` ends as [`finish`] ends [`answer`] on `args` and the commands of this process's
-/// `PATH`.
+/// `run` captures the process environment once and passes the same snapshot to [`started`] for
+/// every command in the record.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let top = Path::new(".");
+    let environ: Environ = std::env::vars_os().collect();
     let host = Host {
         top,
-        start: &|words| started(top, words),
+        start: &|words| started(top, &environ, words),
     };
     finish(NAME, || answer(args, &host))
 }

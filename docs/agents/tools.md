@@ -2375,7 +2375,11 @@ or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for anothe
 case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
 record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
 `ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
-recipe's checks ahead of it. The record's module builds on Linux, where `judge-genmc` digests the
+recipe's checks ahead of it. The record's commands start as the crate's other children start, through
+`git::spawned`: `ldd`, and a compiler named without a `/`, are searched along this process's `PATH` by
+one start a candidate, each name of the environment is handed once with its first value, and a
+candidate the kernel refuses with `ENOEXEC` fails the start, which ends the record with exit 1, where
+the program tried the next entry. The record's module builds on Linux, where `judge-genmc` digests the
 `genmc-std` tree. On another host the tool exits 1 with
 `genmc-record: the identity of a GenMC toolchain is recorded on a Linux host`, and the other tools build.
 The lane `genmc` of `scripts/rust-lane.sh` names a toolchain's cache entry by the nightly's name and
