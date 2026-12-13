@@ -1348,6 +1348,20 @@ mod custody {
     }
 }
 
+#[test]
+fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |text: &str| {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+        body.find(text).unwrap()
+    };
+    let waited = at("Readying::finished");
+    assert!(at("hand.until(") < waited, "{body}");
+    assert!(at("hand.parted(") < waited, "{body}");
+}
+
 fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];

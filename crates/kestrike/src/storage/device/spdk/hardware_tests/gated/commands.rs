@@ -423,11 +423,12 @@ fn tenure(
             }
         }
     };
-    let readied = (readying.into_inner()).map(Readying::finished);
     let accepted = ended_clean(&tenured);
-    let served = accepted && stopped == Stopped::Clean && matches!(readied, Some(Ok(_)));
+    let clean = stopped == Stopped::Clean;
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
+    let readied = (readying.into_inner()).map(Readying::finished);
+    let served = accepted && clean && matches!(readied, Some(Ok(_)));
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
     }
