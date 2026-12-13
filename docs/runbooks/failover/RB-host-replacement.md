@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 35 |
+| Revision | 36 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -344,9 +344,14 @@ For the shard of each role, the named host:
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
    (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each created
-   replacement whose record holds one attach event that names it, until its report lists an entry of that volume
-   (ATTACH-DEBT in `failover/zone_loop/plan.rs`; read `replacement#<shard>` of each shard whose row reads
-   `Replacing`, and the record `volume#<volume id>` of the volume a receipt at `Created` names). The loop keeps
-   that debt in its memory past the flip or the retirement of the replacement while the volume's listing shows
-   the host's instance and the host's report lists no entry of the volume; no record shows that part. A host
-   with room for one more attach takes one role of the list.
+   replacement whose record holds one attach event that names it, until two of its reports have listed an entry
+   of that volume (ATTACH-DEBT in `failover/zone_loop/plan.rs`). Read `replacement#<shard>` of every shard of the
+   zone, as item 6 reads the receipts, whatever the shard's row reads: a row in `ReplacementHeld` or
+   `RetirementRequested` can stand over a receipt at `Created`, and a shard the directory omits has no row and
+   keeps its debt. For each receipt at `Created` of a generation above its shard record's, read the record
+   `volume#<volume id>` of the volume it names: the host owes the slot where that record reads `Fresh` with
+   exactly one event, an attach that names the host. The loop also keeps a debt in its memory that no record
+   shows: past the flip, the naming or the retirement of the replacement, while the volume's listing shows the
+   host's instance and its reports have yet to list the volume twice. So a count from the records is a lower
+   bound of what the loop charges; a host that this count leaves with exactly one free attach can still read
+   `Headroom` to the loop. A host with room for one more attach takes one role of the list.

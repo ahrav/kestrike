@@ -101,6 +101,7 @@ pub(super) struct Crash {
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
     pub(super) unread: Option<Key>,
+    pub(super) unread_from: Option<(Key, usize)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
     pub(super) unwritten: Vec<Key>,
 }
@@ -139,9 +140,17 @@ pub(super) struct Probe {
 
 impl Store for Probe {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        let faults = self.faults.borrow();
+        let mut faults = self.faults.borrow_mut();
         if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
+        }
+        if let Some((at, passing)) = &mut faults.unread_from
+            && at == key
+        {
+            if *passing == 0 {
+                return Err(Unavailable);
+            }
+            *passing -= 1;
         }
         drop(faults);
         self.inner.read(key)
