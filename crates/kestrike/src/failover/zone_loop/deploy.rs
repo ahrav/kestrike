@@ -84,6 +84,13 @@
 //!   [`Controller::Absent`] gave ahead of that open stand, and a successor in a new process under the same
 //!   configuration reads the known empty set until an `open_deploy` reaches it. A zone therefore leaves
 //!   [`Controller::Serves`] only while the controller's record holds no standing move.
+//! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
+//!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
+//!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
+//!   (PLANNED-HOST in `zone_loop::replace`). A hosted step counts unless `plan::inert` holds on the survey's
+//!   records of its shard: another spare supersedes the replacement, whose step raises `Spare`, or the
+//!   replacement's record reads `Retired` or `Deleted`, whose step raises `Foreign`. A hosted step counts where
+//!   the survey lacks its shard's records; a created volume whose record the survey lacks reads short of retired.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -107,7 +114,7 @@ use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
 use crate::failover::zone_loop::plan::{
-    Moves, Plan, Step, Survey, hold_due, names_other_spare, need_of, owner_hold, pending,
+    Moves, Plan, Step, Survey, hold_due, inert, need_of, owner_hold,
 };
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
@@ -607,17 +614,12 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
-/// `designating` skips a `Replace` whose surveyed shard record names a spare other than the receipt's created
-/// volume under the step's host (`names_other_spare`): that step raises `Spare` (ATTACH-ENTRY in
-/// `zone_loop::replace`).
+/// `designating` skips a `Replace` for which `plan::inert` holds on the survey's records of its shard (DESIGNATING).
 pub(super) fn designating(survey: &Survey) -> bool {
     let view = survey.observation().zone.as_ref().ok();
-    let superseded = |shard: Shard, host: Host| {
+    let stopped = |shard: Shard, host: Host| {
         let records = view.and_then(|view| records(view, shard));
-        records.is_some_and(|records| {
-            let made = pending(records).and_then(|receipt| receipt.phase.volume());
-            made.is_some_and(|made| names_other_spare(&records.record, made, host))
-        })
+        records.is_some_and(|records| inert(records, host))
     };
     (survey.plan().steps.iter()).any(|step| match *step {
         Step::Designate { .. } => true,
@@ -625,7 +627,7 @@ pub(super) fn designating(survey: &Survey) -> bool {
             shard,
             host: Some(host),
             ..
-        } => !superseded(shard, host),
+        } => !stopped(shard, host),
         _ => false,
     })
 }

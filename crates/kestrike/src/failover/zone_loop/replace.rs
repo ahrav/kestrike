@@ -104,6 +104,13 @@
 //!   no attach record and no attach request. Neither effect carries a condition on the shard record's version: a
 //!   flip or a naming that commits behind the step's shard read meets one attach record or one attach request of
 //!   the replacement, and the next survey reads it.
+//! - PLANNED-HOST: the attach request, the spare naming and the flip act on the host the plan gave the step. The
+//!   step reads the replacement's attach event in its own read of the volume record. Where that event names a
+//!   host other than the plan's, or the plan named none, the step waits `Reason::Moved` ahead of those three
+//!   effects, and the next survey reads the event. The attach record follows a read that holds no event and
+//!   takes the plan's host. The deploy phase counts the tick's designations by the plan's hosts (DESIGNATING in
+//!   `zone_loop::deploy`), so each of the four effects lands on a host the gate counted. The layout alarm, the
+//!   checks of the attaching host, `Reason::Spare` and the rejection read the event's host under any plan.
 //! - FLIP-ENTRY: `flip_to` follows the step's receipt read, which equals the survey's receipt: the spare is the
 //!   receipt's created volume, unheld, at the generation after the shard record's. `flip_to` conditions its write
 //!   on a shard read that names the verified spare and refuses a hold it reads over that spare. A shard record that names another spare raises `Reason::Spare`. A receipt at any other
@@ -417,6 +424,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         if let Some(refusal) = refused {
             return (self.failed(refusal), None);
+        }
+        // PLANNED-HOST
+        if host != Some(attacher) {
+            return (Verdict::Wait(Reason::Moved), None);
         }
         match checked {
             Ok(()) => {}

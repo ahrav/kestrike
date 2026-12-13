@@ -3765,6 +3765,30 @@ fn a_surveyed_spare_cleared_ahead_of_the_actuation_raises_spare_and_writes_no_at
     }
 }
 
+/// The handoff targets shard 2 to isolate the gate's response to shard 1's replacement. The deploy phase of the
+/// next actuation determines whether the gate holds shard 2's handoff.
+fn queue_handoff(cell: &mut Cell) {
+    use crate::failover::report::ExitOperation;
+    use crate::failover::rollout::{Bounds, Command};
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
+    let opened = cell.zone.open_served(&gate, bounds, deadline, 100);
+    assert_eq!(opened, Ok(()));
+    let rebuilt = cell
+        .zone
+        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+    assert_eq!(rebuilt, Some(Ok(())));
+    let unrelated = cell.shard(2);
+    let handoff = Command::Handoff {
+        id: ExitOperation::new([7; 16]).unwrap(),
+        shard: unrelated.shard,
+        generation: unrelated.generation,
+        attempts: unrelated.attempts,
+    };
+    cell.zone.command(handoff).unwrap();
+}
+
 /// REPLACE and the deploy phase: shard 1 holds a created replacement with no attach event, and the gate takes a
 /// handoff of shard 2 on the tick whose plan names that replacement's host. With no other spare the step writes
 /// the replacement's attach record, the deploy phase reads it as a designation and the gate refuses the handoff
@@ -3772,22 +3796,13 @@ fn a_surveyed_spare_cleared_ahead_of_the_actuation_raises_spare_and_writes_no_at
 /// phase reads no designation and the gate admits the handoff.
 #[test]
 fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
-    use crate::failover::report::ExitOperation;
-    use crate::failover::rollout::{Bounds, Command, Decision, Reason as Hold};
+    use crate::failover::rollout::{Decision, Reason as Hold};
     use crate::failover::zone_loop::deploy::designating;
     for superseded in [false, true] {
         let case = format!("superseded {superseded}");
         let (mut cell, _lost) = lost_zone();
         let replacement = created(&mut cell);
-        let gate = StandbyGate::qualified();
-        let bounds = Bounds::new(1, 1, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
-        let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
-        let opened = cell.zone.open_served(&gate, bounds, deadline, 100);
-        assert_eq!(opened, Ok(()), "{case}");
-        let rebuilt = cell
-            .zone
-            .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
-        assert_eq!(rebuilt, Some(Ok(())), "{case}");
+        queue_handoff(&mut cell);
         let planned = cell.survey();
         let attacher = replace_hosts(&planned)[0]
             .1
@@ -3796,14 +3811,6 @@ fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
             let other = own_spare_on(&cell, attacher);
             cell.fixture.world.volume(other, in_use());
         }
-        let unrelated = cell.shard(2);
-        let handoff = Command::Handoff {
-            id: ExitOperation::new([7; 16]).unwrap(),
-            shard: unrelated.shard,
-            generation: unrelated.generation,
-            attempts: unrelated.attempts,
-        };
-        cell.zone.command(handoff).unwrap();
         let survey = super::deploy::surveyed_as(&mut cell, |_| {});
         let outcomes = cell.actuate(&survey);
         assert_eq!(replace_host(&outcomes), Some(attacher), "{case}");
@@ -3824,6 +3831,151 @@ fn a_replacement_another_spare_supersedes_holds_no_handoff_of_another_shard() {
             assert_eq!(effects(&outcomes), [Replaced::Recorded], "{case}");
             assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
         }
+    }
+}
+
+/// PLANNED-HOST: actuation uses the surveyed host; the next survey incorporates a peer's later attach event.
+/// The gate bases handoff admission on the survey's designation.
+#[test]
+fn an_attach_event_written_after_the_survey_acts_on_the_planned_host_alone() {
+    use crate::failover::records::ERA;
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    use crate::failover::zone_loop::deploy::designating;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Row {
+        Requests,
+        Names,
+        Differs,
+    }
+    for row in [Row::Requests, Row::Names, Row::Differs] {
+        let case = format!("{row:?}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = created(&mut cell);
+        queue_handoff(&mut cell);
+        let owner = lost.owner;
+        let another = (1..=cell.fixture.hosts)
+            .map(crate::failover::sim::host)
+            .find(|host| *host != owner);
+        let (planned, recorded) = match row {
+            Row::Requests | Row::Names => (None, owner),
+            Row::Differs => (Some(owner), another.unwrap()),
+        };
+        if planned.is_none() {
+            cell.fixture.headroom.attachments = gauge(64);
+        }
+        if row == Row::Names {
+            let instance = super::directory::instance(owner.get());
+            cell.fixture.world.attach(replacement, instance);
+        }
+        let survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        assert_eq!(replace_hosts(&survey), [(1, planned)], "{case}");
+        assert_eq!(designating(&survey), planned.is_some(), "{case}");
+        let written = peer(&cell).record_attach(replacement, recorded, ERA);
+        assert!(written.is_ok(), "{case}: {written:?}");
+        let before = record_of(&cell, replacement);
+        assert_eq!(attachers(&cell, replacement), [recorded], "{case}");
+        let outcomes = cell.actuate(&survey);
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (planned, Verdict::Wait(Reason::Moved), None),
+            "{case}"
+        );
+        assert_eq!(attach_requests(&cell, replacement), 0, "{case}");
+        assert_eq!(cell.shard(1).spare, None, "{case}");
+        assert_eq!(record_of(&cell, replacement), before, "{case}");
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        match planned {
+            None => assert!(
+                matches!(decisions[..], [Decision::Admitted(_)]),
+                "{case}: {decisions:?}"
+            ),
+            Some(_) => assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}"),
+        }
+        cell.after_actuate();
+        let next = super::deploy::surveyed_as(&mut cell, |_| {});
+        assert_eq!(replace_hosts(&next), [(1, Some(recorded))], "{case}");
+        assert!(designating(&next), "{case}");
+        let outcomes = cell.actuate(&next);
+        let effect = match row {
+            Row::Names => Replaced::Named,
+            Row::Requests | Row::Differs => Replaced::Requested(AttachReply::Accepted),
+        };
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(recorded), Verdict::Advance, Some(effect)),
+            "{case}"
+        );
+    }
+}
+
+/// A retired replacement keeps its step, its host and its `Foreign` alarm, and the gate admits shard 2's handoff.
+/// When the survey lacks the replacement record, the gate counts the step as a designation.
+#[test]
+fn a_retired_replacement_holds_no_handoff_of_another_shard() {
+    use crate::failover::rollout::{Decision, Reason as Hold};
+    use crate::failover::zone_loop::deploy::designating;
+    let foreign = crate::failover::attachments::InstanceId::new("i-0000beef").unwrap();
+    for retired in [false, true] {
+        let case = format!("retired {retired}");
+        let (mut cell, lost) = lost_zone();
+        let replacement = attached(&mut cell);
+        let attacher = record_of(&cell, replacement).events[0].host;
+        if retired {
+            cell.fixture.world.attach(replacement, foreign);
+            let (_, outcomes) = cell.tick();
+            let rejected = (
+                Some(attacher),
+                Verdict::Alarm(Reason::Foreign),
+                Some(Replaced::Rejected),
+            );
+            assert_eq!(replace_step(&outcomes, 1), rejected, "{case}");
+            cell.fixture.world.detach(replacement, foreign);
+        }
+        let state = record_of(&cell, replacement).state;
+        assert_eq!(state == VolumeState::Retired, retired, "{case}: {state:?}");
+        queue_handoff(&mut cell);
+        let survey = super::deploy::surveyed_as(&mut cell, |_| {});
+        assert_eq!(replace_hosts(&survey), [(1, Some(attacher))], "{case}");
+        assert_eq!(designating(&survey), !retired, "{case}");
+        let mut unread = survey.clone();
+        let view = unread.edit().observation.zone.as_mut().unwrap();
+        let seen = view.shards.iter_mut().find(|seen| seen.shard == shard(1));
+        let Ok(Some(records)) = &mut seen.unwrap().records else {
+            panic!("{case}: the survey read shard 1");
+        };
+        assert_eq!(
+            records.replacement.take().map(|held| held.volume),
+            Some(replacement),
+            "{case}"
+        );
+        assert!(designating(&unread), "{case}: a missing record");
+        let outcomes = cell.actuate(&survey);
+        let decisions = cell.zone.deployed().unwrap().decisions.clone();
+        if !retired {
+            assert_eq!(effects(&outcomes), [Replaced::Named], "{case}");
+            assert_eq!(decisions, [Decision::Refused(Hold::Enrolling)], "{case}");
+            continue;
+        }
+        assert_eq!(
+            replace_step(&outcomes, 1),
+            (Some(attacher), Verdict::Alarm(Reason::Foreign), None),
+            "{case}"
+        );
+        assert!(
+            matches!(decisions[..], [Decision::Admitted(_)]),
+            "{case}: {decisions:?}"
+        );
+        let now = cell.shard(1);
+        assert_eq!(
+            (now.generation, now.spare),
+            (lost.generation, None),
+            "{case}"
+        );
+        assert_eq!(
+            receipt(&cell, 1).and_then(|held| held.phase.volume()),
+            Some(replacement),
+            "{case}: the receipt keeps the retired volume as created"
+        );
     }
 }
 

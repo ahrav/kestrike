@@ -241,7 +241,8 @@ pub enum Reason {
     /// census, shard record or volume record that refuses the step. After a step stops its shard, the loop skips
     /// the shard's steps that follow it in plan order for the rest of the tick and assigns each `Wait(Moved)`. A
     /// `Replace` step also waits `Moved` where the survey's row showed its replacement attached to the attaching
-    /// host's instance and the step's own listing omits that instance.
+    /// host's instance and the step's own listing omits that instance. A `Replace` step whose replacement's attach
+    /// event names a host other than the step's waits `Moved` too.
     Moved,
     /// A store read failed.
     Store,
