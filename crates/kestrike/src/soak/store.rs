@@ -497,6 +497,17 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
     open_in(dir, owner, &volume, reach)
 }
 
+/// `InvalidData` and `NotFound` from `Client::open` describe the watermark log's own state, so their text ends in
+/// [`RESTORE`]. Every other kind is an I/O error of the reload and keeps the plain text.
+fn unopened(error: io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound => {
+            format!("soak watermark: {error}; {RESTORE}")
+        }
+        _ => format!("soak watermark: {error}"),
+    }
+}
+
 fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<Opened, String> {
     let mut log = HeldLog::in_dir(&dir).map_err(|error| format!("soak watermark: {error}"))?;
     let store = LocalStore { dir, owner };
@@ -522,8 +533,7 @@ fn open_in(dir: HeldDir, owner: u32, volume: &VolumeId, reach: Reach) -> Result<
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
-    let mut client =
-        Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    let mut client = Client::open(store, log).map_err(unopened)?;
     #[cfg(test)]
     if reach != Reach::Shared {
         client.admit_single_reach_creates();
@@ -637,8 +647,7 @@ pub(crate) fn gated_client(
             Err(error) => return Err(format!("soak watermark: {error}")),
         }
     }
-    let client =
-        Client::open(store, log).map_err(|error| format!("soak watermark: {error}; {RESTORE}"))?;
+    let client = Client::open(store, log).map_err(unopened)?;
     Ok((client, (shard, host, NAMESPACE)))
 }
 

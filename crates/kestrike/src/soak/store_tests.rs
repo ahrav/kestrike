@@ -101,6 +101,31 @@ fn successive_soak_runs_take_increasing_sessions() {
     remove(&state);
 }
 
+#[test]
+fn a_watermark_lost_or_refused_at_the_reload_ends_in_the_restore_step() {
+    let rows: [(&str, Option<&[u8]>); 2] = [
+        ("reload-lost", None),
+        ("reload-refused", Some(b"no watermark\n")),
+    ];
+    for (case, bytes) in rows {
+        let state = state(case);
+        let mut lock = lock(&state);
+        volume_session(&mut lock, "vol-0a").unwrap();
+        let watermark = state.join("soak-store/watermark");
+        match bytes {
+            None => fs::remove_file(&watermark).unwrap(),
+            Some(bytes) => fs::write(&watermark, bytes).unwrap(),
+        }
+        let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+        assert!(
+            refused.starts_with("soak watermark: ") && refused.ends_with(&format!("; {RESTORE}")),
+            "{case}: {refused}"
+        );
+        drop(lock);
+        remove(&state);
+    }
+}
+
 /// With the shard record absent, a watermark holding the shard's mark and a watermark that fails its digest each
 /// refuse before any write: the watermark keeps its bytes and no shard record appears.
 #[test]
@@ -1390,7 +1415,7 @@ fn a_failed_sync_behind_a_publication_refuses_and_leaves_the_published_entry() {
             2,
             synced,
             vec!["watermark"],
-            format!("soak watermark: {eio}; {RESTORE}"),
+            format!("soak watermark: {eio}"),
         ),
         (
             3,

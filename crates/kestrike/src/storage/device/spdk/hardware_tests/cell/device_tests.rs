@@ -3889,6 +3889,38 @@ fn a_draw_whose_opener_fails_a_directory_sync_is_cut_and_leaves_the_store_in_pla
 }
 
 #[test]
+fn a_draw_whose_watermark_reload_fails_a_directory_sync_is_cut_and_leaves_the_store_in_place() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let standing = identity_of(&dir.join("soak-store"));
+    let sync = RecordStep::DirectorySync;
+    let script = vec![(sync, Scripted::Pass), (sync, Scripted::Errno(libc::EIO))];
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        authorities(&mut lock, 2)
+    };
+    let behind = || drawn_behind_zero(dir, draw);
+    let (drawn, reached) = scripted(script, Box::new(|_| {}), behind);
+    let syncs: Vec<_> = reached.iter().filter(|(step, _)| *step == sync).collect();
+    assert_eq!(
+        syncs[..2],
+        [
+            &(sync, Some(Scripted::Pass)),
+            &(sync, Some(Scripted::Errno(libc::EIO)))
+        ],
+        "premise: the opener's second directory sync took the fault: {reached:?}"
+    );
+    assert_eq!(drawn.err(), Some(Cut::new(UNANSWERED)));
+    assert_eq!(calls, 1, "a draw followed the cut");
+    assert_eq!(identity_of(&dir.join("soak-store")), standing);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    let next = numbers(&taken_authorities(&mut lock, 1));
+    assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
+}
+
+#[test]
 fn a_draw_whose_read_of_the_marker_fails_is_cut_and_leaves_the_store_in_place() {
     let scratch = BuildScratch::new();
     let dir = scratch.path();
