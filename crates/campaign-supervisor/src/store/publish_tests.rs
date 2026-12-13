@@ -1606,6 +1606,50 @@ fn a_tree_removal_leaves_a_file_that_takes_its_directory_s_name() {
 }
 
 #[test]
+fn a_tree_removal_leaves_a_directory_that_takes_its_directory_s_name() {
+    const ID: &str =
+        "store::publish_tests::a_tree_removal_leaves_a_directory_that_takes_its_directory_s_name";
+    let _processes = super::fixture::processes();
+    if !super::fixture::enters_alone(ID, std::time::Duration::from_secs(60)) {
+        return;
+    }
+    let case = Case::new();
+    let (tree, aside) = (case.root.join("tree"), case.root.join("aside"));
+    fs::create_dir(&tree).expect("the tree is made");
+    fs::write(tree.join("ours"), b"ours").expect("a file of the tree");
+    let (told, swaps) = std::sync::mpsc::channel();
+    let (from, to) = (tree.clone(), aside.clone());
+    let mut first = true;
+    sys::tests::reported(libc::SYS_statx, move |_| {
+        if std::mem::take(&mut first) {
+            let swapped = fs::rename(&from, &to)
+                .and_then(|()| fs::create_dir(&from))
+                .and_then(|()| fs::write(from.join("theirs"), b"theirs"));
+            let _ = told.send(swapped.is_ok());
+        }
+    });
+    let removal = super::remove_tree(&tree);
+    assert_eq!(
+        swaps.try_recv().ok(),
+        Some(true),
+        "premise: a directory takes the name at the removal's read of the directory's type"
+    );
+    assert_eq!(
+        (
+            removal.map_err(|error| (error.kind(), error.raw_os_error())),
+            fs::read(tree.join("theirs")).ok().as_deref(),
+            fs::read(aside.join("ours")).ok().as_deref(),
+        ),
+        (
+            Err((std::io::ErrorKind::Other, None)),
+            Some(&b"theirs"[..]),
+            Some(&b"ours"[..])
+        ),
+        "the removal's result, the directory that took the name, and the tree that moved aside"
+    );
+}
+
+#[test]
 fn a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name() {
     const ID: &str =
         "store::publish_tests::a_tree_removal_leaves_a_file_that_takes_its_symlink_s_name";

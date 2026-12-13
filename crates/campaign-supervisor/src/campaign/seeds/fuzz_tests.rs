@@ -2694,3 +2694,53 @@ fn a_merge_s_count_reads_the_directory_the_run_holds_whatever_holds_its_name() {
         .expect_err("a directory counts as a file");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }
+
+#[test]
+fn a_swap_changes_no_root_whose_corpus_is_no_directory() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for link in [false, true] {
+        let merged = merged_root(&root);
+        std::fs::rename(root.join("corpus"), root.join("target")).unwrap();
+        match link {
+            true => std::os::unix::fs::symlink(root.join("target"), root.join("corpus")).unwrap(),
+            false => std::fs::write(root.join("corpus"), "file").unwrap(),
+        }
+        let (before, entries) = (snapshot(&root), names(&root));
+        let refused = swapped(&root, &merged).expect_err("an entry that is no directory is moved");
+        assert_eq!(
+            refused.kind(),
+            io::ErrorKind::InvalidData,
+            "link {link}: {refused}"
+        );
+        assert_eq!(
+            (snapshot(&root), names(&root)),
+            (before, entries),
+            "link {link}"
+        );
+    }
+}
+
+#[test]
+fn a_recovery_syncs_the_root_ahead_of_each_removal_of_its_record() {
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let original = filled(&root, "corpus", "old");
+    let merged = filled(&root, "corpus.new", "merged");
+    let record = Swap {
+        merged: Some(merged),
+        original: Some(original),
+    };
+    std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
+    let (recovery, reached) = scripted(None, || recovered(&root));
+    recovery
+        .unwrap()
+        .expect("a start with the recorded original at `corpus` goes on");
+    let first = |step: Step| reached.iter().position(|reached| *reached == step);
+    assert!(
+        first(Step::Sync) < first(Step::Unlink) && first(Step::Sync).is_some(),
+        "the steps of a start that removes its record: {reached:?}"
+    );
+    assert_eq!(names(&root), ["corpus"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+}
