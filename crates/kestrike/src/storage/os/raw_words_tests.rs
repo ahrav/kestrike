@@ -1,6 +1,7 @@
 //! The words each raw system call of `LinuxPlatform` hands the kernel: the
-//! positioned read of `read_at`, the `mbind` of `bind` and `check_bound`,
-//! and the two `get_mempolicy` queries of `topology` and `page_node`.
+//! positioned read of `read_at`, the `mbind` of `bind`, with `check_bound`
+//! as its row's control, and the two `get_mempolicy` queries of `topology`
+//! and `page_node`.
 //!
 //! The case runs in a fresh process, and each row on a thread of its own,
 //! joined before the next row starts, since a seccomp filter binds the
@@ -8,11 +9,18 @@
 //! returns its errno before the system call's handler runs, for the
 //! matching words and for the control's, whatever NUMA support the kernel
 //! has. `topology` reads the sysfs node lists first; on a host without
-//! them its row prints a skip line and returns.
+//! them the case prints a skip line in the parent and the row returns.
 
+use std::ffi::{CStr, OsStr};
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::time::Duration;
 
-use super::{LinuxPlatform, MAX_NODES, NodeMask, OsCode, Platform, read_at};
+use super::{
+    LinuxPlatform, MAX_NODES, MEMORY_NODES_PATH, NodeMask, OsCode, POSSIBLE_NODES_PATH, Platform,
+    read_at,
+};
 use crate::bind::Word;
 use crate::bind::tool_tests::{
     MATCHED, UNMATCHED, answer_compared_words, answer_words, assert_unmatched, on_own_thread,
@@ -33,19 +41,37 @@ const MPOL_F_MEMS_ALLOWED: Word = 1 << 2;
 /// width plus one.
 const MAXNODE: Word = MAX_NODES as Word + 1;
 
-/// The node lists `topology` reads ahead of its query.
-const NODE_LISTS: [&str; 2] = [
-    "/sys/devices/system/node/possible",
-    "/sys/devices/system/node/has_memory",
-];
+/// Returns the first missing node list in `topology`'s pre-query read
+/// order, or `None` if both paths exist.
+///
+/// # Panics
+///
+/// `absent_node_list` panics if `std::fs::metadata` returns an error other
+/// than `ErrorKind::NotFound` for either path.
+fn absent_node_list() -> Option<&'static CStr> {
+    [POSSIBLE_NODES_PATH, MEMORY_NODES_PATH]
+        .into_iter()
+        .find(
+            |list| match std::fs::metadata(Path::new(OsStr::from_bytes(list.to_bytes()))) {
+                Ok(_) => false,
+                Err(error) if error.kind() == ErrorKind::NotFound => true,
+                Err(error) => panic!("premise: read the status of {list:?}: {error}"),
+            },
+        )
+}
 
-/// Each storage call meets a filter that compares its number and its six
-/// argument words, and the filter's match answer, errno [`MATCHED`], shows
-/// that each unused word is 0. A row's control changes the sixth word to 1
-/// and reads [`UNMATCHED`]. The filter count checks that each row confines
-/// its filter to its own thread.
+/// Each row's filter compares the system call number and the argument
+/// words the row names: all six for `read_at` and `mbind`, and five for
+/// each `get_mempolicy` query, whose filter accepts any address for the
+/// callee's own buffer. [`MATCHED`] confirms that each unused word is zero.
+/// Each control passes 1 as its sixth word and receives [`UNMATCHED`]:
+/// `check_bound`'s strict flag for the `mbind` row, and [`assert_unmatched`]
+/// for the others.
 #[test]
 fn each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero() {
+    if let Some(list) = absent_node_list() {
+        eprintln!("skipped: the topology row: the host has no node list {list:?}");
+    }
     exact_child::run(
         "storage::os::raw_words_tests::each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero",
         CHILD_DEADLINE,
@@ -130,11 +156,7 @@ fn mbind_row() {
 }
 
 fn topology_row() {
-    if let Some(absent) = NODE_LISTS
-        .iter()
-        .find(|list| !std::path::Path::new(list).exists())
-    {
-        eprintln!("skipped: the topology row needs the node list {absent}");
+    if absent_node_list().is_some() {
         return;
     }
     let words = [
@@ -149,14 +171,8 @@ fn topology_row() {
     let answer = LinuxPlatform.topology().map(drop);
     assert_eq!(answer, Err(OsCode(MATCHED)), "topology under the filter");
     let mut mask = NodeMask::default();
-    let control = [
-        0,
-        mask.words_mut().as_mut_ptr().expose_provenance() as Word,
-        MAXNODE,
-        0,
-        MPOL_F_MEMS_ALLOWED,
-        0,
-    ];
+    let mask_address = mask.words_mut().as_mut_ptr().expose_provenance() as Word;
+    let control = words.map(|word| word.unwrap_or(mask_address));
     // SAFETY: with `MPOL_F_MEMS_ALLOWED` and a null mode and address, the
     // kernel writes the allowed nodes into `mask`, whose `MAX_NODES` bits
     // `MAXNODE` covers.
@@ -185,14 +201,8 @@ fn page_node_row() {
     let answer = unsafe { LinuxPlatform.page_node(base) };
     assert_eq!(answer, Err(OsCode(MATCHED)), "page_node under the filter");
     let mut node: libc::c_int = -1;
-    let control = [
-        (&raw mut node).expose_provenance() as Word,
-        0,
-        0,
-        address,
-        MPOL_F_NODE | MPOL_F_ADDR,
-        0,
-    ];
+    let node_address = (&raw mut node).expose_provenance() as Word;
+    let control = words.map(|word| word.unwrap_or(node_address));
     // SAFETY: the fourth word is the start of the row's readable page, and
     // with `MPOL_F_NODE | MPOL_F_ADDR` the kernel accepts a null mask and
     // writes the page's node into `node`.

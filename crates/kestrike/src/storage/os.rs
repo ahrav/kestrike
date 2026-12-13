@@ -783,7 +783,8 @@ unsafe fn mbind(
     // SAFETY: the caller guarantees a live mapping at `base..base + len`;
     // the mask buffer holds `MAX_NODES` bits, one fewer than `MAXNODE`.
     // The kernel reads the mask through its address and takes the mode,
-    // the bit count and the flags by value.
+    // the bit count and the flags by value. The policy the call installs
+    // governs later faults on that mapping alone.
     let result = unsafe {
         raw(
             libc::SYS_mbind,
@@ -901,8 +902,9 @@ unsafe impl Platform for LinuxPlatform {
         let has_memory = read_node_list(MEMORY_NODES_PATH)?;
         let mut allowed = NodeMask::default();
         // SAFETY: `MPOL_F_MEMS_ALLOWED` permits a null mode and a null
-        // address. The kernel writes the mask into `allowed`, as many bits
-        // as `MAXNODE` specifies, and takes `MAXNODE` and the flag by value.
+        // address. The kernel writes `MAXNODE - 1` bits, rounded up to whole
+        // words, into `allowed`, whose `MAX_NODES` bits hold them; it takes
+        // `MAXNODE` and the flag by value.
         let result = unsafe {
             raw(
                 libc::SYS_get_mempolicy,
@@ -966,7 +968,7 @@ unsafe impl Platform for LinuxPlatform {
         let mut node: libc::c_int = -1;
         // SAFETY: the caller guarantees that `page` is a page start in a
         // live readable mapping. With `MPOL_F_NODE | MPOL_F_ADDR` the kernel
-        // accepts a null mask and writes the page's node into `node`.
+        // accepts a null mask and writes only the page's node into `node`.
         let result = unsafe {
             raw(
                 libc::SYS_get_mempolicy,

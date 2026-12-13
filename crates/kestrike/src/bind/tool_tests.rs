@@ -476,30 +476,32 @@ pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 /// with any word that differs.
 pub(crate) const UNMATCHED: libc::c_int = libc::ERANGE;
 
-/// `answer_words` installs on this thread a filter that answers each later
-/// invocation of `call` ahead of its handler. On an exact match of both
-/// 32-bit halves of each of the six argument words with `words`, the filter
-/// reports errno `matched`, where 0 makes the call return 0; on any other
-/// words it reports errno [`UNMATCHED`]. The filter returns
-/// `SECCOMP_RET_ALLOW` for other system call numbers. The install raises
-/// this thread's count of filters by one, or the row fails. The count's
-/// second read of `/proc/thread-self/status` runs under the new filter, so
-/// `call` must be no system call that read makes, `openat` and `read` among
-/// them: the filter would answer it, and the count check would panic.
+/// `answer_words` applies [`answer_compared_words`]'s matching and return
+/// rules to all six argument words.
 ///
 /// # Panics
 ///
-/// As [`errno_action`] for `matched`, before any filter is installed.
+/// As [`answer_compared_words`].
 pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: libc::c_int) {
     answer_compared_words(call, words.map(Some), matched);
 }
 
-/// The filter uses [`answer_words`]'s matching and return rules for
-/// `call`, with `None` slots as wildcards.
+/// `answer_compared_words` installs on this thread a filter that answers
+/// each later invocation of `call` ahead of its handler. On an exact match
+/// of both 32-bit halves of each `Some` argument word of `words`, the
+/// filter reports errno `matched`, where 0 makes the call return 0; a
+/// `None` slot matches any word. On any other words it reports errno
+/// [`UNMATCHED`]. The filter returns `SECCOMP_RET_ALLOW` for other system
+/// call numbers. The count check requires this thread's filter count to
+/// rise by exactly one. The second read of `/proc/thread-self/status` runs
+/// under the new filter. If that read invokes `call` (for example, `openat`
+/// or `read`), the filter answers the invocation and the count check
+/// panics.
 ///
 /// # Panics
 ///
-/// As [`answer_words`].
+/// As [`errno_action`] for `matched`, before any filter is installed, and
+/// where the count check fails.
 pub(crate) fn answer_compared_words(
     call: libc::c_long,
     words: [Option<tool::Word>; 6],
