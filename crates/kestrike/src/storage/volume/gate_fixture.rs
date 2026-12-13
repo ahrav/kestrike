@@ -368,6 +368,7 @@ pub(crate) struct Registry {
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
+    pub(crate) report_check_unwinds: bool,
     /// The next accepted reservation submit consumes `gone_at_submit` and calls `control.set_gone()`.
     pub(crate) gone_at_submit: Option<super::super::device::sim::SimControl>,
     pub(crate) gone_at_pick: Option<(super::super::device::sim::SimControl, bool)>,
@@ -438,6 +439,7 @@ impl Default for Registry {
             gone_at_service: None,
             gone_at_refusal: None,
             refusals: 0,
+            report_check_unwinds: false,
             lost_unwinds: false,
             lost_queries: 0,
             lost_unwinds_at: None,
@@ -668,6 +670,11 @@ unsafe impl Disk for Reserving {
         &self,
         bytes: &[u8],
     ) -> Result<(), super::super::device::ReportError> {
+        let unwinds = (self.registry.try_borrow_mut())
+            .is_ok_and(|mut registry| std::mem::take(&mut registry.report_check_unwinds));
+        if unwinds {
+            std::panic::resume_unwind(Box::new("the Report check unwinds"));
+        }
         if let Some(error) = self.registry.borrow().report_check {
             return Err(error);
         }

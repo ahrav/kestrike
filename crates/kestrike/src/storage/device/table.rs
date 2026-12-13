@@ -960,21 +960,28 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             command.buffer,
             ending,
         );
+        let mut unwound = false;
         let report_error = report.and_then(|_| {
-            self.disk
-                .check_reservation_report(
-                    &entry
-                        .buffer
-                        .as_ref()
-                        .expect("a successful attached Report returns its buffer")
-                        .bytes()[..self.reservation_bytes as usize],
-                )
-                .err()
+            let bytes = &entry
+                .buffer
+                .as_ref()
+                .expect("a successful attached Report returns its buffer")
+                .bytes()[..self.reservation_bytes as usize];
+            match contain(|| self.disk.check_reservation_report(bytes)) {
+                Ok(checked) => checked.err(),
+                Err(_) => {
+                    unwound = true;
+                    Some(super::reservation::ReportError::Unchecked)
+                }
+            }
         });
         entry.report = report.map(|token| Snapshot {
             token,
             refused: report_error.is_some(),
         });
+        if unwound {
+            self.record_loss();
+        }
         report_error
     }
 
@@ -1279,10 +1286,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if !self.scratch.is_empty() {
             self.scratch.clear();
         }
-        self.disk
-            .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+        let picked = contain(|| {
+            self.disk
+                .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+        });
         // The one query of the driver's loss in a poll. `gone` is set only on a table whose admission left `Open`, so a poll that reads no loss has nothing to relay and stores nothing.
-        if self.reported_loss() {
+        if picked.is_err() || self.reported_loss() {
             self.record_loss();
         }
         if self.scratch.is_empty() {
@@ -1496,7 +1505,10 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                         code,
                     };
                 }
-                QuiesceStatus::Stopped => self.admission = Admission::Stopped,
+                QuiesceStatus::Stopped => {
+                    self.gone |= self.recorded_loss();
+                    self.admission = Admission::Stopped;
+                }
             }
         }
         self.deliver_stopped(out);

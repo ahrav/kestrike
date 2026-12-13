@@ -2030,9 +2030,8 @@ fn a_reserved_command_ignores_a_completion_with_its_token() {
     assert!(arena.release().is_err());
 }
 
-/// A pick that unwinds after pushing completions leaves them for no later poll: the next poll delivers only what its own pick returns, within its room, and the unwound pick's commands stay pending with their buffers owned.
 #[test]
-fn a_pick_that_unwinds_leaves_no_completion_for_the_next_poll() {
+fn a_pick_that_unwinds_delivers_the_completions_it_pushed_once_and_loses_the_table() {
     use std::cell::Cell;
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -2098,31 +2097,178 @@ fn a_pick_that_unwinds_leaves_no_completion_for_the_next_poll() {
     let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
-    for index in 0..2 {
-        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-        table.submit_read(buffer, block(index)).unwrap();
-    }
+    let tokens: Vec<CommandToken> = (0..2)
+        .map(|index| {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block(index)).unwrap()
+        })
+        .collect();
     armed.set(true);
     let mut out = Vec::with_capacity(4);
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        table.poll(&mut out);
-    }));
-    assert!(caught.is_err());
-    assert!(out.is_empty());
+    let report = table.poll(&mut out);
     armed.set(false);
+    let delivered: Vec<(CommandToken, DeviceStatus)> = (out.iter())
+        .filter_map(|terminal| match terminal {
+            Terminal::Read { token, status, .. } => Some((*token, *status)),
+            _ => None,
+        })
+        .collect();
+    let pushed: Vec<(CommandToken, DeviceStatus)> = (tokens.iter())
+        .map(|token| (*token, DeviceStatus::Kernel(LEN as i32)))
+        .collect();
+    assert_eq!(
+        (delivered, out.len(), report.delivered, report.stale),
+        (pushed, 2, 2, 0),
+        "the poll delivers each completion the unwound pick pushed, by its own terminal"
+    );
+    assert_eq!(
+        (table.report().admission, table.recorded_loss()),
+        (Admission::Lost, true),
+        "a pick that unwinds loses the table"
+    );
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    let third = table.submit_read(buffer, block(2)).unwrap();
-    let mut room = Vec::with_capacity(1);
-    let report = table.poll(&mut room);
-    assert_eq!((report.delivered, report.stale), (1, 0));
-    assert!(matches!(&room[..], [Terminal::Read { token, .. }] if *token == third));
-    drop(room);
+    let (buffer, refusal) = refused(table.submit_read(buffer, block(2)));
+    assert_eq!(refusal, Refusal::DeviceLost);
+    drop(buffer);
+    let mut later = Vec::with_capacity(4);
+    let report = table.poll(&mut later);
+    assert_eq!(
+        (report.delivered, report.stale, later.len()),
+        (0, 0, 0),
+        "the next poll repeats no delivered completion"
+    );
     let report = table.report();
-    assert_eq!((report.pending, report.free_slots), (2, 2));
-    assert_eq!(arena.report(PoolKind::ReadResponse).storage, 2);
-    assert_eq!(table.poll(&mut Vec::with_capacity(4)).delivered, 0);
-    drop((out, table));
-    assert!(arena.release().is_err());
+    assert_eq!((report.pending, report.free_slots), (0, 4));
+    drop((out, later, table));
+    assert!(
+        arena.release().is_ok(),
+        "every buffer came back with its terminal"
+    );
+}
+
+#[test]
+fn a_report_check_that_unwinds_refuses_that_report_delivers_the_rest_of_the_pick_and_loses_the_table()
+ {
+    use crate::storage::gate_fixture;
+    use crate::storage::volume_fixture::{attached, config_for};
+    let arena = gate_fixture::arena();
+    let (disk, control) = attached(config_for(7));
+    let (disk, registry) = gate_fixture::reserving(disk);
+    let mut table = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let read = table
+        .submit_read(buffer, DeviceRange::new(0, 4096).unwrap())
+        .map_err(|rejected| rejected.refusal)
+        .expect("the driver accepts the read");
+    let report = super::ReservationCommand::Report { not_before: 0 };
+    let unchecked = table.submit_reservation(report, 0).expect("a Report");
+    let checked = table.submit_reservation(report, 1).expect("a Report");
+    control.tick(64);
+    registry.borrow_mut().report_check_unwinds = true;
+    let mut out = Vec::with_capacity(4);
+    let polled = table.poll(&mut out);
+    assert!(
+        !registry.borrow().report_check_unwinds,
+        "premise: the first Report's check unwound"
+    );
+    let ended: Vec<(CommandToken, bool, Option<super::ReportError>)> = (out.iter())
+        .map(|terminal| match terminal {
+            Terminal::Read { token, .. } => (*token, true, None),
+            Terminal::Reservation {
+                token,
+                status,
+                report_error,
+            } => (*token, status.is_some(), *report_error),
+            other => panic!("another terminal: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        (ended, polled.delivered, polled.stale),
+        (
+            vec![
+                (read, true, None),
+                (unchecked, true, Some(super::ReportError::Unchecked)),
+                (checked, true, None),
+            ],
+            3,
+            0
+        ),
+        "each command of the pick ends once: the Report whose check unwound as refused under its device status, and the Report behind it checked"
+    );
+    assert_eq!(
+        (
+            table.reservation_report(unchecked).is_some(),
+            table.reservation_report(checked).is_some()
+        ),
+        (false, true),
+        "the table hands out the bytes of the checked Report alone"
+    );
+    assert_eq!(
+        (table.report().admission, table.recorded_loss()),
+        (Admission::Lost, true),
+        "a Report check that unwinds loses the table"
+    );
+    let mut later = Vec::with_capacity(4);
+    assert_eq!(table.poll(&mut later).delivered, 0);
+    assert_eq!(table.report().pending, 0);
+    drop((out, later, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_loss_recorded_in_the_admission_behind_an_accepted_submit_stands_through_a_proven_stop() {
+    for lost in [true, false] {
+        let (arena, _log) = arena();
+        let (mut table, control) = table(&arena, 47);
+        control.set_quiesce(QuiesceMode::Reset);
+        if lost {
+            control.unwind_next_loss_query();
+        }
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let token = table
+            .submit_read(buffer, block(0))
+            .map_err(|rejected| rejected.refusal)
+            .expect("the driver accepts the read");
+        let admission = if lost {
+            Admission::Lost
+        } else {
+            Admission::Open
+        };
+        assert_eq!(
+            (
+                table.report().admission,
+                table.recorded_loss(),
+                control.gone()
+            ),
+            (admission, lost, false),
+            "premise: lost {lost}: the accepted submit's loss query unwound once, and the device reports no loss"
+        );
+        let mut out = Vec::with_capacity(4);
+        let progress = table.quiesce(&mut out);
+        assert!(
+            matches!(
+                (progress, out.as_slice()),
+                (
+                    QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+                    [Terminal::Quiesced { token: ended, .. }]
+                ) if *ended == token
+            ),
+            "premise: lost {lost}: the driver proved its stop with the read outstanding: {progress:?} {out:?}"
+        );
+        assert_eq!(
+            (
+                table.report().admission,
+                table.recorded_loss(),
+                table.lost()
+            ),
+            (Admission::Stopped, lost, lost),
+            "lost {lost}: the stop keeps the loss the table recorded and records none of its own"
+        );
+        drop((out, table));
+        assert!(arena.release().is_ok());
+    }
 }
 
 /// After close and a drained quiesce, a delivered command's token is stale to cancel.
@@ -2327,6 +2473,7 @@ fn a_closed_or_lost_table_reads_no_single_reach_statement_from_its_driver() {
 enum Relay {
     Submit,
     Pick,
+    LatchedInPick,
     EmptyPick,
     ClosedPick,
 }
@@ -2336,6 +2483,7 @@ fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_t
     let rows = [
         (41, Relay::Submit, Admission::Lost, Admission::Lost),
         (42, Relay::Pick, Admission::Open, Admission::Lost),
+        (46, Relay::LatchedInPick, Admission::Open, Admission::Lost),
         (43, Relay::EmptyPick, Admission::Open, Admission::Lost),
         (44, Relay::ClosedPick, Admission::Open, Admission::Closed),
     ];
@@ -2366,6 +2514,7 @@ fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_t
                 drop(next);
             }
             Relay::Pick => control.set_gone(),
+            Relay::LatchedInPick => control.latch_gone_at_pick(),
             Relay::EmptyPick => {
                 control.set_gone();
                 assert!(events(&mut table, 4).is_empty(), "{site:?}");
@@ -2391,6 +2540,11 @@ fn a_loss_the_driver_reports_behind_an_accepted_submit_or_a_pick_loses_an_open_t
             (report.admission, report.pending),
             (at_delivery, 0),
             "{site:?}: the admission behind the delivering pick"
+        );
+        assert_eq!(
+            table.recorded_loss(),
+            true,
+            "{site:?}: the loss is in the table's record when the delivering poll returns"
         );
         conserved(&table, &arena);
         drop((out, table));
