@@ -621,36 +621,7 @@ fn a_watch_owns_no_descriptor_zero_from_pidfd_open() {
         .spawn()
         .expect("premise: `sleep` starts");
     let id = libc::pid_t::try_from(child.id()).expect("a process id fits");
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
-        jt,
-        jf: 0,
-        k,
-    };
-    let call = u32::try_from(libc::SYS_pidfd_open).expect("a system call number");
-    let mut filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, call),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ERRNO),
-    ];
-    let program = libc::sock_fprog {
-        len: u16::try_from(filter.len()).expect("the filter's length fits"),
-        filter: filter.as_mut_ptr(),
-    };
-    let (set, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
-    // SAFETY: `PR_SET_NO_NEW_PRIVS` takes its arguments by value.
-    let unprivileged =
-        unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, set, unused, unused, unused) };
-    assert_eq!(unprivileged, 0, "{}", io::Error::last_os_error());
-    let (mode, flags): (libc::c_long, libc::c_long) = (libc::SECCOMP_SET_MODE_FILTER.into(), 0);
-    let (read, none) = ((&raw const program) as usize as libc::c_long, flags);
-    // SAFETY: `seccomp` reads `program` and the statements of `filter`, which both live through
-    // the call.
-    let installed = unsafe {
-        crate::process_support::raw(libc::SYS_seccomp, [mode, flags, read, none, none, none])
-    };
-    assert_eq!(installed, 0, "{}", io::Error::last_os_error());
+    crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
     let watched = watch(id);
     let after = zero().ok();
     let _ = child.kill();
