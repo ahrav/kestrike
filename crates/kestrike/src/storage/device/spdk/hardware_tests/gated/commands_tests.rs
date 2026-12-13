@@ -869,6 +869,24 @@ fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
 }
 
+#[test]
+fn a_composition_s_guard_restores_the_earlier_composition_at_its_drop_and_through_an_unwind() {
+    use super::super::cell::exercise::{composing, composition};
+    let earlier = composition();
+    let cache = Composition::Cache { named: false };
+    {
+        let _composed = composing(cache);
+        assert_eq!(composition(), cache);
+    }
+    assert_eq!(composition(), earlier);
+    let unwound = std::panic::catch_unwind(|| {
+        let _composed = composing(cache);
+        panic!("an unwind behind the composition");
+    });
+    assert!(unwound.is_err());
+    assert_eq!(composition(), earlier);
+}
+
 mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -1204,7 +1222,12 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
     cycle.started(2);
     let records = cycle.records(&cycle.host.0);
     let gated = super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&logs[1]), &records);
-    super::super::cell::exercise::composing(Composition::Fixture);
+    let restored = super::super::cell::exercise::composition();
+    assert_eq!(
+        restored,
+        Composition::Fixture,
+        "the gated owner restores the composition"
+    );
     assert_eq!((fixture, gated), (1, 1));
     let [fixture, gated] = logs.map(|log| log.borrow().clone());
     let steps: Vec<&str> = fixture.iter().map(|(step, _, _)| step.as_str()).collect();

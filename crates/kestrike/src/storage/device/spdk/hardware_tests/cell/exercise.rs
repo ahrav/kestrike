@@ -642,8 +642,20 @@ thread_local! {
     static COMPOSED: std::cell::Cell<Composition> = const { std::cell::Cell::new(Composition::Fixture) };
 }
 
-pub(crate) fn composing(composition: Composition) -> Composition {
-    COMPOSED.replace(composition)
+pub(crate) struct Composed(Composition);
+
+impl Drop for Composed {
+    fn drop(&mut self) {
+        COMPOSED.set(self.0);
+    }
+}
+
+pub(crate) fn composing(composition: Composition) -> Composed {
+    Composed(COMPOSED.replace(composition))
+}
+
+pub(crate) fn composition() -> Composition {
+    COMPOSED.get()
 }
 
 pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> String {

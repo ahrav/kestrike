@@ -251,7 +251,7 @@ pub(crate) fn served(
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
-    let composed = composing(Composition::Cache { named: false });
+    let _composed = composing(Composition::Cache { named: false });
     let held = unsafe { HeldLog::begin() };
     let serving = Serving::start(std::time::Duration::MAX);
     let exit = commands::owned(&exercise.base, ordinal, |lock| {
@@ -266,7 +266,6 @@ pub(crate) fn served(
     });
     drop(held);
     drop(serving);
-    composing(composed);
     exit
 }
 
