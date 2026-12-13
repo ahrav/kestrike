@@ -2735,14 +2735,23 @@ fn a_recovery_syncs_the_root_ahead_of_each_removal_of_its_record() {
     let merged = filled(&root, "corpus.new", "merged");
     let record = Swap::Full { merged, original };
     std::fs::write(root.join("corpus.swap"), record.text()).unwrap();
-    let (recovery, reached) = scripted(None, || recovered(&root));
-    recovery
-        .unwrap()
+    let (stale, pending) = (root.join("corpus.new"), root.join("corpus.swap"));
+    let marks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = std::rc::Rc::clone(&marks);
+    let observe = move |step| match step {
+        Step::Sync => seen.borrow_mut().push("sync"),
+        Step::Unlink if stale.exists() => seen.borrow_mut().push("corpus.new"),
+        Step::Unlink if pending.exists() => seen.borrow_mut().push("corpus.swap"),
+        _ => {}
+    };
+    crate::store::fixture::observed(observe, || recovered(&root))
         .expect("a start with the recorded original at `corpus` goes on");
-    let first = |step: Step| reached.iter().position(|reached| *reached == step);
-    assert!(
-        first(Step::Sync) < first(Step::Unlink) && first(Step::Sync).is_some(),
-        "the steps of a start that removes its record: {reached:?}"
+    let marks = marks.borrow();
+    let removal = marks.iter().position(|mark| *mark == "corpus.new");
+    assert_eq!(
+        marks[removal.expect("the start removes `corpus.new`")..],
+        ["corpus.new", "sync", "corpus.swap", "sync"],
+        "the syncs and removals of a start that removes `corpus.new` and its record"
     );
     assert_eq!(names(&root), ["corpus"]);
     assert_eq!(snapshot(&root.join("corpus")), corpus("old"));

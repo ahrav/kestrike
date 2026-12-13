@@ -2397,7 +2397,9 @@ pub(crate) mod tests {
             return;
         }
         let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
-        answers(libc::SYS_fstat, libc::SECCOMP_RET_ERRNO);
+        for call in [libc::SYS_fstat, libc::SYS_newfstatat] {
+            answers(call, libc::SECCOMP_RET_ERRNO);
+        }
         let refused = super::identity(&root, c"etc")
             .expect_err("a status that the call did not write is read as an identity");
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");

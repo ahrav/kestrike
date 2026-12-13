@@ -1271,10 +1271,6 @@ impl HeldDir {
         self.sync()
     }
 
-    pub fn remove_tree(&self, name: &super::Name) -> io::Result<()> {
-        step::call(Step::Unlink, || removed(&self.0, name.as_c_str()))
-    }
-
     pub fn remove_dir(&self, name: &super::Name, dir: &SubDir) -> io::Result<()> {
         step::call(Step::Unlink, || {
             let Some(listing) = opened_known(&self.0, name.as_c_str(), dir.identity)? else {
