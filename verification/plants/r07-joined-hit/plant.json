@@ -2,7 +2,6 @@
   "id": "r07-joined-hit",
   "row": 7,
   "fix": {
-    "pull_request": 1586,
     "commit": "490a505d834db2ee555577368956bbd084a38695"
   },
   "files": [

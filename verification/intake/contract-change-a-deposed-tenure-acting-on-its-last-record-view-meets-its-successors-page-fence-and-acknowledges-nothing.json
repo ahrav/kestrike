@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-deposed-tenure-acting-on-its-last-record-view-meets-its-successors-page-fence-and-acknowledges-nothing",
+  "kind": "contract-change",
+  "changed": "Two obligation records added: a-deposed-tenure-acting-on-its-last-record-view-meets-its-successors-page-fence-and-acknowledges-nothing and the-deposed-stale-view-cells-rules-and-witness-fail-their-altered-reports, the invariants of the fleet's deposed-stale-view cell and of its altered reports. Four records changed. dependency-faults-keep-their-contract-bound-each-actors-requests-and-recover-after-the-heal claims the recovery judgment and the control-plane rules on altered reports of the healed outage, where it claimed the live control-plane outage that never heals, and states the released-attach row's limit. dependency-fault-scenarios-pass-on-their-scheduled-roots lists its 25 dependency-fault checks and its plant-index check by the names the case prints and gains that live outage, judged to the end of its run, and the plant-index check. fleet-zone-repair-and-host-scenarios-pass-on-their-second-root states this branch's counts of the scheduled repair-and-host case and names the three deposed-stale-view checks. fleet-alarm-sets-match-on-root-1-of-every-scenario counts the deposed-stale-view cell among the scenarios that state no alarm set.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-deposed-tenure-acting-on-its-last-record-view-meets-its-successors-page-fence-and-acknowledges-nothing",
+    "reason": "Its invariant states the new contract: a deposed tenure whose serving duties write an INVALIDATE's coverage page after its successor's takeover fenced the page, with no Report and no record view between, withdraws on the page's newer fence (FENCE-BEFORE-USE) and acknowledges nothing; with the successor's fence dropped the same write commits and the run fails SUCCESSIVE_DEPOSED_ACK."
+  }
+}

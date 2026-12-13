@@ -14,7 +14,6 @@
   },
   "fix": {
     "state": "merged",
-    "pull_request": 1903,
     "regression": {
       "path": "crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs",
       "tests": [
@@ -22,7 +21,7 @@
       ]
     }
   },
-  "note": "Cause, evidence and catch set by M1b-1 (#332). The entry-cap guard of a fill publication is the `capture.suffix.past_entry_cap` check in `install`. Also agreed at the obligation record warm-takeover-retains-s-across-host-loss and REFUSE-BEFORE-ACK of crates/kestrike/src/storage/recovery/suffix.rs. The history passes at the head with the guard's refusal as its witness; the control plants the acknowledged fill from the test tree, by running the tenure under a layout one entry wider and loading the successor under the history's layout through a probe.",
+  "note": "Cause, evidence and catch set by M1b-1. The entry-cap guard of a fill publication is the `capture.suffix.past_entry_cap` check in `install`. Also agreed at the obligation record warm-takeover-retains-s-across-host-loss and REFUSE-BEFORE-ACK of crates/kestrike/src/storage/recovery/suffix.rs. The history passes at the head with the guard's refusal as its witness; the control plants the acknowledged fill from the test tree, by running the tenure under a layout one entry wider and loading the successor under the history's layout through a probe.",
   "cause": "workload",
   "evidence": {
     "steps": "The trigger needs a tenure whose records layout has an entry cap below its pool's slot count, which publishes fills up to the cap, publishes a capture pass, opens its suffix and then publishes one more fill, and a successor that attaches the same media warm. Before this unit no world ran those steps: `rg -ln 'entries:' crates/kestrike/src/net/world_tests` lists only `histories/warm_loads.rs`, whose one layout held the 41 entries of a data unit over a pool of eight slots, so no history's membership reached its cap, and the live and cluster profiles start no capture pass and open no suffix (`rg -ln 'start_capture|open_suffix' crates/kestrike/src/net/world_tests crates/kestrike/src/sim` lists only `histories/warm_loads.rs`). The history wl3-fill-past-cap-refused runs those steps under a cap of 3.",

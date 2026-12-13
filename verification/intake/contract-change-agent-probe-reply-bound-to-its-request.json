@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-agent-probe-reply-bound-to-its-request",
+  "kind": "contract-change",
+  "changed": "The rule of Watch::hears in crates/kestrike/src/failover/detect/host.rs that Agent::answer reads before it relays an ALIVE reading, and the invariant and tests of the obligation record agent-probe-reply-bound-to-its-request.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "agent-probe-reply-bound-to-its-request",
+    "reason": "Its invariant states the new contract: a prober answers UNKNOWN for an ALIVE reading while the newest heartbeat it admitted from the suspect reports the suspect unhealthy, until a healthy one is admitted, as at a prober whose windows trail an observer's declaration or whose new-peer grace holds the declaration back; the regression host::agent::tests::a_prober_answers_unknown_while_the_suspects_heartbeats_report_it_unhealthy holds both cases."
+  }
+}

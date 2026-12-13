@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 43 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -221,7 +221,7 @@
 
 ## The capacity proof of step 4
 
-`TBD - BLOCKS EXECUTION` (#2594): a pass of this list does not show that the planner, which serves its queue in
+`TBD - BLOCKS EXECUTION`: a pass of this list does not show that the planner, which serves its queue in
 its own order and gives each shard the first host of its own ranking, finds a host for each role.
 
 Step 4 retires the old host only when, for each standby role the old host leaves, a remaining host passes every

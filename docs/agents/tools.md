@@ -1644,7 +1644,7 @@ readings of the checkout's list to the same rows.
 
 | Entry | Tree | Started by |
 | --- | --- | --- |
-| `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan |
+| `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan and the tool `tracker-references` |
 | `no-python --pushed` | The tree of each ref line's local commit on standard input, a deleted ref's line aside | `.githooks/pre-push`, ahead of `pre-push-checks` |
 | The build script of `crates/no-python` | The index of the checkout Cargo builds, read as `--staged` reads it | A build that selects the whole workspace, as `cargo check --workspace`, `cargo clippy --workspace` and `cargo test --workspace`; a build of named packages (`-p kestrike`) leaves the package out |
 | `no-python --commit HEAD --since BASE` | The tree of the checkout's head, a pull request's test merge, and the tree of each other commit on the head's first-parent chain that `BASE` does not reach. `BASE` is the test merge's first parent on a pull request, the commit `main` held before a push, and `origin/main` on the schedule and on a manual start | The step `No Python` of the job `comment-policy` of `.github/workflows/agent-checks.yml` |
@@ -2009,7 +2009,7 @@ The hold's rules are keyed to the inodes of the entries it opened beside the hel
 where such an entry is the held directory, a directory above it or a file in it, that directory or file
 stays writable under that name: a parent that folds case lists a directory of the path under another
 spelling, a second mount of such a directory can stand beside the path, and a hard link beside the path
-can name a file in the held directory (Refs #2134).
+can name a file in the held directory.
 
 ## The test selector
 

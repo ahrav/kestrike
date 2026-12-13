@@ -7,29 +7,29 @@
   },
   "rows": {
     "header-number": {
-      "inputs_sha256": "d37649416877e6afac6c6e78772d6076a1ac5743d6bb641c976111a0ef303db5",
+      "inputs_sha256": "c565c90a14a5a5acc35be592764dab9b35c2f80a6b128d96195b6fdad6b91d86",
       "exit": 1,
       "stdout": "",
       "stderr": "",
-      "receipt_sha256": "f0b7d22191781968591930da9a421b3cb3991f123db7c723b4d2908c23960ac0",
+      "receipt_sha256": "9b5bce46e7702152ae3fd5d9be8c44cd35841dacf0566418dd7e066dfff03a28",
       "idle": "Refusal: the samples header keys are not ['previous', 'rate', 'records', 'requests', 'seed', 'slots', 'source', 'started_unix_ms', 'weights', 'workload']",
       "alternate": "pass"
     },
     "receipt-number": {
-      "inputs_sha256": "3b7a990535b9558b2ef2ee41d998f50c64b72c4f3965b9264db607365a99cc61",
+      "inputs_sha256": "3afa892123975a777aed983420fd226632184861dc75b530f365b7048de69e4f",
       "exit": 1,
       "stdout": "",
       "stderr": "",
-      "receipt_sha256": "e7230d8c6829bc9be6259b4c649fb404af089f29675d478c65a8c8362eb4ea84",
+      "receipt_sha256": "4fa1109a1197271196d36320cc37674038e45106baa6f33f04f35a70f8710f23",
       "idle": "AttributeError: 'int' object has no attribute 'get'",
       "alternate": "pass"
     },
     "sample-number": {
-      "inputs_sha256": "aeb36cb45bbbe47b25961d2f92dc4e4c7312c4609c8e9988f32b47ee0b498531",
+      "inputs_sha256": "2321b413f6978083c7d1ffa48f07d1f87456a950237c62127c2d8a1631da7265",
       "exit": 1,
       "stdout": "",
       "stderr": "",
-      "receipt_sha256": "f1cd9e127a295f4ff6f340ba615eb6ab9d36f33e23372f119b43ecb64eb049e2",
+      "receipt_sha256": "8ee7237c35506a47a002c3f57a2c2e448af5744c9b7d3b8fb0907a2d87dc60be",
       "idle": "Refusal: sample 1 is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
       "alternate": "pass"
     }

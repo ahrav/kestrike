@@ -2,7 +2,6 @@
   "id": "i1-header-key",
   "row": 17,
   "fix": {
-    "pull_request": 932,
     "commit": "06f2c106b192b15267ac7f4cf585196d86f5aa4a"
   },
   "files": [
