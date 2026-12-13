@@ -2137,24 +2137,24 @@ const FSIZE_ROLE: &str = "KESTRIKE_TOOLS_READINESS_RERUN_FSIZE_ROLE";
 const FSIZE_STARTED: &str = "KESTRIKE_TOOLS_READINESS_RERUN_FSIZE_STARTED";
 
 fn file_size_limits() -> [u64; 2] {
-    let mut limit = libc::rlimit {
+    let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes one `rlimit` through the pointer, which refers to a live local.
-    let status = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    // SAFETY: `getrlimit64` writes one `rlimit64` through the pointer, which refers to a live local.
+    let status = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limit) };
     assert_eq!(status, 0, "the file size limits are read");
     [limit.rlim_cur, limit.rlim_max]
 }
 
 fn lift_file_size_limit() {
     let [_, hard] = file_size_limits();
-    let limit = libc::rlimit {
+    let limit = libc::rlimit64 {
         rlim_cur: hard,
         rlim_max: hard,
     };
-    // SAFETY: `setrlimit` reads one `rlimit` through the pointer, which refers to a live local.
-    let status = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+    // SAFETY: `setrlimit64` reads one `rlimit64` through the pointer, which refers to a live local.
+    let status = unsafe { libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) };
     assert_eq!(status, 0, "the soft file size limit takes the hard one");
 }
 

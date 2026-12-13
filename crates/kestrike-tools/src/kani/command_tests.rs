@@ -705,16 +705,16 @@ fn file_size_role() -> ! {
         );
     }
     if limited {
-        let mut limits = libc::rlimit {
+        let mut limits = libc::rlimit64 {
             rlim_cur: 0,
             rlim_max: 0,
         };
-        // SAFETY: `getrlimit` writes the local `limits`, and `setrlimit` reads it to set the
+        // SAFETY: `getrlimit64` writes the local `limits`, and `setrlimit64` reads it to set the
         // process's `RLIMIT_FSIZE`.
         unsafe {
-            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limits), 0);
+            assert_eq!(libc::getrlimit64(libc::RLIMIT_FSIZE, &mut limits), 0);
             limits.rlim_cur = LENGTH;
-            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limits), 0);
+            assert_eq!(libc::setrlimit64(libc::RLIMIT_FSIZE, &limits), 0);
         }
     }
     let entry = crate::tools::entry(crate::tools::judge_kani::NAME).expect("the tool is listed");
@@ -734,17 +734,17 @@ fn the_root_exits_120_past_the_soft_file_size_limit_and_0_below_it() {
     if started_again(FILE_SIZE_STARTED).is_some() {
         file_size_role();
     }
-    let mut bounds = libc::rlimit {
+    let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
+    // SAFETY: `getrlimit64` writes the process's file size limits into the local `bounds`.
     assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) },
+        unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) },
         0
     );
     assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= LENGTH + (1 << 16),
+        bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= LENGTH + (1 << 16),
         "the soft file size limit of {} bytes leaves the control arm no room",
         bounds.rlim_cur
     );
