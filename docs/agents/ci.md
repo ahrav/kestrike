@@ -324,9 +324,13 @@ Pull requests and pushes to `main` run, in dependency order:
    no limit of the lane, and a build that fails there fails that step
    with the launcher's 127. Three cold builds of the tools from an empty
    build directory at two Cargo jobs on an idle aarch64 host of 32 CPUs,
-   outside a runner service's cgroup, took 51, 52 and 54 seconds, and the
-   step's 2 minutes hold twice that; the lane's `tool took` line on the
-   runner class that runs the job is the figure to judge the deadline by.
+   outside a runner service's cgroup, took 51, 52 and 54 seconds. In a
+   lane whose target directory holds no tools' binary those seconds
+   stand in the line of `fmt`, the lane's first step with a `deadline`,
+   ahead of that step's 5 minutes. The step `tool`'s 2 minutes hold the
+   launcher's check of the built tools and the tool's start; the lane's
+   `tool took` line on the runner class that runs the job is the figure
+   to judge that deadline by.
    The suite runs under a watchdog of 140 minutes. In a run on
    2026-12-11 on an aarch64 host of 32 CPUs, in a cgroup with a runner
    service's four-CPU quota and 12 GiB memory maximum and no swap, on

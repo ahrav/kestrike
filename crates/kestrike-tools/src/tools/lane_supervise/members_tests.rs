@@ -1,9 +1,25 @@
+use std::cell::Cell;
 use std::fs;
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
-use super::{live, member};
+use super::{grouped, member, pass};
 use crate::paths::tests::Scratch;
+
+/// Each entry pairs a PID with its `getpgid` result: `Ok` holds the process group ID; `Err` holds
+/// the raw OS error number.
+type Groups<'a> = &'a [(u32, Result<u32, i32>)];
+
+/// `scripted` panics for a PID that `groups` omits, so a case with empty `groups` fails if its
+/// pass calls for a group.
+fn scripted(groups: Groups<'_>) -> impl Fn(u32) -> io::Result<u32> + '_ {
+    move |pid| {
+        let group = groups.iter().find(|(id, _)| *id == pid);
+        let (_, group) = group.unwrap_or_else(|| panic!("the case scripts no group for {pid}"));
+        group.map_err(io::Error::from_raw_os_error)
+    }
+}
 
 fn planted() -> Scratch {
     let root = Scratch::new("lane-supervise");
@@ -62,15 +78,18 @@ fn a_record_is_a_member_where_it_names_the_group_and_runs() {
     }
 }
 
+type Planted<'a> = &'a [(&'a str, String)];
+
 #[test]
 fn a_pass_finds_a_running_member_other_than_the_leader() {
-    let rows: [(&[(&str, String)], bool); 5] = [
-        (&[("7", stat(7, "leader", 'Z', 7, 1))], false),
+    let rows: [(Planted<'_>, Groups<'_>, bool); 5] = [
+        (&[("7", stat(7, "leader", 'Z', 7, 1))], &[], false),
         (
             &[
                 ("7", stat(7, "leader", 'S', 7, 1)),
                 ("9", stat(9, "other", 'S', 9, 1)),
             ],
+            &[(9, Ok(9))],
             false,
         ),
         (
@@ -78,6 +97,7 @@ fn a_pass_finds_a_running_member_other_than_the_leader() {
                 ("7", stat(7, "leader", 'Z', 7, 1)),
                 ("8", stat(8, "left", 'S', 7, 1)),
             ],
+            &[(8, Ok(7))],
             true,
         ),
         (
@@ -85,6 +105,7 @@ fn a_pass_finds_a_running_member_other_than_the_leader() {
                 ("7", stat(7, "leader", 'Z', 7, 1)),
                 ("8", stat(8, "dead", 'Z', 7, 1)),
             ],
+            &[(8, Ok(7))],
             false,
         ),
         (
@@ -92,15 +113,17 @@ fn a_pass_finds_a_running_member_other_than_the_leader() {
                 ("thread-self", stat(8, "named", 'S', 7, 1)),
                 ("08x", stat(8, "named", 'S', 7, 1)),
             ],
+            &[],
             false,
         ),
     ];
-    for (records, found) in rows {
+    for (records, groups, found) in rows {
         let root = planted();
         for (entry, text) in records {
             record(&root.0, entry, text);
         }
-        assert_eq!(live(&root.0, 4, 7).ok(), Some(found), "{records:?}");
+        let read = pass(&root.0, 4, 7, &scripted(groups));
+        assert_eq!(read.ok(), Some(found), "{records:?}");
     }
 }
 
@@ -108,7 +131,8 @@ fn a_pass_finds_a_running_member_other_than_the_leader() {
 fn a_pass_fails_at_a_record_it_cannot_judge() {
     let root = planted();
     record(&root.0, "8", "8 (cut) S 1");
-    let error = live(&root.0, 4, 7).expect_err("a cut record is no answer");
+    let error =
+        pass(&root.0, 4, 7, &scripted(&[(8, Ok(7))])).expect_err("a cut record is no answer");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     assert!(error.to_string().contains("/8/stat"), "{error}");
 
@@ -118,14 +142,14 @@ fn a_pass_fails_at_a_record_it_cannot_judge() {
         .create(root.0.join("9"))
         .expect("the entry is made");
     assert_eq!(
-        live(&root.0, 4, 7).ok(),
+        pass(&root.0, 4, 7, &scripted(&[(9, Ok(7))])).ok(),
         Some(false),
         "an entry without a record left"
     );
 
     let missing = root.0.join("absent");
     assert!(
-        live(&missing, 4, 7).is_err(),
+        pass(&missing, 4, 7, &scripted(&[])).is_err(),
         "a root that does not list is no answer"
     );
 }
@@ -143,16 +167,89 @@ fn a_pass_reads_no_record_of_a_proc_that_shows_another_pid_namespace() {
         let root = planted();
         record(&root.0, "8", &stat(8, "left", 'S', 7, 1));
         record_status(&root.0, line);
+        let asked = Cell::new(false);
+        let group = |_: u32| {
+            asked.set(true);
+            Ok(7)
+        };
         assert_eq!(
-            live(&root.0, 4, 7).ok(),
+            pass(&root.0, 4, 7, &group).ok(),
             answers.then_some(true),
             "{line:?}"
         );
+        assert_eq!(asked.get(), answers, "{line:?}: the group call");
     }
     let root = planted();
     fs::remove_file(root.0.join("self/status")).expect("the status is removed");
     assert!(
-        live(&root.0, 4, 7).is_err(),
+        pass(&root.0, 4, 7, &scripted(&[])).is_err(),
         "a root without a status is no answer"
     );
+}
+
+fn unreadable(root: &Path, entry: &str) {
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(root.join(entry).join("stat"))
+        .expect("a directory stands at the record's name");
+}
+
+#[test]
+fn a_record_that_cannot_be_read_fails_a_pass_only_where_the_kernel_names_the_group() {
+    let root = planted();
+    unreadable(&root.0, "9");
+    let read = pass(&root.0, 4, 7, &scripted(&[(9, Ok(9))]));
+    assert_eq!(read.map_err(|error| error.to_string()), Ok(false));
+
+    record(&root.0, "8", &stat(8, "left", 'S', 7, 1));
+    let read = pass(&root.0, 4, 7, &scripted(&[(8, Ok(7)), (9, Ok(9))]));
+    assert_eq!(read.map_err(|error| error.to_string()), Ok(true));
+
+    let root = planted();
+    unreadable(&root.0, "9");
+    let error = pass(&root.0, 4, 7, &scripted(&[(9, Ok(7))]))
+        .expect_err("a member's record that cannot be read is no answer");
+    assert!(error.to_string().contains("/9/stat"), "{error}");
+}
+
+#[test]
+fn the_kernel_s_answer_for_an_id_decides_whether_its_record_is_read() {
+    let rows: [(Groups<'_>, String, Option<bool>); 4] = [
+        (
+            &[(8, Err(libc::ESRCH))],
+            stat(8, "left", 'S', 7, 1),
+            Some(false),
+        ),
+        (&[(8, Ok(9))], stat(8, "left", 'S', 7, 1), Some(false)),
+        (&[(8, Ok(7))], stat(8, "moved", 'S', 9, 1), Some(false)),
+        (&[(8, Err(libc::EPERM))], stat(8, "other", 'S', 9, 1), None),
+    ];
+    for (groups, text, found) in rows {
+        let root = planted();
+        record(&root.0, "8", &text);
+        let read = pass(&root.0, 4, 7, &scripted(groups));
+        if found.is_none() {
+            let error = read
+                .as_ref()
+                .expect_err("a refused group call is no answer");
+            assert!(
+                error.to_string().contains("the process group of 8"),
+                "{error}"
+            );
+        }
+        assert_eq!(read.ok(), found, "{groups:?}");
+    }
+}
+
+#[test]
+fn the_group_call_answers_for_a_process_and_refuses_an_id_that_names_none() {
+    let own = std::process::id();
+    // SAFETY: `getpgrp` takes no argument and touches no memory of the caller.
+    let group = unsafe { libc::getpgrp() };
+    assert_eq!(grouped(own).ok(), u32::try_from(group).ok());
+    let code = |pid: u32| grouped(pid).map_err(|error| error.raw_os_error());
+    assert_eq!(code(0), Err(Some(libc::EINVAL)));
+    assert_eq!(code(u32::MAX), Err(Some(libc::EINVAL)));
+    assert_eq!(code(i32::MAX.unsigned_abs()), Err(Some(libc::ESRCH)));
 }

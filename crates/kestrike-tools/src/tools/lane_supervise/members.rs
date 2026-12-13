@@ -28,16 +28,40 @@ fn member(stat: &[u8], group: u32) -> Option<bool> {
     Some(named == i64::from(group) && (state != b'Z' || threads > 1))
 }
 
+/// `getpgid` reads 0 as the calling process, so `grouped` refuses 0 with `EINVAL`, as it refuses
+/// an ID that `pid_t` cannot hold. A failed call returns its OS error, which is `ESRCH` where no
+/// process holds the ID.
+fn grouped(pid: u32) -> io::Result<u32> {
+    let id = libc::pid_t::try_from(pid)
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
+    // SAFETY: `getpgid` takes one integer and touches no memory of the caller.
+    let group = unsafe { libc::getpgid(id) };
+    u32::try_from(group).map_err(|_| io::Error::last_os_error())
+}
+
 /// `live` returns whether a process other than `leader` runs in the process group `leader` leads,
 /// by one pass over the numeric entries of `root`, where the `NStgid` line of `<root>/self/status`
 /// holds the one ID `own`. An entry that left between the listing and its
 /// read counts as no member.
+/// `live` skips a nonleader PID when `getpgid` reports `ESRCH` and returns an error for every
+/// other `getpgid` failure.
 ///
 /// # Errors
 ///
 /// `live` returns an error if `own_view` refuses `root`, the listing fails, a record's read fails other than with `ENOENT` or
 /// `ESRCH`, or a record does not parse.
 pub(super) fn live(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
+    pass(root, own, leader, &grouped)
+}
+
+fn pass(
+    root: &Path,
+    own: u32,
+    leader: u32,
+    group: &dyn Fn(u32) -> io::Result<u32>,
+) -> io::Result<bool> {
     own_view(root, own)?;
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
@@ -46,6 +70,15 @@ pub(super) fn live(root: &Path, own: u32, leader: u32) -> io::Result<bool> {
         };
         if pid == leader {
             continue;
+        }
+        match group(pid) {
+            Ok(named) if named == leader => {}
+            Ok(_) => continue,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
+            Err(error) => {
+                let text = format!("the process group of {pid}: {error}");
+                return Err(io::Error::new(error.kind(), text));
+            }
         }
         let path = root.join(&name).join("stat");
         let stat = match fs::read(&path) {

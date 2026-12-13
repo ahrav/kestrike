@@ -494,10 +494,9 @@ fn the_platform_check_and_both_builds_share_the_builds_allowance() {
     let fis = Fis::with_swaps(&tool, &[(&step_line, &short)]);
     let step = started(&fis, "30");
     assert_eq!(step.code, Some(1), "{step:?}");
-    assert!(
-        fis.lane
-            .read("evidence/failure.txt")
-            .contains("the platform check reached the builds' deadline of 2 s"),
+    assert_eq!(
+        fis.lane.read("evidence/failure.txt"),
+        "the platform check reached the builds' deadline of 2 s\n",
         "{step:?}"
     );
     assert!(fis.lane.read("summary.md").contains("### FIS: unrun"));

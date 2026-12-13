@@ -1,6 +1,6 @@
-//! The cases of the lane script's `step`, `deadline` and `on_signal`. Five cases cut those functions out of `scripts/rust-lane.sh`, join them into a
+//! The cases of the lane script's `step`, `deadline` and `on_signal`. Nine cases cut those functions out of `scripts/rust-lane.sh`, join them into a
 //! program for `bash -c` and start that shell under the environment [`Lane::command`] gives it.
-//! Each signal those five log is one their shell sends, and past its bound a shell gets `SIGKILL`
+//! Past its bound a shell gets `SIGKILL`
 //! by its own id alone. The [`Lane`] of a case lives until its last assertion, and its drop ends
 //! each process its scans find and pin with the case's marker. The other cases drive this file's
 //! helpers on planted inputs, and one starts the `toolchains` lane through [`Lane::start`], whose
@@ -26,8 +26,8 @@ use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::restart::{executable, waitable};
 use crate::rust_lane::{Lane, scanned};
 
-/// The bound, on the monotonic clock, of a stopped shell's run, of each row of the starting case,
-/// of [`await_untracked`], of the timer control's wait for `timing`, and of the `COPY_PID` case
+/// A single monotonic timeout bounds a stopped shell's run, [`await_untracked`], the timer
+/// control's wait for `timing`, and the `COPY_PID` case
 /// from one reading before the lane's start through the bystander's end. Each wait passes or
 /// fails by the event it waits for, and the bound ends a hang.
 const HANG: Duration = Duration::from_secs(120);

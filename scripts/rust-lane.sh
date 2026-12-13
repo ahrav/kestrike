@@ -713,8 +713,7 @@ workspace() {
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
-  # `true` ended with 0. On an aarch64 host of 32 CPUs at two Cargo jobs the cold build took 51 s,
-  # 52 s and 54 s, and the deadline holds twice that.
+  # `true` ended with 0.
   step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
@@ -2392,7 +2391,7 @@ hardware() {
 # tool's second start for the campaign run outside the timer, so their time stays inside the
 # budget. The builds' deadline is FIS_STEP_SECONDS less those
 # 120 s and FIS_LEAST_BUDGET_SECONDS. The platform check runs under that deadline, and the library's
-# build and the tool's build each get what the timer has left of it. The
+# build gets what the timer has left of it. The
 # tool's three cold builds took 28.1 s, 28.7 s and 28.4 s on an aarch64 host with 32
 # processors; each run started with an empty build directory. These timings apply only to the
 # tool build on that host.
@@ -2425,7 +2424,7 @@ fis() {
   if [ "$code" -ne 0 ]; then
     summary "### FIS: unrun"
     [ "$code" -ne 124 ] \
-      || fail "the platform check reached the builds' deadline of $allowance s; the hardware-lane tool did not build"
+      || fail "the platform check reached the builds' deadline of $allowance s"
     fail "this kestrike-fis host cannot run the hardware lane: ${refusal}"
   fi
   export RUSTUP_TOOLCHAIN="$STABLE"
