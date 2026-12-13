@@ -17,6 +17,9 @@
 //! The `cargo` stand-in uses its last argument as the target directory. `build-noop` makes it skip the
 //! write; `build-keeps` makes it preserve an existing binary.
 //!
+//! For each first argument `$1` of the `rustup` stand-in, `rustup.$1.env` holds the environment of its
+//! most recent call.
+//!
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there. Two rows tell forms of the attribute check apart on older releases alone: a
 //! readonly `RUSTC` with no value on bash 4.4, where `${name@a}` is empty for such a name, and the values
@@ -91,6 +94,7 @@ for arg; do args="$args[$arg]"; done
 printf 'rustup %s|%s|RUSTUP_HOME=%s|CARGO_HOME=%s|RUSTUP_TOOLCHAIN=%s|RUSTUP_AUTO_INSTALL=%s\n' "$args" \
   "$(pwd -P)" "${RUSTUP_HOME-unset}" "${CARGO_HOME-unset}" "${RUSTUP_TOOLCHAIN-unset}" \
   "${RUSTUP_AUTO_INSTALL-unset}" >> "$root/log"
+env > "$root/rustup.$1.env"
 echo 'info: the stand-in rustup on standard error' >&2
 case $#$args in
 '1[show]') [ ! -e "$root/answers/read-stdin" ] || cat > "$root/rustup.stdin"; cat "$root/answers/show" ;;
@@ -529,6 +533,19 @@ fn built_with(tree: &Tree, caller: &[(&str, &str)], rustc: &str, wrapper: &str) 
     assert_eq!(tree.environment("rustc.env"), expected);
 }
 
+/// Asserts that the `rustup` stand-in's most recent call with each first argument, `show`, `toolchain`
+/// and `which`, ran with `locale` as its `LC_ALL`.
+fn rustup_ran_under(tree: &Tree, row: &str, locale: &str) {
+    for call in ["show", "toolchain", "which"] {
+        let environment = tree.environment(&format!("rustup.{call}.env"));
+        assert_eq!(
+            environment.get("LC_ALL").map(String::as_str),
+            Some(locale),
+            "{row}: rustup {call}"
+        );
+    }
+}
+
 enum Pin {
     Read,
     NoneSingle,
@@ -766,6 +783,7 @@ enum Taken {
 /// U+2003, with a byte that is no UTF-8, with a tab or with a DEL byte. The build and the binary get the
 /// caller's `LC_ALL`. The case fails on a host whose bash reads a letter of two bytes
 /// as one character under the C locale or as two under `C.UTF-8`.
+/// Under both locales, the digests and the launcher refuse pins containing a space or byte `0x1f`.
 #[test]
 fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
     use kestrike_tools::chaos_contract::projection::Input;
@@ -787,7 +805,7 @@ fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
             "{locale}: the characters bash counts in a letter of two bytes"
         );
     }
-    let rows: [(&str, &[u8], bool, bool); 6] = [
+    let rows: [(&str, &[u8], bool, bool); 8] = [
         ("a plain pin", PIN.as_bytes(), true, false),
         (
             "a pin with U+2003",
@@ -809,6 +827,8 @@ fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
             false,
             true,
         ),
+        ("a pin with a space", b"1.99 .0", false, false),
+        ("a pin with the byte 0x1f", b"1.99\x1f.0", false, false),
     ];
     let (mut taken, mut expected) = (Vec::new(), Vec::new());
     for (row, pin, hashed, folds) in rows {
@@ -871,6 +891,7 @@ fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
                     );
                     let rustc = tree.at("toolchain/bin/rustc").display().to_string();
                     built_with(&tree, &caller, &rustc, WRAPPER);
+                    rustup_ran_under(&tree, &case, locale);
                     let mut binary: BTreeMap<String, String> = caller
                         .iter()
                         .map(|&(name, value)| (name.to_owned(), value.to_owned()))
@@ -898,6 +919,138 @@ fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
         taken, expected,
         "the launcher builds with each pin the digests hash and refuses each pin they refuse"
     );
+}
+
+/// The `$0` guard confines the `BASH_ENV` state changes to the launcher's shell.
+#[test]
+fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
+    let states: [(&str, &str, &str, bool); 4] = [
+        ("a readonly LC_ALL", "readonly LC_ALL", "rx", false),
+        ("an integer LC_ALL", "declare -i LC_ALL", "ix", false),
+        (
+            "a lowercase LC_ALL with nocasematch",
+            "declare -l LC_ALL; shopt -s nocasematch",
+            "xl",
+            true,
+        ),
+        (
+            "a readonly LC_ALL with nocasematch",
+            "readonly LC_ALL; shopt -s nocasematch",
+            "rx",
+            true,
+        ),
+    ];
+    let pins: [(&str, &str, bool); 2] = [
+        ("the plain pin", PIN, true),
+        ("a pin with U+212A", "1.99\u{212a}.0", false),
+    ];
+    for (state, commands, attributes, folds) in states {
+        for locale in ["C", "C.UTF-8"] {
+            for (row, pin, builds) in pins {
+                let case = format!("{row} under {state} and {locale}");
+                let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+                fs::write(tree.workflow(), workflow_text("\n").replace(PIN, pin))
+                    .expect("the row's workflow is written");
+                let file = tree.at("startup.sh").display().to_string();
+                let mark = tree.at("state");
+                let startup = format!(
+                    "case $0 in\n*/scripts/tool.sh)\n  {commands}\n  declare -p LC_ALL > '{mark}'\n  \
+                     [[ a == A ]] && echo folds >> '{mark}'\n  ;;\nesac\n",
+                    mark = mark.display()
+                );
+                fs::write(&file, startup).expect("the startup file is written");
+                let caller = [("LC_ALL", locale), ("BASH_ENV", file.as_str())];
+                let output = tree.start(
+                    &tree.launcher(),
+                    &tree.at("caller"),
+                    &tree.default_path(),
+                    &caller,
+                    &["scan-weakened-tests"],
+                );
+                let mut recorded = format!("declare -{attributes} LC_ALL=\"{locale}\"\n");
+                if folds {
+                    recorded.push_str("folds\n");
+                }
+                assert_eq!(
+                    fs::read_to_string(&mark).expect("the startup file's record reads"),
+                    recorded,
+                    "{case}: the state the startup file leaves in the launcher's shell"
+                );
+                if builds {
+                    ran(&case, &output, 2);
+                    assert_eq!(
+                        tree.take_log(),
+                        tree.resolved(PIN, ("unset", "unset"), 2),
+                        "{case}"
+                    );
+                    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+                    built_with(&tree, &caller, &rustc, WRAPPER);
+                    rustup_ran_under(&tree, &case, locale);
+                    let mut binary: BTreeMap<String, String> = caller
+                        .iter()
+                        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+                        .collect();
+                    binary.insert("PATH".to_owned(), tree.default_path());
+                    assert_eq!(tree.environment("binary.env"), binary, "{case}");
+                } else {
+                    let line = format!(
+                        "{} pins no single STABLE toolchain",
+                        tree.workflow().display()
+                    );
+                    refused_early(&tree, &case, &output, &line);
+                }
+            }
+        }
+    }
+}
+
+/// Each row uses a launcher copy to isolate pin-test failures from the host environment.
+#[test]
+fn a_pin_test_that_cannot_start_or_fails_refuses_the_pin() {
+    const PROGRAMS: &str = "/usr/bin/env -i LC_ALL=C /usr/bin/grep";
+    assert!(
+        !Path::new("/nonexistent").exists(),
+        "the rows name files under /nonexistent as absent"
+    );
+    let rows: [(&str, &str); 5] = [
+        (
+            "no file in the place of env",
+            "/nonexistent/env -i LC_ALL=C /usr/bin/grep",
+        ),
+        (
+            "a file with no execute permission in the place of env",
+            "/dev/null -i LC_ALL=C /usr/bin/grep",
+        ),
+        (
+            "no file in the place of grep",
+            "/usr/bin/env -i LC_ALL=C /nonexistent/grep",
+        ),
+        (
+            "a file with no execute permission in the place of grep",
+            "/usr/bin/env -i LC_ALL=C /dev/null",
+        ),
+        (
+            "a grep that exits 2 on an option it does not know",
+            "/usr/bin/env -i LC_ALL=C /usr/bin/grep --no-such-option",
+        ),
+    ];
+    for (row, programs) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
+        assert_eq!(
+            launcher.matches(PROGRAMS).count(),
+            1,
+            "{row}: the launcher names the test's two programs once"
+        );
+        fs::write(tree.launcher(), launcher.replace(PROGRAMS, programs))
+            .expect("the row's launcher is written");
+        let output = tree.call(&["scan-weakened-tests"]);
+        let line = format!(
+            "{} pins no single STABLE toolchain",
+            tree.workflow().display()
+        );
+        refused_early(&tree, row, &output, &line);
+    }
 }
 
 /// The launcher follows workflow symlinks and checks the target type before opening the file, so it

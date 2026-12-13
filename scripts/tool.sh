@@ -142,7 +142,8 @@ prepare() {
   done
   IFS=$' \t\n'
   set +f
-  ((pins == 1)) && (LC_ALL=C && [[ $pin != *[^!-~]* ]]) || fail "$workflow pins no single STABLE toolchain"
+  ((pins == 1)) && { printf '%s' "$pin" | /usr/bin/env -i LC_ALL=C /usr/bin/grep -qv '[^!-~]'; } 2>/dev/null ||
+    fail "$workflow pins no single STABLE toolchain"
 
   # The launcher validates the workflow pin before reporting a missing `rustup`.
   [[ -n $rustup ]] || fail "no rustup on PATH"
