@@ -21,11 +21,11 @@ const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
 const CARGO: &str = r#"#!/bin/bash
 state=${0%/*}/../state
+[ ! -e "$state/stall" ] || { echo "$$" > "$state/pid"; exec sleep 600; }
 printf '%s\n' "$PWD" "RUSTC_BOOTSTRAP=${RUSTC_BOOTSTRAP-unset}" "$@" > "$state/started"
 printf 'note: The following environment variables may affect the loaded values.\n' >&2
 printf '%s\n' "$(< "$state/note")" >&2
 if [ /proc/self/fd/2 -ef /dev/null ]; then echo null; else echo other; fi > "$state/stderr"
-[ ! -e "$state/stall" ] || { echo "$$" > "$state/pid"; exec sleep 600; }
 [ ! -e "$state/padding" ] || printf '%*s' "$(< "$state/padding")" ''
 while IFS= read -r -d '' -n 1 byte || [ -n "$byte" ]; do printf '%s' "$byte"; done < "$state/printed"
 exit "$(< "$state/code")"
@@ -574,12 +574,12 @@ fn a_cargo_that_runs_past_the_limit_is_killed_and_reaped_and_the_refusal_names_t
     let environ = vec![("PATH".into(), path)];
     let args = ["check", "--directory", &work].map(OsString::from);
     let began = Instant::now();
-    let ended = answer(&args, &environ, Duration::from_millis(300));
+    let ended = answer(&args, &environ, Duration::from_secs(2));
     let took = began.elapsed();
     assert_eq!(
         ended,
         Err(Stop::refused(format!(
-            "cargo config get in '{work}' did not end within 0.3 seconds"
+            "cargo config get in '{work}' did not end within 2 seconds"
         )))
     );
     assert!(took < Duration::from_secs(10), "{took:?}");

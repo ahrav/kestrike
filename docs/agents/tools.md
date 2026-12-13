@@ -2236,7 +2236,7 @@ usage.
 
 The cases of `crates/kestrike-tools/tests/cargo_config.rs` run the built binary over a stand-in `cargo`,
 two cases over the host's Cargo with a configuration file above the directory and a scratch
-`CARGO_HOME`, and one case the tool's `answer` under a limit of 0.3 seconds over a stand-in that stalls.
+`CARGO_HOME`, and one case the tool's `answer` under a limit of 2 seconds over a stand-in that stalls.
 The cases of `crates/kestrike-tools/src/tools/cargo_config/merged_tests.rs` hold the read to its limit
 and to the grace behind SIGKILL, over a scripted child and over a child of the host. The lane's cases hold the three lanes to the tool: the stand-in `cargo` of
 `crates/kestrike-tools/tests/rust_lane/mod.rs` prints `STUB_CARGO_CONFIG`, or the file
