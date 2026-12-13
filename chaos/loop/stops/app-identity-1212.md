@@ -97,3 +97,98 @@ on, so that one remake follows one change of the rows. Until then option 3 descr
 what happens. The answer is the owner's, or that of the person a recorded owner
 delegation names for it. Filing this stop passes no probe and lets no session make a
 run or edit a frozen path.
+
+## A change to the probe, by the freeze route: a fence receipt names no role and no instance
+
+This section is a request of its own. The follow that the delegate's answer of
+13 December 2026 names for the fence receipts wrote it
+(`chaos/loop/stops/scenario-rows-1210.md`, "Answers of 13 December 2026 on the corrected
+cause and on the fence receipts"). By
+the answer of the owner's delegate, the side session, of 13 December 2026 at 04:50 UTC, recorded outside the repository,
+the role that differs from `trusted_base` goes to this note "by the freeze route". The
+maintainers relayed those words with the task of the session that wrote this section.
+That session read the relayed words and not the record, and the owner did not write
+them. The section answers none of the five items above and takes none of the three
+options.
+
+**The finding.** A fence receipt holds two fields that the probe writes:
+`identity.output`, the identity line, and `output`, the answer of the fence's command.
+The probe writes the role's name into both. The identity line reads `aws role` and the
+name. The refusal line of each of the three AWS fences holds the caller's ARN, whose
+form is `arn:aws:sts::<account>:assumed-role/<name>/<session>`, and `redact` of
+`crates/kestrike-tools/src/chaos_harness/reach.rs` replaces the account number and each
+unique id and keeps the name. So every receipt of a probe names the role of the worker
+it ran on, and the four receipts of 12 December stayed outside the repository for that
+reason (item 5 above). The refusal lines hold the worker's instance id as well, as the
+session name of that ARN and as the resource of the stop probe.
+
+**The change.** The probe writes the word `<role>` for the role's name: `aws role
+<role>` in the identity line, and, in every line that `redact` reads, the run of
+role-name characters behind each `assumed-role/`. It also writes `<instance>` for each
+EC2 instance id in those lines, since an instance id names a host: the session name of
+the caller's ARN and the resource of the stop probe's refusal. Every other byte of a
+line stays. `identity` still exits 2 where it cannot read the caller as an assumed
+role. The five probe strings, the ledger, `chaos/project.yaml` and the probe of
+`ks-no-workflow-file-push` stay as they are. The change edits one frozen path,
+`crates/kestrike-tools/src/chaos_harness/`, in `reach.rs` and in its cases
+`reach_tests.rs`. The description of the pull request that carries it names the exact
+diff over the frozen paths by its line count and its SHA-256.
+
+**What it rests on and what it makes stale.** It rests on no run. The probe's source is
+a file that each chaos tool's build digest hashes, so on a tree that holds the change
+the 28 receipts of these twelve runs read `stale-receipt`: `upload-live-1212b`,
+`upload-corrupted-1212b`, `cluster-live-1212b`, `cluster-stale-read-1212b`,
+`record-upload-1-1212b`, `record-upload-2-1212b`, `record-cluster-1-1212b`,
+`record-cluster-2-1212b`, `reach-live-1212b`, `reach-control-1212b`,
+`ordering-live-1212b` and `ordering-premise-unmet-1212b`. Read once on an aarch64 Linux
+worker, on `main` `230d2deed61999a8f197038bc78f7dece87f7324` with the change applied and
+nothing else: the contract check exits 1 with 44 lines, the 8 that `main` prints and 36
+more (28 `stale-receipt`, and `witness-missing` and `control-missing` for each of the
+four other invariants); the receipt replay exits 1 with 28 lines, and each names
+`key.judge` alone as the field that differs. By "When the receipts of record are made
+again" of `docs/agents/chaos.md`, this section is that change's stop note. It stands in
+a commit of its own ahead of the commit that holds the change, and the answer names the
+pairs a session may retire.
+
+**The route.** An edit under `frozen_paths` waits for a sitting of three judges, of two
+model families or more, that approves its exact diff by name. The lead of the ticket
+then marks the pull request ready and the driver merges it by hand
+(`chaos/approval-policy.md`, "Stops for the owner"; `docs/DECISIONS.md`, "Guidance", the
+entry of 2026-12-10). The full commit id of that merge is the next freeze. No probe
+runs from the changed tree before the sitting has approved: "Validate the contract" of
+the guide holds a changed file under `crates/kestrike-tools/` to a review of that exact
+revision before the probe script runs.
+
+**Options.**
+
+1. **The change lands, four fences are probed again and the twelve runs are made
+   again.** The sitting approves the diff. The four fences that the delegate's answer of
+   04:50 UTC names, `ks-fleet-object-storage-is-unreachable`,
+   `ks-fleet-compute-is-unreachable`, `ks-no-new-paid-resource` and
+   `ks-run-keeps-earlier-runs`, are probed from the reviewed tree under the reduced
+   token, and their receipts, which name no role and no instance, are committed as new
+   receipts. The twelve runs are made again behind the change under new run ids, on
+   one archive at the branch's head, and the twelve pairs above leave the tree in the
+   commit that adds their replacements. This is a third make of those runs. Four of the
+   five `stale-probe` lines clear and one stays: the probe of
+   `ks-no-workflow-file-push` exits 2 under every installation token (item 3 above), so
+   its receipt stays the one the tree holds until that fence has an amended probe.
+   Undo: revert the commit of the change, which brings the role's name and the
+   instance id back into the probe's lines and makes every receipt written under the
+   changed build stale in turn, and restore the retired pairs from the commit before
+   their removal.
+2. **The probe stays as it is and the receipts name the role.** The receipts of a new
+   probe are committed with the name in both fields, which needs the owner's word, as
+   option 2 of this note's first part says. No receipt goes stale. Undo: remove those
+   receipts.
+3. **Nothing changes.** The four receipts of 12 December stay outside the repository,
+   the five `stale-probe` lines stay, and the fence record of the twelve runs stays
+   unverified from the repository. Undo: nothing to undo.
+
+**Recommendation.** Option 1. It gives what the delegate's answer of 04:50 UTC asks of
+the follow, receipts that name no role in any field, keeps the worker's instance id out
+of them as well, and changes no word of the contract's identity texts. Its cost is one
+more make of the twelve runs. The diff is the
+sitting's to approve, and the twelve pairs are the owner's to name for retirement, or
+the named delegate's. Filing this section passes no probe, retires no pair and lets no
+session edit a frozen path.
