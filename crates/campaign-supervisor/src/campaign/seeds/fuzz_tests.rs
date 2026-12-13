@@ -3834,3 +3834,28 @@ fn a_rollback_names_the_original_it_put_back_for_the_next_start() {
     assert_eq!(snapshot(&root), before, "the next start changed the root");
     assert_eq!(snapshot(&root.join("corpus.new")), corpus("old"));
 }
+
+#[test]
+fn a_swap_whose_lookup_of_the_merge_s_name_fails_behind_its_record_names_the_original() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    let merged = merged_root(&root);
+    let original = std::fs::metadata(root.join("corpus")).unwrap().ino();
+    let script = crate::step::Script {
+        nth: Some((Step::Check, 4, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    };
+    let failed = swapped_under(script, &root, &merged)
+        .expect("the swap returns")
+        .expect_err("premise: the lookup of `corpus.new` behind the record fails");
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO), "{failed}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("corpus.swap")).ok(),
+        Some(Swap::Original(original).text()),
+        "the record behind a swap that read its original at `corpus` and renamed nothing"
+    );
+    recovered(&root).expect("the next start goes on with the original");
+    assert_eq!(names(&root), ["corpus"]);
+    assert_eq!(snapshot(&root.join("corpus")), corpus("old"));
+}

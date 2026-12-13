@@ -744,8 +744,10 @@ fn swapped(root: &Path, merged: &crate::store::NewDir) -> io::Result<()> {
     let stood = Some(original.identity());
     let restored = Swap::Original(original.identity().1);
     unmoved(&held, &current, stood)?;
-    if named(&candidate)? != install {
+    let offered = named(&candidate);
+    if !offered.as_ref().is_ok_and(|found| *found == install) {
         written(&held, restored)?;
+        offered?;
         settled_behind(&held, stood, None)?;
         return Err(foreign("corpus.new"));
     }
