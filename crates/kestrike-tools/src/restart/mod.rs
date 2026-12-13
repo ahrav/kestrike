@@ -84,6 +84,11 @@ impl Start {
         self.own.taken_at(&self.made.0)
     }
 
+    /// `unclaimed` returns `false` when the original directory no longer occupies its path.
+    pub(crate) fn unclaimed(&self) -> bool {
+        self.own.holds_token() && self.own.stands_at(&self.made.0)
+    }
+
     /// With `--nocapture`, [`claimed_line`] confirms that a process claimed the start.
     ///
     /// # Panics
@@ -129,6 +134,7 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     assert_eq!(crate::paths::tests::names_in(&place), [token::TOKEN]);
     assert!(token::unclaimed(&place));
     assert!(!start.taken());
+    assert!(start.unclaimed());
     let unclaimed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start.expect_taken()));
     assert!(unclaimed.is_err(), "an unclaimed start fails the case");
     let own = std::process::id();
@@ -149,6 +155,7 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     );
     assert!(!token::unclaimed(&place));
     assert!(start.taken());
+    assert!(!start.unclaimed(), "a claimed start");
     start.expect_taken();
     assert_eq!(
         token::claimed_by(place.clone().into_os_string(), own),
@@ -166,6 +173,10 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
     let vanished = Start::new("A_UNIT_START");
     std::fs::remove_dir_all(vanished.place()).expect("the directory is removed");
     assert!(!vanished.taken(), "a directory that is gone shows no claim");
+    assert!(
+        !vanished.unclaimed(),
+        "a directory that is gone holds no token"
+    );
     let replaced = Start::new("A_UNIT_START");
     std::fs::remove_dir_all(replaced.place()).expect("the directory is removed");
     std::fs::create_dir(replaced.place()).expect("a directory takes the path");
@@ -173,13 +184,112 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         !replaced.taken(),
         "another directory at the path shows no claim"
     );
+    let moved = Start::new("A_UNIT_START");
+    let aside = Scratch::new("aside");
+    let kept = aside.0.join("kept");
+    std::fs::rename(moved.place(), &kept).expect("the directory moves aside");
+    std::fs::create_dir(moved.place()).expect("a directory takes the path");
+    std::fs::write(moved.place().join(token::TOKEN), own.to_string())
+        .expect("the other directory holds a token");
+    assert_eq!(crate::paths::tests::names_in(&kept), [token::TOKEN]);
+    assert!(
+        !moved.unclaimed() && !moved.taken(),
+        "another directory at the path, with a token of its own, is neither state of the start"
+    );
 }
 
 #[cfg(target_os = "linux")]
 const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// `/proc/self/fd/0` names the file the child holds as its standard input.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bounded_child_reads_the_null_device_whatever_standard_input_its_command_named() {
+    let mut command = Command::new("/usr/bin/readlink");
+    command
+        .arg("/proc/self/fd/0")
+        .stdin(std::process::Stdio::piped());
+    let output = bounded(command, std::time::Duration::from_secs(60));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "/dev/null\n");
+}
+
+/// Libtest uses these arguments to run only `test` on one thread.
+/// [`started_alone`] requires them of the process that claims a start.
 pub(crate) fn words(test: &str) -> [&str; 3] {
     ["--exact", "--test-threads=1", test]
+}
+
+/// `started_alone` is [`started_again`] for a case that changes a setting of its whole process,
+/// such as the SIGCHLD disposition. Pass the calling case's exact libtest name as `test`.
+///
+/// # Panics
+///
+/// `started_alone` panics ahead of the claim where `variable` is set and the arguments behind
+/// `argv[0]` differ from [`words`] of `test`. The message holds both argument lists.
+pub(crate) fn started_alone(variable: &str, test: &str) -> Option<std::path::PathBuf> {
+    let words = words(test);
+    let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    assert!(
+        std::env::var_os(variable).is_none() || given == words,
+        "{variable} is set, and this process has the arguments {given:?} where a rerun of the \
+         case has {words:?}"
+    );
+    started_again(variable)
+}
+
+/// The handler of a SIGCHLD action and whether the action carries `SA_NOCLDWAIT`. The kernel
+/// reaps a child on exit under `(SIG_IGN, false)` or `(SIG_DFL, true)`.
+pub(crate) type Sigchld = (libc::sighandler_t, bool);
+
+/// # Errors
+///
+/// `sigchld_held` returns the error of `sigaction`.
+pub(crate) fn sigchld_held() -> std::io::Result<Sigchld> {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `found` is a live local. With a null
+    // new action, `sigaction` writes the action this process holds into `found`.
+    unsafe {
+        let mut found: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &raw mut found) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((found.sa_sigaction, found.sa_flags & libc::SA_NOCLDWAIT != 0))
+    }
+}
+
+/// `sigchld_set` installs `handler` with `flags` and an empty mask as the SIGCHLD action of the
+/// whole process, and returns what [`sigchld_held`] then reads.
+///
+/// # Errors
+///
+/// `sigchld_set` returns the OS error from the first failing `sigemptyset` or `sigaction` call.
+///
+/// # Panics
+///
+/// `sigchld_set` panics unless `handler` is `SIG_DFL` or `SIG_IGN`: the kernel would call any
+/// other value as a function of this process.
+pub(crate) fn sigchld_set(
+    handler: libc::sighandler_t,
+    flags: libc::c_int,
+) -> std::io::Result<Sigchld> {
+    assert!(
+        handler == libc::SIG_DFL || handler == libc::SIG_IGN,
+        "{handler} names a function as the handler of SIGCHLD"
+    );
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `new` is a live local. `sigemptyset`
+    // writes `new.sa_mask`, and `sigaction` reads `new`. The assertion restricts `handler`
+    // to `SIG_DFL` or `SIG_IGN`, which select kernel-defined signal dispositions.
+    unsafe {
+        let mut new: libc::sigaction = std::mem::zeroed();
+        new.sa_sigaction = handler;
+        new.sa_flags = flags;
+        if libc::sigemptyset(&raw mut new.sa_mask) != 0
+            || libc::sigaction(libc::SIGCHLD, &raw const new, std::ptr::null_mut()) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    sigchld_held()
 }
 
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
@@ -248,16 +358,14 @@ fn reran(
     start: &str,
 ) -> (String, std::process::Output, Start) {
     let test = case_id(module, name);
-    launcher
-        .args(words(&test))
-        .stdin(std::process::Stdio::null());
+    launcher.args(words(&test));
     let start = Start::of(&mut launcher, start);
     let output = bounded(launcher, RERUN);
     (test, output, start)
 }
 
 /// The report of the test `test`: its standard output and its standard error, each a block of
-/// [`quoted`].
+/// [`quoted`]. Both headers name `test`, whichever cases the started process ran.
 #[cfg(target_os = "linux")]
 pub(crate) fn reported(test: &str, stdout: &str, stderr: &str) -> String {
     [stdout, stderr]

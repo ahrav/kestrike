@@ -91,6 +91,10 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/restart/guard.rs", "ran"),
     (
         "src/restart/mod.rs",
+        "a_bounded_child_reads_the_null_device_whatever_standard_input_its_command_named",
+    ),
+    (
+        "src/restart/mod.rs",
         "a_failed_rerun_reports_blocks_that_red_green_reads_by_the_test_id_of_the_child",
     ),
     (
