@@ -67,6 +67,13 @@ impl Refused {
         }
     }
 
+    pub(crate) fn store(reason: &str) -> Self {
+        Self {
+            reason: Some(reason.to_owned()),
+            ..Self::new("store")
+        }
+    }
+
     pub(crate) fn behind(self, stop: Result<(), Cut>) -> Self {
         match stop {
             Ok(()) => self,
@@ -2092,28 +2099,35 @@ pub(super) fn keep_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cu
 /// [`redrawn`] treats a first-draw refusal with reason [`STATE_REFUSED`] as a terminal error.
 pub(crate) const STATE_REFUSED: &str = "the store's opener refuses the state directory";
 
-/// `redrawn` returns the first draw if every session succeeds. If any first-draw refusal has reason [`STATE_REFUSED`], `redrawn` returns that reason immediately. For other first-draw refusals, `redrawn` calls `reset` once and propagates any reset error. After a successful reset, `redrawn` returns the second draw if every session succeeds. A second-draw refusal with reason [`STATE_REFUSED`] returns that reason, and any other second-draw refusal returns `Err("the soak store refuses a session")`.
+/// [`redrawn`] calls `reset` only where each first-draw refusal carries the reason [`MARKED`] or [`RECORDS_REFUSED`].
+pub(crate) const MARKED: &str = "the retirement marker names the soak store";
+pub(crate) const RECORDS_REFUSED: &str = "the store's records give no session";
+pub(crate) const UNANSWERED: &str =
+    "the draw failed with no refusal that the store's removal answers";
+
+/// `redrawn` returns a successful first draw unchanged. On either draw, [`STATE_REFUSED`] takes precedence over every other refusal. On the first draw, the first refusal outside [`MARKED`] and [`RECORDS_REFUSED`] determines the error: `redrawn` returns its reason or [`UNANSWERED`] if the reason is missing. If the first draw contains refusals and all have reason [`MARKED`] or [`RECORDS_REFUSED`], `redrawn` calls `reset` once, propagates any reset error, and retries the draw once on reset success.
 pub(crate) fn redrawn<T>(
     mut draw: impl FnMut() -> VecDeque<Result<T, Refused>>,
     reset: impl FnOnce() -> Result<(), String>,
 ) -> Result<VecDeque<Result<T, Refused>>, String> {
+    fn reasons<T>(drawn: &VecDeque<Result<T, Refused>>) -> impl Iterator<Item = Option<&str>> {
+        let refusals = drawn.iter().filter_map(|drawn| drawn.as_ref().err());
+        refusals.map(|refused| refused.reason.as_deref())
+    }
     let first = draw();
     if first.iter().all(Result::is_ok) {
         return Ok(first);
     }
-    let state_refused = |drawn: &Result<T, Refused>| {
-        let reason = drawn
-            .as_ref()
-            .err()
-            .and_then(|refused| refused.reason.as_deref());
-        reason == Some(STATE_REFUSED)
-    };
-    if first.iter().any(state_refused) {
+    if reasons(&first).any(|reason| reason == Some(STATE_REFUSED)) {
         return Err(STATE_REFUSED.to_owned());
+    }
+    let answered = |reason: &Option<&str>| matches!(reason, Some(MARKED | RECORDS_REFUSED));
+    if let Some(other) = reasons(&first).find(|reason| !answered(reason)) {
+        return Err(other.unwrap_or(UNANSWERED).to_owned());
     }
     reset()?;
     let second = draw();
-    if second.iter().any(state_refused) {
+    if reasons(&second).any(|reason| reason == Some(STATE_REFUSED)) {
         return Err(STATE_REFUSED.to_owned());
     }
     match second.iter().all(Result::is_ok) {

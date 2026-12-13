@@ -12,9 +12,9 @@ use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private
 use super::cap::Capped;
 use super::measure::{Untenured, marked};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, Refused, STATE_REFUSED, Shape, condemned_at_draw,
-    condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero, state_admitted,
-    store_absent, variant,
+    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
+    state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -210,12 +210,12 @@ fn drawable(lock: &OwnerLock) -> Result<(), Refused> {
     match read {
         Ok(false) => Ok(()),
         Ok(true) => {
-            noted("store", &"the retirement marker names the soak store");
-            Err(Refused::new("store"))
+            noted("store", &MARKED);
+            Err(Refused::store(MARKED))
         }
         Err(cut) => {
             noted("store", &cut.what);
-            Err(Refused::new("store"))
+            Err(Refused::store(&cut.what))
         }
     }
 }
@@ -234,7 +234,7 @@ fn tenancy(
     lock: &OwnerLock,
     drawn: super::binding::Draw,
 ) -> Result<super::binding::Tenancy, Refused> {
-    drawable(lock)?;
+    drawable(lock).map_err(|_| Refused::new("store"))?;
     let taken = drawn.take(&lock.0).map_err(|error| {
         noted("store", &error);
         Refused::new("store")
@@ -367,15 +367,45 @@ pub(crate) fn authorities(
 /// The store's opener panics with the text of its state-directory rule where the directory at the lock's state path fails that rule.
 const STATE_RULE: &str = "soak store: the state directory must be";
 
-/// `refused_draw` maps a draw's panic to a `store` refusal. A panic whose message holds [`STATE_RULE`] carries [`STATE_REFUSED`] as the refusal's reason.
-fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
+/// `refused_draw` converts a draw panic into a `store` refusal. A message containing [`STATE_RULE`] yields reason [`STATE_REFUSED`]. Otherwise, a message matching `records_refused` yields [`RECORDS_REFUSED`].
+pub(super) fn refused_draw(panic: &(dyn std::any::Any + Send)) -> Refused {
     let text = panic.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
-    let mut refused = Refused::new("store");
-    if text.is_some_and(|text| text.contains(STATE_RULE)) {
-        refused.reason = Some(STATE_REFUSED.to_owned());
+    match text {
+        Some(text) if text.contains(STATE_RULE) => Refused::store(STATE_REFUSED),
+        Some(text) if records_refused(text) => Refused::store(RECORDS_REFUSED),
+        _ => Refused::new("store"),
     }
-    refused
+}
+
+/// The opener's refusal texts that [`records_refused`] matches. `Advice` matches the operator step at the end of a refusal, and `Whole` matches a refusal's whole text.
+pub(super) enum Stated {
+    Advice(&'static str),
+    Whole(&'static str),
+}
+
+pub(super) const RECORDS: [Stated; 4] = [
+    Stated::Advice(
+        "; restore the soak store that last attached this volume, or bind a replacement volume into a new state directory",
+    ),
+    Stated::Advice(
+        "; if another format version wrote the record, run the binary that wrote it; otherwise bind a replacement volume into a new state directory",
+    ),
+    Stated::Whole("soak watermark: invalid data"),
+    Stated::Whole("soak store: invalid data"),
+];
+
+/// `records_refused` recognizes `Advice` immediately before the panic text's final quote. It recognizes `Whole` in the same position only when an opening quote immediately precedes the entry.
+fn records_refused(text: &str) -> bool {
+    let Some(refusal) = text.strip_suffix('"') else {
+        return false;
+    };
+    RECORDS.iter().any(|stated| match stated {
+        Stated::Advice(advice) => refusal.ends_with(advice),
+        Stated::Whole(whole) => refusal
+            .strip_suffix(whole)
+            .is_some_and(|ahead| ahead.ends_with('"')),
+    })
 }
 
 pub(crate) fn held_dir(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {

@@ -11,17 +11,19 @@ use super::binding::{
 use super::commands::within;
 use super::commands_tests::{euid, listed};
 use super::device::{
-    Bound, Sessions, Spdk, allows_no_iommu, arena, attachable, authorities, drawn, held_dir,
-    held_dir_with, initialized, limits, started, taken_authorities, unmarked,
+    Bound, RECORDS, Sessions, Spdk, Stated, allows_no_iommu, arena, attachable, authorities, drawn,
+    held_dir, held_dir_with, initialized, limits, refused_draw, started, taken_authorities,
+    unmarked,
 };
 use super::measure::{
     Advance, Device, Standing, Untenured, advanced, as_admitted, held_to, marked, retired,
 };
 use super::measure_steps_tests::{freed, made_host};
 use super::owner::{
-    CellRig, Cut, KEEPING, KEPT, Opened, RETIRING, Refused, Repeating, Shape, Storages,
-    admit_store, clean_stop, condemned_at_draw, cpus_of, drawn_behind_zero, identity, keep_store,
-    open, recover_store, remove_store, settle_store, store_absent, zero,
+    CellRig, Cut, KEEPING, KEPT, MARKED, Opened, RECORDS_REFUSED, RETIRING, Refused, Repeating,
+    Shape, Storages, UNANSWERED, admit_store, clean_stop, condemned_at_draw, cpus_of,
+    drawn_behind_zero, identity, keep_store, open, recover_store, remove_store, settle_store,
+    store_absent, zero,
 };
 use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
@@ -1507,9 +1509,9 @@ fn no_mappings(dir: &Path) {
     std::fs::remove_file(super::binding::mappings_path(dir)).unwrap();
 }
 
-/// After the second zeroing, a draw refusal triggers store removal and one retry from a fresh store. A successful retry opens the refill under the fresh store's first session. A second refusal cuts the run by name before the refill opens.
+/// After the second zeroing, a refused draw triggers store removal and one retry from a fresh store. A successful retry opens the refill under the fresh store's first session. An unanswered draw cuts the run with `UNANSWERED` before the refill opens.
 #[test]
-fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_the_run_where_refused_twice()
+fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_an_unanswered_one_cuts_the_run()
  {
     let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
@@ -1535,7 +1537,7 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
     bench.damage = Some((1, no_mappings));
     let ran = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
-    let refused = Cut::new("the soak store refuses a session");
+    let refused = Cut::new(UNANSWERED);
     assert_eq!(ran.cut, Some(refused));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];
     assert_eq!((&bench.stretches[..], ran.opens.len()), (&order[..], 2));
@@ -2069,7 +2071,7 @@ fn a_removal_cut_behind_a_refused_draw_makes_one_draw_and_no_later_step_installs
             calls += 1;
             let drawn = |refused: &bool| {
                 if *refused {
-                    Err(Refused::new("store"))
+                    Err(Refused::store(RECORDS_REFUSED))
                 } else {
                     Ok(())
                 }
@@ -2192,7 +2194,7 @@ fn a_store_made_behind_a_cut_removal_gives_its_sessions_though_it_repeats_the_re
         state::publish(dir, RETIRING, removed.as_bytes()).unwrap();
         assert_eq!(
             refusal(),
-            Some(Refused::new("store")),
+            Some(Refused::store(MARKED)),
             "premise: a draw reads the new store as the one the marker names: {place}"
         );
         drop(repeating);
@@ -2591,7 +2593,7 @@ fn a_refused_draw_removes_no_store_through_a_link_at_the_state_directory_s_path(
     let mut calls = 0;
     let refused = || {
         calls += 1;
-        VecDeque::from([Err::<(), _>(Refused::new("store"))])
+        VecDeque::from([Err::<(), _>(Refused::store(RECORDS_REFUSED))])
     };
     let drawn = drawn_behind_zero(&link, refused);
     std::fs::remove_file(&link).unwrap();
@@ -2682,7 +2684,7 @@ fn a_draw_whose_state_directory_the_store_s_opener_refuses_is_cut_and_removes_no
 /// `redrawn` names the state directory's refusal in either draw. In the first draw it returns ahead of the reset; in the second draw, behind a reset that a plain store refusal earned, it returns the same reason in place of the plain store's.
 #[test]
 fn a_redraw_names_a_state_directory_refusal_of_its_first_and_of_its_second_draw() {
-    let plain = || Err::<(), _>(Refused::new("store"));
+    let plain = || Err::<(), _>(Refused::store(RECORDS_REFUSED));
     let state = || {
         let mut refused = Refused::new("store");
         refused.reason = Some(super::owner::STATE_REFUSED.to_owned());
@@ -2769,7 +2771,7 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         let live = dir.join("soak-store");
         let (mut lock, earlier) = stored(&scratch);
         let marked = identity_of(&live);
-        let mixed = || VecDeque::from([Ok(()), Err(Refused::new("store"))]);
+        let mixed = || VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))]);
         let script = cut_script(SYNC_BEHIND_MARKER);
         let (cut, _) = scripted(script, Box::new(|_| {}), || drawn_behind_zero(dir, mixed));
         assert_eq!(cut, Err(Cut::new("soak-store InputOutputError")));
@@ -2784,7 +2786,7 @@ fn a_store_whose_removal_ended_behind_its_marker_gives_no_session_until_a_draw_b
         let standing = || (identity_of(&live), entries(dir));
         let stands = standing();
         for draw in authorities(&mut lock, 2) {
-            assert_eq!(draw.err(), Some(Refused::new("store")), "{fails}");
+            assert_eq!(draw.err(), Some(Refused::store(MARKED)), "{fails}");
         }
         assert_eq!(drawn(&mut lock), Err(Refused::new("store")), "{fails}");
         assert_eq!(numbers(&taken_authorities(&mut lock, 2)), [0, 0]);
@@ -2907,7 +2909,7 @@ fn a_removal_that_fails_between_two_record_steps_makes_one_draw() {
         let mut calls = 0;
         let draw = || {
             calls += 1;
-            VecDeque::from([Ok(()), Err(Refused::new("store"))])
+            VecDeque::from([Ok(()), Err(Refused::store(RECORDS_REFUSED))])
         };
         let (drawn, reached) = scripted(Vec::new(), observe, || drawn_behind_zero(dir, draw));
         let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
@@ -3856,6 +3858,148 @@ fn the_device_rig_takes_no_queued_session_of_a_store_that_left_the_live_name() {
         let taken = VecDeque::from([rig.authority()]);
         assert_eq!(numbers(&taken), [earlier[0]], "{place}");
         assert_eq!(leftovers(dir), ["soak-store"], "{place}");
+    }
+}
+
+#[test]
+fn a_draw_whose_opener_fails_a_directory_sync_is_cut_and_leaves_the_store_in_place() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let standing = identity_of(&dir.join("soak-store"));
+    let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        authorities(&mut lock, 2)
+    };
+    let behind = || drawn_behind_zero(dir, draw);
+    let (drawn, reached) = scripted(vec![sync], Box::new(|_| {}), behind);
+    let faulted = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+    assert!(
+        reached.contains(&faulted),
+        "premise: the opener's sync took the fault: {reached:?}"
+    );
+    assert_eq!(drawn.err(), Some(Cut::new(UNANSWERED)));
+    assert_eq!(calls, 1, "a draw followed the cut");
+    assert_eq!(identity_of(&dir.join("soak-store")), standing);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    let next = numbers(&taken_authorities(&mut lock, 1));
+    assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
+}
+
+#[test]
+fn a_draw_whose_read_of_the_marker_fails_is_cut_and_leaves_the_store_in_place() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let (mut lock, earlier) = stored(&scratch);
+    let standing = identity_of(&dir.join("soak-store"));
+    let marker = dir.join(RETIRING);
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&marker)
+        .unwrap();
+    let mut calls = 0;
+    let draw = || {
+        calls += 1;
+        let drawn = authorities(&mut lock, 2);
+        if calls == 1 {
+            std::fs::remove_dir(&marker).unwrap();
+        }
+        drawn
+    };
+    let drawn = drawn_behind_zero(dir, draw);
+    assert_eq!(drawn.err(), Some(Cut::new("soak-store InvalidData")));
+    assert_eq!(calls, 1, "a draw followed the cut");
+    assert_eq!(identity_of(&dir.join("soak-store")), standing);
+    assert_eq!(leftovers(dir), ["soak-store"]);
+    let next = numbers(&taken_authorities(&mut lock, 1));
+    assert!(next[0] > earlier[2], "{next:?} behind {earlier:?}");
+}
+
+fn refusing(refusal: &str) -> Result<(), String> {
+    Err(refusal.to_owned())
+}
+
+fn unwrapped(refusal: &str) -> Box<dyn std::any::Any + Send> {
+    let refusal = refusal.to_owned();
+    std::panic::catch_unwind(move || refusing(&refusal).unwrap()).unwrap_err()
+}
+
+#[test]
+fn a_draw_s_panic_carries_the_records_reason_for_each_text_of_the_table_and_for_no_other() {
+    let reason = |refusal: &str| refused_draw(unwrapped(refusal).as_ref()).reason;
+    let of_records = Some(RECORDS_REFUSED.to_owned());
+    let opener = include_str!("../../../../../soak/store.rs");
+    for stated in &RECORDS {
+        let (refusal, ahead) = match stated {
+            Stated::Advice(advice) => {
+                let step = advice.strip_prefix("; ").expect("an advice's semicolon");
+                let held = format!(": &str = \"{step}\";");
+                assert!(opener.contains(&held), "the opener holds no step {step}");
+                let refusal = format!("soak store: shard 1 names another volume{advice}");
+                (refusal, of_records.clone())
+            }
+            Stated::Whole(whole) => {
+                let (head, kind) = whole.split_once(": ").expect("a refusal's head");
+                let invalid = std::io::Error::from(std::io::ErrorKind::InvalidData);
+                assert_eq!(kind, invalid.to_string(), "{whole}");
+                let held = format!("\"{head}: {{error}}\"");
+                assert!(opener.contains(&held), "the opener holds no text {held}");
+                ((*whole).to_owned(), None)
+            }
+        };
+        assert_eq!(reason(&refusal), of_records, "{refusal}");
+        let longer = format!("{refusal}, and more");
+        assert_eq!(reason(&longer), None, "{longer}");
+        let later = format!("ahead of {refusal}");
+        assert_eq!(reason(&later), ahead, "{later}");
+    }
+    let others = [
+        "soak store: Input/output error (os error 5)",
+        "soak watermark: Input/output error (os error 5)",
+        "soak store: /state/soak-store is not a private directory of this user",
+        "soak session: Exhausted",
+    ];
+    for other in others {
+        assert_eq!(reason(other), None, "{other}");
+    }
+    let bare: Box<dyn std::any::Any + Send> = Box::new("soak watermark: invalid data");
+    assert_eq!(refused_draw(bare.as_ref()).reason, None);
+    let rule = "soak store: the state directory must be private: the opened directory differs";
+    let state = Some(super::owner::STATE_REFUSED.to_owned());
+    assert_eq!(reason(rule), state);
+}
+
+#[test]
+fn a_store_whose_records_give_no_session_is_removed_behind_its_draw_and_drawn_again() {
+    type Damage = fn(&Path);
+    let rows: [(&str, Damage); 2] = [
+        ("a shard record that holds no item", |dir| {
+            std::fs::write(dir.join("soak-store/shard-1"), b"no record\n").unwrap();
+        }),
+        ("a shard record gone beside its mark", |dir| {
+            std::fs::remove_file(dir.join("soak-store/shard-1")).unwrap();
+        }),
+    ];
+    for (row, damage) in rows {
+        let scratch = BuildScratch::new();
+        let dir = scratch.path();
+        let (mut lock, earlier) = stored(&scratch);
+        damage(dir);
+        let mut calls = 0;
+        let draw = || {
+            calls += 1;
+            authorities(&mut lock, 2)
+        };
+        let drawn = drawn_behind_zero(dir, draw).unwrap_or_else(|cut| panic!("{row}: {cut:?}"));
+        assert_eq!(calls, 2, "{row}");
+        let taken: VecDeque<_> = drawn
+            .into_iter()
+            .map(|drawn| drawn.map(|drawn| drawn.take(&lock.0).unwrap().authority))
+            .collect();
+        assert_eq!(numbers(&taken), &earlier[..2], "{row}");
+        assert_eq!(leftovers(dir), ["soak-store"], "{row}");
     }
 }
 

@@ -712,7 +712,7 @@ fn a_store_refused_behind_a_zeroing_leaves_the_label_of_a_later_take_with_the_ro
         let draw = || {
             calls += 1;
             if calls == 1 {
-                return VecDeque::from([Err(Refused::new("store"))]);
+                return VecDeque::from([Err(Refused::store(owner::RECORDS_REFUSED))]);
             }
             assert!(!store.exists() && !dir.join(owner::KEPT).exists());
             VecDeque::from([Ok(crate::soak::draw(&mut lock.borrow_mut(), pair))])
