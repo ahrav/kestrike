@@ -1231,6 +1231,15 @@ fn the_socket_s_mode_is_set_on_the_bound_socket_and_a_link_at_its_name_is_refuse
     );
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o644, "the link's target keeps its mode");
+    let source = include_str!("channel.rs");
+    let bind = &source[source.find("\n    pub(crate) fn bind(").unwrap()..];
+    let bind = &bind[..bind.find("\n    }\n").unwrap()];
+    assert_eq!(bind.matches("set_permissions").count(), 0, "{bind}");
+    assert_eq!(
+        bind.matches("let entry = socket_held(&path)?;").count(),
+        1,
+        "{bind}"
+    );
 }
 
 #[test]
