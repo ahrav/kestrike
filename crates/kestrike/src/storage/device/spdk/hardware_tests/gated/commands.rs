@@ -28,6 +28,8 @@ use crate::native::Environment;
 use crate::net::serving::Serving;
 use crate::storage::owner_fixture::TestPlatform;
 
+const VERSION_BYTES: usize = 8;
+
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
 fn usage(why: &str) -> i32 {
@@ -190,6 +192,12 @@ pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Patt
         ));
     }
     let (pattern, shape) = exercise.shaped(&workload)?;
+    if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
+        return Err(format!(
+            "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
+            short.staged()
+        ));
+    }
     let pattern = counted(&pattern);
     let sized =
         sizing::sized(&shape, pattern, &BOUNDS).map_err(|why| format!("the sizing: {why}"))?;

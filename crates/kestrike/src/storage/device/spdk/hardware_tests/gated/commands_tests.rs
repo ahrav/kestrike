@@ -774,6 +774,29 @@ fn the_control_arm_reads_a_successor_s_peer_variables() {
     assert_eq!(read("control"), Ok((Event::Successor, Arm::Control, true)));
 }
 
+#[test]
+fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_bytes_tells_them_apart()
+ {
+    use super::super::cell::exercise::resolved;
+    use super::super::cell::ops::Class;
+    use super::super::cell::pattern::Pattern;
+    let of = |seed, body| Pattern::new(seed, 1, vec![Class { metadata: 0, body }], &[1]).unwrap();
+    let seed = (0..4096)
+        .find(|&seed| of(seed, 1).content(0, 1) == of(seed, 1).content(0, 2))
+        .expect("a seed whose two versions share their one byte");
+    let short = of(seed, 1);
+    let bytes = short.content(0, 2);
+    assert_eq!(
+        resolved(&short, &[1, 2], 0, &bytes),
+        Err("the hit of key 0 holds the bytes of versions 1 and 2".to_owned())
+    );
+    assert_eq!(resolved(&short, &[2], 0, &bytes), Ok(2));
+    let word = of(seed, 8);
+    assert_ne!(word.content(0, 1), word.content(0, 2));
+    assert_eq!(resolved(&word, &[1, 2], 0, &word.content(0, 2)), Ok(2));
+    assert_eq!(resolved(&word, &[1, 2], 0, &[0x5a; 8]), Ok(0));
+}
+
 mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -1267,6 +1290,10 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     let large = String::from_utf8(custody::WORKLOAD.to_vec())
         .unwrap()
         .replace("200000", "300000");
+    let short = String::from_utf8(custody::WORKLOAD.to_vec())
+        .unwrap()
+        .replace("[4096, 200000]", "[4, 200000]")
+        .replace("[64, 256]", "[0, 256]");
     let rows = [
         ("keys 8", Some("8"), None, 7),
         ("the default key count", None, None, 2),
@@ -1276,6 +1303,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
             Some(large),
             2,
         ),
+        ("a class under eight bytes", Some("8"), Some(short), 2),
     ];
     for (row, keys, workload, exit) in rows {
         match keys {

@@ -1195,6 +1195,22 @@ fn issued(pattern: &Pattern, ledger: &Ledger, peer: Option<Peer<'_>>) -> Vec<Vec
     issued
 }
 
+pub(crate) fn resolved(
+    pattern: &Pattern,
+    issued: &[u64],
+    key: u64,
+    bytes: &[u8],
+) -> Result<u64, String> {
+    let mut equal = (issued.iter().copied()).filter(|&version| pattern.intact(key, version, bytes));
+    match (equal.next(), equal.next()) {
+        (None, _) => Ok(0),
+        (Some(version), None) => Ok(version),
+        (Some(one), Some(other)) => Err(format!(
+            "the hit of key {key} holds the bytes of versions {one} and {other}"
+        )),
+    }
+}
+
 /// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
 /// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
 /// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
@@ -1267,9 +1283,7 @@ pub(crate) fn judged_under(
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
                     });
                     let version = match (&matched, version) {
-                        (Some(issued), 0) => (issued[key as usize].iter().copied())
-                            .find(|&issued| pattern.intact(key, issued, &bytes))
-                            .unwrap_or(0),
+                        (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
                         _ => version,
                     };
                     Answer::hit(pattern, key, version, &bytes, at_us)
