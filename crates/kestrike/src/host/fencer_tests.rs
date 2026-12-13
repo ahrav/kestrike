@@ -1350,6 +1350,107 @@ fn a_command_that_completes_with_a_failing_status_holds() {
     assert!(matches!(fencer.release(), Release::Driver(_)));
 }
 
+/// `Latching` reads as [`Ticking`] and, at the reading it takes once the driver logged `after` commands, scripts the
+/// driver to latch its device loss in the next pick, which still delivers its completions.
+struct Latching {
+    ticks: Ticking,
+    registry: Control,
+    control: SimControl,
+    after: usize,
+}
+
+impl ServingClock for Latching {
+    fn now_us(&self) -> Option<u64> {
+        let mut registry = self.registry.borrow_mut();
+        if registry.log.len() == self.after && !self.control.gone() {
+            registry.gone_at_pick = Some((self.control.clone(), false));
+        }
+        drop(registry);
+        self.ticks.now_us()
+    }
+}
+
+/// DEVICE-LOSS-HOLD: a restart whose driver latches a device loss in the pick that delivers its last command's
+/// successful terminal refuses at that step with no status, and the control with no loss reaches FB over the same
+/// three commands.
+#[test]
+fn a_step_whose_poll_records_a_device_loss_fails_behind_its_successful_terminal() {
+    for latched in [true, false] {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (disk, control) = host(&registry, own(), 1);
+        let arena = reserving_arena();
+        let clock = Latching {
+            ticks: Ticking::default(),
+            registry: Rc::clone(&registry),
+            control: control.clone(),
+            after: if latched { 2 } else { usize::MAX },
+        };
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let restarted = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        assert_eq!(
+            (commands(&registry), control.gone()),
+            (vec!["report", "preempt", "report"], latched),
+            "premise: latched {latched}: the sequence issued its three commands, and the driver latched its loss behind the last"
+        );
+        assert_eq!(
+            restarted
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refused| refused.check.clone()),
+            if latched {
+                Err(Check::SecondReport(Failed(None)))
+            } else {
+                Ok(())
+            },
+            "latched {latched}: {restarted:?}"
+        );
+        let Release::Driver(_) = fencer.release() else {
+            panic!("latched {latched}: the last command ended, so the table is idle");
+        };
+    }
+}
+
+/// REPORT-JUDGED: a restart reads a Report the driver's identity check judged and refused, and holds at a Report
+/// the check never judged, with the Report completed under a success status in both rows.
+#[test]
+fn a_report_the_identity_check_never_judged_is_handed_to_no_sequence() {
+    use crate::storage::ReportError;
+    for check in [ReportError::Unchecked, ReportError::OwnHostIdKey] {
+        let store = records(shard_record(4), with_c());
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        registry.borrow_mut().report_check = Some(check);
+        let (disk, _control) = host(&registry, own(), 1);
+        let arena = reserving_arena();
+        let clock = Ticking::default();
+        let mut fencer = fencer_of(disk, own(), &arena, &clock);
+        let restarted = restart_tests::restart().run(&mut client(&store), &sample(), &mut fencer);
+        let judged = check != ReportError::Unchecked;
+        assert_eq!(
+            restarted
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refused| refused.check.clone()),
+            if judged {
+                Ok(())
+            } else {
+                Err(Check::FirstReport(Failed(None)))
+            },
+            "{check:?}: {restarted:?}"
+        );
+        assert_eq!(
+            commands(&registry),
+            if judged {
+                vec!["report", "preempt", "report"]
+            } else {
+                vec!["report"]
+            },
+            "{check:?}: the sequence parses the bytes of a judged Report and issues nothing behind an unjudged one"
+        );
+        assert!(matches!(fencer.release(), Release::Driver(_)), "{check:?}");
+    }
+}
+
 /// A reservation terminal classifies against its command's transfer length: a kernel result equal to the Report's
 /// buffer length or to a preempt's key data length succeeds, and the restart reaches FB; one byte short of either
 /// holds with that result.
