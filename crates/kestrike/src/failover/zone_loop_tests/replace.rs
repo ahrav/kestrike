@@ -4274,12 +4274,15 @@ fn a_step_s_read_that_shows_the_instance_starts_the_pair_of_omitting_listings_ag
 }
 
 #[test]
-fn an_attach_request_the_control_plane_takes_starts_the_pair_of_omitting_listings_again() {
-    let unknown = AttachFault::Unknown { attached: false };
+fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() {
+    use crate::failover::zone_loop::sources::AttachRefusal;
+    let unknown = AttachFault::Unknown { attached: true };
+    let refused = AttachReply::Refused(AttachRefusal::Other);
     for (fault, reply, stands) in [
         (None, AttachReply::Accepted, true),
         (Some(AttachFault::Listed), AttachReply::AlreadyListed, true),
-        (Some(unknown), AttachReply::Unknown, false),
+        (Some(unknown), AttachReply::Unknown, true),
+        (Some(AttachFault::Refuse), refused, false),
     ] {
         let OneSlot {
             mut cell,
