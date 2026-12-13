@@ -353,3 +353,40 @@ fn a_second_run_that_starts_no_test_is_a_fault() {
         "{report}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line() {
+    use std::io::Write as _;
+
+    use crate::red_green::expected::unframed;
+    use crate::test_run::summaries;
+    use crate::text::Text;
+
+    const NAME: &str = "a_failed_second_run_is_reported_in_blocks_that_hold_no_summary_line";
+    const PRINTED: &str = "a line of the second run";
+    const PAYLOAD: &str = "the second run fails";
+    const ERROR: &str = "the second run's own standard error";
+    let Some(second) = rerun_with_open_input(module_path!(), NAME) else {
+        println!("{PRINTED}");
+        std::io::stderr()
+            .write_all(ERROR.as_bytes())
+            .expect("the second run writes its standard error");
+        panic!("{PAYLOAD}");
+    };
+    let report = second.expect_err("the second run fails");
+    assert!(report.contains("ended with exit status: 101"), "{report}");
+    assert!(
+        report.contains("\n| test result: FAILED. 0 passed; 1 failed;"),
+        "{report}"
+    );
+    assert_eq!(
+        summaries(&Text::from(report.as_str())),
+        Vec::<Text>::new(),
+        "{report}"
+    );
+    let kept = unframed(report.as_bytes(), &Text::from("a::parent_case"));
+    for held in [PRINTED, PAYLOAD, ERROR] {
+        assert!(kept.contains(&Text::from(held)), "{held:?} in {kept:?}");
+    }
+}

@@ -311,7 +311,16 @@ pub(crate) fn rerun_with_open_input(module: &str, name: &str) -> Option<Result<(
             return Some(Ok(()));
         }
     };
-    Some(Err(format!(
-        "the second run of {test} {fault}\nstandard output:\n{stdout}\nstandard error:\n{stderr}"
-    )))
+    let label: String = test
+        .chars()
+        .map(|code| match crate::text::is_line_break(code.into()) {
+            true => ' ',
+            false => code,
+        })
+        .collect();
+    #[cfg(target_os = "linux")]
+    let streams = crate::restart::reported(&label, &stdout, &stderr);
+    #[cfg(not(target_os = "linux"))]
+    let streams = format!("standard output:\n{stdout}\nstandard error:\n{stderr}");
+    Some(Err(format!("the second run of {label} {fault}\n{streams}")))
 }
