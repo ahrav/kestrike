@@ -81,7 +81,10 @@ Pull requests and pushes to `main` run, in dependency order:
    hold and passes without its body, and no step runs it outside the
    hold. So does
    `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
-   of `crates/campaign-supervisor/src/store/publish_tests.rs`, and
+   of `crates/campaign-supervisor/src/store/publish_tests.rs`; the case
+   `a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace`
+   of that file starts it in a process of its own, which takes the same
+   `not run` path held. The case
    `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
    of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
    prints `skipped:` and passes the same way. These are the cases this

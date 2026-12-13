@@ -358,9 +358,13 @@ owner's behalf for such workers; on any other host a sweep waits for the owner's
 Not yet asked. The witness and control runs of the first two rule-text invariants land
 with M0-3 of #297, those of `ks-no-fill-admitted-after-close` with M0-5 (#304):
 `record-escape-live-1125b`, `record-loop-1-1125b` and the control
-`record-escape-judged-open-1125b`, and those of `ks-required-events-reached` with M2-4
-(#315): `reach-live-1125b` and `reach-control-1125b`. The owner is then shown, for each row, the receipt of the run its check
-passes and the receipt of the run it rejects.
+`record-escape-judged-open-1125b`, which left the tree on 13 December 2026 with no
+replacement (`chaos/loop/stops/escape-pairs-1210.md`, "Answer"), so the tree holds no
+receipt of that row to show, and those of `ks-required-events-reached` with M2-4
+(#315): `reach-live-1212b` and `reach-control-1212b`, which replaced `reach-live-1125b` and
+`reach-control-1125b` on 12 December 2026 (`chaos/loop/stops/scenario-rows-1210.md`). The owner
+is then shown, for each row, the receipt of the run its check passes and the receipt of the run
+it rejects.
 
 ## Numbers
 

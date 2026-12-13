@@ -943,7 +943,8 @@ fn the_words_of_uname_alone_are_the_words_the_kernel_read_joins() {
 /// hard limit as read, -1 where it is infinite. On a target whose `rlim_t` has 64 bits the two
 /// getters agree, and the case shows that the read keeps a limit past 32 bits.
 ///
-/// The case checks nothing in two states, and prints a line that starts `skipped:` in each. Under
+/// The case reaches [`Kernel::read`] only if the hard limit is at least 2^32 bytes and
+/// `getrlimit64` reports a soft limit of 2^32 bytes. Under
 /// a hard limit below 2^32 bytes the soft limit cannot be set, since a process without
 /// `CAP_SYS_RESOURCE` cannot raise the hard limit. On a kernel whose `long` has 32 bits the
 /// kernel stores a soft limit past that range as infinity, which the case reads back through

@@ -580,14 +580,20 @@ fn alone(id: &str) -> bool {
 }
 
 fn runs_alone(id: &str, marker: Option<&str>, arguments: &[String]) -> bool {
-    let named = arguments
-        .iter()
-        .filter(|argument| !argument.starts_with("--"));
-    marker == Some(id)
-        && named.eq([id])
-        && ["--exact", "--test-threads=1"]
+    let count = |word: &str| {
+        arguments
             .iter()
-            .all(|option| arguments.iter().any(|argument| argument == option))
+            .filter(|argument| *argument == word)
+            .count()
+    };
+    let known = ["--exact", "--test-threads=1", "--nocapture"];
+    marker == Some(id)
+        && count(id) == 1
+        && count("--exact") > 0
+        && count("--test-threads=1") > 0
+        && arguments
+            .iter()
+            .all(|argument| argument == id || known.contains(&argument.as_str()))
 }
 
 #[test]
@@ -618,10 +624,33 @@ fn a_case_runs_alone_only_under_its_own_marker_and_its_exact_arguments() {
             Some("case"),
             arguments(&["--exact", "case"]),
         ),
+        (
+            "a skip whose value is the case's name, over every case",
+            Some("case"),
+            arguments(&["--exact", "--test-threads=1", "--skip", "case"]),
+        ),
+        (
+            "a log file whose name is the case's name, over every case",
+            Some("case"),
+            arguments(&["--logfile", "case", "--exact", "--test-threads=1"]),
+        ),
+        (
+            "the two options as the values of others, beside the case",
+            Some("case"),
+            arguments(&["--skip", "--exact", "--logfile", "--test-threads=1", "case"]),
+        ),
+        (
+            "the case named twice",
+            Some("case"),
+            arguments(&["--exact", "case", "case", "--test-threads=1"]),
+        ),
     ];
-    for (leg, marker, arguments) in legs {
-        assert!(!runs_alone("case", marker, &arguments), "{leg}");
-    }
+    let admitted: Vec<&str> = legs
+        .iter()
+        .filter(|(_, marker, arguments)| runs_alone("case", *marker, arguments))
+        .map(|(leg, _, _)| *leg)
+        .collect();
+    assert!(admitted.is_empty(), "{admitted:#?}");
 }
 
 /// On the calling thread, `filtered` installs a seccomp filter that

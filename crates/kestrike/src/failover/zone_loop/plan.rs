@@ -167,8 +167,15 @@
 //!   that receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
-//!   the plan's reservations and earlier replacement hosts charged to the same tally. A host a pending replacement's
+//!   one role and one attachment charged to the same tally for each earlier `Reserve` of the plan and for each
+//!   host the plan chose for an earlier shard's replacement that holds no attach event. A replacement with no attach
+//!   event whose shard record names another spare keeps its host and charges that tally nothing: its step raises
+//!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). A host a pending replacement's
 //!   attach event names holds a role until the flip names it owner.
+//!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
+//!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
+//!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
+//!   each count a replacement only while its record reads short of retired.
 //! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard with no retirement request and no receipt of a later
 //!   generation (ONE-STATE in `zone_loop::status` orders those first), `Zone::assess` passes a lost active volume to
 //!   `loss::decide` only once the loss is decided, and reads `LossUnconfirmed` before. A loss beside another
@@ -199,7 +206,7 @@ use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
 use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
-    VolumeId, VolumeRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -747,7 +754,8 @@ impl<'a> Zone<'a> {
                     displaced.insert((record.shard, standby));
                 }
             }
-            if let Some(host) = attacher(records).filter(|&host| host != record.owner) {
+            let future = attacher(records).filter(|_| !retired(records));
+            if let Some(host) = future.filter(|&host| host != record.owner) {
                 roles.entry(host).or_default().designated += 1;
             }
         }
@@ -1700,7 +1708,11 @@ impl<'a> Zone<'a> {
     /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
     /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
     /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
-    /// hosts of its reservations; a chosen host that has no attach event yet joins it.
+    /// hosts of its reservations; a chosen host that has no attach event yet joins it, unless the shard record names
+    /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
+    /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
+    /// attachment and no role of the host from a later shard of this plan.
+    /// A retired replacement record makes the chosen host `inert`.
     fn replacement_host(
         &self,
         records: &ShardRecords,
@@ -1732,7 +1744,9 @@ impl<'a> Zone<'a> {
                 .min_by_key(|view| (roles(view.entry.host), view.entry.host))
                 .map(|view| view.entry.host)
         })?;
-        *picked.entry(chosen).or_default() += 1;
+        if !inert(records, chosen) {
+            *picked.entry(chosen).or_default() += 1;
+        }
         Some(chosen)
     }
 
@@ -2080,20 +2094,54 @@ pub(crate) fn pending(records: &ShardRecords) -> Option<&Receipt> {
 }
 
 /// The host of the attach event of the volume `records`' pending receipt records as created, as its replacement or
-/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role.
+/// spare record shows it. The flip names that host the shard's owner, so the plan counts it as holding a role
+/// while that record reads short of retired (`retired`).
 fn attacher(records: &ShardRecords) -> Option<Host> {
-    let made = pending(records).and_then(|receipt| receipt.phase.volume())?;
-    let held = [records.replacement.as_ref(), records.spare.as_ref()]
-        .into_iter()
-        .flatten()
-        .find(|volume| volume.volume == made)?;
-    held.events.first().map(|event| event.host)
+    let volume = created(records, made(records)?)?;
+    volume.events.first().map(|event| event.host)
+}
+
+fn made(records: &ShardRecords) -> Option<VolumeId> {
+    pending(records).and_then(|receipt| receipt.phase.volume())
+}
+
+/// The record the survey read of `made`, the volume a shard's pending receipt records as created.
+pub(crate) fn created(held: &ShardRecords, made: VolumeId) -> Option<&VolumeRecord> {
+    let read = [held.replacement.as_ref(), held.spare.as_ref()];
+    let mut read = read.into_iter().flatten();
+    read.find(|volume| volume.volume == made)
+}
+
+/// The plan excludes the attach host from future role holders when the volume identified by `made(records)` has
+/// state `VolumeState::Retired` or higher. `SuccessorRule::State` refuses a write that moves a volume's state
+/// backward. `retired` returns `false` when the survey lacks a matching volume record.
+pub(crate) fn retired(records: &ShardRecords) -> bool {
+    let volume = made(records).and_then(|made| created(records, made));
+    volume.is_some_and(|volume| volume.state >= VolumeState::Retired)
+}
+
+/// Whether another spare or a retired record stops the created replacement's `Replace` step ahead of every effect
+/// on `host`.
+pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
+    let named = |made| names_other_spare(&records.record, made, host);
+    made(records).is_some_and(named) || retired(records)
+}
+
+/// Whether `record` names a spare other than `volume` under its attaching `host`. The plan and the `Replace` step
+/// read a created replacement by this one rule: the step refuses the replacement's attach record and attach request
+/// with `Spare` (ATTACH-ENTRY in `zone_loop::replace`), and the plan charges its host nothing for it.
+pub(crate) fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Host) -> bool {
+    record.spare.is_some_and(|spare| spare != (volume, host))
 }
 
 /// LOSS-NEEDS-EVIDENCE for a replacement's start and for each of its effects: `judged` reads the active volume lost on
 /// a complete view whose run of complete views is at least `needed` (`loss_run`).
 pub(crate) fn complete_loss(judged: &VolumeJudgement, needed: u32) -> bool {
     judged.health == Some(Health::Lost) && judged.complete && judged.streak >= needed
+}
+
+pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
+    Some(receipt.request.generation.get()) == record.generation.get().checked_add(1)
 }
 
 pub(crate) fn hold_due(records: &ShardRecords) -> bool {

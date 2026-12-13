@@ -260,6 +260,9 @@ pub(super) fn dispose(store: &Store, disposition: HardwareDisposition) -> Result
 /// inode, or when the snapshot's canonical path differs from `parent`'s
 /// path joined with `hardware`. `rows` propagates errors from `parent.open_dir`,
 /// [`View::snapshot`], and `store.require_state_marker`.
+/// After [`View::snapshot`] returns, `rows` reports `Replaced` if
+/// reopening `hardware` through `parent` finds the entry absent or finds
+/// a directory whose device or inode differs from the snapshot's.
 pub(crate) fn rows(
     parent: &View,
     held_rows: &mut Vec<Value>,
