@@ -601,8 +601,8 @@ fn unbacked(
         written(root, Swap::Kept { kept, backup: owed })?;
     }
     root.remove_empty(&old, backup)
-        .map_err(|refused| match refused.raw_os_error() {
-            Some(libc::ENOTEMPTY) => {
+        .map_err(|refused| match refused.kind() {
+            io::ErrorKind::DirectoryNotEmpty => {
                 let reason = "corpus.old holds an entry behind its emptying: it is kept";
                 io::Error::new(io::ErrorKind::InvalidData, reason)
             }
