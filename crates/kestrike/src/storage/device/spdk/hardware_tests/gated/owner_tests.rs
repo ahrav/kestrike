@@ -3446,7 +3446,7 @@ enum Suffix {
     Unreadable,
 }
 
-fn certified_to_its_end(setup: &Setup) -> ShardRecord {
+fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecord> {
     use crate::failover::records::{Ancestry, Suffix};
     let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
@@ -3465,10 +3465,32 @@ fn certified_to_its_end(setup: &Setup) -> ShardRecord {
         ancestry: Ancestry::new(&[certified]).unwrap(),
         ..*read.value()
     };
-    *client.replace(&read, next).unwrap().value()
+    client.replace(&read, next).unwrap()
 }
 
 fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
+    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(suffix, None);
+    let written = behind.version().get() - named.version().get();
+    match suffix {
+        Suffix::Certified => assert_eq!(
+            written, 2,
+            "{suffix:?}: the refusing tenure committed two writes of the shard record, its bump and its one clear"
+        ),
+        Suffix::Unreadable => assert_eq!(
+            written, 1,
+            "{suffix:?}: the held tenure committed one write of the shard record, its bump"
+        ),
+        Suffix::Recorded => {}
+    }
+    (refusing, [*named.value(), *behind.value()], successor)
+}
+
+type Reads = [crate::storage::store::Read<ShardRecord>; 2];
+
+fn a_tenure_over_a_suffix(
+    suffix: Suffix,
+    fault: Option<crate::soak::Fault>,
+) -> (Tenured, Reads, Tenured) {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _drivers) = rig(&arena);
@@ -3479,16 +3501,31 @@ fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardReco
         (Opened::Cold, "opened fresh")
     );
     let named = match suffix {
-        Suffix::Recorded | Suffix::Unreadable => shard_record(&setup),
+        Suffix::Recorded | Suffix::Unreadable => shard_read(&setup),
         Suffix::Certified => certified_to_its_end(&setup),
     };
-    assert!(named.checkpoint.is_some(), "premise: {named:?}");
+    assert!(
+        named.value().checkpoint.is_some(),
+        "premise: {:?}",
+        named.value()
+    );
     if suffix == Suffix::Unreadable {
         let failed = crate::storage::DeviceStatus::Nvme(0x02 << 1);
         rig.fault = Some(crate::storage::device::sim::Fault::Status(failed));
     }
+    if let Some(fault) = fault {
+        super::owner::UNBROUGHT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || crate::soak::FAULT.set(Some(fault))));
+        });
+    }
     let refusing = tenure_of(&mut rig, &mut doubled, &setup, 2);
-    let behind = shard_record(&setup);
+    super::owner::UNBROUGHT.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        crate::soak::FAULT.take(),
+        None,
+        "premise: {fault:?}: the fallback's one attempt reached the scripted call"
+    );
+    let behind = shard_read(&setup);
     rig.fault = None;
     let successor = tenure_of(&mut rig, &mut doubled, &setup, 3);
     let open = record(&setup, "cell-open.2");
@@ -3499,14 +3536,50 @@ fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardReco
     );
     assert_eq!(
         open["fallback"],
-        match suffix {
-            Suffix::Certified => serde_json::json!("dropped"),
-            Suffix::Unreadable => serde_json::json!("held"),
-            Suffix::Recorded => serde_json::Value::Null,
+        match (suffix, fault) {
+            (Suffix::Certified, Some(crate::soak::Fault::RaiseFails)) =>
+                serde_json::json!("dropped-log-error"),
+            (Suffix::Certified, Some(_)) => serde_json::json!("unknown"),
+            (Suffix::Certified, None) => serde_json::json!("dropped"),
+            (Suffix::Unreadable, _) => serde_json::json!("held"),
+            (Suffix::Recorded, _) => serde_json::Value::Null,
         },
-        "{suffix:?}: the fallback's result in the open record: {open}"
+        "{suffix:?}, {fault:?}: the fallback's result in the open record: {open}"
     );
     (refusing, [named, behind], successor)
+}
+
+#[test]
+fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropped_with_a_log_error()
+ {
+    let fault = Some(crate::soak::Fault::RaiseFails);
+    let (refusing, [named, behind], successor) = a_tenure_over_a_suffix(Suffix::Certified, fault);
+    assert_eq!(
+        (refusing.open, refusing.code.as_str(), &refusing.stopped),
+        (
+            Opened::Refused,
+            "LoadRefusal::StaleWrite cause=Saved",
+            &Stopped::Clean
+        ),
+        "the open result stays refused under its own code: {refusing:?}"
+    );
+    let cleared = ShardRecord {
+        attempts: named.value().attempts + 1,
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..*named.value()
+    };
+    assert_eq!(
+        (*behind.value(), behind.version().get()),
+        (cleared, named.version().get() + 2),
+        "the store committed the tenure's bump and its one clear"
+    );
+    assert_eq!(
+        successor.open,
+        Opened::Cold,
+        "the next tenure opens cold over the committed clear: {successor:?}"
+    );
 }
 
 #[test]
@@ -3596,7 +3669,7 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
     let mut doubled = Doubled::new();
     let fresh = tenure_of(&mut rig, &mut doubled, &setup, 1);
     assert_eq!(fresh.open, Opened::Cold, "{fresh:?}");
-    let mut prior = certified_to_its_end(&setup);
+    let mut prior = *certified_to_its_end(&setup).value();
     assert!(prior.checkpoint.is_some(), "premise: {prior:?}");
     let read = Operation::Read;
     let mut held = Vec::new();

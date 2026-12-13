@@ -1221,7 +1221,10 @@ where
                 Ok(Fallback::Kept) => None,
                 Ok(Fallback::Dropped(_)) => Some("dropped"),
                 Ok(Fallback::Held(_)) => Some("held"),
-                Ok(Fallback::Refused(StoreError::Unknown)) | Err(_) => Some("unknown"),
+                Ok(Fallback::Refused(StoreError::Log)) => Some("dropped-log-error"),
+                Ok(Fallback::Refused(StoreError::Unknown | StoreError::Regression(_))) | Err(_) => {
+                    Some("unknown")
+                }
                 Ok(Fallback::Refused(_)) => Some("refused"),
             };
             let coded = |reason: OpenReason| Ending {
