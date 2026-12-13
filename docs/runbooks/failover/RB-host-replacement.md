@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 36 |
+| Revision | 37 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -299,18 +299,31 @@ For the shard of each role, the named host:
    pages on, a held entry beside a store label that `hold-store` pages on, and a held entry with no check;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
    `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
-   census entry that names it, or a record that names it standby while the shard's census entry names another
-   host and it holds a live attach of that shard's active volume (read the volume record as
+   census entry that names it, or a record that names it standby while the shard's census entry names another host
+   and it holds a live attach of that shard's active volume (read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does). A record that names it standby over an ended, detached,
    gone or absent entry of its own is no standby role: the host takes that shard's census entry only as any host
    takes a new one (`Zone::new` and `Zone::reclaims` in `failover/zone_loop/plan.rs`). It also has fewer roles in
-   all than
-   the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry that
-   names it, one for each shard record that names it owner, one for each record that names it standby while the
-   shard has no census entry or its entry names another host, and one for each pending replacement whose created
-   volume's first attach event names it, unless it owns that replacement's shard or that volume's record reads
-   `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record each
-   names; a volume record you could not read holds the role);
+   all than the directory's `host_roles_max`. The planner's tally of a host's roles is: one for each census entry
+   that names it, one for each shard record that names it owner, one for each record that names it standby while
+   the shard has no census entry or its entry names another host, and one for each pending replacement whose
+   created volume's first attach event names it, unless it owns that replacement's shard or that volume's record
+   reads `Retired` or `Deleted` (read the zone's replacement receipts and the replacement or spare volume record
+   each names). Two rules of the planner complete both counts (`Zone::roles` and `Zone::fits`, same file). The
+   first is for the shard under proof. The host's own census entry of the shard under proof takes no further role:
+   where that shard's census entry names the host, leave the entry out of both counts, and for a later shard of
+   this list count it as the census entry it is, with no role of this list beside it. The planner leaves that
+   entry with its host, reserves it for that host again where it stands at an earlier target than the shard
+   record's, and charges the host nothing (`Zone::admit`). A record of the shard under proof that names the host
+   standby is left out of both counts the same way: the reservation turns that designation into the census entry,
+   and for a later shard the role this list gave the host stands in the designation's place. A host that stands at
+   `host_roles_max` with that entry or that designation counted is one role below the limit without it. Where the
+   entry names the host, or the designation is a standby role as this item defines one, the standby limit counts
+   the host's other census entries and the roles this list gave it alone: the reservation adds no standby role.
+   The second is for a record you could not read. A volume record or a replacement receipt that you could not read
+   leaves its shard unread and names no host for the role it may hold. Count each such shard as the planner counts
+   a shard its tick left unread: as one role on every host you prove by this list, a role in all and, except where
+   the standby limit counts census entries alone, a standby role. Or stop and read again;
 7. can attach the volume (`Closed::of` in `failover/standbys.rs`; read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does): it holds an enrolled live attach there, or none of
    `LiveCap`, `EntryCap`, `PairCap`, `OwnEntry` and `KeyTaken` applies to it. A role whose volume closes every
