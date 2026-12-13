@@ -110,13 +110,11 @@ fn code(status: ExitStatus) -> u8 {
 enum Sent {
     /// The kernel delivered the signal to the group.
     Taken,
-    /// `ESRCH`: the group is empty.
-    Absent,
     /// `sent` stops before signalling when `held(pid)` returns `Held::Gone`.
     Gone,
     /// `Unsent` carries `EINVAL` when `pid` fails group-ID validation, the error from `held(pid)`
-    /// when the child-state check fails, or the signal error when `signal` fails with an error
-    /// other than `ESRCH`.
+    /// when the child-state check fails, or the error from `signal`. If `signal` returns `ESRCH`
+    /// after `held(pid)` finds the group leader unreaped, `sent` returns `Sent::Unsent(error)`.
     Unsent(io::Error),
 }
 
@@ -131,7 +129,6 @@ fn sent(kernel: &Kernel<'_>, pid: u32, signal: libc::c_int) -> Sent {
     }
     match (kernel.signal)(group, signal) {
         Ok(()) => Sent::Taken,
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Sent::Absent,
         Err(error) => Sent::Unsent(error),
     }
 }
@@ -139,7 +136,7 @@ fn sent(kernel: &Kernel<'_>, pid: u32, signal: libc::c_int) -> Sent {
 /// What [`cleared`] did for a group whose leader it found unreaped.
 #[derive(Debug)]
 pub(super) enum Cleared {
-    /// The TERM found no member, or the group got its TERM and its KILL.
+    /// The group got its TERM and its KILL.
     Signalled,
     /// The group got its TERM and its KILL, and the grace ran to its bound with its last pass
     /// over the members failed.
@@ -168,13 +165,12 @@ pub(super) fn cleared(
 ) -> io::Result<Cleared> {
     let refused = match sent(kernel, pid, libc::SIGTERM) {
         Sent::Taken => None,
-        Sent::Absent => return Ok(Cleared::Signalled),
         Sent::Gone => return Ok(Cleared::Gone),
         Sent::Unsent(error) => Some(error),
     };
     if let Some(refused) = refused {
         return match sent(kernel, pid, libc::SIGKILL) {
-            Sent::Taken | Sent::Absent => Ok(Cleared::TermRefused(refused)),
+            Sent::Taken => Ok(Cleared::TermRefused(refused)),
             Sent::Gone => Ok(Cleared::Gone),
             Sent::Unsent(killed) => Err(io::Error::new(
                 killed.kind(),
@@ -194,7 +190,7 @@ pub(super) fn cleared(
         Ok(matches!(pass, Ok(false)).then_some(()))
     });
     match sent(kernel, pid, libc::SIGKILL) {
-        Sent::Taken | Sent::Absent => {}
+        Sent::Taken => {}
         Sent::Gone => return Ok(Cleared::Gone),
         Sent::Unsent(error) => return Err(error),
     }

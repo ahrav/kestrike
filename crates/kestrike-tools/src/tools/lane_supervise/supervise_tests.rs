@@ -353,7 +353,7 @@ fn a_refused_state_reading_starts_no_command() {
 
 #[test]
 fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
-    for refusal in [libc::EPERM, libc::ECHILD] {
+    for refusal in [libc::EPERM, libc::ECHILD, libc::ESRCH] {
         let mut child = leader("sleep", &["600"]);
         let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         let signal = |group: libc::pid_t, signal: libc::c_int| {
@@ -397,31 +397,56 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
     }
 }
 
+/// The leader remains unreaped through both signal attempts, so `cleared` counts `ESRCH` for its
+/// group as a refusal: after `SIGTERM` returns `ESRCH`, `cleared` attempts `SIGKILL`; if `SIGKILL`
+/// returns `ESRCH`, `cleared` propagates the error.
 #[test]
-fn an_absent_group_and_a_reaped_leader_get_no_further_signal() {
-    let mut child = leader("sleep", &["600"]);
-    let pid = child.id();
-    let sends = RefCell::new(Vec::new());
-    let absent = |_: libc::pid_t, signal: libc::c_int| {
-        sends.borrow_mut().push(signal);
-        Err(io::Error::from_raw_os_error(libc::ESRCH))
-    };
-    let kernel = Kernel {
-        signal: &absent,
-        ..Kernel::REAL
-    };
-    assert!(matches!(
-        cleared(&kernel, pid, &|| false),
-        Ok(Cleared::Signalled)
-    ));
-    assert_eq!(*sends.borrow(), [libc::SIGTERM], "ESRCH ends the signals");
+fn an_esrch_for_a_held_leader_s_group_is_a_signal_not_sent_and_a_reaped_leader_gets_none() {
+    let rows = [
+        (
+            libc::SIGTERM,
+            "the KILL behind a refused TERM",
+            libc::SIGKILL,
+        ),
+        (libc::SIGKILL, "a KILL that was not sent", libc::SIGTERM),
+    ];
+    for (answered, outcome, ending) in rows {
+        let mut child = leader("sleep", &["600"]);
+        let pid = child.id();
+        let sends = RefCell::new(Vec::new());
+        let signal = |group: libc::pid_t, signal: libc::c_int| {
+            sends.borrow_mut().push(signal);
+            if signal == answered {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            (Kernel::REAL.signal)(group, signal)
+        };
+        let kernel = Kernel {
+            signal: &signal,
+            ..Kernel::REAL
+        };
+        let read = match cleared(&kernel, pid, &|| false) {
+            Ok(Cleared::TermRefused(error)) => {
+                ("the KILL behind a refused TERM", error.raw_os_error())
+            }
+            Err(error) => ("a KILL that was not sent", error.raw_os_error()),
+            other => panic!("signal {answered} answered with ESRCH: {other:?}"),
+        };
+        assert_eq!(read, (outcome, Some(libc::ESRCH)), "signal {answered}");
+        assert_eq!(
+            *sends.borrow(),
+            [libc::SIGTERM, libc::SIGKILL],
+            "signal {answered}"
+        );
+        assert_eq!(ended(pid), Held::Ended(-ending), "signal {answered}");
+        let status = child.try_wait().expect("the leader's status reads");
+        assert_eq!(status.and_then(|status| status.signal()), Some(ending));
 
-    child.kill().expect("the leader takes its KILL");
-    child.wait().expect("the leader is reaped");
-    sends.borrow_mut().clear();
-    let gone = cleared(&kernel, pid, &|| false);
-    assert!(matches!(gone, Ok(Cleared::Gone)), "{gone:?}");
-    assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
+        sends.borrow_mut().clear();
+        let gone = cleared(&kernel, pid, &|| false);
+        assert!(matches!(gone, Ok(Cleared::Gone)), "{gone:?}");
+        assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
+    }
 }
 
 const INTERRUPTED: &str = "KESTRIKE_LANE_SUPERVISE_INTERRUPTED";

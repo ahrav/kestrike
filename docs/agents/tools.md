@@ -2520,9 +2520,11 @@ a member that runs, and the wait then lasts its 30 seconds and the tool says so.
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
-default action. A `TERM` that the kernel refuses for the group, with `ECHILD` or any other error than
-`ESRCH`, skips the wait: the `KILL` goes out behind
+default action. A `TERM` that the kernel refuses for the group, with `ESRCH`, `ECHILD` or any other
+error, skips the wait: the `KILL` goes out behind
 its own reading, and the tool's line says that the `TERM` was refused and the group got its `KILL`.
+The child is unreaped at each signal and so a member of the group it leads, which makes `ESRCH` for
+that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool exits 125.
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
