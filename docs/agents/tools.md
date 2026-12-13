@@ -2483,7 +2483,8 @@ The ends:
   number. The record comes ahead of an ended command: a signal recorded while the command ends
   still reaches the group's other members, and the tool exits 128 plus the signal's number, with
   `--drain` or without it. A signal recorded ahead of the start starts no command and gives the same
-  exit. A signal that arrives during a drain ends the drain's wait, the `KILL` goes out, and the
+  exit. A signal that arrives during a drain ends the drain's wait of 30 seconds: the `KILL` goes out,
+  the wait behind it runs as in every drain, and the
   tool returns the command's status. A signal that arrives while the tool stops a command at its
   limit changes nothing, and the tool exits 124. A signal that is ignored when the tool starts
   stays ignored, for the tool and for the command.
@@ -2503,8 +2504,8 @@ The ends:
 - Exit 125 for a drain or a stop that did not complete: a `KILL` that was not sent, a reading ahead
   of a signal that found the command gone, a failed state reading, a command still unreaped 10
   seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
-  behind the `KILL`, where a pass that still fails counts as such a member. The tool reaps a command
-  that has ended. The 125 stands in place of the command's status behind a drain, of 124
+  behind the `KILL`, where a pass that still fails counts as such a member; the tool reaps the
+  command ahead of that exit. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
   that failed. The lane's Kani loop breaks on 124, 125, 130 and 143, and `kani-compare` ends behind an
   arm that exits 125, 130 or 143: the batches and the two arms run in one target directory, where a
@@ -2538,14 +2539,15 @@ The lane's shell keeps two waits, since only a shell reaps its own child. `deadl
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
 where the `kill` found it. The lane then exits 125 where that `wait` returned 125, the tool's code for
 a stop that did not complete, and 143 behind every other stop. `exit.txt` holds 143 in both, the
-record that a receipt reads as an interrupted run. Each ends when the tool does: inside the limit, 30 seconds of grace and 10
+record that a receipt reads as an interrupted run. Each of the two waits ends when the tool does: inside
+the limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
 for each line the tool writes. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
 
 Limits. A member of the group under another user ID, or one that left the group, gets no signal the
-tool can send. A pass reads a member under another user ID where `/proc` shows its record, and the
-stop or the drain then exits 125; a member that left the group stands outside every pass. No case ran
+tool can send. A pass reads a member under another user ID where `/proc` shows its record, so the
+stop or the drain exits 125 while that member runs; a member that left the group stands outside every pass. No case ran
 with a member under another user ID. A `/proc` that refuses a member's record to the tool fails each
 pass, the waits last their 30 and 10 seconds, and the tool exits 125: by the kernel's source a mount
 with `hidepid=1` refuses the record of a process the tool

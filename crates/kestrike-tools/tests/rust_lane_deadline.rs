@@ -1,5 +1,5 @@
-//! The cases of the lane script's `step`, `deadline` and `on_signal`. Nine cases cut those functions out of `scripts/rust-lane.sh`, join them into a
-//! program for `bash -c` and start that shell under the environment [`Lane::command`] gives it.
+//! The `step`, `deadline`, and `on_signal` tests run selected function bodies from `scripts/rust-lane.sh` under
+//! `bash -c` with the environment from [`Lane::command`].
 //! Past its bound a shell gets `SIGKILL`
 //! by its own id alone. The [`Lane`] of a case lives until its last assertion, and its drop ends
 //! each process its scans find and pin with the case's marker. The other cases drive this file's
