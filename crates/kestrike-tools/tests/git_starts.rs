@@ -101,6 +101,10 @@ const MAKERS: &[(&str, &str)] = &[
         "src/restart/mod.rs",
         "a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop",
     ),
+    (
+        "src/restart/mod.rs",
+        "sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone",
+    ),
     ("src/tools/measure_judge.rs", "collected"),
     ("src/tools/measure_trace/linux/evidence.rs", "head"),
     ("src/tools/measure_trace/linux/evidence.rs", "tree"),

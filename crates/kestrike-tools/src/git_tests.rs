@@ -1037,6 +1037,10 @@ mod starts {
 
     const ARM: &str = "KESTRIKE_GIT_START_ARM";
 
+    fn probe_id() -> String {
+        crate::restart::case_id(module_path!(), "start_probe")
+    }
+
     /// The count of calls of the C library's `fork` that the probe's process has made since
     /// [`counted`] registered, which is the call the standard library makes where it leaves
     /// `posix_spawn`.
@@ -1181,7 +1185,7 @@ mod starts {
     /// its bare name. The fifth holds the control's output and wait.
     #[test]
     fn start_probe() {
-        let Some(place) = started_again(PROBE) else {
+        let Some(place) = crate::restart::started_alone(PROBE, &probe_id()) else {
             return;
         };
         // SAFETY: `counted` adds to an atomic and calls nothing; the handler stays registered for
@@ -1273,10 +1277,7 @@ mod starts {
             ("nocldwait", numbered(libc::ECHILD)),
         ] {
             let mut probe = Command::new(&executable);
-            probe
-                .args(["--exact", "git::tests::starts::start_probe"])
-                .arg("--test-threads=1")
-                .env(ARM, arm);
+            probe.args(crate::restart::words(&probe_id())).env(ARM, arm);
             let start = Start::of(&mut probe, PROBE);
             let place = start.place();
             let read = supervised(probe, place);
@@ -1298,6 +1299,71 @@ mod starts {
                  control {printed:?}, wait: {waited}\n"
             );
             assert_eq!(outcome, expected, "{arm}");
+        }
+    }
+
+    /// The role relies on the selected probe running first in its libtest process. Libtest runs
+    /// the selected cases in ascending ID order.
+    #[test]
+    fn the_probe_beside_another_case_fails_with_its_start_unclaimed_and_sigchld_waitable() {
+        const NAME: &str =
+            "the_probe_beside_another_case_fails_with_its_start_unclaimed_and_sigchld_waitable";
+        const ROLE: &str = "KESTRIKE_GIT_START_BESIDE_ROLE";
+        if started_again(ROLE).is_some() {
+            let held = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
+            assert_eq!(
+                held,
+                (libc::SIG_DFL, false),
+                "the probe changed the action of SIGCHLD"
+            );
+            return;
+        }
+        let probe = probe_id();
+        let witness = crate::restart::case_id(module_path!(), NAME);
+        assert!(
+            probe < witness,
+            "the ID of the role, {witness}, sorts behind the probe"
+        );
+        let [exact, single, alone] = crate::restart::words(&probe);
+        let lists = [
+            (vec![exact, single, alone, witness.as_str()], true),
+            (vec![exact, alone, single], false),
+        ];
+        for (list, witnessed) in &lists {
+            for arm in ["ignored", "nocldwait"] {
+                let mut beside =
+                    Command::new(std::env::current_exe().expect("the test executable is named"));
+                beside
+                    .args(list)
+                    .env(ARM, arm)
+                    .env_remove("RUST_TEST_NOCAPTURE");
+                let row = format!("{arm} with {list:?}");
+                let start = Start::of(&mut beside, PROBE);
+                let role = Start::of(&mut beside, ROLE);
+                let output = crate::restart::bounded(beside, Duration::from_secs(120));
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let report = crate::restart::reported(&witness, &stdout, &stderr);
+                assert_eq!(output.status.code(), Some(101), "{row}\n{report}");
+                let passed = usize::from(*witnessed);
+                let summary = format!("test result: FAILED. {passed} passed; 1 failed;");
+                assert!(stdout.contains(&summary), "{row}: {summary}\n{report}");
+                let failed = format!("test {probe} ... FAILED\n");
+                assert!(stdout.contains(&failed), "{row}: {failed}{report}");
+                assert!(
+                    start.unclaimed(),
+                    "{row}: the probe's start lost its token\n{report}"
+                );
+                assert!(
+                    !start.place().join("outcome").exists(),
+                    "{row}: the probe wrote an outcome\n{report}"
+                );
+                if *witnessed {
+                    role.expect_taken();
+                } else {
+                    assert!(role.unclaimed(), "{row}: the role ran\n{report}");
+                }
+            }
         }
     }
 }

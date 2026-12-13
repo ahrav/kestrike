@@ -220,8 +220,13 @@ pub(crate) fn words(test: &str) -> [&str; 3] {
     ["--exact", "--test-threads=1", test]
 }
 
+/// `ALONE` records that [`started_alone`] admitted a rerun with one exact test case and one
+/// libtest worker.
+static ALONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `started_alone` is [`started_again`] for a case that changes a setting of its whole process,
 /// such as the SIGCHLD disposition. Pass the calling case's exact libtest name as `test`.
+/// When `started_alone` returns `Some`, this process may call [`sigchld_set`].
 ///
 /// # Panics
 ///
@@ -235,12 +240,19 @@ pub(crate) fn started_alone(variable: &str, test: &str) -> Option<std::path::Pat
         "{variable} is set, and this process has the arguments {given:?} where a rerun of the \
          case has {words:?}"
     );
-    started_again(variable)
+    let place = started_again(variable);
+    if place.is_some() {
+        ALONE.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    place
 }
 
 /// The handler of a SIGCHLD action and whether the action carries `SA_NOCLDWAIT`. The kernel
 /// reaps a child on exit under `(SIG_IGN, false)` or `(SIG_DFL, true)`.
 pub(crate) type Sigchld = (libc::sighandler_t, bool);
+
+const UNADMITTED: &str = "sigchld_set changes the SIGCHLD action of the whole process, and no \
+                          claim through started_alone admitted this process";
 
 /// # Errors
 ///
@@ -266,12 +278,19 @@ pub(crate) fn sigchld_held() -> std::io::Result<Sigchld> {
 ///
 /// # Panics
 ///
+/// `sigchld_set` panics with [`UNADMITTED`] before `sigaction` unless [`started_alone`] admitted
+/// this process. Under a reaping action the kernel releases a child's id at its exit, and a case
+/// that shares the process may still signal or wait by that id.
 /// `sigchld_set` panics unless `handler` is `SIG_DFL` or `SIG_IGN`: the kernel would call any
 /// other value as a function of this process.
 pub(crate) fn sigchld_set(
     handler: libc::sighandler_t,
     flags: libc::c_int,
 ) -> std::io::Result<Sigchld> {
+    assert!(
+        ALONE.load(std::sync::atomic::Ordering::SeqCst),
+        "{UNADMITTED}"
+    );
     assert!(
         handler == libc::SIG_DFL || handler == libc::SIG_IGN,
         "{handler} names a function as the handler of SIGCHLD"
@@ -290,6 +309,53 @@ pub(crate) fn sigchld_set(
         }
     }
     sigchld_held()
+}
+
+/// Separate tokens let the same process enter the `ROLE` branch while `ADMIT` remains available
+/// for admission.
+#[cfg(target_os = "linux")]
+#[test]
+fn sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone() {
+    const NAME: &str = "sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone";
+    const ROLE: &str = "KESTRIKE_RESTART_SIGCHLD_ROLE";
+    const ADMIT: &str = "KESTRIKE_RESTART_SIGCHLD_ADMIT";
+    if started_again(ROLE).is_none() {
+        let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+        let admit = Start::of(&mut role, ADMIT);
+        rerun(role, module_path!(), NAME, ROLE);
+        admit.expect_taken();
+        return;
+    }
+    let set = || std::panic::catch_unwind(|| sigchld_set(libc::SIG_DFL, libc::SA_NOCLDWAIT));
+    let held = || sigchld_held().map_err(|error| error.raw_os_error());
+    let test = case_id(module_path!(), NAME);
+    assert_eq!(
+        held(),
+        Ok((libc::SIG_DFL, false)),
+        "the action the role starts under"
+    );
+    assert_eq!(
+        started_alone("KESTRIKE_RESTART_SIGCHLD_UNSET", &test),
+        None,
+        "an unset variable names no start"
+    );
+    let refused = set().expect_err("a call ahead of a claim of started_alone is refused");
+    let message = refused.downcast_ref::<String>().expect("a message");
+    assert_eq!(message, UNADMITTED);
+    assert_eq!(
+        held(),
+        Ok((libc::SIG_DFL, false)),
+        "a refused call leaves the action"
+    );
+    assert!(
+        started_alone(ADMIT, &test).is_some(),
+        "the role claims the start that admits it"
+    );
+    let admitted = set().expect("a call behind the claim returns");
+    assert_eq!(
+        admitted.map_err(|error| error.raw_os_error()),
+        Ok((libc::SIG_DFL, true))
+    );
 }
 
 /// `rerun` starts `launcher` with the libtest words that run the case `name` of `module` alone,
