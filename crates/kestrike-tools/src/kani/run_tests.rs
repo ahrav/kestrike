@@ -939,6 +939,137 @@ fn a_skip_worktree_flag_makes_the_tree_changed() {
     );
 }
 
+fn cloned(scratch: &Scratch) -> String {
+    let clone = scratch.0.join("clone");
+    let second = clone.to_str().expect("a UTF-8 scratch path").to_owned();
+    git_in(&root(scratch), &["clone", "-q", ".", &second]);
+    second
+}
+
+const STATUS: [&str; 4] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain",
+    "--untracked-files=no",
+];
+
+#[test]
+fn the_sample_reads_the_files_under_the_top_whatever_tree_core_worktree_names() {
+    let (scratch, revision) = repository("kani-run-second", &[]);
+    let root = root(&scratch);
+    let second = cloned(&scratch);
+    git_in(&root, &["config", "core.worktree", &second]);
+    fs::write(root.join("a.txt"), "edited\n").expect("a.txt is edited");
+    assert_eq!(git_in(&root, &STATUS), "");
+    let environ = isolated();
+    refresh_in(&root, &sampler(&environ)).expect("the refresh runs");
+    let sampled = || tree_state_in(&root, &sampler(&environ)).expect("the tree samples");
+    assert_eq!(sampled(), (Some(revision.clone()), false));
+    fs::write(root.join("a.txt"), "a\n").expect("a.txt is restored");
+    fs::write(Path::new(&second).join("a.txt"), "edited\n").expect("the clone is edited");
+    assert_eq!(git_in(&root, &STATUS), " M a.txt\n");
+    assert_eq!(sampled(), (Some(revision.clone()), true));
+    let above = scratch.0.to_str().expect("a UTF-8 scratch path");
+    git_in(&root, &["config", "core.worktree", above]);
+    assert_eq!(git_in(&root, &STATUS), " D a.txt\n");
+    assert_eq!(sampled(), (Some(revision), true));
+}
+
+#[test]
+fn the_sample_reads_the_files_under_the_top_whatever_tree_git_work_tree_names() {
+    let (scratch, revision) = repository("kani-run-variable", &[]);
+    let root = root(&scratch);
+    let second = cloned(&scratch);
+    fs::write(root.join("a.txt"), "edited\n").expect("a.txt is edited");
+    let named = [&["--work-tree", second.as_str()][..], &STATUS].concat();
+    assert_eq!(git_in(&root, &named), "");
+    let mut environ = isolated();
+    set(&mut environ, "GIT_WORK_TREE", second.into());
+    assert_eq!(
+        tree_state_in(&root, &sampler(&environ)).expect("the tree samples"),
+        (Some(revision), false)
+    );
+}
+
+#[test]
+fn the_sample_reads_the_top_s_repository_under_the_repository_variables_of_another() {
+    let (scratch, revision) = repository("kani-run-foreign", &[]);
+    let root = root(&scratch);
+    let second = cloned(&scratch);
+    let clone = Path::new(&second);
+    fs::write(clone.join("b.txt"), "b\n").expect("b.txt is written");
+    git_in(clone, &["add", "."]);
+    git_in(clone, &["commit", "-qm", "b"]);
+    assert_ne!(git_in(clone, &["rev-parse", "HEAD"]).trim(), revision);
+    let mut environ = isolated();
+    set(&mut environ, "GIT_DIR", clone.join(".git").into());
+    set(
+        &mut environ,
+        "GIT_INDEX_FILE",
+        clone.join(".git/index").into(),
+    );
+    let git = sampler(&environ);
+    assert_eq!(
+        tree_state_in(&root, &git).expect("the tree samples"),
+        (Some(revision.clone()), true)
+    );
+    assert_eq!(
+        git_revision_in(&root, &git).expect("the lookup runs"),
+        Some(revision)
+    );
+}
+
+/// `git --work-tree=. status` reports a clean tree because `below/a.txt` matches the parent
+/// repository's tracked `a.txt`.
+#[test]
+fn a_top_below_its_repository_s_top_level_samples_no_revision_and_leaves_the_index_above_it() {
+    let (scratch, revision) = repository("kani-run-below", &[]);
+    let root = root(&scratch);
+    let below = root.join("below");
+    fs::create_dir(&below).expect("the directory below is made");
+    fs::write(below.join("a.txt"), "a\n").expect("the copy is written");
+    let pinned = [&["--work-tree=."][..], &STATUS].concat();
+    assert_eq!(git_in(&below, &pinned), "");
+    assert_eq!(git_in(&below, &["rev-parse", "HEAD"]).trim(), revision);
+    let before = set_back(&root);
+    let environ = isolated();
+    let git = sampler(&environ);
+    refresh_in(&below, &git).expect("the refresh runs");
+    assert_eq!(
+        tree_state_in(&below, &git).expect("the tree samples"),
+        (None, false)
+    );
+    assert_eq!(
+        git_revision_in(&below, &git).expect("the lookup runs"),
+        None
+    );
+    assert_eq!(stamp(&root), before);
+}
+
+#[test]
+fn begin_records_a_changed_tree_for_an_edit_that_core_worktree_hides_behind_a_clean_clone() {
+    let lane = Lane::new("kani-run-begin-second");
+    let top = lane.top();
+    let second = cloned(&lane.scratch);
+    git_in(&top, &["config", "core.worktree", &second]);
+    fs::write(top.join("a.txt"), "edited\n").expect("a.txt is edited");
+    assert_eq!(git_in(&top, &STATUS), "");
+    lane.begin("1800");
+    let run = lane.run();
+    assert_eq!(member(&run, "clean").expect("clean"), &Value::Bool(false));
+    let revision = &lane.revision;
+    assert_eq!(
+        refused(check_provenance(
+            &Evidence::new(&lane.evidence()),
+            &run,
+            Some(revision)
+        )),
+        failed(&format!(
+            "kani-run.json records a tree whose tracked files differed from revision {revision}"
+        ))
+    );
+}
+
 #[test]
 fn a_checkout_on_an_unborn_branch_samples_no_revision() {
     let scratch = Scratch::new("kani-run-unborn");
