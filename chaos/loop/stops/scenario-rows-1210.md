@@ -760,6 +760,13 @@ words stay above because the answer is quoted whole, and nothing in this note or
 log rests on them: the remake they would have governed is not owed, so no push term is
 read from an answer the tree does not hold.
 
+Term (4) attaches a report to that closing: the head lead says in one line whether the
+push hook still refuses on the lines that remain at #2499's landing. #2499, the pull
+request of the remake, merged into `main` on 13 December 2026 at 07:12 UTC as
+`e52c9838623d`. This tree holds no such line. The report stays owed by the head lead,
+unless the delegate, whose answer it is, says that the closing of #2542 is not the
+closing term (4) names.
+
 The delegate's answers of 13 December 2026 stand
 where the other two readings and two provisional rulings of the maintainers stood. The
 answer of 04:50 UTC says that the twelve retirements stand under the corrected cause
