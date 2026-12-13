@@ -921,7 +921,7 @@ fn the_launcher_and_the_chaos_digests_take_the_same_pins_under_each_locale() {
     );
 }
 
-/// The `$0` guard confines the `BASH_ENV` state changes to the launcher's shell.
+/// Each shell that reads `BASH_ENV` appends its `LC_ALL` declaration to `state`.
 #[test]
 fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
     let states: [(&str, &str, &str, bool); 4] = [
@@ -954,8 +954,7 @@ fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
                 let file = tree.at("startup.sh").display().to_string();
                 let mark = tree.at("state");
                 let startup = format!(
-                    "case $0 in\n*/scripts/tool.sh)\n  {commands}\n  declare -p LC_ALL > '{mark}'\n  \
-                     [[ a == A ]] && echo folds >> '{mark}'\n  ;;\nesac\n",
+                    "{commands}\ndeclare -p LC_ALL >> '{mark}'\n[[ a == A ]] && echo folds >> '{mark}'\n",
                     mark = mark.display()
                 );
                 fs::write(&file, startup).expect("the startup file is written");
@@ -974,7 +973,7 @@ fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
                 assert_eq!(
                     fs::read_to_string(&mark).expect("the startup file's record reads"),
                     recorded,
-                    "{case}: the state the startup file leaves in the launcher's shell"
+                    "{case}: one shell, the launcher's, read the startup file and holds its state"
                 );
                 if builds {
                     ran(&case, &output, 2);
