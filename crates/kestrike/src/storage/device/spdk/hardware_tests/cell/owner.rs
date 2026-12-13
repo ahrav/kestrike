@@ -2194,19 +2194,35 @@ fn retirement_names(dir: &Path, name: &str, mounted: Mounted<'_>) -> Result<bool
     }
 }
 
-/// The trailing newline marks the end of the `RETIRING` identity line.
+/// A `RETIRING` line contains the inode (`u64`), one space, the birth time (`u128`), and a newline. Both numbers use canonical unsigned decimal notation.
 ///
 /// # Errors
 ///
-/// `retirement` returns `Cut` on a read error or a missing trailing newline. An unterminated `RETIRING` record leaves the store identity unresolved.
+/// `retirement` returns `Cut` on a read error or a record that [`identity_line`] refuses. Such a record leaves the store identity unresolved.
 fn retirement(dir: &Path) -> Result<Option<String>, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     match state::read(dir, RETIRING).map_err(failed)? {
-        Some(marker) if !marker.ends_with('\n') => {
-            Err(Cut::new("the retirement marker ends ahead of its newline"))
+        Some(marker) if !identity_line(&marker) => {
+            Err(Cut::new("the retirement marker is not one identity line"))
         }
         marker => Ok(marker),
     }
+}
+
+fn identity_line(marker: &str) -> bool {
+    let decimal = |field: &str| {
+        let digits = !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+        digits && (field == "0" || !field.starts_with('0'))
+    };
+    let fields = marker
+        .strip_suffix('\n')
+        .and_then(|line| line.split_once(' '));
+    fields.is_some_and(|(inode, born)| {
+        decimal(inode)
+            && decimal(born)
+            && inode.parse::<u64>().is_ok()
+            && born.parse::<u128>().is_ok()
+    })
 }
 
 /// `names` returns `Some(true)` when `marker` is the identity of the directory at `name` in `dir`, `Some(false)` for a directory of another identity there, and `None` where no entry stands there. The directory must stand on the device of `dir` and be no mount point: an [`identity`] line tells two directories apart on one device alone, and a mount at `name` covers the entry that the marker may name. A refusal of an entry that is no directory, that stands on another device or is a mount point names the entry as `what`; a read that fails reports `soak-store` with the error's kind.

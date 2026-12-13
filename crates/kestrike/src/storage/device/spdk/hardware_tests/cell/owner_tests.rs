@@ -4233,16 +4233,17 @@ fn a_retirement_marker_names_its_directory_by_its_birth_time_too() {
         .unwrap()
         .as_nanos();
     let (device, inode) = (meta.dev(), meta.ino());
+    let malformed = "the retirement marker is not one identity line";
     let markers = [
-        format!("{inode}\n"),
-        format!("{device} {inode}\n"),
-        format!("{inode} {}\n", born + 1),
-        format!("{device} {inode} {born}\n"),
+        (format!("{inode}\n"), malformed),
+        (format!("{device} {inode}\n"), foreign),
+        (format!("{inode} {}\n", born + 1), foreign),
+        (format!("{device} {inode} {born}\n"), malformed),
     ];
-    for marker in markers {
+    for (marker, refusal) in markers {
         state::publish(&scratch.anchored(), RETIRING, marker.as_bytes()).unwrap();
         let cut = remove_store_with(dir, &free).unwrap_err();
-        assert_eq!(cut.what, foreign, "{marker:?}");
+        assert_eq!(cut.what, refusal, "{marker:?}");
         let kept = std::fs::read(removed.join("watermark")).unwrap();
         assert_eq!(kept, b"kept", "{marker:?}");
     }
@@ -6270,37 +6271,67 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_liv
 }
 
 #[test]
-fn a_retirement_marker_that_ends_ahead_of_its_newline_is_a_cut_for_each_of_its_readers() {
-    let short_marker = Cut::new("the retirement marker ends ahead of its newline");
+fn a_retirement_marker_that_is_not_one_identity_line_is_a_cut_for_each_of_its_readers() {
+    let refused = Cut::new("the retirement marker is not one identity line");
     let scratch = Scratch::new();
     let dir = scratch.path();
     let store = dir.join(crate::soak::STORE_DIR);
     store_at(&store, b"the condemned store");
     let line = identity_of(&store);
     let short = line.strip_suffix('\n').expect("an identity line's newline");
-    state::publish(dir, RETIRING, short.as_bytes()).unwrap();
+    let (inode, born) = short
+        .split_once(' ')
+        .expect("an identity line's two fields");
+    let markers = [
+        ("no newline", short.to_owned()),
+        ("a second line", format!("{line}{line}")),
+        ("a line of another store behind it", format!("{line}1 2\n")),
+        ("an empty line behind it", format!("{line}\n")),
+        ("a third field", format!("{short} 3\n")),
+        ("two spaces", format!("{inode}  {born}\n")),
+        ("a space ahead of the newline", format!("{short} \n")),
+        ("one field", format!("{inode}\n")),
+        ("a leading zero", format!("0{inode} {born}\n")),
+        ("a sign", format!("+{inode} {born}\n")),
+        ("a letter in the birth time", format!("{inode} {born}x\n")),
+        (
+            "an inode number above u64",
+            format!("18446744073709551616 {born}\n"),
+        ),
+        ("a carriage return", format!("{short}\r\n")),
+        ("no text", String::new()),
+    ];
     type Read = fn(&std::path::Path) -> Result<bool, Cut>;
     let reads: [(&str, Read); 3] = [
         ("the read-only check", owner::condemned),
         ("the draw's read", owner::condemned_at_draw),
         ("the named draw's read", owner::condemned_at_named_draw),
     ];
-    for (reader, read) in reads {
-        assert_eq!(read(dir), Err(short_marker.clone()), "{reader}");
-    }
-    assert_eq!(owner::remove_store(dir), Err(short_marker.clone()));
-    assert_eq!(state::read(dir, RETIRING).unwrap().as_deref(), Some(short));
-    assert_eq!(identity_of(&store), line, "the store stands as it stood");
-
     let bare = Scratch::new();
-    state::publish(bare.path(), RETIRING, short.as_bytes()).unwrap();
-    assert_eq!(
-        owner::condemned_at_draw(bare.path()),
-        Err(short_marker.clone()),
-        "no store at the live name"
-    );
-    let kept = state::read(bare.path(), RETIRING).unwrap();
-    assert_eq!(kept.as_deref(), Some(short), "the short marker stays");
+    for (row, marker) in &markers {
+        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        for (reader, read) in reads {
+            assert_eq!(read(dir), Err(refused.clone()), "{row}: {reader}");
+        }
+        assert_eq!(owner::remove_store(dir), Err(refused.clone()), "{row}");
+        let stands = state::read(dir, RETIRING).unwrap();
+        assert_eq!(stands.as_deref(), Some(marker.as_str()), "{row}");
+        assert_eq!(identity_of(&store), line, "{row}: the store stands");
+
+        state::publish(bare.path(), RETIRING, marker.as_bytes()).unwrap();
+        let read = owner::condemned_at_draw(bare.path());
+        assert_eq!(
+            read,
+            Err(refused.clone()),
+            "{row}: no store at the live name"
+        );
+        let kept = state::read(bare.path(), RETIRING).unwrap();
+        assert_eq!(
+            kept.as_deref(),
+            Some(marker.as_str()),
+            "{row}: the marker stays"
+        );
+    }
 
     state::publish(dir, RETIRING, line.as_bytes()).unwrap();
     assert_eq!(owner::condemned_at_draw(dir), Ok(true), "the whole line");
