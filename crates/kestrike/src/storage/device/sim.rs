@@ -202,6 +202,8 @@ pub(crate) struct Damage {
 pub(crate) enum Unwind {
     Submit,
     Pick,
+    /// The loss query ([`Disk::lost`]), which the device counts before it unwinds.
+    LossQuery,
 }
 
 /// How the device answers a quiesce request.
@@ -606,7 +608,6 @@ struct Core {
     footprint: Footprint,
     /// The next driver call of this kind unwinds.
     unwind: Option<Unwind>,
-    unwind_loss_query: bool,
     halted: bool,
     gone: bool,
     latch: bool,
@@ -899,7 +900,6 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         injected: 0,
         footprint,
         unwind: None,
-        unwind_loss_query: false,
         halted: false,
         gone: false,
         latch: false,
@@ -1959,10 +1959,7 @@ unsafe impl Disk for SimDisk {
     fn lost(&self) -> bool {
         let mut core = self.0.borrow_mut();
         core.loss_queries += 1;
-        if std::mem::take(&mut core.unwind_loss_query) {
-            drop(core);
-            std::panic::resume_unwind(Box::new("the driver's loss query unwound"));
-        }
+        core.unwind_at(Unwind::LossQuery);
         core.gone
     }
 
@@ -2560,10 +2557,6 @@ impl SimControl {
     pub(crate) fn refuse_next(&self, refusal: SubmitRefusal) {
         self.try_refuse_next(refusal)
             .unwrap_or_else(|refusal| self.panic(refusal));
-    }
-
-    pub(crate) fn unwind_next_loss_query(&self) {
-        self.0.borrow_mut().unwind_loss_query = true;
     }
 
     /// Makes the next driver call of kind `at` unwind; `None` disarms a scripted unwind.

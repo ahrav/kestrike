@@ -8,7 +8,7 @@ use super::super::placement::NodeMask;
 use super::super::test_platform::{Log, Op, TestPlatform};
 use super::custody::GENERATION_MAX;
 use super::sim::{
-    Fault, Injection, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, sim,
+    Fault, Injection, Mode, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
 use super::{
     Admission, Buffer, BufferArena, BufferConfig, CommandTable, CommandToken, Completion,
@@ -2227,7 +2227,7 @@ fn a_loss_recorded_in_the_admission_behind_an_accepted_submit_stands_through_a_p
         let (mut table, control) = table(&arena, 47);
         control.set_quiesce(QuiesceMode::Reset);
         if lost {
-            control.unwind_next_loss_query();
+            control.latch_gone_at_accept();
         }
         let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
         let token = table
@@ -2240,14 +2240,11 @@ fn a_loss_recorded_in_the_admission_behind_an_accepted_submit_stands_through_a_p
             Admission::Open
         };
         assert_eq!(
-            (
-                table.report().admission,
-                table.recorded_loss(),
-                control.gone()
-            ),
-            (admission, lost, false),
-            "premise: lost {lost}: the accepted submit's loss query unwound once, and the device reports no loss"
+            (table.report().admission, table.recorded_loss()),
+            (admission, lost),
+            "premise: lost {lost}: the accepted submit's loss query relayed the loss its driver latched into the admission"
         );
+        let queries = control.loss_queries();
         let mut out = Vec::with_capacity(4);
         let progress = table.quiesce(&mut out);
         assert!(
@@ -2259,6 +2256,11 @@ fn a_loss_recorded_in_the_admission_behind_an_accepted_submit_stands_through_a_p
                 ) if *ended == token
             ),
             "premise: lost {lost}: the driver proved its stop with the read outstanding: {progress:?} {out:?}"
+        );
+        assert_eq!(
+            control.loss_queries() - queries,
+            2 * usize::from(!lost),
+            "premise: lost {lost}: the quiesce of a table that recorded its loss asks the driver nothing"
         );
         assert_eq!(
             (
@@ -2586,14 +2588,15 @@ fn a_closed_table_records_a_loss_its_quiesce_reads_with_no_room_for_a_pick() {
     }
 }
 
+/// A loss query that unwinds behind a submit the driver accepted, or behind a pick, leaves the call by its unwind with the loss recorded and custody whole: the accepted command keeps its record, and the completions the pick pushed are in the output.
 #[test]
-fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_reads_as_a_loss_and_keeps_the_command()
+fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_records_the_loss_keeps_custody_and_unwinds_to_the_caller()
  {
     for site in [Relay::Submit, Relay::Pick, Relay::EmptyPick] {
         let (arena, _log) = arena();
         let (mut table, control) = table(&arena, 46);
         if site == Relay::Submit {
-            control.unwind_next_loss_query();
+            control.unwind_next(Some(Unwind::LossQuery));
         }
         let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
         let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2601,10 +2604,15 @@ fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_reads_as_a_loss
                 .submit_read(buffer, block(0))
                 .map_err(|rejected| rejected.refusal)
         }));
-        let token = submitted
-            .unwrap_or_else(|_| panic!("{site:?}: the submit unwound behind the driver's accept"))
-            .expect("the driver accepts the read");
         let submit_lost = site == Relay::Submit;
+        assert_eq!(
+            submitted.is_err(),
+            submit_lost,
+            "{site:?}: the submit unwinds where the loss query behind the driver's accept does"
+        );
+        let token = submitted
+            .ok()
+            .map(|token| token.expect("the driver accepts the read"));
         let at_submit = if submit_lost {
             Admission::Lost
         } else {
@@ -2612,9 +2620,9 @@ fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_reads_as_a_loss
         };
         let report = table.report();
         assert_eq!(
-            (report.admission, report.pending),
-            (at_submit, 1),
-            "{site:?}: the admission behind the accepted submit, and its record"
+            (report.admission, report.pending, table.recorded_loss()),
+            (at_submit, 1, submit_lost),
+            "{site:?}: the admission behind the accepted submit, its record and the recorded loss"
         );
         if submit_lost {
             let calls = control.driver_calls();
@@ -2624,27 +2632,37 @@ fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_reads_as_a_loss
             assert_eq!(control.driver_calls(), calls, "{site:?}: no driver call");
             drop(next);
         }
+        let mut out = Vec::with_capacity(4);
         if site == Relay::EmptyPick {
-            control.unwind_next_loss_query();
+            control.unwind_next(Some(Unwind::LossQuery));
             let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                events(&mut table, 4).len()
+                table.poll(&mut out);
             }));
-            assert_eq!(picked.ok(), Some(0), "{site:?}: the empty pick returns");
             assert!(
-                table.lost() && table.report().admission == Admission::Lost,
-                "{site:?}: the unwound query reads as a reported loss"
+                picked.is_err() && out.is_empty(),
+                "{site:?}: the empty poll unwinds where its loss query does: {out:?}"
+            );
+            assert!(
+                table.recorded_loss() && table.report().admission == Admission::Lost,
+                "{site:?}: the unwound query is recorded as a loss"
             );
         }
         control.tick(64);
         if site == Relay::Pick {
-            control.unwind_next_loss_query();
+            control.unwind_next(Some(Unwind::LossQuery));
         }
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| events(&mut table, 4)));
-        let out =
-            out.unwrap_or_else(|_| panic!("{site:?}: the pick unwound behind its completions"));
+        let queries = control.loss_queries();
+        let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.poll(&mut out);
+        }));
+        assert_eq!(
+            (picked.is_err(), control.loss_queries() - queries),
+            (site == Relay::Pick, usize::from(site == Relay::Pick)),
+            "{site:?}: the delivering poll unwinds where its loss query does, and a table that recorded its loss asks nothing"
+        );
         assert!(
-            matches!(out.as_slice(), [Terminal::Read { token: read, .. }] if *read == token),
-            "{site:?}: the accepted command ends by its own terminal, once: {out:?}"
+            matches!(out.as_slice(), [Terminal::Read { token: read, .. }] if token.is_none_or(|token| *read == token)),
+            "{site:?}: the accepted command ends by its own terminal, once, in the poll whose query unwound: {out:?}"
         );
         assert!(
             events(&mut table, 4).is_empty(),
@@ -2652,7 +2670,7 @@ fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_reads_as_a_loss
         );
         let report = table.report();
         assert_eq!(
-            (report.admission, report.pending, table.lost()),
+            (report.admission, report.pending, table.recorded_loss()),
             (Admission::Lost, 0, true),
             "{site:?}: the admission behind the delivering pick"
         );
@@ -2669,8 +2687,9 @@ fn a_loss_query_that_unwinds_behind_an_accepted_submit_or_a_pick_reads_as_a_loss
     }
 }
 
+/// The plain query stores nothing where it unwinds. A quiesce whose loss query unwinds records the loss beside the closed admission and unwinds ahead of its stop request, and the next quiesce asks the driver for the stop alone.
 #[test]
-fn a_loss_query_that_unwinds_in_a_quiesce_reads_as_a_loss_and_the_plain_query_unwinds_to_its_caller()
+fn a_loss_query_that_unwinds_in_a_quiesce_records_the_loss_and_unwinds_and_the_plain_query_stores_nothing()
  {
     let (arena, _log) = arena();
     let (mut table, control) = table(&arena, 47);
@@ -2679,7 +2698,7 @@ fn a_loss_query_that_unwinds_in_a_quiesce_reads_as_a_loss_and_the_plain_query_un
         table.submit_read(buffer, block(0)).is_ok(),
         "the driver accepts the read"
     );
-    control.unwind_next_loss_query();
+    control.unwind_next(Some(Unwind::LossQuery));
     let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.lost()));
     assert!(asked.is_err(), "the plain query unwinds into its caller");
     let report = table.report();
@@ -2689,25 +2708,40 @@ fn a_loss_query_that_unwinds_in_a_quiesce_reads_as_a_loss_and_the_plain_query_un
         "the unwound plain query stored nothing"
     );
     table.close();
-    control.unwind_next_loss_query();
+    control.unwind_next(Some(Unwind::LossQuery));
     let mut full = Vec::with_capacity(0);
     let progress =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| table.quiesce(&mut full)));
     assert!(
-        matches!(progress, Ok(QuiesceProgress::Draining { outstanding: 1 })),
-        "the quiesce returns behind its unwound loss query: {progress:?}"
+        progress.is_err(),
+        "the quiesce unwinds where its loss query does: {progress:?}"
     );
     assert_eq!(
-        (table.lost(), table.report().admission),
-        (true, Admission::Closed),
-        "the unwound query is recorded as a reported loss, apart from the closed admission"
+        (
+            table.recorded_loss(),
+            table.report().admission,
+            table.report().pending
+        ),
+        (true, Admission::Closed, 1),
+        "the unwound query is recorded as a loss, apart from the closed admission, with the command in its record"
+    );
+    let queries = control.loss_queries();
+    let progress = table.quiesce(&mut full);
+    assert!(
+        matches!(progress, QuiesceProgress::Draining { outstanding: 1 }),
+        "the next quiesce requests the stop: {progress:?}"
+    );
+    assert_eq!(
+        control.loss_queries(),
+        queries,
+        "a table that recorded its loss asks the driver for no loss in its quiesce"
     );
     stop(&mut table, &control);
     drop((full, table));
     assert!(arena.release().is_ok());
 }
 
-/// The table asks its driver for a device loss once behind each pick and once behind each accepted submit, and the record those queries fill answers with no driver call.
+/// The table asks its driver for a device loss once behind each pick and once behind each accepted submit, and the record those queries fill answers with no driver call. Once the record holds a loss, a poll asks the driver nothing.
 #[test]
 fn a_poll_and_an_accepted_submit_each_query_the_driver_s_loss_once_and_the_record_queries_nothing()
 {
@@ -2785,10 +2819,21 @@ fn a_poll_and_an_accepted_submit_each_query_the_driver_s_loss_once_and_the_recor
     );
     assert_eq!(
         control.loss_queries(),
-        6,
-        "a lost table's poll queries once"
+        5,
+        "the delivering poll of a table that recorded its loss queries nothing"
+    );
+    drop(out);
+    assert!(
+        events(&mut table, 4).is_empty(),
+        "nothing is left to deliver"
+    );
+    assert!(table.lost(), "the plain query answers from the record");
+    assert_eq!(
+        control.loss_queries(),
+        5,
+        "an empty poll and the plain query of a table that recorded its loss query nothing"
     );
     conserved(&table, &arena);
-    drop((out, table));
+    drop(table);
     assert!(arena.release().is_ok());
 }

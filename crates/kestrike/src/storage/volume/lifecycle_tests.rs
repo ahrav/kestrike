@@ -651,9 +651,10 @@ fn a_driver_that_unwinds_in_a_tick_loses_the_volume_and_its_read_ends_once() {
             progress = volume.close();
         }
         // After the unwound pick the read's own command returned, so nothing is outstanding.
-        let proof = match at {
-            Unwind::Pick => Quiesced::AllReturned,
-            Unwind::Submit => Quiesced::DeviceStopped,
+        let proof = if at == Unwind::Submit {
+            Quiesced::DeviceStopped
+        } else {
+            Quiesced::AllReturned
         };
         assert_eq!(progress, QuiesceProgress::Quiesced(proof), "{at:?}");
         assert_eq!(ended, [(op, ReadStatus::Lost)], "{at:?}");

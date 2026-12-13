@@ -1232,9 +1232,17 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.attach_facts()
     }
 
+    /// The driver's answer to [`Disk::lost`], asked inside an unwind boundary behind a submit the driver accepted and ahead of a quiesce's stop request.
+    /// A query that unwinds records a loss and then resumes its unwind into the table's caller: the accepted command is already in its record, so the unwind leaves custody whole and every later call reads the table lost.
     #[inline]
-    fn reported_loss(&self) -> bool {
-        contain(|| self.disk.lost()).unwrap_or(true)
+    fn reported_loss(&mut self) -> bool {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.disk.lost())) {
+            Ok(lost) => lost,
+            Err(payload) => {
+                self.record_loss();
+                std::panic::resume_unwind(payload)
+            }
+        }
     }
 
     /// `lost()` returns `true` when `self.gone` is set, admission is `Lost`, or admission is `Open` and the driver reports device loss.
@@ -1286,12 +1294,15 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if !self.scratch.is_empty() {
             self.scratch.clear();
         }
+        let recorded = self.recorded_loss();
         let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.disk
                 .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+            // The one query of the driver's loss in a poll, inside the pick's unwind boundary. A table that recorded its loss answers from the record and asks the driver nothing.
+            !recorded && self.disk.lost()
         }));
-        // The one query of the driver's loss in a poll. `gone` is set only on a table whose admission left `Open`, so a poll that reads no loss has nothing to relay and stores nothing.
-        if picked.is_err() || self.reported_loss() {
+        // `gone` is set only on a table whose admission left `Open`, so a poll that reads no loss has nothing to relay and stores nothing. A pick or a loss query that unwound records a loss.
+        if !matches!(picked, Ok(false)) {
             self.record_loss();
         }
         let report = if self.scratch.is_empty() {
@@ -1497,7 +1508,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             if self.pending() + self.abandoned == 0 {
                 return QuiesceProgress::Quiesced(Quiesced::AllReturned);
             }
-            self.gone |= self.reported_loss();
+            if !self.recorded_loss() {
+                self.gone = self.reported_loss();
+            }
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {
                     return QuiesceProgress::Draining {

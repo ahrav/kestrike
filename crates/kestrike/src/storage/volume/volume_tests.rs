@@ -1,6 +1,6 @@
 use super::super::config::{ConfigError, StorageConfig};
 use super::super::device::sim::{
-    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm,
+    Event, Fault, Mode, Origin, QuiesceMode, SimConfig, SimControl, SimDisk, StatusForm, Unwind,
 };
 use super::super::device::{
     BufferArena, BufferConfig, CommandToken, Completion, DeviceStatus, IO_UNIT, Operation,
@@ -1347,10 +1347,11 @@ fn an_output_with_fewer_than_two_spare_slots_takes_no_terminal() {
     assert_eq!(delivered.status, ReadStatus::Complete);
 }
 
-/// A turn queries the driver's loss once for each of its table polls and once for each submit the driver accepts; a call whose output leaves no room for a poll asks the driver once itself, and a read's admission asks once.
-/// Every other loss check of the turn reads the table's record.
+/// A turn queries the driver's loss once for each of its table polls and once for each submit the driver accepts, a read's and a write's alike; a call whose output leaves no room for a poll asks the driver once itself, a read's admission asks once and a write's asks nothing.
+/// Every other loss check of the turn reads the table's record, and once that record holds a loss a turn asks the driver nothing.
 #[test]
-fn a_hit_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_submit() {
+fn a_read_s_and_a_write_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_submit_and_a_lost_volume_s_turns_never()
+ {
     let storage = storage(2);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -1409,6 +1410,56 @@ fn a_hit_s_turns_query_the_driver_s_loss_once_for_each_poll_and_each_accepted_su
         since(&control).1 > 0,
         "premise: the driver accepted the read's command"
     );
+
+    let (_reservation, set) = write_set(&storage, &mut volume, 1);
+    let (asked, accepted) = since(&control);
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    buffer.bytes_mut().fill(0x5a);
+    assert!(
+        write(&mut volume, set, buffer, 0).is_ok(),
+        "the driver accepts the write"
+    );
+    assert_eq!(
+        since(&control),
+        (asked + 1, accepted + 1),
+        "a write's admission asks nothing, and its accepted submit asks once"
+    );
+    let mut turns = 0;
+    while !volume.write_progress(set).expect("live").is_ready() && turns < 16 {
+        control.tick(64);
+        volume.poll_terminals(0, &out);
+        let _ = volume.poll_storage_prepared(0, &mut out);
+        turns += 1;
+        assert_eq!(
+            since(&control),
+            (asked + 1 + 2 * turns, accepted + 1),
+            "write turn {turns}: one query for each of its two polls"
+        );
+    }
+    assert!(
+        volume.write_progress(set).expect("live").is_ready() && out.is_empty(),
+        "premise: the write completed within its turns"
+    );
+    volume.end_fill(set);
+
+    control.set_gone();
+    let asked = control.loss_queries();
+    for turn in 1..=3 {
+        control.tick(64);
+        volume.poll_terminals(0, &out);
+        let _ = volume.poll_storage_prepared(0, &mut out);
+        assert_eq!(
+            control.loss_queries() - asked,
+            1,
+            "lost turn {turn}: the first poll behind the loss asks once and records it, and every later poll and check reads the record"
+        );
+        assert!(volume.is_lost(), "lost turn {turn}");
+    }
+    assert_eq!(
+        control.loss_queries() - asked,
+        1,
+        "the shared query of a lost volume asks the driver nothing"
+    );
 }
 
 #[test]
@@ -1429,7 +1480,7 @@ fn a_start_of_call_loss_query_that_unwinds_with_no_room_for_a_poll_leaves_the_vo
             let ready = volume.readiness();
             let mut narrow = Vec::with_capacity(1);
             if unwinds {
-                control.unwind_next_loss_query();
+                control.unwind_next(Some(Unwind::LossQuery));
             }
             let queries = control.loss_queries();
             let call = std::panic::AssertUnwindSafe(|| match entry {
