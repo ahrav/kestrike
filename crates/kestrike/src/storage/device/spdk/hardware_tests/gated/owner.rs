@@ -233,6 +233,7 @@ pub(crate) struct Gated<'g> {
     pub(crate) clock_us: &'g dyn Fn() -> Option<u64>,
     pub(crate) timed: &'g dyn Fn() -> bool,
     pub(crate) publish: &'g Publisher<'g>,
+    pub(crate) launch: Option<String>,
 }
 
 #[derive(Debug)]
@@ -381,6 +382,7 @@ struct Scope<'d> {
     cycle: u64,
     ordinal: u64,
     publish: &'d Publisher<'d>,
+    launch: Option<String>,
     kept: [AtomicBool; 2],
     unsettled: AtomicBool,
 }
@@ -446,7 +448,7 @@ impl Scope<'_> {
     }
 
     fn line(&self, open: Opened, code: &str, session: Option<(u64, u64)>) -> String {
-        let value = json!({
+        let mut value = json!({
             "open": open.word(),
             "reason_code": code,
             "format_version": crate::storage::recovery::BLOCK_VERSION,
@@ -461,6 +463,9 @@ impl Scope<'_> {
             "cycle": self.cycle,
             "ordinal": self.ordinal,
         });
+        if let Some(launch) = &self.launch {
+            value["launch"] = launch.clone().into();
+        }
         format!("{value}\n")
     }
 
@@ -585,6 +590,7 @@ where
         cycle,
         ordinal: gated.ordinal,
         publish: gated.publish,
+        launch: gated.launch.clone(),
         kept: [AtomicBool::new(false), AtomicBool::new(false)],
         unsettled: AtomicBool::new(false),
     };

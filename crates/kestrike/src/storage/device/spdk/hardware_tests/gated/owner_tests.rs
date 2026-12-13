@@ -275,6 +275,7 @@ where
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
                 publish: run.publish,
+                launch: None,
             },
         );
         done.store(true, Ordering::Release);
