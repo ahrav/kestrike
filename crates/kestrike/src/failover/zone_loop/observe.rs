@@ -922,10 +922,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// One pass of the restart read of ATTACH-DEBT (`zone_loop::plan`): the records of each shard that `view`'s
-    /// directory omits and that an unsettled volume's record names beside one attach event, read as
-    /// [`Self::shard_records`] reads a listed shard's, with whether the pass left every volume settled. `None`
-    /// when `view` holds no volume listing.
+    /// One pass of the restart read of ATTACH-DEBT (`zone_loop::plan`). `None` when `view` holds no volume
+    /// listing.
     ///
     /// The pass rests on the zone's volume listing and on the shard a volume record names. Its volumes are the
     /// listed ones whose row states a layout, as the row of a created replacement does ahead of its attach
@@ -934,9 +932,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// no record, or a record that selects no shard: one that names none, or holds no single attach event
     /// `reconcile::unused` admits. A record that selects a shard settles its volume once the shard's records
     /// read: in `view` for a shard the directory lists, and by this pass, once a pass and at most five reads,
-    /// for a shard it omits. A read that fails, bytes that do not decode and a shard whose records are unread
-    /// leave the volume for the next pass.
-    pub(super) fn omitted(&mut self, view: &ZoneView) -> Option<(Vec<ShardView>, bool)> {
+    /// for a shard it omits. While those records are unread, the volume stays unsettled and the pass names it
+    /// in [`Pass::named`]. A volume record that fails to read or does not decode leaves its volume unsettled
+    /// and clears [`Pass::whole`].
+    pub(super) fn omitted(&mut self, view: &ZoneView) -> Option<Pass> {
         let listed = view.volumes.as_ref().ok()?;
         let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
         let (named, retired) = Lookup::named(read, |_| true);
@@ -946,23 +945,25 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|volume| !named.contains(volume) && !retired.contains(volume))
             .filter(|volume| !self.survey.settled.contains(volume))
             .collect();
-        let mut omitted: Vec<ShardView> = Vec::new();
-        let mut whole = true;
+        let mut pass = Pass {
+            omitted: Vec::new(),
+            named: Vec::new(),
+            whole: true,
+        };
         for volume in due {
             let held = present(self.reconciler.read::<VolumeRecord>(Key::Volume(volume)));
-            let selected =
-                held.map(|held| held.and_then(|held| held.shard.filter(|_| attached(&held))));
-            let settled = match selected {
-                Ok(None) => true,
-                Ok(Some(shard)) => self.surveyed(view, shard, &mut omitted),
-                Err(_) => false,
-            };
-            if settled {
-                self.survey.settled.insert(volume);
+            let selected = held.map(|held| held.and_then(|held| held.shard.zip(debtor(&held))));
+            match selected {
+                Ok(Some((shard, host))) if !self.surveyed(view, shard, &mut pass.omitted) => {
+                    pass.named.push((volume, (shard, host)));
+                }
+                Ok(_) => {
+                    self.survey.settled.insert(volume);
+                }
+                Err(_) => pass.whole = false,
             }
-            whole &= settled;
         }
-        Some((omitted, whole))
+        Some(pass)
     }
 
     /// Whether `shard`'s records are read: in `view` for a shard the directory lists, and in `omitted` for any
@@ -981,8 +982,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 }
 
-/// Whether `held` holds one attach event `reconcile::unused` admits under that event's host, the record of a
-/// volume whose attachment can owe a slot (ATTACH-DEBT in `zone_loop::plan`).
-fn attached(held: &VolumeRecord) -> bool {
-    (held.events.first()).is_some_and(|event| unused(held, event.host))
+/// The result of one pass of the restart read (ATTACH-DEBT, Restart in `zone_loop::plan`).
+pub(super) struct Pass {
+    /// The records the pass read for shards the directory omits.
+    pub(super) omitted: Vec<ShardView>,
+    /// Each unsettled volume whose record selects a shard with unread records: the volume, that shard and the
+    /// host of the record's attach event.
+    pub(super) named: Vec<(VolumeId, (Shard, Host))>,
+    /// True when every volume record read of the pass returns a decoded record or a confirmed absence.
+    pub(super) whole: bool,
+}
+
+/// The host of `held`'s one attach event, where `reconcile::unused` admits the record under that host. A debt
+/// of the volume charges that host (ATTACH-DEBT in `zone_loop::plan`).
+pub(super) fn debtor(held: &VolumeRecord) -> Option<Host> {
+    let host = held.events.first()?.host;
+    unused(held, host).then_some(host)
 }

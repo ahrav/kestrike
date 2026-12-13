@@ -183,7 +183,9 @@
 //!   Start: a debt starts when this loop writes an attach record, at the write of `ZoneLoop::record_replacement`
 //!   that returns `Ok`, and when a survey reads a pending receipt whose created volume's record
 //!   `reconcile::unused` admits under the host of its one attach event: each survey reads the receipts of the
-//!   shards the directory lists (`Debts::observe`), and a new loop's restart read those of the shards it omits
+//!   shards the directory lists (`Debts::observe`), and a new loop's restart read those of the shards it omits.
+//!   A pass of that read also starts the debt of a volume from the volume's record alone, on the host of the
+//!   record's one attach event, while the records of the shard that record names are unread
 //!   (Restart). Nothing else starts one. One attach record starts one debt: an ended debt's entry stays in the
 //!   memory while a survey reads the record so, or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
@@ -216,13 +218,15 @@
 //!   reads and selects no shard: an absent record, one that names no shard, or one without a single attach
 //!   event `reconcile::unused` admits. A record that selects a shard settles its volume once that shard's
 //!   records read: by the survey for a shard the directory lists, and by the pass for one it omits, as a
-//!   survey reads a listed shard's. A read that fails or does not decode leaves the volume for the next pass.
+//!   survey reads a listed shard's. While the shard's records are unread, the pass starts the volume's debt on
+//!   the host of the record's attach event, and the volume stays unsettled. A volume record that fails to read
+//!   or does not decode leaves the volume unsettled.
 //!   The pass judges an omitted shard's records as a survey judges a listed shard's: a debt whose volume the
-//!   pending receipt no longer names ends, and a debt the records start is dated to the loop's first survey,
-//!   so its bound counts from the restart. While the read is owed, every host owes every slot
+//!   pending receipt no longer names ends. The pass dates each debt it starts to the loop's first survey,
+//!   so the bound counts from the restart. While the read is owed, every host owes every slot
 //!   (`Debts::unread`): the plan gives a replacement with no attach event no host and admits no standby that
-//!   needs a new attach. The read is owed before the loop's first pass and while its last pass left a volume
-//!   unsettled, and no longer than `debt_max_us` after the loop's first survey, when a debt of the restart
+//!   needs a new attach. The read is owed before the loop's first pass and while its last pass left a volume's
+//!   record unread, and no longer than `debt_max_us` after the loop's first survey, when a debt of the restart
 //!   would charge nothing. A pass costs one store read for each unsettled volume and at most five for each
 //!   omitted shard those select: its shard record, its active volume's record, its spare's record where it
 //!   names one, its receipt, and the record of the receipt's created volume where the shard record names
@@ -259,7 +263,7 @@ use std::sync::Arc;
 use crate::failover::arbiter::QUORUM_MIN;
 use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt, Request};
-use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable, unused};
+use crate::failover::reconcile::{end_binds, end_ready, relist_ready, reservable};
 use crate::failover::records::{
     EventKind, Host, LayoutRefusal, MAX_ATTACHED, MIN_ERA, Reach, RecordedPair, ShardRecord,
     VolumeId, VolumeRecord, VolumeState,
@@ -279,6 +283,7 @@ use crate::failover::zone_loop::directory::{
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run};
 use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
+    debtor,
 };
 use crate::failover::zone_loop::replace::Unissued;
 use crate::failover::zone_loop::sources::{
@@ -2209,8 +2214,7 @@ pub(crate) fn inert(records: &ShardRecords, host: Host) -> bool {
 fn recorded(held: &ShardView) -> Option<(VolumeId, Host)> {
     let read = held.records.as_ref().ok()?.as_ref()?;
     let made = created(read, made(read)?)?;
-    let host = made.events.first()?.host;
-    unused(made, host).then_some((made.volume, host))
+    debtor(made).map(|host| (made.volume, host))
 }
 
 /// A row of `volume` that lists `instance` shows the attachment, whatever else the volume's rows hold. A whole
@@ -2741,7 +2745,7 @@ pub(crate) struct Memory {
     /// ATTACH-DEBT, Restart: the listed volumes an earlier pass of the restart read settled, until `debt_max_us`
     /// after the loop's first survey.
     pub(super) settled: BTreeSet<VolumeId>,
-    /// ATTACH-DEBT, Restart: the loop's last pass of the restart read left every volume settled.
+    /// ATTACH-DEBT, Restart: `Pass::whole` of the loop's last pass of the restart read.
     recalled: bool,
 }
 
@@ -2874,17 +2878,22 @@ impl Memory {
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// One survey's part of the restart read of ATTACH-DEBT. A survey less than `debt_max_us` after
     /// `started_us`, the loop's first survey, whose observation the store answered (`Observation::answered`)
-    /// makes one pass (`ZoneLoop::omitted`) and judges the records it read (`Debts::recall`), dating each debt
-    /// it starts to `started_us`. The read is owed (`Debts::unread`) until a pass leaves every volume settled,
-    /// and no longer than `debt_max_us` after `started_us`.
+    /// makes one pass (`ZoneLoop::omitted`). The survey judges the shard records the pass read
+    /// (`Debts::recall`) and starts the debt of each volume in `Pass::named`, with `started_us` as the start
+    /// of each debt. The read is owed (`Debts::unread`) until a pass returns `Pass::whole`, and no longer than
+    /// `debt_max_us` after `started_us`.
     fn recall(&mut self, observation: &Observation, (started_us, now_us): (u64, u64)) {
         let spent = now_us.saturating_sub(started_us) >= self.bounds.config().debt_max_us;
         let view = (observation.zone.as_ref().ok()).filter(|_| !spent && observation.answered);
-        if let Some((omitted, whole)) = view.and_then(|view| self.omitted(view)) {
-            for held in &omitted {
-                self.survey.debts.recall(held, started_us);
+        if let Some(pass) = view.and_then(|view| self.omitted(view)) {
+            let debts = &mut self.survey.debts;
+            for held in &pass.omitted {
+                debts.recall(held, started_us);
             }
-            self.survey.recalled = whole;
+            for &(volume, at) in &pass.named {
+                debts.owe(volume, at, started_us);
+            }
+            self.survey.recalled = pass.whole;
         }
         if spent {
             self.survey.settled.clear();

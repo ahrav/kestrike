@@ -81,10 +81,12 @@ each listed volume that carries a layout tag, that the tick read in no
 shard's records and that no earlier tick settled, and at most five for
 each shard the directory omits that such a volume's record names beside
 one attach event. A tick whose volumes are all settled adds none, and a
-volume whose read fails is read again on the next such tick. While a
-volume stays unsettled in that time, the plan gives no new attachment
-slot: a replacement with no attach event and a standby that needs a new
-attach wait. A tick that takes longer
+volume whose read fails, or whose shard's records are unread, is read
+again on the next such tick. While a volume's own record is unread in
+that time, the plan gives no new attachment slot: a replacement with no
+attach event and a standby that needs a new attach wait. While a volume's
+record reads and its shard's records are unread, the host named in that
+record's attach event owes one attachment slot. A tick that takes longer
 than `tick_us` is named on standard error with its duration, the same
 duration its `status.json` reads as `ended_us - observed_us` with
 `overran` true. A tick that starts more than two tick periods after the
