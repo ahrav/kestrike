@@ -841,6 +841,39 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 }
 
 #[test]
+fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_record() {
+    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
+    for (tool, ended) in [(125, 125), (143, 143), (124, 143), (1, 143)] {
+        let lane = Lane::new();
+        let launcher = lane.path("launcher.sh");
+        let standing = format!(
+            "trap 'exit {tool}' TERM\nkill -TERM \"$PPID\"\nwhile :; do sleep 0.05; done\n"
+        );
+        fs::write(&launcher, standing).expect("the stand-in launcher is written");
+        let text = format!(
+            "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}trap on_signal TERM INT\n\
+             deadline 600 sleep 600\n",
+            quoted_path(lane.dir()),
+            quoted_path(&launcher)
+        );
+        let ran = waited(
+            bash(&lane, &text),
+            Streams::Piped,
+            PAUSED,
+            "the stopped lane",
+        );
+        assert_eq!(
+            (ran.code, ran.stderr.as_str()),
+            (Some(ended), ""),
+            "a tool that exits {tool}"
+        );
+        assert_eq!(lane.read("exit.txt"), "143\n", "a tool that exits {tool}");
+        await_untracked(&lane, 0);
+        assert_eq!(tracked(&lane), Vec::new(), "a tool that exits {tool}");
+    }
+}
+
+#[test]
 fn a_stop_that_arrives_while_deadline_starts_the_tool_runs_once_child_names_the_tool() {
     if crate::rust_lane::tool::host().is_none() {
         return;

@@ -185,6 +185,7 @@ unset COPY_PID
 # outside the lane, and no command starts. The
 # tool ends inside its grace of 30 seconds and its reap of 10 seconds, which
 # bounds that wait. The handler waits only where its `kill` found the tool.
+# The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -194,7 +195,7 @@ unset COPY_PID
 # shows this shell under its own ID, the handler signals the tool only if the
 # tool's record names this shell as its parent.
 on_signal() {
-  local copier record
+  local copier record code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
@@ -208,17 +209,18 @@ on_signal() {
     if [ "${record%% *}" = "$BASHPID" ]; then
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$CHILD/stat" || true
-      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || true
+      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
     else
-      ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || true
+      ! kill "$CHILD" 2>/dev/null || wait "$CHILD" 2>/dev/null || code=$?
     fi
   fi
+  [ "$code" -eq 125 ] || code=143
   copier=${COPY_PID-}
   if [ -n "$copier" ]; then
     kill -KILL "$copier" 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
   fi
-  exit 143
+  exit "$code"
 }
 trap on_signal TERM INT
 

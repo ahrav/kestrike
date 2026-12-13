@@ -2536,7 +2536,9 @@ that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool 
 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
-where the `kill` found it. Each ends when the tool does: inside the limit, 30 seconds of grace and 10
+where the `kill` found it. The lane then exits 125 where that `wait` returned 125, the tool's code for
+a stop that did not complete, and 143 behind every other stop. `exit.txt` holds 143 in both, the
+record that a receipt reads as an interrupted run. Each ends when the tool does: inside the limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
 for each line the tool writes. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
