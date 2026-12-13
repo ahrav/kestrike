@@ -2416,15 +2416,18 @@ pub(crate) fn ready_confirmed(
 ) -> bool {
     let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
+    let line = ready_record(base, ordinal, workload_sha256);
     if let Err(error) = publish(within, &name, pending.as_bytes()) {
-        let removed = state::remove(within, &name);
+        // A failed `publish` can leave another writer's entry at `name`.
+        let claimed = |bytes: &[u8]| bytes == pending.as_bytes() || bytes == line.as_bytes();
+        let limit = pending.len().max(line.len());
+        let removed = state::remove_read(within, &name, limit, claimed);
         notes.push(format!("the ready record: {:?}", error.kind()));
         if let Err(kept) = removed {
             notes.push(format!("the ready record's removal: {:?}", kept.kind()));
         }
         return false;
     }
-    let line = ready_record(base, ordinal, workload_sha256);
     let lines = (pending.as_str(), line.as_str(), None);
     let read = confirmed(within, &name, lines, publish, notes);
     match read {

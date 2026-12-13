@@ -7606,7 +7606,10 @@ fn a_ready_record_whose_directory_sync_fails_is_removed_and_start_reads_no_ready
         assert_eq!(ready_digest(dir, 1, base), Ok(None), "{reached:?}");
         let held = std::fs::read_to_string(dir.join("cell-ready.1")).ok();
         let pending = pending_ready_record(base, 1, &loaded_digest());
-        assert_eq!(held, stays.then_some(pending), "an unlink that fails");
+        assert_eq!(held, None, "{reached:?}");
+        let aside = format!("cell-ready.1.{}.aside", std::process::id());
+        let taken = std::fs::read_to_string(dir.join(aside)).ok();
+        assert_eq!(taken, stays.then_some(pending), "an unlink that fails");
         let mut units = Fake {
             live: Vec::new(),
             stopped: Vec::new(),

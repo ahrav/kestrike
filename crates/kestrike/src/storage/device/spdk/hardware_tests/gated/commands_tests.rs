@@ -877,6 +877,34 @@ fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed
     assert_eq!(stands, None);
 }
 
+/// After publication fails, the ready writer removes its own pending line and preserves a preexisting entry or another writer's line found during confirmation readback.
+#[test]
+fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_entry() {
+    let name = super::super::cell::units::ready_name(2);
+    let foreign = "another writer's line\n";
+    let setup = owner_setup();
+    state::publish(&setup.state, &name, foreign.as_bytes()).unwrap();
+    let unwritten = Box::new(
+        |_: &std::path::Path, _: &str, _: &[u8]| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Interrupted.into())
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, unwritten);
+    assert!(finished.is_err() && stopped, "{finished:?}");
+    assert_eq!(stands.as_deref(), Some(foreign), "a refusal ahead of the install");
+
+    let setup = owner_setup();
+    let unsynced = Box::new(
+        |dir: &std::path::Path, name: &str, bytes: &[u8]| -> std::io::Result<()> {
+            state::publish(dir, name, bytes)?;
+            Err(std::io::ErrorKind::Other.into())
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, unsynced);
+    assert!(finished.is_err() && stopped, "{finished:?}");
+    assert_eq!(stands, None, "the writer's own pending line is removed");
+}
+
 #[test]
 fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
     let setup = owner_setup();
