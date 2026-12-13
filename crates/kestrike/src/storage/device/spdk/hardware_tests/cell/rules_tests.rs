@@ -67,6 +67,7 @@ fn opening(open: Opened, session: u64) -> Opening {
         run: "made-run-1".to_owned(),
         cycle: 4,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     }
 }
 

@@ -1305,6 +1305,18 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     );
     assert!(USAGE.contains("no shipped binary serves here"));
     let unwrapped = USAGE.replace('\n', " ");
+    for composed in [
+        "the fixture owner of the cases cell::commands::owner and start, whose open records name fixture and harness,",
+        "the cache's own owner of the cases gated::commands::owner and start,",
+        "whose open records name gated and store.",
+        "Each pair of words names the boundary of one volume on one host.",
+        "KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check judge the",
+    ] {
+        assert!(
+            unwrapped.contains(composed) || USAGE.contains(composed),
+            "{composed}"
+        );
+    }
     let budget = super::owner::ENGINE_BUDGET;
     assert!(budget.is_power_of_two());
     let charged = format!(
@@ -2260,6 +2272,7 @@ fn a_record_name_of_no_regular_file_is_refused() {
         run: base.run.clone(),
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     };
     assert_eq!(last_start(dir).unwrap(), 0);
     let made: [&dyn Fn(&Path); 3] = [
@@ -3831,6 +3844,7 @@ fn a_clean_end_record_with_no_accepted_open_or_with_no_start_is_refused_by_clean
         run: base.run.clone(),
         cycle: base.cycle,
         format_version: crate::storage::recovery::BLOCK_VERSION,
+        composition: super::rules::Composition::Fixture,
     };
     let refused = super::owner::OpenRecord {
         open: Opened::Refused,

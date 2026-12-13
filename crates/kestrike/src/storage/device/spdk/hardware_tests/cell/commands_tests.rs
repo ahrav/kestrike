@@ -14137,3 +14137,48 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
     let exit = std::fs::read_to_string(scratch.path().join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("0"));
 }
+
+#[test]
+fn check_publishes_its_report_with_the_result_it_prints_and_under_cut_the_replacement_it_cannot_start()
+ {
+    let mut cell = Cell::new(Opened::Warm);
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0);
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "{out}");
+    let [printed] = lines_of(&out, "RESULT")[..] else {
+        panic!("one RESULT line: {out}");
+    };
+    let text = state::read(cell.dir(), &record_name("check", 1))
+        .unwrap()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_str(text.strip_suffix('\n').unwrap()).unwrap();
+    assert_eq!(format!("{report}\n"), text, "one canonical line");
+    let base = &cell.exercise.base;
+    let named = (
+        &report["form"],
+        &report["run"],
+        &report["cycle"],
+        &report["ordinal"],
+    );
+    let expected = (
+        &1.into(),
+        &base.run.clone().into(),
+        &base.cycle.into(),
+        &1.into(),
+    );
+    assert_eq!(named, expected, "{report}");
+    let result: serde_json::Value = serde_json::from_str(printed).unwrap();
+    assert_eq!(report["result"], result);
+    assert_eq!(report["missed_fills"], 0, "{report}");
+    assert_eq!(report.get("replacement"), None, "{report}");
+    cell.exercise.event = Event::Cut;
+    let cut = super::commands::check_report(&cell.exercise, 1, &result, 3);
+    let cut: serde_json::Value = serde_json::from_str(cut.trim_end()).unwrap();
+    assert_eq!(cut["missed_fills"], 3);
+    let replacement = cut["replacement"].as_str().unwrap();
+    assert!(
+        replacement.contains("nothing on the cell could start a replacement"),
+        "{replacement}"
+    );
+}

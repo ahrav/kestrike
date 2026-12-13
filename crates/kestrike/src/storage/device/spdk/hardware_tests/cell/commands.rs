@@ -361,7 +361,7 @@ pub(crate) fn blank(dir: &Path, header: &Header) -> Result<(), String> {
     }
 }
 
-fn own_euid() -> u32 {
+pub(crate) fn own_euid() -> u32 {
     // SAFETY: `geteuid` always returns the calling process's effective user ID.
     unsafe { libc::geteuid() }
 }
@@ -1501,6 +1501,10 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
     owner_by(var, caller, kind, served)
 }
 
+pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {
+    owner_by(var, caller, kind, served)
+}
+
 pub(crate) fn owner_as(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
@@ -2426,7 +2430,10 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
+    let (opening, _) = match opening(dir, last, base)? {
+        Some(opened) => opened,
+        None => return Err(super::exercise::unopened(dir, last, base)),
+    };
     if !super::exercise::entered(dir, last, base)? {
         return Err(format!(
             "start {last} holds an open record and no tenure record"
@@ -2813,6 +2820,32 @@ pub(crate) fn ledgered(
     Ok((ledger, book, strayed))
 }
 
+const CHECK_FORM: u64 = 1;
+
+const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
+                          replacement; the crate's case over the loss decision is the evidence that a host loss \
+                          starts none";
+
+pub(crate) fn check_report(
+    exercise: &Exercise,
+    ordinal: u64,
+    result: &serde_json::Value,
+    missed_fills: u64,
+) -> String {
+    let mut value = serde_json::json!({
+        "form": CHECK_FORM,
+        "run": exercise.base.run,
+        "cycle": exercise.base.cycle,
+        "ordinal": ordinal,
+        "result": result,
+        "missed_fills": missed_fills,
+    });
+    if exercise.event == Event::Cut {
+        value["replacement"] = UNREPLACED.into();
+    }
+    format!("{value}\n")
+}
+
 pub(crate) fn checked<C: Call>(
     exercise: &Exercise,
     seen: &Seen,
@@ -2829,6 +2862,7 @@ pub(crate) fn checked<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        let opening = super::exercise::composed(dir, last, opening, base)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;
@@ -2888,8 +2922,13 @@ pub(crate) fn checked<C: Call>(
         },
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
-    match super::exercise::check(&scene, (ledger, &mut book), call, clock) {
-        Ok(result) => {
+    match super::exercise::judged(&scene, (ledger, &mut book), call, clock) {
+        Ok((result, unanswered)) => {
+            let report = check_report(exercise, last, &result, unanswered);
+            if let Err(error) = state::publish(dir, &record_name("check", last), report.as_bytes())
+            {
+                return failed(&format!("the check report: {:?}", error.kind()));
+            }
             let clock = serde_json::json!({
                 "source": if start_us.is_some() { "monotonic" } else { "none" },
                 "boot_id": seen.boot,

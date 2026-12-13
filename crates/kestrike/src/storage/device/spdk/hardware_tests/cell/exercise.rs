@@ -11,14 +11,21 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, Peer, admitted, unwritten};
+use super::rules::{Answer, Case, Composition, Event, Opening, Peer, admitted, unwritten};
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
 The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. Run each ignored case as root in the host's PID namespace:
+no shipped binary serves here. Two compositions of the owner stand, each reached by its own cases: the
+fixture owner of the cases cell::commands::owner and start, whose open records name fixture and harness, and
+the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover, bring-up
+and serve under the test build's gate over the soak store, whose open records name gated and store. Each pair
+of words names the boundary of one volume on one host. fill, stop and check serve both and read the owner from
+the open record; where the last start left none, fill and check name the owner of its gated start's record
+cell-gated.<ordinal>.
+Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
@@ -97,6 +104,8 @@ Optional:
                              twice the count, and a count whose layout prefix reaches KESTRIKE_CELL_BYTES
                              is refused
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
+  KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check judge the
+                             cycle as with no event; every command refuses another word with exit 2
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
@@ -308,6 +317,11 @@ impl Exercise {
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
+        let event = match reader.set("ARM")?.as_deref() {
+            None | Some("event") => event,
+            Some("control") => Event::Plain,
+            Some(_) => return Err(Reader::name("ARM")),
+        };
         let successor = event == Event::Successor;
         let peer = match (
             successor,
@@ -617,8 +631,19 @@ pub(crate) fn start_record(
     format!("{value}\n")
 }
 
+thread_local! {
+    static COMPOSED: std::cell::Cell<Composition> = const { std::cell::Cell::new(Composition::Fixture) };
+}
+
+pub(crate) fn composing(composition: Composition) {
+    COMPOSED.set(composition);
+}
+
 pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> String {
     let mut value = record.json();
+    let (authority, coverage) = COMPOSED.get().words();
+    value["authority"] = authority.into();
+    value["coverage"] = coverage.into();
     value["form"] = FORM.into();
     value["run"] = base.run.clone().into();
     value["cycle"] = base.cycle.into();
@@ -736,6 +761,48 @@ pub(crate) fn opening(
     let opening = Opening::parse(&line)
         .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;
     Ok(Some((opening, line)))
+}
+
+/// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the `gated` record for `ordinal`.
+///
+/// # Errors
+///
+/// For `Composition::Cache`, `composed` returns an error when `held` returns `Err` or `Ok(None)` for the `gated`
+/// record. For `Ok(Some(value))`, `composed` requires a string `owner` equal to `opening.composition.words().0` and a
+/// boolean `checkpoint_named`; otherwise it returns an error.
+pub(crate) fn composed(
+    dir: &Path,
+    ordinal: u64,
+    mut opening: Opening,
+    base: &Base,
+) -> Result<Opening, String> {
+    let Composition::Cache { .. } = opening.composition else {
+        return Ok(opening);
+    };
+    let name = record_name("gated", ordinal);
+    let value = held(dir, "gated", ordinal, base)?.ok_or(format!("{name} stands nowhere"))?;
+    let named = match (value["owner"].as_str(), value["checkpoint_named"].as_bool()) {
+        (Some(owner), Some(named)) if owner == opening.composition.words().0 => named,
+        _ => {
+            return Err(format!(
+                "{name} names another owner or holds no checkpoint_named"
+            ));
+        }
+    };
+    opening.composition = Composition::Cache { named };
+    Ok(opening)
+}
+
+pub(crate) fn unopened(dir: &Path, ordinal: u64, base: &Base) -> String {
+    let why = "the last start left no open record";
+    let gated = held(dir, "gated", ordinal, base).ok().flatten();
+    match gated.as_ref().and_then(|value| value["owner"].as_str()) {
+        Some(owner) => format!(
+            "{why}; {} names the owner {owner}",
+            record_name("gated", ordinal)
+        ),
+        None => why.to_owned(),
+    }
 }
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
@@ -1092,10 +1159,40 @@ fn rises(tail: Option<u64>, session: u64) -> bool {
 
 pub(crate) fn check(
     scene: &Scene<'_>,
-    (mut ledger, book): (Ledger, &mut Book),
+    held: (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<Value, String> {
+    judged(scene, held, call, clock).map(|(result, _)| result)
+}
+
+fn issued(pattern: &Pattern, ledger: &Ledger) -> Vec<Vec<u64>> {
+    let mut issued = vec![Vec::new(); pattern.keys as usize];
+    let fills = (ledger
+        .lines
+        .iter()
+        .map(|line| (line.op, line.key, line.version)))
+    .chain(pattern.steps().map(|act| (act.op, act.key, act.version)));
+    for (op, key, version) in fills {
+        if let Some(own) = issued.get_mut(key as usize)
+            && op == Op::Fill
+            && !own.contains(&version)
+        {
+            own.push(version);
+        }
+    }
+    issued
+}
+
+/// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
+/// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+pub(crate) fn judged(
+    scene: &Scene<'_>,
+    (mut ledger, book): (Ledger, &mut Book),
+    call: Option<&mut dyn Call>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
     let history = Case {
         pattern,
@@ -1116,6 +1213,9 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
+    let mut unanswered = 0;
+    let matched =
+        matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
@@ -1140,6 +1240,12 @@ pub(crate) fn check(
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
                     });
+                    let version = match (&matched, version) {
+                        (Some(issued), 0) => (issued[key as usize].iter().copied())
+                            .find(|&issued| pattern.intact(key, issued, &bytes))
+                            .unwrap_or(0),
+                        _ => version,
+                    };
                     Answer::hit(pattern, key, version, &bytes, at_us)
                 }
                 Replied::Miss => Answer::Miss,
@@ -1160,6 +1266,10 @@ pub(crate) fn check(
         };
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
+        }
+        if !scene.clean {
+            let missed = |key: usize| fills[key].is_some() && answers[key] == Answer::Miss;
+            unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
         }
         let tail = ledger.lines.last().map(|line| line.session);
         let own = (open.session).filter(|own| admitted && rises(tail, *own));
@@ -1204,12 +1314,13 @@ pub(crate) fn check(
         at.zip(scene.start_us.filter(|_| timed))
             .and_then(|(at, start)| at.checked_sub(start))
     };
-    Ok(json!({
+    let result = json!({
         "ok": failed.is_none(),
         "open": open.open.word(),
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": open.format_version,
         "first_hit_ms": since(first_us.flatten()).map(|us| us / 1_000),
         "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
-    }))
+    });
+    Ok((result, unanswered))
 }
