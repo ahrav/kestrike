@@ -227,7 +227,6 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
     }
 }
 
-/// The variable that marks a test's second run, the one [`rerun_with_open_input`] starts.
 pub(crate) const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
 
 /// [`rerun_with_open_input`] kills the second run if a poll finds it still running and elapsed
@@ -235,10 +234,7 @@ pub(crate) const OPEN_INPUT: &str = "KESTRIKE_TOOLS_OPEN_INPUT";
 const OPEN_INPUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `rerun_with_open_input` reruns `module`'s test `name` in this test executable; `module` is a
-/// value of `module_path!()`. The second run's standard input is an open, empty pipe. The call
-/// returns `Some(Ok(()))` if it observes exit status 0 before it enforces [`OPEN_INPUT_LIMIT`]
-/// and the run's standard output contains `test result: ok. 1 passed`. Every other ending
-/// returns `Some(Err(report))`, where `report` holds the fault and both of the run's streams.
+/// value of `module_path!()`. The second run's standard input is an open, empty pipe.
 /// If `name` matches no test, the second run exits 0 with zero tests passed, so
 /// `rerun_with_open_input` returns `Some(Err(report))`. In the second run itself the call
 /// returns `None`, so the test can continue with the open input pipe.
