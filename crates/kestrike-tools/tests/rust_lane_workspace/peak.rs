@@ -13,7 +13,7 @@ const LIBRARY: &str = "#!/usr/bin/env bash\nprintf -v held '%*s' 67108864 ''\n";
 fn the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends() {
     let Some(host) = tool::host() else { return };
     let lane = Lane::new();
-    let stop = cut(&lane_script(), &["stop_group"]);
+    let stop = cut(&lane_script(), &["reap", "stop_group"]);
     let record = lane.path("peak-rss.txt");
     let binary = lane.path("kestrike-0123abcd");
     let ready = lane.path("ready");

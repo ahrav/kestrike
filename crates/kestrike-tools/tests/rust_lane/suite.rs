@@ -833,6 +833,7 @@ impl Suite {
         let cut = cut(
             &script,
             &[
+                "reap",
                 "stop_group",
                 "on_signal",
                 "deadline",

@@ -54,7 +54,7 @@ const ANSWER: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(10);
 
 /// The functions every program of this file holds.
-const NAMES: [&str; 4] = ["stop_group", "drain_group", "on_signal", "deadline"];
+const NAMES: [&str; 5] = ["reap", "stop_group", "drain_group", "on_signal", "deadline"];
 
 /// The `kill` every program defines over the builtin: it appends `<status> <arguments>` to
 /// `evidence/kills` and returns the builtin's status. Where the program defines `held`, each call
@@ -950,9 +950,77 @@ fn a_proc_of_another_pid_namespace_gets_a_line_and_no_signal() {
     let (log, printed) = (kills(&lane), out(&lane));
     assert_eq!(step.code, Some(124), "{printed}");
     assert!(
-        printed.contains("stop_group: /proc does not show this shell as 1; the group of "),
+        printed.contains(
+            "stop_group: /proc does not show this shell as 1 in one PID namespace; the group of "
+        ),
         "{printed}"
     );
     assert_eq!(log.group, [], "{:?}", log.single);
     assert_eq!(untracked(&lane), [], "a process remains");
+}
+
+/// `nested` is [`program`] over `body` with every read of `/proc/self/status` taking the file
+/// `evidence/status`, which the program writes first: an `NStgid` line that holds the shell's ID
+/// twice, as the `/proc` of a parent PID namespace shows a shell whose ID is the same number in
+/// both. `/proc/self/stat` stays the host's, whose first field is that ID.
+fn nested(body: &str) -> String {
+    let planted = "printf 'Name:\\tbash\\nTgid:\\t%s\\nNStgid:\\t%s\\t%s\\nNSpid:\\t%s\\t%s\\n' \
+                   \"$BASHPID\" \"$BASHPID\" \"$BASHPID\" \"$BASHPID\" \"$BASHPID\" \
+                   > \"$EVIDENCE/status\"\n";
+    let whole = program(&format!("{planted}{body}"));
+    whole.replace("/proc/self/status", "\"$EVIDENCE/status\"")
+}
+
+/// The shell's ID is the same number at two levels of PID namespaces, so `/proc/self/stat` opens
+/// with `$BASHPID` while `/proc` numbers the processes of the outer namespace. `stop_group` and
+/// `drain_group` each print their line and send the group no signal. The stop handler signals
+/// its timer without the read of the timer's record, which here names another parent, as the
+/// record of an outer namespace's process at that number does.
+#[test]
+fn a_shell_whose_id_is_equal_in_two_pid_namespaces_reads_no_record_of_that_proc() {
+    let member = "sleep 600 > /dev/null 2>&1 &";
+    let rows = [
+        (
+            "stop_group",
+            "code=0\ndeadline 1 sleep 600 || code=$?\nexit \"$code\"\n".to_owned(),
+            124,
+            "stop_group: /proc does not show this shell as ",
+        ),
+        (
+            "drain_group",
+            format!("code=0\ndeadline --drain 600 bash -c '{member}' || code=$?\nexit \"$code\"\n"),
+            0,
+            "drain_group: /proc does not show this shell as ",
+        ),
+    ];
+    for (function, body, code, line) in rows {
+        let lane = Lane::new();
+        let step = ran(&lane, &nested(&body));
+        let (log, printed) = (kills(&lane), out(&lane));
+        assert_eq!(step.code, Some(code), "{function}: {printed}");
+        assert!(
+            printed.contains(line) && printed.contains(" in one PID namespace; the group of "),
+            "{function}: {printed}"
+        );
+        assert_eq!(log.group, [], "{function}: {:?}", log.single);
+    }
+    let lane = Lane::new();
+    let record =
+        "printf '7 (x) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0\\n' > \"$EVIDENCE/timer\"\n";
+    let body = format!(
+        "{record}sleep 600 &\nTIMER=$!\necho \"$TIMER\" > \"$EVIDENCE/leader\"\nkill -TERM $$\nsleep 600\n"
+    );
+    let whole = nested(&body);
+    let read = "\"/proc/$TIMER/stat\"";
+    assert_eq!(whole.matches(read).count(), 2, "{whole}");
+    let step = ran(&lane, &whole.replace(read, "\"$EVIDENCE/timer\""));
+    let log = kills(&lane);
+    assert_eq!(step.code, Some(143), "{}", out(&lane));
+    let timer = lane.read("evidence/leader");
+    assert_eq!(
+        log.single,
+        [(0, timer.trim().to_owned())],
+        "the stop handler signals its timer without a read of that /proc"
+    );
+    assert_eq!(untracked(&lane), [], "the timer remains");
 }
