@@ -225,7 +225,8 @@ trap on_signal TERM INT
 # Runs a command under a limit through the tool `lane-supervise`, which starts the command as the leader of its own
 # session and process group and is the command's only waiter. The tool stops the group when the limit passes and
 # exits 124. With --drain, the tool stops what remains of the group after the leader exits. The tool exits with
-# the command's status and with 125 for a limit it refuses or a command whose exit it could not read. The limit
+# the command's status and with 125 for a limit it refuses, a command whose exit it could not read, or a stop or a
+# drain that did not complete. The limit
 # counts on the monotonic clock from the command's start, behind the launcher's build of the tool, which stands
 # under no limit of the lane: a cold build or a wait for Cargo's lock lengthens the step by its own time. The tool
 # takes the lane's TERM, stops the group and exits, so CHILD names the tool to the lane's stop handler. STARTING is
