@@ -467,13 +467,13 @@ pub(crate) fn thread_filters() -> u64 {
     crate::seccomp::filter_count(&status).expect("the filter count")
 }
 
-/// The error number a caller of [`answer_words`] passes as its match
-/// answer to tell an exact match from [`UNMATCHED`]. The binder's `kcmp`
-/// row passes 0 in its place.
+/// The [`answer_compared_words`] filter reports this errno on a match when
+/// the caller passes it as `matched`, which tells a match from
+/// [`UNMATCHED`]. The binder's `kcmp` row passes 0 instead.
 pub(crate) const MATCHED: libc::c_int = libc::EDOM;
 
-/// The error number an [`answer_words`] filter gives a call of its number
-/// with any word that differs.
+/// The [`answer_compared_words`] filter reports this errno for a call of its
+/// number when a `Some` word differs.
 pub(crate) const UNMATCHED: libc::c_int = libc::ERANGE;
 
 /// `answer_words` applies [`answer_compared_words`]'s matching and return
@@ -500,13 +500,19 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
 ///
 /// # Panics
 ///
-/// As [`errno_action`] for `matched`, before any filter is installed, and
-/// where the count check fails.
+/// `answer_compared_words` panics before installing its filter if
+/// `matched` equals [`UNMATCHED`] or [`errno_action`] panics for `matched`,
+/// and after installation if the thread's filter count differs from its
+/// pre-installation count plus one.
 pub(crate) fn answer_compared_words(
     call: libc::c_long,
     words: [Option<tool::Word>; 6],
     matched: libc::c_int,
 ) {
+    assert_ne!(
+        matched, UNMATCHED,
+        "a filter's match answer differs from its mismatch answer"
+    );
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -556,12 +562,15 @@ pub(crate) fn answer_compared_words(
     assert_eq!(
         before.checked_add(1),
         Some(thread_filters()),
-        "premise: answer_words adds one filter to this thread"
+        "premise: the install adds one filter to this thread"
     );
 }
 
 /// Changing only the sixth word tests whether the filter distinguishes
-/// argument mismatches on the same system call number.
+/// argument mismatches on the same system call number. The control holds
+/// where the thread's filter for `call` compares the sixth word against a
+/// value other than 1, its match answer differs from [`UNMATCHED`], and
+/// every other compared word of `words` equals the filter's.
 ///
 /// # Safety
 ///
