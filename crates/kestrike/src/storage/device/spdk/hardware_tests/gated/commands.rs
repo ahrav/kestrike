@@ -544,9 +544,11 @@ impl Readying {
                 "the ready record's writer ended with no answer".to_owned(),
             ])
         };
-        let answer = self.done.recv().unwrap_or_else(lost);
-        if let Some(writer) = self.writer {
-            drop(writer.join());
+        let mut answer = self.done.recv().unwrap_or_else(lost);
+        let joined = self.writer.map(std::thread::JoinHandle::join);
+        if let Some(Err(_)) = joined {
+            let (Ok(notes) | Err(notes)) = &mut answer;
+            notes.push("the ready record's writer panicked behind its answer".to_owned());
         }
         answer
     }
