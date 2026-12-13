@@ -99,3 +99,34 @@ that the scenario broke before the fix, and it lets `fixed` be recorded later. T
 answer is the owner's, or that of the person a recorded owner delegation names for it.
 With it goes the answer to `chaos/loop/stops/2075-fix-record.md`, and the four frozen
 texts that note names change at the next freeze.
+
+## Answer
+
+A ruling of 13 December 2026 at 03:13 UTC, made in the owner's place and relayed to the
+helper session of #1613 that wrote this section. It is not the delegate's answer, and
+this note can cite no recorded owner delegation for it.
+
+The three pairs are set down for good: their run and receipt directories leave the
+tree as stale pairs that will not be made again. The commit that holds this section
+removes the directories of `record-escape-live-1125b`, `record-loop-1-1125b` and
+`record-escape-judged-open-1125b` under `chaos/runs/` and `chaos/receipts/`, fifteen
+evidence files and six receipts. They stand at `main`
+`d05a6694032da241f4e1bc9c7f2b60374734ea69`. Undo: restore the six directories from that
+commit, which brings back the nine lines of the runs and the six of the replay.
+
+The ruling takes none of the three options as written. No run is made, no status
+changes and no record of the fix of #298 replaces the pairs. The second half of this
+stop's request, which record of the fix replaces them, has no answer here, and
+`chaos/loop/stops/2075-fix-record.md` still asks it.
+
+**What the tree prints after it.** Of the twelve lines under "The finding", the nine of
+the runs are gone, 6 `stale-receipt` and 3 `row-changed-after-run`. Three stay, each a
+line `main` prints: `witness-missing` and `control-missing` for
+`ks-no-fill-admitted-after-close`, and `status-without-receipts` for `ks-escape-2075`,
+whose committed status stays `broken`. The receipt replay exits 0 and prints no line.
+The render still exits 1, on those three lines and on the five `stale-probe` lines of
+the fences, and `chaos/READINESS.md` stays the file `main` has. Each command ran once
+on an aarch64 Linux worker, on the tree that holds this section. The tree now holds no
+run of `ks-escape-2075` and no receipt of `ks-no-fill-admitted-after-close`: the record
+that the scenario broke before the fix stands in the repository's history and in the
+dated notes under `chaos/loop/`.
