@@ -1895,9 +1895,6 @@ kani_compare() {
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
 
-# The patched checker is built once per nightly, recipe and patch set (each
-# patch's name and digest, since the identity records patches by name) under
-# the runner's cache, then checked against its identity before each run.
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and
 # links every bitcode file under its target/*/deps, so each case runs in its
 # own copy beside the package: kernels/ holds no build state and the manifest

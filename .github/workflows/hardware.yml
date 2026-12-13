@@ -168,7 +168,6 @@ jobs:
     # FIS alone then receives no hardware job. A registration runs one job at a time, and a host provisioned for both
     # runs one registration carrying both labels, so the two device jobs, which start together, never share a host.
     runs-on: [self-hosted, linux, x64, kestrike-fis]
-    # The toolchains step with its grace, the campaign step with its grace, the checkout and the upload fit the job.
     timeout-minutes: 280
     env:
       EVIDENCE: ${{ github.workspace }}/revision/evidence
