@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, Request, TIMED_OUT, UNREAD, cleared, probed, run, settled, stopped,
+    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, run, settled, stopped,
     supervised,
 };
 use crate::paths::tests::Scratch;
@@ -102,6 +102,7 @@ fn a_signal_recorded_during_the_last_reading_stops_the_group_with_the_signal_s_c
             held: &held,
             signal: &signal,
             say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
         };
         let command = words(command);
         let request = requested(Duration::ZERO, "0", &command);
@@ -135,6 +136,7 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
         held: &held,
         signal: &signal,
         say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
     };
     let command = words(&["sh", "-c", "exit 5"]);
     let request = requested(Duration::from_secs(30), "30", &command);
@@ -178,6 +180,7 @@ fn a_clearing_or_a_reap_that_fails_gives_the_code_of_an_unread_exit() {
             held: &held,
             signal: &signal,
             say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
         };
         let command = words(command);
         let request = Request {
@@ -213,6 +216,120 @@ fn a_clearing_or_a_reap_that_fails_gives_the_code_of_an_unread_exit() {
         )],
     ];
     assert_eq!(ends, said.map(|lines| (UNREAD, lines)));
+}
+
+type Pass = fn() -> io::Result<bool>;
+
+/// `Outlasted` records the exit code, attempted signals in order, normalized output lines, elapsed
+/// runtime, and whether the final `held` check returned `Held::Gone`.
+type Outlasted = (u8, Vec<libc::c_int>, Vec<String>, Duration, bool);
+
+/// Before the first `SIGKILL`, `live` reports `Ok(false)` so the grace period ends when the
+/// command exits. `pass` controls the post-`SIGKILL` liveness check.
+fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlasted {
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let group = Cell::new(0);
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        group.set(to);
+        sends.borrow_mut().push(signal);
+        if refused && signal == libc::SIGTERM {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        (Kernel::REAL.signal)(to, signal)
+    };
+    let live = |_| {
+        if sends.borrow().contains(&libc::SIGKILL) {
+            pass()
+        } else {
+            Ok(false)
+        }
+    };
+    let kernel = Kernel {
+        signal: &signal,
+        live: &live,
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let command = words(command);
+    let limit = Duration::from_secs(if drain { 30 } else { 0 });
+    let request = Request {
+        drain,
+        ..requested(limit, "0", &command)
+    };
+    let began = Instant::now();
+    let code = supervised(&request, &kernel, &Interrupt::new());
+    let took = began.elapsed();
+    let left = process::held(group.get().unsigned_abs()).expect("the command's state reads");
+    let named = format!("({})", group.get());
+    let lines = lines.into_inner();
+    let lines = lines
+        .iter()
+        .map(|line| line.replace(&named, "(ID)"))
+        .collect();
+    (code, sends.into_inner(), lines, took, left == Held::Gone)
+}
+
+/// A stop and a drain return `UNREAD` where each pass behind the SIGKILL, up to `REAP`, reads a
+/// running member or fails. The stop returns `TIMED_OUT` when the pass behind the SIGKILL returns
+/// `Ok(false)`.
+#[test]
+fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit() {
+    let rows: [(&[&str], bool, bool, Pass); 4] = [
+        (&["sleep", "600"], false, false, || Ok(true)),
+        (&["sleep", "600"], false, true, || {
+            Err(io::Error::from_raw_os_error(libc::EACCES))
+        }),
+        (&["sh", "-c", "exit 5"], true, false, || Ok(true)),
+        (&["sleep", "600"], false, false, || Ok(false)),
+    ];
+    let ends = thread::scope(|scope| {
+        let runs = rows.map(|(command, drain, refused, pass)| {
+            scope.spawn(move || outlasted(command, drain, refused, pass))
+        });
+        runs.map(|run| run.join().expect("the row returns"))
+    });
+    let limit = "deadline: sleep passed 0; stopping it".to_owned();
+    let behind = format!("{} seconds behind its KILL", REAP.as_secs());
+    let said = [
+        (
+            UNREAD,
+            vec![
+                limit.clone(),
+                format!("deadline: a member of the group of sleep (ID) runs {behind}"),
+            ],
+        ),
+        (
+            UNREAD,
+            vec![
+                limit.clone(),
+                "deadline: the TERM to the group of sleep (ID) was refused: Operation not \
+                 permitted (os error 1); the group got its KILL"
+                    .to_owned(),
+                format!(
+                    "deadline: the members of the group of sleep (ID) stay unread {behind}: \
+                     Permission denied (os error 13)"
+                ),
+            ],
+        ),
+        (
+            UNREAD,
+            vec![format!(
+                "deadline: a member of the group of sh (ID) runs {behind}"
+            )],
+        ),
+        (TIMED_OUT, vec![limit]),
+    ];
+    let read: Vec<_> = ends
+        .iter()
+        .map(|(code, _, lines, ..)| (*code, lines.clone()))
+        .collect();
+    assert_eq!(read, said);
+    for ((_, sends, _, took, reaped), (wanted, said)) in ends.into_iter().zip(said) {
+        assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL], "{said:?}");
+        assert_eq!(took >= REAP, wanted == UNREAD, "{took:?}: {said:?}");
+        assert!(took < REAP + REAP, "{took:?}: {said:?}");
+        assert!(reaped, "the command stays unreaped: {said:?}");
+    }
 }
 
 #[test]

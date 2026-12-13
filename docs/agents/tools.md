@@ -2468,12 +2468,14 @@ The ends:
 - The command ends inside the limit: the tool reaps it and exits with its exit status, or with 128 plus
   the signal's number for a command a signal ended. With `--drain` it first clears the group the command
   led: SIGTERM to the group, a wait of up to 30 seconds while a pass over `/proc` finds a running member
-  of the group or fails, and SIGKILL. Without `--drain` the group's other members get no signal.
+  of the group or fails, SIGKILL, and a wait of up to 10 seconds behind the SIGKILL until a pass finds
+  no running member. Without `--drain` the group's other members get no signal.
 - The limit passes: once the clock reads the limit spent, the tool takes one more reading of the
   command's state. A reading that finds it running
   prints `deadline: <command> passed <limit>; stopping it` on standard error, with the command's first
   word and the limit as given, and clears the group: SIGTERM, a wait of up to 30 seconds for the
-  command's end and for the end of the group's other members, SIGKILL, and a reap inside 10 seconds.
+  command's end and for the end of the group's other members, SIGKILL, and inside 10 seconds behind
+  it the command's end, a pass that finds no other running member, and the reap.
   The tool exits 124. A command that the reading at the limit finds ended returns its own status,
   whatever the clock reads.
 - SIGTERM, SIGINT or SIGHUP is recorded when the tool judges its wait for the command: the tool
@@ -2499,8 +2501,10 @@ The ends:
 - Exit 125 for a command whose exit the tool did not read: another waiter reaped it, a state reading
   failed, or the reap found it running. The line names the command and its ID.
 - Exit 125 for a drain or a stop that did not complete: a `KILL` that was not sent, a reading ahead
-  of a signal that found the command gone, a failed state reading, or a command still unreaped 10
-  seconds behind its `KILL`. The 125 stands in place of the command's status behind a drain, of 124
+  of a signal that found the command gone, a failed state reading, a command still unreaped 10
+  seconds behind its `KILL`, or a member of the group that a pass still finds running 10 seconds
+  behind the `KILL`, where a pass that still fails counts as such a member. The tool reaps a command
+  that has ended. The 125 stands in place of the command's status behind a drain, of 124
   at the limit and of 128 plus the signal's number at a signal, and the tool's line names the step
   that failed. The lane's Kani loop breaks on 124, 130 and 143 and goes on behind 125.
 
@@ -2516,7 +2520,9 @@ signals. The pass over `/proc` for the group's other members runs only where the
 `/proc/self/status` holds the tool's one ID (`own_view` of the same file). The pass asks `getpgid` for
 the process group of a listed ID and reads the `stat` record of an ID the kernel places in the
 command's group, so the record of a process outside the group fails no pass. A pass that fails counts as
-a member that runs, and the wait then lasts its 30 seconds and the tool says so. Every wait reads the
+a member that runs, and the wait then lasts its 30 seconds and the tool says so. Behind the `KILL` a
+pass that fails or finds a running member holds the wait for its 10 seconds, and the tool says so and
+exits 125. Every wait reads the
 monotonic clock. The tool writes each line from a thread of its own and goes on after one second where
 standard error takes no byte. It ignores SIGXFSZ from its start, so a line written to a standard error
 at its file size limit fails with `EFBIG` and the stop goes on; the command starts with SIGXFSZ at its
@@ -2529,14 +2535,19 @@ that group a refusal: a `KILL` answered with `ESRCH` was not sent, and the tool 
 The lane's shell keeps two waits, since only a shell reaps its own child. `deadline` starts the tool in
 the background and calls `wait` for its ID. `on_signal` sends the tool SIGTERM and calls `wait` for it
 where the `kill` found it. Each ends when the tool does: inside the limit, 30 seconds of grace and 10
-seconds of reap, or 30 seconds of drain, and up to one second for each line the tool writes. The
+seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
+for each line the tool writes. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
 
 Limits. A member of the group under another user ID, or one that left the group, gets no signal the
-tool can send. A `/proc` that refuses a member's record to the tool fails each pass, and the wait lasts
-its 30 seconds: by the kernel's source a mount with `hidepid=1` refuses the record of a process the tool
+tool can send. A pass reads a member under another user ID where `/proc` shows its record, and the
+stop or the drain then exits 125; a member that left the group stands outside every pass. No case ran
+with a member under another user ID. A `/proc` that refuses a member's record to the tool fails each
+pass, the waits last their 30 and 10 seconds, and the tool exits 125: by the kernel's source a mount
+with `hidepid=1` refuses the record of a process the tool
 may not trace. A `/proc` that leaves such a member out of its listing, as `hidepid=2` does, hides it
-from the pass. No case ran under either mount. A command
+from the pass. No case ran under either mount. No case holds a member that outlasts a `KILL` the
+kernel took: the unit case of that end scripts the pass. A command
 that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits 125. A tool that
 SIGKILL ends leaves its command running.
 

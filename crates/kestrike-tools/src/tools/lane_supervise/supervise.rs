@@ -36,6 +36,9 @@ const PROBE: Duration = Duration::from_secs(10);
 pub(super) struct Kernel<'a> {
     pub(super) held: &'a dyn Fn(u32) -> io::Result<Held>,
     pub(super) signal: &'a dyn Fn(libc::pid_t, libc::c_int) -> io::Result<()>,
+    /// `live` returns `Ok(true)` if a single scan finds a running nonleader in the specified
+    /// process group.
+    pub(super) live: &'a dyn Fn(u32) -> io::Result<bool>,
     pub(super) say: &'a dyn Fn(String),
 }
 
@@ -43,8 +46,13 @@ impl Kernel<'static> {
     pub(super) const REAL: Self = Self {
         held: &read,
         signal: &signal_group,
+        live: &pass,
         say: &say,
     };
+}
+
+fn pass(leader: u32) -> io::Result<bool> {
+    live(Path::new("/proc"), std::process::id(), leader)
 }
 
 /// `read` checks the child's state without blocking and retries when `waitid` returns `EINTR`.
@@ -178,14 +186,13 @@ pub(super) fn cleared(
             )),
         };
     }
-    let (root, own) = (Path::new("/proc"), std::process::id());
     let mut unread = None;
     let waited = process::polled(GRACE, PAUSE, early, || {
         if (kernel.held)(pid)? == Held::Running {
             unread = None;
             return Ok(None);
         }
-        let pass = live(root, own, pid);
+        let pass = (kernel.live)(pid);
         unread = pass.as_ref().err().map(ToString::to_string);
         Ok(matches!(pass, Ok(false)).then_some(()))
     });
@@ -251,23 +258,73 @@ fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> boo
     signalled
 }
 
-pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> bool {
-    let signalled = clear(kernel, child, name, &|| false);
-    let pid = child.id();
-    let ended = process::polled(REAP, POLL, &|| false, || {
-        Ok(Some((kernel.held)(pid)?).filter(|held| *held != Held::Running))
+/// [`Emptied`] distinguishes child-state failures from group-membership failures so `stopped` can
+/// decide whether to call `reaped`.
+#[derive(Debug, PartialEq, Eq)]
+enum Emptied {
+    /// The child has ended. When `members` is true, `live(pid)` also returned `Ok(false)`.
+    Empty,
+    /// The child has ended, and the last `live(pid)` call inside [`REAP`] returned `Ok(true)` or
+    /// an error.
+    Member,
+    /// At [`REAP`] the child still runs, or `held(pid)` returned `Held::Gone` or an error.
+    Unread,
+}
+
+/// `emptied` polls for up to [`REAP`], returning [`Emptied::Empty`] when `held(pid)` reports
+/// `Held::Ended` and either `members` is false or `live(pid)` returns `Ok(false)`. A `live(pid)`
+/// error keeps `emptied` polling. `emptied` writes one diagnostic line when it returns
+/// [`Emptied::Member`] or [`Emptied::Unread`].
+fn emptied(kernel: &Kernel<'_>, pid: u32, name: &str, members: bool) -> Emptied {
+    let mut member = None;
+    let waited = process::polled(REAP, PAUSE, &|| false, || {
+        member = None;
+        let held = (kernel.held)(pid)?;
+        if members && matches!(held, Held::Ended(_)) {
+            member = match (kernel.live)(pid) {
+                Ok(false) => None,
+                Ok(true) => Some(None),
+                Err(error) => Some(Some(error.to_string())),
+            };
+        }
+        Ok(Some(held).filter(|held| *held != Held::Running && member.is_none()))
     });
-    let line = match ended {
-        Ok(Some(Held::Ended(_))) => return reaped(kernel, child, name).is_some() && signalled,
-        Ok(Some(_)) => format!("deadline: another waiter reaped {name} ({pid})"),
-        Ok(None) => format!(
-            "deadline: {name} ({pid}) stays unreaped {} seconds behind its KILL",
-            REAP.as_secs()
+    let behind = format!("{} seconds behind its KILL", REAP.as_secs());
+    let (line, read) = match (waited, member) {
+        (Ok(Some(Held::Ended(_))), _) => return Emptied::Empty,
+        (Ok(Some(_)), _) => (
+            format!("deadline: another waiter reaped {name} ({pid})"),
+            Emptied::Unread,
         ),
-        Err(error) => format!("deadline: the state of {name} ({pid}) cannot be read: {error}"),
+        (Ok(None), Some(None)) => (
+            format!("deadline: a member of the group of {name} ({pid}) runs {behind}"),
+            Emptied::Member,
+        ),
+        (Ok(None), Some(Some(error))) => (
+            format!(
+                "deadline: the members of the group of {name} ({pid}) stay unread {behind}: {error}"
+            ),
+            Emptied::Member,
+        ),
+        (Ok(None), None) => (
+            format!("deadline: {name} ({pid}) stays unreaped {behind}"),
+            Emptied::Unread,
+        ),
+        (Err(error), _) => (
+            format!("deadline: the state of {name} ({pid}) cannot be read: {error}"),
+            Emptied::Unread,
+        ),
     };
     (kernel.say)(line);
-    false
+    read
+}
+
+pub(super) fn stopped(kernel: &Kernel<'_>, child: &mut Child, name: &str) -> bool {
+    let signalled = clear(kernel, child, name, &|| false);
+    match emptied(kernel, child.id(), name, signalled) {
+        Emptied::Unread => false,
+        read => reaped(kernel, child, name).is_some() && signalled && read == Emptied::Empty,
+    }
 }
 
 /// `probed` forks a child that exits at once and reads its state through `kernel.held` for up to
@@ -413,9 +470,11 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     });
     match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
-            let signalled = !request.drain || clear(kernel, &child, &name, &interrupted);
+            let cleared = !request.drain
+                || (clear(kernel, &child, &name, &interrupted)
+                    && emptied(kernel, pid, &name, true) == Emptied::Empty);
             let code = reaped(kernel, &mut child, &name);
-            code.filter(|_| signalled).unwrap_or(UNREAD)
+            code.filter(|_| cleared).unwrap_or(UNREAD)
         }
         End::Gone => {
             (kernel.say)(format!(
