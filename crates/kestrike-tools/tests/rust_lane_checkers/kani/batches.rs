@@ -795,7 +795,11 @@ fn a_fifo_left_at_a_log_name_of_the_kani_lane_is_replaced_by_a_file() {
 /// The `cargo-kani` stand-in plants the symlink on its first invocation.
 #[test]
 fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
-    for name in ["config.txt", "list.txt", "inventory.txt"] {
+    for (name, failure) in [
+        ("config.txt", "the Kani judgment refused: "),
+        ("list.txt", "list failed; see list.txt in the evidence"),
+        ("inventory.txt", "the Kani judgment refused: "),
+    ] {
         let fixture = BatchLane::new();
         let (kept, planted) = (
             fixture.lane.path("outside.txt"),
@@ -823,6 +827,12 @@ fn a_link_made_at_a_log_name_while_the_kani_lane_runs_is_not_written_through() {
         );
         assert!(exists(&done), "{name}: the stand-in made no link: {step:?}");
         assert_eq!(step.code, Some(1), "{name}: {step:?}");
+        let reason = fixture.lane.read("evidence/failure.txt");
+        assert!(reason.starts_with(failure), "{name}: {reason}");
+        assert!(
+            !exists(&fixture.evidence.join("kani-1.argv")),
+            "{name}: a batch started"
+        );
         assert_eq!(
             read_file(&kept),
             "kept\n",
