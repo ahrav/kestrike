@@ -2209,7 +2209,7 @@ pub(crate) struct Debt {
     /// The boot and sequence of the first report of the host's latest boot that listed the volume under a known
     /// attachment gauge.
     listed: Option<([u8; 16], u64)>,
-    /// The time of the first listing that omitted the host's instance since the last listing that showed it.
+    /// The time of the first listing that omitted the host's instance.
     absent_us: Option<u64>,
     /// The evidence ended the debt. The entry stays in the memory while the attach record that started it can
     /// start it again, so one attach record starts one debt.
