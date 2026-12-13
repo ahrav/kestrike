@@ -82,18 +82,33 @@ fn code(status: ExitStatus) -> u8 {
     }
 }
 
-fn sent(kernel: &Kernel<'_>, pid: u32, signal: libc::c_int) -> io::Result<bool> {
-    let group = libc::pid_t::try_from(pid)
-        .ok()
-        .filter(|group| *group > 1)
-        .ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    if (kernel.held)(pid)? == Held::Gone {
-        return Err(io::Error::from_raw_os_error(libc::ECHILD));
+#[derive(Debug)]
+enum Sent {
+    /// The kernel delivered the signal to the group.
+    Taken,
+    /// `ESRCH`: the group is empty.
+    Absent,
+    /// `sent` stops before signalling when `held(pid)` returns `Held::Gone`.
+    Gone,
+    /// `Unsent` carries `EINVAL` when `pid` fails group-ID validation, the error from `held(pid)`
+    /// when the child-state check fails, or the signal error when `signal` fails with an error
+    /// other than `ESRCH`.
+    Unsent(io::Error),
+}
+
+fn sent(kernel: &Kernel<'_>, pid: u32, signal: libc::c_int) -> Sent {
+    let Some(group) = libc::pid_t::try_from(pid).ok().filter(|group| *group > 1) else {
+        return Sent::Unsent(io::Error::from_raw_os_error(libc::EINVAL));
+    };
+    match (kernel.held)(pid) {
+        Ok(Held::Gone) => return Sent::Gone,
+        Ok(_) => {}
+        Err(error) => return Sent::Unsent(error),
     }
     match (kernel.signal)(group, signal) {
-        Ok(()) => Ok(true),
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
-        Err(error) => Err(error),
+        Ok(()) => Sent::Taken,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Sent::Absent,
+        Err(error) => Sent::Unsent(error),
     }
 }
 
@@ -107,6 +122,9 @@ pub(super) enum Cleared {
     Unread(String),
     /// The TERM was refused and the group got its KILL without a grace.
     TermRefused(io::Error),
+    /// [`sent`] returned [`Sent::Gone`]. Another waiter reaped the child, so `cleared` stops using
+    /// `pid` as its group ID.
+    Gone,
 }
 
 /// `cleared` sends the group of the unreaped child `pid` SIGTERM, waits up to [`GRACE`] until the
@@ -115,7 +133,8 @@ pub(super) enum Cleared {
 ///
 /// # Errors
 ///
-/// `cleared` returns `ECHILD` and sends nothing further where a reading finds the child gone. It
+/// When `sent` returns `Sent::Gone`, `cleared` stops using `pid` as its group ID and returns
+/// `Cleared::Gone`. `cleared`
 /// returns the error of a SIGKILL that was not sent, joined to the error of a refused SIGTERM, and
 /// the error of a state reading of the wait, behind the SIGKILL.
 pub(super) fn cleared(
@@ -124,15 +143,16 @@ pub(super) fn cleared(
     early: &dyn Fn() -> bool,
 ) -> io::Result<Cleared> {
     let refused = match sent(kernel, pid, libc::SIGTERM) {
-        Ok(true) => None,
-        Ok(false) => return Ok(Cleared::Signalled),
-        Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Err(error),
-        Err(error) => Some(error),
+        Sent::Taken => None,
+        Sent::Absent => return Ok(Cleared::Signalled),
+        Sent::Gone => return Ok(Cleared::Gone),
+        Sent::Unsent(error) => Some(error),
     };
     if let Some(refused) = refused {
         return match sent(kernel, pid, libc::SIGKILL) {
-            Ok(_) => Ok(Cleared::TermRefused(refused)),
-            Err(killed) => Err(io::Error::new(
+            Sent::Taken | Sent::Absent => Ok(Cleared::TermRefused(refused)),
+            Sent::Gone => Ok(Cleared::Gone),
+            Sent::Unsent(killed) => Err(io::Error::new(
                 killed.kind(),
                 format!("the TERM was refused: {refused}; the KILL was not sent: {killed}"),
             )),
@@ -149,7 +169,11 @@ pub(super) fn cleared(
         unread = pass.as_ref().err().map(ToString::to_string);
         Ok(matches!(pass, Ok(false)).then_some(()))
     });
-    sent(kernel, pid, libc::SIGKILL)?;
+    match sent(kernel, pid, libc::SIGKILL) {
+        Sent::Taken | Sent::Absent => {}
+        Sent::Gone => return Ok(Cleared::Gone),
+        Sent::Unsent(error) => return Err(error),
+    }
     let bound = waited?.is_none() && !early();
     Ok(unread
         .filter(|_| bound)
@@ -185,6 +209,9 @@ fn clear(kernel: &Kernel<'_>, child: &Child, name: &str, early: &dyn Fn() -> boo
         )),
         Ok(Cleared::TermRefused(error)) => (kernel.say)(format!(
             "deadline: the TERM to the group of {name} ({pid}) was refused: {error}; the group got its KILL"
+        )),
+        Ok(Cleared::Gone) => (kernel.say)(format!(
+            "deadline: the group of {name} ({pid}) was not cleared: another waiter reaped {name}"
         )),
         Err(error) => (kernel.say)(format!(
             "deadline: the group of {name} ({pid}) was not cleared: {error}"

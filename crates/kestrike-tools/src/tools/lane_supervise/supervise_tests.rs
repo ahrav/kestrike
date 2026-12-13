@@ -236,38 +236,38 @@ fn a_refused_state_reading_starts_no_command() {
 
 #[test]
 fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
-    let mut child = leader("sleep", &["600"]);
-    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let signal = |group: libc::pid_t, signal: libc::c_int| {
-        sends.borrow_mut().push(signal);
-        if signal == libc::SIGTERM {
-            return Err(io::Error::from_raw_os_error(libc::EPERM));
-        }
-        (Kernel::REAL.signal)(group, signal)
-    };
-    let kernel = Kernel {
-        signal: &signal,
-        say: &|line| lines.borrow_mut().push(line),
-        ..Kernel::REAL
-    };
-    let began = Instant::now();
-    stopped(&kernel, &mut child, "sleep");
-    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
-    assert!(
-        began.elapsed() < super::GRACE,
-        "a refused TERM holds no grace"
-    );
-    let said = format!(
-        "deadline: the TERM to the group of sleep ({}) was refused: Operation not permitted (os \
-         error 1); the group got its KILL",
-        child.id()
-    );
-    assert_eq!(*lines.borrow(), [said]);
-    let status = child.try_wait().expect("the leader's status reads");
-    assert_eq!(
-        status.and_then(|status| status.signal()),
-        Some(libc::SIGKILL)
-    );
+    for refusal in [libc::EPERM, libc::ECHILD] {
+        let mut child = leader("sleep", &["600"]);
+        let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let signal = |group: libc::pid_t, signal: libc::c_int| {
+            sends.borrow_mut().push(signal);
+            if signal == libc::SIGTERM {
+                return Err(io::Error::from_raw_os_error(refusal));
+            }
+            (Kernel::REAL.signal)(group, signal)
+        };
+        let kernel = Kernel {
+            signal: &signal,
+            say: &|line| lines.borrow_mut().push(line),
+            ..Kernel::REAL
+        };
+        let began = Instant::now();
+        stopped(&kernel, &mut child, "sleep");
+        let took = began.elapsed();
+        assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{refusal}");
+        assert!(took < super::GRACE, "a refused TERM holds no grace");
+        let said = format!(
+            "deadline: the TERM to the group of sleep ({}) was refused: {}; the group got its KILL",
+            child.id(),
+            io::Error::from_raw_os_error(refusal)
+        );
+        assert_eq!(*lines.borrow(), [said]);
+        let status = child.try_wait().expect("the leader's status reads");
+        assert_eq!(
+            status.and_then(|status| status.signal()),
+            Some(libc::SIGKILL)
+        );
+    }
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn an_absent_group_and_a_reaped_leader_get_no_further_signal() {
     child.kill().expect("the leader takes its KILL");
     child.wait().expect("the leader is reaped");
     sends.borrow_mut().clear();
-    let error = cleared(&kernel, pid, &|| false).expect_err("a reaped leader names no group");
-    assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+    let gone = cleared(&kernel, pid, &|| false);
+    assert!(matches!(gone, Ok(Cleared::Gone)), "{gone:?}");
     assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
 }
