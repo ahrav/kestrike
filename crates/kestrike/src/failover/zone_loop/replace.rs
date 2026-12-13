@@ -56,6 +56,13 @@
 //!   host's attachment headroom and reads as no designation to the deploy phase (REPLACE in `zone_loop::plan`);
 //!   this step reads the attaching host from the replacement's attach event. The step runs on a tick whose
 //!   budgets are spent.
+//!   Each step of a created replacement that reads the volume's health reads it from the loop's volume memory at
+//!   the actuation: these four effects and the first rejection (VERIFY-BEFORE-NAMING), which need it available,
+//!   and the abandon, which needs it lost. `ZoneLoop::observe` is the one writer of the loop's volume memory and
+//!   revokes the survey on entry (TICK-ORDER in `zone_loop::actuate`), so at every actuation the loop admits
+//!   that health is the one the survey's own `observe` derived, from the volume's listed condition and the error
+//!   run the memory keeps across listings. The four effects and the first rejection pair it with the row that
+//!   `observe` listed, and the abandon with the survey's run of complete views.
 //! - VERIFY-BEFORE-NAMING: `add_spare` and `flip_to` follow, in the same step, the survey's listing of the replacement
 //!   as available, its record's check as unused for its attaching host, that host's check as live and admitted by the
 //!   directory, and a fresh attachment listing that `attachments::check` admits for the host's instance alone
