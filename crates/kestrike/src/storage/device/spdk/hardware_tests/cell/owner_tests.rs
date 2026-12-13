@@ -4233,16 +4233,17 @@ fn a_retirement_marker_names_its_directory_by_its_birth_time_too() {
         .unwrap()
         .as_nanos();
     let (device, inode) = (meta.dev(), meta.ino());
+    let malformed = "the retirement marker is not one identity line";
     let markers = [
-        format!("{inode}\n"),
-        format!("{device} {inode}\n"),
-        format!("{inode} {}\n", born + 1),
-        format!("{device} {inode} {born}\n"),
+        (format!("{inode}\n"), malformed),
+        (format!("{device} {inode}\n"), foreign),
+        (format!("{inode} {}\n", born + 1), foreign),
+        (format!("{device} {inode} {born}\n"), malformed),
     ];
-    for marker in markers {
+    for (marker, refusal) in markers {
         state::publish(&scratch.anchored(), RETIRING, marker.as_bytes()).unwrap();
         let cut = remove_store_with(dir, &free).unwrap_err();
-        assert_eq!(cut.what, foreign, "{marker:?}");
+        assert_eq!(cut.what, refusal, "{marker:?}");
         let kept = std::fs::read(removed.join("watermark")).unwrap();
         assert_eq!(kept, b"kept", "{marker:?}");
     }
@@ -6149,6 +6150,69 @@ fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_
     assert!(cuts >= 6, "{cuts} syncs of a keep were cut");
 }
 
+/// A draw's read of the marker admits the entry at the kept and at the staging name before it compares the entry's identity with the marker. An entry that is a mount point or no directory refuses the read under the entry's own name, and one whose mount state does not read refuses it as `soak-store` with the error's kind. The marker and the entry stand with no live store made. A removal's read of a leftover marker admits the kept entry the same way. With the entry read as a directory that is no mount point, the same read removes the marker, which names no directory.
+#[test]
+fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_and_keeps_the_marker()
+ {
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    let sides = [
+        (owner::KEPT, "the kept soak-store"),
+        ("soak-store.removed", "the removed soak-store"),
+    ];
+    for (name, what) in sides {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let (side, live) = (dir.join(name), dir.join(crate::soak::STORE_DIR));
+        state::publish(dir, RETIRING, b"7 11\n").unwrap();
+        let marker = || state::read(dir, RETIRING).unwrap();
+        let orphan = Some("7 11\n".to_owned());
+
+        put(&side, b"no directory\n").unwrap();
+        let cut = owner::condemned_at_draw(dir).unwrap_err();
+        assert_eq!(cut.what, format!("{what} is no directory"));
+        assert_eq!((marker(), live.exists()), (orphan.clone(), false), "{name}");
+        std::fs::remove_file(&side).unwrap();
+
+        private(&side);
+        let mounted = mount_at(&side, true);
+        let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
+        assert_eq!(cut.what, format!("{what} is a mount point"));
+        let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{name}");
+        if name == owner::KEPT {
+            let cut = remove_store_with(dir, &mounted).unwrap_err();
+            assert_eq!(cut.what, "soak-store is a mount point");
+        }
+        assert_eq!((marker(), live.exists()), (orphan, false), "{name}");
+        assert!(side.is_dir(), "{name}");
+
+        let unmounted = mount_at(&side, false);
+        assert_eq!(owner::condemned_at_draw_with(dir, &unmounted), Ok(false));
+        assert_eq!((marker(), live.exists()), (None, false), "{name}");
+    }
+}
+
+/// A draw's read of the marker holds the entry at the live name to the rule of the side entries. A live store that is a mount point, or whose mount state does not read, refuses the read whether or not the marker holds its identity, since a mount covers the directory the marker may name. Read as a directory that is no mount point, the live store reads as named where the marker holds its identity and as unnamed where it holds another, and the marker stands in both.
+#[test]
+fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
+    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let live = dir.join(crate::soak::STORE_DIR);
+    private(&live);
+    let (mounted, unmounted) = (mount_at(&live, true), mount_at(&live, false));
+    for (marker, named) in [("7 11\n".to_owned(), false), (identity_of(&live), true)] {
+        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        let cut = owner::condemned_at_draw_with(dir, &mounted).unwrap_err();
+        assert_eq!(cut.what, "soak-store is a mount point", "{named}");
+        let cut = owner::condemned_at_draw_with(dir, &unknown).unwrap_err();
+        assert_eq!(cut.what, "soak-store Unsupported", "{named}");
+        let read = owner::condemned_at_draw_with(dir, &unmounted);
+        assert_eq!(read, Ok(named));
+        assert_eq!(state::read(dir, RETIRING).unwrap(), Some(marker), "{named}");
+    }
+}
+
 /// A removal beside a retirement marker that names the live store, with no store at the staging name, leaves that marker in place until the store has left the live name. At every record step of a removal cut at any directory sync, and behind the removal, the store reads condemned or stands at the live name no longer.
 #[test]
 fn a_removal_cut_at_any_sync_keeps_the_marker_that_names_the_live_store_while_it_stands() {
@@ -6204,6 +6268,75 @@ fn a_recovery_with_no_kept_entry_leaves_the_retirement_marker_that_names_the_liv
         state::read(dir, RETIRING).unwrap(),
         Some(identity_of(&store))
     );
+}
+
+#[test]
+fn a_retirement_marker_that_is_not_one_identity_line_is_a_cut_for_each_of_its_readers() {
+    let refused = Cut::new("the retirement marker is not one identity line");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the condemned store");
+    let line = identity_of(&store);
+    let short = line.strip_suffix('\n').expect("an identity line's newline");
+    let (inode, born) = short
+        .split_once(' ')
+        .expect("an identity line's two fields");
+    let markers = [
+        ("no newline", short.to_owned()),
+        ("a second line", format!("{line}{line}")),
+        ("a line of another store behind it", format!("{line}1 2\n")),
+        ("an empty line behind it", format!("{line}\n")),
+        ("a third field", format!("{short} 3\n")),
+        ("two spaces", format!("{inode}  {born}\n")),
+        ("a space ahead of the newline", format!("{short} \n")),
+        ("one field", format!("{inode}\n")),
+        ("a leading zero", format!("0{inode} {born}\n")),
+        ("a sign", format!("+{inode} {born}\n")),
+        ("a letter in the birth time", format!("{inode} {born}x\n")),
+        (
+            "an inode number above u64",
+            format!("18446744073709551616 {born}\n"),
+        ),
+        ("a carriage return", format!("{short}\r\n")),
+        ("no text", String::new()),
+    ];
+    type Read = fn(&std::path::Path) -> Result<bool, Cut>;
+    let reads: [(&str, Read); 3] = [
+        ("the read-only check", owner::condemned),
+        ("the draw's read", owner::condemned_at_draw),
+        ("the named draw's read", owner::condemned_at_named_draw),
+    ];
+    let bare = Scratch::new();
+    for (row, marker) in &markers {
+        state::publish(dir, RETIRING, marker.as_bytes()).unwrap();
+        for (reader, read) in reads {
+            assert_eq!(read(dir), Err(refused.clone()), "{row}: {reader}");
+        }
+        assert_eq!(owner::remove_store(dir), Err(refused.clone()), "{row}");
+        let stands = state::read(dir, RETIRING).unwrap();
+        assert_eq!(stands.as_deref(), Some(marker.as_str()), "{row}");
+        assert_eq!(identity_of(&store), line, "{row}: the store stands");
+
+        state::publish(bare.path(), RETIRING, marker.as_bytes()).unwrap();
+        let read = owner::condemned_at_draw(bare.path());
+        assert_eq!(
+            read,
+            Err(refused.clone()),
+            "{row}: no store at the live name"
+        );
+        let kept = state::read(bare.path(), RETIRING).unwrap();
+        assert_eq!(
+            kept.as_deref(),
+            Some(marker.as_str()),
+            "{row}: the marker stays"
+        );
+    }
+
+    state::publish(dir, RETIRING, line.as_bytes()).unwrap();
+    assert_eq!(owner::condemned_at_draw(dir), Ok(true), "the whole line");
+    assert_eq!(owner::remove_store(dir), Ok(()));
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
 }
 
 /// While a retirement marker names the live store, the removal of a kept store and a keep are refused with every entry of the state directory as it stood, so the one retirement marker keeps naming the live store.
