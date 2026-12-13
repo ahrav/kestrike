@@ -201,9 +201,11 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
         ("CARGO_BUILD_JOBS", "4"),
         ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+        ("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock"),
         ("STUB_RUN_EXIT", "101"),
     ]);
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
+    command.env("STUB_ENV_DUMP", lane.path("cargo-env-dump.txt"));
     configure_corpus(&lane, &mut command, &corpus, false, &run);
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
@@ -227,6 +229,13 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         miri.iter().all(|line| line.starts_with("encoded=[] ")),
         "{calls}"
     );
+    let dump = lane.read("cargo-env-dump.txt");
+    assert!(dump.lines().any(|line| line == lines[1]), "{dump}");
+    let lock: Vec<_> = dump
+        .lines()
+        .filter(|line| line.starts_with("CARGO_RESOLVER_LOCKFILE_PATH="))
+        .collect();
+    assert_eq!(lock, Vec::<&str>::new(), "{dump}");
     assert!(lane.read("evidence/failure.txt").contains("failed"));
     let recorded = lane.read("evidence/run.txt");
     assert!(

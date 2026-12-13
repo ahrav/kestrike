@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ use super::entries::{
     workspaced,
 };
 use crate::pre_push_checks::push::{BINARY, ZERO, finished, fresh, spawn_with_input};
+use crate::process_support::Pinned;
 use crate::restart::executable;
 use crate::scan_research_artifacts::Repo;
 
@@ -450,25 +452,39 @@ fn a_refused_reply_is_reported_while_another_process_holds_the_batch_s_streams()
     let repo = passing("no-python-held");
     let started = Cell::new(0);
     let began = Instant::now();
-    // The background shell inherits the batch's stdout and stderr pipes, writes the malformed
-    // reply itself and keeps the pipes open as `sleep` after the first shell is killed.
-    let batch = r#"case "$1" in
-        cat-file) (echo bogus; exec sleep 30) & echo $! > holder; wait;;
+    // The background shell inherits the batch's stdout and stderr pipes and keeps them open as
+    // `sleep` after the reader kills the batch shell. The background shell writes its process
+    // id to `holder` before it writes the malformed reply, so `holder` is complete when the
+    // refusal of that reply kills the batch shell.
+    // The `HOLDER` token distinguishes the intended `sleep` from a process that reuses its PID.
+    let token = format!("no-python-held-{}", std::process::id());
+    let batch = format!(
+        r#"case "$1" in
+        cat-file) HOLDER={token} sh -c 'echo $$ > holder; echo bogus; exec sleep 30' & wait;;
         *) exec git "$@";;
-    esac"#;
-    let start = scripted(&repo, batch, &started);
+    esac"#
+    );
+    let start = scripted(&repo, &batch, &started);
     let refused = read_within(&start, Tree::Staged, PROMPT);
+    let elapsed = began.elapsed();
+    let holder = fs::read_to_string(repo.repo.join("holder")).unwrap_or_else(|error| {
+        panic!("the holder is recorded: {error}; the read gave {refused:?}")
+    });
+    let holder = holder.trim().parse().unwrap_or_else(|error| {
+        panic!("the holder's process id: {error}; the read gave {refused:?}")
+    });
+    // Dropping `holder` attempts to send SIGKILL through its pidfd, including during panic
+    // unwinding.
+    let holder = Pinned::carrying(holder, "HOLDER", OsStr::new(&token))
+        .unwrap_or_else(|error| panic!("the holder is pinned: {error}; the read gave {refused:?}"));
     let sentence = refused.expect_err("the reply is refused");
     assert!(
         sentence.contains("which is not that blob's header and bytes"),
         "{sentence}"
     );
     assert!(gone(started.get()), "the batch's child");
-    let holder = fs::read_to_string(repo.repo.join("holder")).expect("the holder is recorded");
-    let holder: u32 = holder.trim().parse().expect("the holder's process id");
-    assert!(!gone(holder), "the holder outlives the refusal");
-    let _ = Command::new("kill").arg(holder.to_string()).status();
-    assert!(began.elapsed() < PROMPT, "{:?}", began.elapsed());
+    assert!(!holder.ended(), "the holder outlives the refusal");
+    assert!(elapsed < PROMPT, "{elapsed:?}");
 }
 
 const SPACED_GIT: &str = r#"#!/bin/sh
