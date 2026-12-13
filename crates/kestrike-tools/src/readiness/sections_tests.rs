@@ -15,7 +15,7 @@ use crate::text::Text;
 const VALUES: &str = include_str!("sections_recorded.json");
 const ABSENT: &str = "the README does not hold";
 const RELEASE: &str = "3.9.25";
-const COMMAND: &str = "python3 -I -B - < record.py, the recording program the pull request that adds \
+const COMMAND: &str = "python3 -I -B - < record.py, the recording program the change that adds \
                        this file gives, run in the checkout's top level at the commit";
 
 /// `sections_admitted` returns the object from [`admitted`] if `recorded.python` equals [`RELEASE`]
@@ -549,7 +549,7 @@ fn the_values_are_recorded_by_the_release_and_the_command_at_the_documents_commi
     assert_eq!(
         text_of(head.get("command")),
         Some(
-            "python3 -I -B - < record.py, the recording program the pull request that adds this file \
+            "python3 -I -B - < record.py, the recording program the change that adds this file \
              gives, run in the checkout's top level at the commit"
         )
     );

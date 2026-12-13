@@ -28,7 +28,7 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
 };
 use crate::failover::zone_loop::plan::{
-    Context, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan, presized,
+    Context, Debts, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan, presized,
 };
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
@@ -302,6 +302,7 @@ fn plan_holding(
         units,
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     plan(observation, &context)
@@ -342,6 +343,7 @@ fn plan_at(
         units: &counted(observation),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     plan(observation, &context)
@@ -374,6 +376,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
         units: &counted(&scene.observation()),
         withheld: &withheld,
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     plan(&scene.observation(), &context)
@@ -400,6 +403,7 @@ fn plan_under_moves(scene: &Scene, bounds: &ZoneBounds, moving: &Moves) -> Plan 
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving,
     };
     plan(&scene.observation(), &context)
@@ -645,6 +649,30 @@ fn a_standby_credit_is_identical_under_any_shard_order() {
 }
 
 #[test]
+fn a_reservation_of_a_host_s_own_census_entry_at_a_new_target_needs_one_attachment_slot() {
+    let reused = |used: u64| {
+        let mut scene = Scene::new(vec![records(1, OWNER, None, volume_record())]);
+        scene
+            .listing
+            .hosts
+            .retain(|entry| [OWNER, 12].contains(&entry.host.get()));
+        scene.census = census_of(&[(scene.shards[0].record, 12)]);
+        scene.shards[0].record.attempts += 1;
+        let report = report_of(host(12), Gauge::known(used, 2), Gauge::known(0, 2));
+        scene.reports.insert(12, report);
+        scene.plan()
+    };
+    let one_free = reused(1);
+    assert_eq!(reserves(&one_free), [(1, 12)]);
+    let full = reused(2);
+    assert_eq!(reserves(&full), []);
+    assert_eq!(
+        state_of(&full, 1),
+        (ShardState::NoCandidate, Some(Blocker::Headroom))
+    );
+}
+
+#[test]
 fn each_candidate_filter_excludes_its_host_and_names_its_blocker() {
     let blocker = |scene: &Scene| state_of(&scene.plan(), 1);
     let no_candidate = ShardState::NoCandidate;
@@ -863,6 +891,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
             units: &counted(&observation),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
+            debts: &Debts::default(),
             moving: &Moves::NONE,
         };
         let plan = plan(&observation, &context);
@@ -1734,6 +1763,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     let plan = plan(&scene.observation(), &context);
@@ -2407,6 +2437,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
+            debts: &Debts::default(),
             moving: &Moves::NONE,
         };
         plan(&scene.observation(), &context)
@@ -5820,6 +5851,7 @@ fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     plan(&scene.observation(), &context)
@@ -6040,6 +6072,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
             units: &counted(&scene.observation()),
             withheld: &BTreeSet::new(),
             unissued: &BTreeMap::new(),
+            debts: &Debts::default(),
             moving: &Moves::NONE,
         };
         plan(&scene.observation(), &context)
@@ -8043,6 +8076,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
         units: &counted(&scene.observation()),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     let plan = plan(&scene.observation(), &context);
@@ -8498,6 +8532,7 @@ fn plan_stuck_of(
         units: &counted(observation),
         withheld: &BTreeSet::new(),
         unissued: &BTreeMap::new(),
+        debts: &Debts::default(),
         moving: &Moves::NONE,
     };
     plan(observation, &context)

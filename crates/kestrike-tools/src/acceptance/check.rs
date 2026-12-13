@@ -15,19 +15,26 @@ use crate::python::{equal, less, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 use super::record::{at, hashable, is, keys_are, listed, mapping, members, refuse, search, word};
-use super::{COLUMNS, Context, ISSUES, STORE, TERMS, VERDICT, check_class, check_source, need};
+use super::{COLUMNS, Context, ORIGINS, STORE, TERMS, VERDICT, check_class, check_source, need};
 
 /// The properties the record's columns together map, a set.
 pub const PROPERTIES: [&str; 10] = [
-    "#120 P1", "#120 P2", "#120 P3", "#120 P4", "#120 P5", "#120 P6", "#120 P7", "#120 P8",
-    "#120 P9", "#120 P10",
+    "takeover P1",
+    "takeover P2",
+    "takeover P3",
+    "takeover P4",
+    "takeover P5",
+    "takeover P6",
+    "takeover P7",
+    "takeover P8",
+    "takeover P9",
+    "takeover P10",
 ];
 
 /// The top-level keys of the acceptance record, a set.
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 13] = [
     "record",
     "version",
-    "parent",
     "records",
     "columns",
     "sources",
@@ -82,8 +89,6 @@ pub const ASSUMED: [&str; 6] = [
     "store",
     "sizing",
 ];
-
-const DIGESTS: [&str; 3] = ["digest", "specification", "contract"];
 
 type Reopened<'r> = (&'r Object, &'r Object, Vec<(Text, Text)>);
 
@@ -206,8 +211,6 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
         is(held("record"), "acceptance") && integer(held("version"), Some(&one), None),
         || Text::from("record kind and version"),
     )?;
-    let parent = held_parent(object_of(held("parent")), frame)?;
-    pinned(parent)?;
     let mut pins = Object::new();
     for kind in RecordKind::ALL {
         pins.insert(kind.name(), mf::pin(&ctx.records, kind)?);
@@ -247,7 +250,7 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
         text!(
             "columns are not ",
             listed(COLUMNS),
-            ", together mapped to #120 P1 to P10"
+            ", together mapped to takeover P1 to P10"
         )
     })?;
     let (sources, classes) = required(
@@ -290,40 +293,6 @@ fn keyed<'v>(object: &'v Object, key: &Text, what: &str) -> Result<&'v Value, Re
             ", which holds no such member"
         ))
     })
-}
-
-/// `held_parent` returns `parent` where its three digests equal the frame's, and reads the frame's
-/// parent only where `parent` is an object.
-fn held_parent<'r>(parent: Option<&'r Object>, frame: &Value) -> Result<&'r Object, Refusal> {
-    let message = || Text::from("parent digests are not the frame's");
-    let Some(parent) = parent else {
-        return required(None, message);
-    };
-    let mut digests = Vec::new();
-    for key in DIGESTS {
-        digests.push(at(
-            at(frame, "parent", "the frame")?,
-            key,
-            "the frame's parent",
-        )?);
-    }
-    let matched = DIGESTS
-        .iter()
-        .zip(digests)
-        .all(|(&key, digest)| same(parent.get(key).unwrap_or(&Value::Null), digest));
-    required(matched.then_some(parent), message)
-}
-
-fn pinned(parent: &Object) -> Result<(), Refusal> {
-    let ticket = parent.get("ticket").and_then(object_of).filter(|ticket| {
-        keys_are(ticket, &["issue", "body_sha256"])
-            && ticket.get("issue").is_some_and(|issue| is(issue, "#142"))
-            && ticket.get("body_sha256").is_some_and(mf::digest)
-    });
-    refuse(
-        keys_are(parent, &["digest", "specification", "contract", "ticket"]) && ticket.is_some(),
-        || Text::from("the ticket pin"),
-    )
 }
 
 /// `mapped` holds where the keys of `columns` are [`COLUMNS`] in order, each entry holds a `maps`
@@ -558,7 +527,7 @@ fn store_owned(
     };
     let source = keyed(sources, name, "the record's sources")?;
     let stored = is(at(source, "kind", "a source")?, "store")
-        && equal(at(source, "issue", "a source")?, owned_by);
+        && equal(at(source, "origin", "a source")?, owned_by);
     Ok(stored.then(|| (id.clone(), name.clone())))
 }
 
@@ -632,26 +601,26 @@ fn quoted(sources: &Object, cited: &[Text]) -> Result<(), Refusal> {
     for name in cited {
         let source = keyed(sources, name, "the record's sources")?;
         quoted.push((
-            at(source, "issue", "a source")?,
+            at(source, "origin", "a source")?,
             at(source, "kind", "a source")?,
         ));
     }
-    let mut unquoted: Vec<(&str, &str)> = ISSUES
+    let mut unquoted: Vec<(&str, &str)> = ORIGINS
         .into_iter()
-        .filter(|&(issue, kind)| {
+        .filter(|&(origin, kind)| {
             !quoted
                 .iter()
-                .any(|&(at_issue, at_kind)| is(at_issue, issue) && is(at_kind, kind))
+                .any(|&(at_origin, at_kind)| is(at_origin, origin) && is(at_kind, kind))
         })
         .collect();
     unquoted.sort_unstable();
     refuse(unquoted.is_empty(), || {
         let pairs: Vec<String> = unquoted
             .iter()
-            .map(|&(issue, kind)| {
+            .map(|&(origin, kind)| {
                 format!(
                     "({}, {})",
-                    Text::from(issue).repr(),
+                    Text::from(origin).repr(),
                     Text::from(kind).repr()
                 )
             })

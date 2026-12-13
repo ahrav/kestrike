@@ -13,7 +13,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::tools::{chaos_reach_probe, chaos_run_scenario};
 
 use super::contract_host::{BINARY, Scratch, finished, installed, member, text, unhex};
-use super::support::{COMMIT, PYTHON, array, object};
+use super::support::{COMMIT, PYTHON, array, object, probe_words};
 use crate::restart::executable;
 use crate::scratch_support::scratch_root;
 
@@ -109,9 +109,13 @@ fn one(row: &Object, ledger: &str) {
         Value::Integer(n) => n.to_string().parse::<i32>().unwrap(),
         other => panic!("{other:?}"),
     };
+    let owed = match field("tool") {
+        "probe" => probe_words(&bytes("stdout")),
+        _ => bytes("stdout"),
+    };
     assert_eq!(
         (out, err, exit),
-        (bytes("stdout"), bytes("stderr"), Some(expected)),
+        (owed, bytes("stderr"), Some(expected)),
         "{tool} {locale} {}",
         field("group")
     );
@@ -162,8 +166,83 @@ fn each_stream_limit_signal_and_locale_matches_the_frozen_exit_and_bytes() {
             ("readonly", 6),
             ("child-exit", 2),
             ("missing-exec", 1),
-            ("codec-stream", 30),
+            ("codec-stream", 24),
             ("codec-args", 20)
         ])
     );
+}
+
+/// When the locale's codec can encode the session name from `aws` stderr, the fence command
+/// includes it in stdout. Otherwise, the command reports `UnicodeEncodeError` on stderr and exits
+/// with status 2.
+#[test]
+fn a_fence_answer_the_locale_s_codec_lacks_is_exit_2_and_one_it_holds_is_encoded() {
+    let data = json::parse_unique(include_str!("limit_stream_rows.json")).unwrap();
+    let doc = object(&data).unwrap();
+    let ledger = text(member(doc, "ledger"));
+    let rows = array(member(doc, "rows")).unwrap();
+    let recorded = rows.iter().filter_map(object).find(|row| {
+        let field = |key| text(member(row, key));
+        field("group") == "codec-stream" && field("tool") == "probe" && field("out") == "pipe"
+    });
+    let recorded = recorded.expect("the document holds a probe row of the codec group");
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let word = |text: &[u8]| Value::String(hex(text).into());
+    let line = |user: &str, session: &str| {
+        format!(
+            "aws: [ERROR]: An error occurred (AccessDenied) when calling the ListBuckets \
+             operation: User: {user}/{session} is not authorized"
+        )
+    };
+    let lacking = b"reach: stopped by UnicodeEncodeError\n";
+    let held = |session: &[u8]| {
+        let user = "arn:aws:sts::<account>:assumed-role/<role>";
+        let mut answer = line(user, "").into_bytes();
+        let tail = answer.split_off(answer.len() - " is not authorized".len());
+        answer.extend_from_slice(session);
+        answer.extend_from_slice(&tail);
+        answer.extend_from_slice(b"\naws exit 254\n");
+        answer
+    };
+    let cases: [(&str, &str, &str, Option<&[u8]>); 9] = [
+        ("en_US.iso88591", r"s\320\266", "pipe", None),
+        ("en_US.iso88591", r"s\320\266", "full", None),
+        ("ru_RU.koi8r", r"s\303\261", "pipe", None),
+        ("ru_RU.koi8r", r"s\303\261", "full", None),
+        ("zh_CN.gb2312", r"s\303\261", "pipe", None),
+        ("zh_CN.gb2312", r"s\303\261", "full", None),
+        ("en_US.iso88591", r"s\303\261", "pipe", Some(b"s\xf1")),
+        ("ru_RU.koi8r", r"s\320\266", "pipe", Some(b"s\xd6")),
+        (
+            "en_US.utf8",
+            r"s\320\266",
+            "pipe",
+            Some("s\u{436}".as_bytes()),
+        ),
+    ];
+    for (locale, session, out, encoded) in cases {
+        let (exit, stdout, stderr) = match encoded {
+            Some(session) => (1, held(session), b"".as_slice()),
+            None => (2, Vec::new(), lacking.as_slice()),
+        };
+        let mut row = recorded.clone();
+        let user = "arn:aws:sts::%s:assumed-role/sample";
+        let aws = format!(
+            "printf '{}\\n' \"$(printf '%012d' 0)\" '{session}' >&2\nexit 254\n",
+            line(user, "%b")
+        );
+        match row.get_mut("scripts") {
+            Some(Value::Object(scripts)) => scripts.insert("aws", Value::String(aws.into())),
+            other => panic!("a row holds its stand-ins: {other:?}"),
+        }
+        let args = [b"aws".as_slice(), b"s3api", b"list-buckets"];
+        row.insert("args", Value::Array(args.into_iter().map(word).collect()));
+        for (key, value) in [("locale", locale), ("out", out)] {
+            row.insert(key, Value::String(value.into()));
+        }
+        row.insert("exit", json::parse(&exit.to_string()).unwrap());
+        row.insert("stdout", word(&stdout));
+        row.insert("stderr", word(stderr));
+        one(&row, ledger);
+    }
 }

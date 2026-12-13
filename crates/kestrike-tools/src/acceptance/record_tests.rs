@@ -195,11 +195,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
 const REFUSALS: [(u32, &str, &str); 35] = [
     (185, "185 source is an array", "source cycles passes"),
     (188, "188 a key is added", "source cycles passes"),
-    (
-        189,
-        "189 issue matches no ticket",
-        "189 ticket issue passes",
-    ),
+    (189, "189 origin is no name", "189 a named origin passes"),
     (
         191,
         "191 package judge of simulation evidence",
@@ -207,10 +203,14 @@ const REFUSALS: [(u32, &str, &str); 35] = [
     ),
     (193, "193 unknown class", "source cycles passes"),
     (194, "194 unknown column", "source cycles passes"),
-    (195, "195 store source outside #123", "store source passes"),
+    (
+        195,
+        "195 store source outside store-qualification",
+        "store source passes",
+    ),
     (
         197,
-        "197 package source quotes #122",
+        "197 package source quotes cross-model-invariants",
         "source packages passes",
     ),
     (200, "200 empty records", "source cycles passes"),
@@ -227,7 +227,7 @@ const REFUSALS: [(u32, &str, &str); 35] = [
     ),
     (
         207,
-        "207 store record without a #123 property",
+        "207 store record without a store-qualification property",
         "store source passes",
     ),
     (211, "211 empty families", "source components passes"),
@@ -239,7 +239,7 @@ const REFUSALS: [(u32, &str, &str); 35] = [
     (215, "215 family without cases", "source components passes"),
     (
         216,
-        "216 #122 source binds other families",
+        "216 cross-model-invariants source binds other families",
         "source components passes",
     ),
     (
@@ -313,6 +313,38 @@ const REFUSALS: [(u32, &str, &str); 35] = [
         "class same-host-restart passes",
     ),
 ];
+
+/// An origin is a name in text: the source `cycles` passes under each text name and is refused
+/// under a number that reads as the text `nan` or `inf`, under an integer and under a name whose
+/// hyphens, case or first character the owner pattern refuses.
+#[test]
+fn an_origin_is_a_name_in_text_and_no_number() {
+    let checked = |origin: Value| {
+        let (record, ctx) = edited(&[set(&["record", "sources", "cycles", "origin"], origin)]);
+        let record = object(&record);
+        let name = Text::from("cycles");
+        let held = member_of(record, "sources", &name);
+        check_source(&name, held, record, &ctx, &mut Object::new())
+            .map_err(|refusal| refusal.sentence().to_string())
+    };
+    for name in [
+        "warm-cycle-histories",
+        "nan",
+        "inf",
+        "item-1",
+        "a1-b2",
+        "cycles",
+    ] {
+        assert_eq!(checked(word(name)), Ok(()), "{name}");
+    }
+    let refused = Err("malformed acceptance record: source cycles".to_owned());
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(checked(Value::Float(number)), refused, "{number}");
+    }
+    for name in ["a--b", "a-", "-a", "A-b", "a_b", "a b", "1a", ""] {
+        assert_eq!(checked(word(name)), refused, "{name:?}");
+    }
+}
 
 /// Each refusal produces the recorded sentence in its row, and its control row, one member apart,
 /// passes.
@@ -526,14 +558,14 @@ fn the_eleven_tables_are_the_recorded_ones() {
             .get("tables")
             .expect("the context records its tables"),
     );
-    let mut pairs: Vec<(&str, &str)> = ISSUES.to_vec();
+    let mut pairs: Vec<(&str, &str)> = ORIGINS.to_vec();
     pairs.sort_unstable();
     pairs.dedup();
-    assert_eq!(pairs.len(), ISSUES.len(), "ISSUES holds each pair once");
+    assert_eq!(pairs.len(), ORIGINS.len(), "ORIGINS holds each pair once");
     let pairs = Value::Array(
         pairs
             .iter()
-            .map(|&(issue, kind)| listed(&[issue, kind]))
+            .map(|&(origin, kind)| listed(&[origin, kind]))
             .collect(),
     );
     let tables = mapped([
@@ -553,7 +585,7 @@ fn the_eleven_tables_are_the_recorded_ones() {
         ("STORE", Value::String(Text::from(STORE))),
         ("SOURCE_KEYS", sorted(&SOURCE_KEYS)),
         ("CLASS_KEYS", sorted(&CLASS_KEYS)),
-        ("ISSUES", pairs),
+        ("ORIGINS", pairs),
         ("FAMILIES", listed(&FAMILIES)),
         ("TERMS", listed(&TERMS)),
         (
@@ -1135,9 +1167,9 @@ fn the_checks_run_on_values_at_the_nesting_bound() {
 fn padded(padding: usize, joined: bool) -> Value {
     let pad = "x".repeat(padding);
     if joined {
-        return word(&format!("#120 {pad}"));
+        return word(&format!("warm-host-takeover {pad}"));
     }
-    Value::Array(vec![word("#120 "), word(&pad)])
+    Value::Array(vec![word("warm-host-takeover "), word(&pad)])
 }
 
 /// `source_bytes` returns the bytes `check_source` requests and the resulting `owner`, with

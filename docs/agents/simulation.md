@@ -92,7 +92,7 @@ agreed when it existed before your finding in one of these places:
 2. A rule text in `crates/kestrike/src/net/world_tests/narrate/rules.rs`
    that an existing profile or history already judges.
 3. An invariant in the tracker spec for the feature or for
-   [the campaign](https://github.com/ahrav/kestrike/issues/31).
+   the campaign.
 4. An invariant a module's documentation states and its code asserts.
 5. An invariant of a model under `tla/` or `quint/`.
 6. The stated invariant or the disclosed behavior of a merged pull request.
@@ -364,8 +364,9 @@ names the fix, its regression test (`proof`), the profiles the run sweeps for
 it, which the rule below selects (`expected`), and the cause of a miss
 (`miss_cause`). A plant of a removed or narrowed condition says in `restores`
 that it restores no fixed defect, takes the next free `row`, names in `fix`
-the pull request that added the plant and the commit that pull request's
-branch was cut from, and takes a test of the condition as its `proof`. The
+the commit that the branch which added the plant was cut from, and takes a
+test of the condition as its `proof`. A plant that restores a fixed defect
+names in `fix` the commit of the fix. The
 score counts both kinds in `n`. No crate compiles a plant. The runner refuses
 a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
@@ -1266,7 +1267,7 @@ for every row. It shows neither the source's identity nor equal sites,
 `measured` values or reasons:
 
 ```sh
-commit=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' "$TMPDIR/reach-1/run.json")
+commit=$(bash scripts/tool.sh json-field "$TMPDIR/reach-1/run.json" commit)
 git diff --quiet "$commit" -- crates/kestrike/src &&
   cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- compare net --export "$TMPDIR/reach-1/export.json" &&
   cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- measure net --export "$TMPDIR/reach-1/export.json" --run "$TMPDIR/reach-1/run.json"
@@ -1333,7 +1334,8 @@ finding. A drop of a `reached` row fails no sweep; the required-event table
 stays the sweep's gate. The 50 roots of each profile, the seven days,
 the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
-positive integer) are working values for the owner's adoption.
+positive integer) and of 1800 seconds for each start of the tool
+`reach-measure` (`TOOL_SECONDS`) are working values for the owner's adoption.
 
 The tool's own checks run in no lane. After a change under
 `verification/reach/tool/` or to `verification/reach/measure.sh`, run:
