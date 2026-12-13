@@ -193,7 +193,7 @@ fn a_reference_split_over_two_adjacent_lines_is_reported_at_the_second() {
         format!("the {ticket}\n123. names the unit"),
         format!("the {ticket}\n2.names the unit"),
         format!("the {ticket}\n2. "),
-        format!("the body of pull\nrequest 2. It names"),
+        "the body of pull\nrequest 2. It names".to_owned(),
         format!(
             "Reports\n{} and {} and {} repeat",
             hash(1),

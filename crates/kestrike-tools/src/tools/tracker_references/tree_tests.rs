@@ -121,7 +121,7 @@ fn a_nul_in_the_sniffed_prefix_drops_the_object_and_a_later_one_keeps_it() {
     assert_eq!(replied(&body), (Ok(Some(body.clone())), b"next".to_vec()));
     body[SNIFFED - 1] = 0;
     assert_eq!(replied(&body), (Ok(None), b"next".to_vec()));
-    let short = [b"a\0".as_slice(), &vec![b'a'; 20]].concat();
+    let short = [b"a\0".as_slice(), &[b'a'; 20]].concat();
     assert_eq!(replied(&short), (Ok(None), b"next".to_vec()));
 }
 
