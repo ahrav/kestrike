@@ -5,12 +5,6 @@ if shopt -qo posix; then
   printf 'rust-lane.sh: POSIX mode stays on behind `set +o posix`; a timed read of the lane can lose its timeout there\n' >&2
   exit 2
 fi
-# At compatibility level 5.0 or lower, Bash backs a here-string with a temporary file. The lane needs a
-# pipe-backed here-string to read the end of a child.
-if [[ ${BASH_COMPAT-} =~ ^([0-9])\.?([0-9])$ ]] && [ "${BASH_REMATCH[1]}${BASH_REMATCH[2]}" -le 50 ]; then
-  printf 'rust-lane.sh: BASH_COMPAT=%s backs a here-string with a temporary file, and the lane reads the end of a child through a here-string on a pipe; unset BASH_COMPAT or set it to 5.1 or higher\n' "$BASH_COMPAT" >&2
-  exit 2
-fi
 set -Eeuo pipefail
 
 : "${EVIDENCE:=$PWD/evidence}"
@@ -174,61 +168,6 @@ STARTING=
 # COPY_PID names only the copier that `judge` starts, so the lane clears any inherited value.
 unset COPY_PID
 
-# `absent ID` returns 0 when the diagnostic of Bash's `kill -0 ID` ends in `(ID) - No such process` and a newline.
-# `kill` returns 1 for a missing PID and for a permission error alike, so `absent` reads the diagnostic. The
-# empty here-string on descriptor 9 supplies the newline that the first `read` consumes. `kill` writes its
-# diagnostic there through `/proc/self/fd/9`, and the second `read` takes it whole: the script's path leads it
-# and can hold a line feed. The group's stderr redirection suppresses Bash's warning when Bash restores an
-# `LC_ALL` value that names an unavailable locale.
-absent() {
-  local words='' IFS=
-  {
-    builtin read -r -u 9 words || true
-    words=''
-    LC_ALL=C builtin kill -0 "$1" 2> /proc/self/fd/9 || builtin read -r -d '' -u 9 words || true
-  } 9<<< '' 2> /dev/null
-  [[ $words == *"($1) - No such process"$'\n' ]]
-}
-
-# After signalling child `ID`, callers use `reap ID NAME SIGNAL` to wait for it. `reap` polls every 50
-# milliseconds until `wait` can return immediately: the record shows state `Z` with one thread under this shell,
-# the record names another parent, or `absent` reports the ID gone where no record is read. `reap` reads the
-# record only where `NStgid` of `/proc/self/status` holds the one entry `$BASHPID`. When `SECONDS` reaches its
-# entry value plus 11 or a pause fails, `reap` reports the failure under its caller's name and returns 1 with
-# `ID` unreaped. `SECONDS` follows the wall clock.
-reap() {
-  local cutoff=$((SECONDS + 11)) record='' shown='' pause state threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
-  builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
-  [[ $'\n'$record$'\n' != *$'\nNStgid:\t'"$BASHPID"$'\n'* ]] || shown=1
-  while :; do
-    record=''
-    [ -z "$shown" ] || builtin read -r -d '' record 2>/dev/null < "/proc/$1/stat" || true
-    record=${record##*) }
-    if [ -z "$record" ]; then
-      ! absent "$1" || break
-      state='no look read its record or its end'
-    elif [[ $record != ?" $BASHPID "* ]]; then
-      break
-    elif [[ $record =~ $threads ]]; then
-      [ "${BASH_REMATCH[2]}" != 1 ] || break
-      state="its record shows state Z with ${BASH_REMATCH[2]} threads"
-    else
-      state="its record shows state ${record%% *}"
-    fi
-    if [ "$SECONDS" -ge "$cutoff" ]; then
-      echo "${FUNCNAME[1]}: $2 $1 stays unreaped: 10 seconds behind its $3 $state" >&2
-      return 1
-    fi
-    pause=0
-    builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
-    if [ "$pause" -le 128 ]; then
-      echo "${FUNCNAME[1]}: $2 $1 stays unreaped: behind its $3 $state, and the pause ahead of the next look failed" >&2
-      return 1
-    fi
-  done
-  wait "$1" 2>/dev/null || true
-}
-
 # Stops the process group that `leader` leads: TERM, up to 30 seconds for the leader to exit, then KILL. A process
 # that `setsid "$@" &` has forked leads no group until the `setsid` program has called setsid(), so a TERM to a
 # group that does not exist yet goes to the leader's own process ID. The wait is for a leader this shell has not
@@ -243,18 +182,14 @@ reap() {
 # `/proc/$leader/stat` shows a child of this shell at the leader's number: the leader, unless a later child of the
 # shell has reused the reaped leader's PID. The kernel can reuse a number between a read and the `kill` behind it.
 # `stop_group` reads each record whole because a process name can contain a newline.
-#
-# When `record` is empty, `stop_group` counts `$entry` as ended only if `absent` confirms its absence. If 800 looks are
-# inconclusive, `stop_group` reports the limit on stderr and skips the wait for `$leader` and `$grace`.
 stop_group() {
-  local leader=$1 grace now record='' entry fields held='' seen='' looks=0 threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) " IFS=' '
-  # An ancestor namespace's `/proc` uses PIDs from that namespace, so `$leader` can identify a different
-  # process there. `NStgid` lists the shell's PIDs along its namespace chain, from the namespace of the `/proc`
-  # mount to the shell's own namespace. `stop_group` signals only where that line holds the one entry
-  # `$BASHPID`.
-  read -r -d '' record 2>/dev/null < /proc/self/status || true
-  if [[ $'\n'$record$'\n' != *$'\nNStgid:\t'"$BASHPID"$'\n'* ]]; then
-    echo "stop_group: /proc does not show this shell as $BASHPID in one PID namespace; the group of $leader gets no signal" >&2
+  local leader=$1 grace now record='' entry fields held='' seen='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) " IFS=' '
+  # A `/proc` of another PID namespace numbers other processes, so its records say nothing of this leader. Where
+  # `/proc` does not show this shell under its own ID, or cannot be read, `stop_group` prints a line and sends
+  # no signal.
+  read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  if [ "${record%% *}" != "$BASHPID" ]; then
+    echo "stop_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
     return 0
   fi
   record=''
@@ -277,25 +212,17 @@ stop_group() {
         [[ $record != [!Z]" $BASHPID "* ]] || continue
         if [[ $record =~ $threads ]]; then
           [ "${BASH_REMATCH[2]}" = 1 ] || continue
-        elif [ -z "$record" ]; then
-          absent "$entry" || continue
+        elif [ -z "$record" ] && builtin kill -0 "$entry" 2>/dev/null; then
+          continue
         fi
         seen=$entry
         break 2
       done
-      looks=$((looks + 1))
-      if [ "$looks" -ge 800 ]; then
-        echo "stop_group: 800 looks read the end of neither $leader nor its grace timer; the wait for them ends" >&2
-        seen=unread
-        break
-      fi
       now=0
       builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || now=$?
       [ "$now" -gt 128 ] || break
     done
-    if [ "$seen" = unread ]; then
-      seen=''
-    elif [ -n "$seen" ]; then
+    if [ -n "$seen" ]; then
       wait "$seen" 2>/dev/null || true
     else
       wait -n "$leader" "$grace" || true
@@ -330,17 +257,15 @@ stop_group() {
     done 2>/dev/null
   fi
   [ -z "$held" ] || kill -KILL -- "-$leader" 2>/dev/null || true
-  # `stop_group` checks the recorded parent before acting on `$grace` because the earlier wait may have reaped
-  # the timer, and the kernel can then reuse its PID.
+  # `stop_group` sends KILL only if the timer's recorded parent is this shell. If the wait reaped the timer, the
+  # kernel can reuse its PID.
   record=''
   read -r -d '' record 2>/dev/null < "/proc/$grace/stat" || true
-  if [[ ${record##*) } == ?" $BASHPID "* ]]; then
-    kill -KILL "$grace" 2>/dev/null || true
-    reap "$grace" 'the grace timer' KILL || true
-  fi
+  [[ ${record##*) } != ?" $BASHPID "* ]] || kill -KILL "$grace" 2>/dev/null || true
+  wait "$grace" 2>/dev/null || true
   # The wait is for a leader the child check matched. A leader the scan stood in for is reaped, and Bash can hold
   # such a job as running, where a wait would block.
-  [ "$held" != child ] || reap "$leader" 'the leader' KILL || true
+  [ "$held" != child ] || wait "$leader" 2>/dev/null || true
 }
 
 # After the batch leader exits, `drain_group` sends its group TERM, makes up to 300 sleeps of 0.1 seconds while the
@@ -359,9 +284,9 @@ stop_group() {
 # under its own ID, or cannot be read, `drain_group` prints a line and sends no signal.
 drain_group() {
   local leader=$1 waited=0 now record='' index fields pass held members=() IFS=' '
-  read -r -d '' record 2>/dev/null < /proc/self/status || true
-  if [[ $'\n'$record$'\n' != *$'\nNStgid:\t'"$BASHPID"$'\n'* ]]; then
-    echo "drain_group: /proc does not show this shell as $BASHPID in one PID namespace; the group of $leader gets no signal" >&2
+  read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  if [ "${record%% *}" != "$BASHPID" ]; then
+    echo "drain_group: /proc does not show this shell as $BASHPID; the group of $leader gets no signal" >&2
     return 0
   fi
   record=$(record=''; read -r -d '' record 2>/dev/null < /proc/self/stat || true; printf %s "$record")
@@ -435,11 +360,11 @@ on_signal() {
   printf '143\n' > "$EVIDENCE/exit.txt"
   if [ -n "$TIMER" ]; then
     record=''
-    builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
-    if [[ $'\n'$record$'\n' == *$'\nNStgid:\t'"$BASHPID"$'\n'* ]]; then
+    builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+    if [ "${record%% *}" = "$BASHPID" ]; then
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$TIMER/stat" || true
-      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$TIMER" 2>/dev/null || reap "$TIMER" 'the timer' TERM || true
+      [[ ${record##*) } != ?" $BASHPID "* ]] || ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
     else
       ! kill "$TIMER" 2>/dev/null || wait "$TIMER" 2>/dev/null || true
     fi
@@ -450,7 +375,8 @@ on_signal() {
   fi
   copier=${COPY_PID-}
   if [ -n "$copier" ]; then
-    ! kill -KILL "$copier" 2>/dev/null || reap "$copier" 'the copier' KILL || true
+    kill -KILL "$copier" 2>/dev/null || true
+    wait "$copier" 2>/dev/null || true
   fi
   exit 143
 }
@@ -479,23 +405,10 @@ trap on_signal TERM INT
 # timeout. After the command exits, `deadline` signals the timer only if the timer's record names this shell as
 # its parent. `deadline` uses Bash's builtin `read` even when the caller defines a `read` function.
 deadline() {
-  local limit code=0 ended='' drain= started id record pause polled='' unread=0 cutoff expired='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
+  local limit code=0 ended='' drain= started id record pause polled='' threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
   [ "$1" != --drain ] || { drain=1; shift; }
   limit=$1
   shift
-  if [[ ! $limit =~ ^([0-9]{1,8})(\.[0-9]*)?([smhd]?)$ ]]; then
-    echo "deadline: the limit $limit of $1 is no count of seconds, minutes, hours or days; $1 is not started" >&2
-    return 125
-  fi
-  # A decimal point adds one whole unit to the limit; the extra second accounts for `SECONDS` truncation.
-  cutoff=$((10#${BASH_REMATCH[1]}))
-  [ -z "${BASH_REMATCH[2]}" ] || cutoff=$((cutoff + 1))
-  case ${BASH_REMATCH[3]} in
-    m) cutoff=$((cutoff * 60)) ;;
-    h) cutoff=$((cutoff * 3600)) ;;
-    d) cutoff=$((cutoff * 86400)) ;;
-  esac
-  cutoff=$((SECONDS + cutoff + 1))
   STARTING=1
   setsid "$@" &
   CHILD=$!
@@ -503,41 +416,29 @@ deadline() {
   TIMER=$! started=$STARTING STARTING=''
   [ "$started" != stopped ] || on_signal
   record=''
-  builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
-  # `NStgid` lists the shell's PIDs along its namespace chain, from the namespace of the `/proc` mount to the
-  # shell's own namespace. `deadline` polls only where that line holds the one entry `$BASHPID`.
-  [[ $'\n'$record$'\n' != *$'\nNStgid:\t'"$BASHPID"$'\n'* ]] || polled=1
+  builtin read -r -d '' record 2>/dev/null < /proc/self/stat || true
+  [ "${record%% *}" != "$BASHPID" ] || polled=1
   while [ -n "$polled" ]; do
     for id in "$TIMER" "$CHILD"; do
       record=''
       builtin read -r -d '' record 2>/dev/null < "/proc/$id/stat" || true
       record=${record##*) }
-      if [ -n "$record" ]; then
-        [ "$id" != "$TIMER" ] || unread=0
-        [[ $record != [!Z]" $BASHPID "* ]] || continue
-        [[ ! $record =~ $threads ]] || [ "${BASH_REMATCH[2]}" = 1 ] || continue
-      elif ! absent "$id"; then
-        [ "$id" != "$TIMER" ] || unread=$((unread + 1))
+      [[ $record != [!Z]" $BASHPID "* ]] || continue
+      if [[ $record =~ $threads ]]; then
+        [ "${BASH_REMATCH[2]}" = 1 ] || continue
+      elif [ -z "$record" ] && builtin kill -0 "$id" 2>/dev/null; then
         continue
       fi
       ended=$id
       break 2
     done
-    if [ "$unread" -ge 20 ]; then
-      [ "$unread" -gt 20 ] \
-        || echo "deadline: 20 looks in a row read no record of the timer $TIMER of $1; the shell's clock holds $1 ($CHILD) to $limit" >&2
-      if [ "$SECONDS" -ge "$cutoff" ]; then
-        expired=1
-        break
-      fi
-    fi
     pause=0
     builtin read -r -t 0.05 -n 1 2>/dev/null < /dev/ptmx || pause=$?
     [ "$pause" -gt 128 ] || break
   done
   if [ "$ended" = "$CHILD" ]; then
     wait "$CHILD" || code=$?
-  elif [ -z "$ended" ] && [ -z "$expired" ]; then
+  elif [ -z "$ended" ]; then
     wait -n -p ended "$CHILD" "$TIMER" || code=$?
     ended=${ended-}
     if [ -z "$ended" ]; then
@@ -545,19 +446,11 @@ deadline() {
       code=125
     fi
   fi
-  if [ -n "$expired" ] || [ "$ended" = "$TIMER" ]; then
-    id=$TIMER TIMER=''
-    if [ -n "$expired" ]; then
-      echo "deadline: $1 ($CHILD) passed $limit by the shell's clock with its timer $id unread; stopping it" >&2
-    else
-      wait "$ended" 2>/dev/null || true
-      echo "deadline: $1 passed $limit; stopping it" >&2
-    fi
-    # `deadline` defers handling a stop recorded in `STARTING` until `stop_group` returns.
-    STARTING=1
+  if [ "$ended" = "$TIMER" ]; then
+    TIMER=''
+    wait "$ended" 2>/dev/null || true
+    echo "deadline: $1 passed $limit; stopping it" >&2
     stop_group "$CHILD"
-    started=$STARTING STARTING=''
-    [ "$started" != stopped ] || on_signal
     code=124
   else
     record=''
@@ -829,7 +722,7 @@ judge() {
   if [ "$waited" -gt 128 ]; then
     echo "judge: a process holds the suite's output open 30 seconds after the suite ended; run.txt holds what the suite printed until now" >&2
     kill -KILL "$copier" 2>/dev/null || true
-    reap "$copier" 'the copier' KILL || true
+    wait "$copier" 2>/dev/null || true
   else
     wait "$copier" || fail "the copy of the suite's output ended $? ahead of the output's end; run.txt may lack lines the suite printed"
   fi

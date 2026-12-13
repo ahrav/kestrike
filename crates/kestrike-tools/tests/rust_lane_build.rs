@@ -208,8 +208,6 @@ fn features_program(lines: &str) -> String {
     let cut = cut(
         &lane_script(),
         &[
-            "absent",
-            "reap",
             "stop_group",
             "on_signal",
             "deadline",
@@ -754,8 +752,6 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
     let cut = cut(
         &script,
         &[
-            "absent",
-            "reap",
             "stop_group",
             "on_signal",
             "deadline",
