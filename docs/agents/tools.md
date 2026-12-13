@@ -327,8 +327,9 @@ launcher, the cases of `rust_lane_hosts.rs`, `rust_lane_native.rs` and `rust_lan
 run a copy of the script in a root of their own link the checkout's launcher into that root, and the stand-in
 `bash` of `rust_lane_quint.rs` starts the tools' binary that `crates/kestrike-tools/tests/rust_lane/tool.rs`
 built through the launcher; each of them fails on a host without the pinned toolchain. The hardware gate's admission rows
-and the aggregate's lanes in `crates/kestrike-tools/tests/rust_lane_workflows/event_policy.rs`
-start the interpreter directly. The aggregate's case of that file takes the jobs the gate expects to
+are rows of `crates/kestrike-tools/src/tools/hardware_gate/recorded.json`, which the tool's own case replays,
+and the case of `crates/kestrike-tools/tests/rust_lane_workflows/event_policy.rs` holds the workflow's line to
+the tool's word. The aggregate's case of that file takes the jobs the gate expects to
 succeed and the keys of `lane_domains` from the library of the tool `verify-receipts` for each
 event, and compares them with the lanes and profiles the workflow's text selects. The GenMC cases of
 `crates/kestrike-tools/tests/rust_lane_checkers/genmc.rs` start the tool `judge-genmc` through
@@ -548,7 +549,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/chaos_contract/projection.rs` | `scripts/tool.sh` | Which line of `.github/workflows/agent-checks.yml` pins the toolchain: the text splits at each `"`, and a pin is a field that a `"` follows, of one byte or more with no line feed or carriage return, behind a field that ends in `STABLE: ` with spaces and tabs alone between that and its line's start, where a line starts at the text's start and behind each line feed and carriage return; both refuse a text with no pin or several. `prepare` of the launcher builds with the pin, and `pin` of the Rust module gives the pin's line to both chaos digests. The launcher then holds the one pin to `[[:space:]]` of its caller's locale: under every locale it refuses a pin with a space, a tab, a vertical tab or a form feed, and under a locale with multibyte characters it also refuses a pin with a space character outside ASCII, U+2003 among them, or with bytes that are no character of the locale. The Rust module holds the one pin to the ASCII graphic bytes, 0x21 to 0x7E, and refuses a pin with any other byte: a space, a control byte, a NUL byte, which the launcher reads as 0x02, and each byte above 0x7E. The launcher's test passes a pin of ASCII graphic bytes under every locale, so the launcher builds with each pin whose line the module hashes, and a pin that the launcher takes under one locale and refuses under another stops the digest under both. `the_pin_line_is_the_line_of_the_launcher_s_one_pin` of `crates/kestrike-tools/src/chaos_contract/projection_tests.rs` gives the Rust module the workflow texts of `the_pin_is_read_by_the_line_rule` of `crates/kestrike-tools/tests/launcher.rs`, which runs the launcher on them with an empty environment, so under the C locale; the two tables are kept alike by hand, and they differ in the rows whose pin holds a byte outside 0x21 to 0x7E and no `[[:space:]]` byte of the C locale, which the launcher reads and the module refuses. `a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale` of `launcher.rs` runs the launcher under `LC_ALL=C` and under `LC_ALL=C.UTF-8` on a plain pin and on a pin with U+2003, with a byte that is no UTF-8 and with a tab, and gives each workflow to the module. |
 | `crates/kestrike-tools/src/chaos_judges/ordering/records.rs` | `crates/campaign-supervisor/src/campaign/seeds.rs` | The suspect classes of a missed control run, the totals keys that give a sweep its exit 1 and the `uncredited` key of a plant that took no effect: `MISSED`, `FLAGS` and `NO_EFFECT` in the Rust module; `MISSED` and the keys `carries_verdict` tests in the supervisor's file, which writes an `uncredited` key as `unsuccessful: ` and its rule, with `NO_EFFECT` of `crates/campaign-supervisor/src/campaign/calibration/controls.rs` as that rule. `the_suspect_classes_the_no_effect_ending_and_the_flags_are_the_supervisor_s` in `crates/kestrike-tools/src/chaos_judges/ordering/records_tests.rs` compares the literals of the three sources; it runs no code of the supervisor. |
 | `crates/kestrike-tools/src/fis_controller/mappings.rs` | `crates/kestrike/src/bind/mappings.rs` | The byte bound on a mappings file, `MAPPINGS_BYTES` in both: the next hops of `MAX_PEERS` peers at `NEXT_HOP_BYTES`, 34 bytes each, plus 1 MiB, 3,276,766 bytes. The binder's constant is `pub(crate)` in a private module and is built from its own `NEXT_HOP_BYTES` and from `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`; the reader's is the number `65535 * 34 + (1 << 20)`. `the_reader_s_byte_bound_is_the_binder_s_declared_bound` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` reads the binder's declarations of `NEXT_HOP_BYTES` and `MAPPINGS_BYTES`, its `use` of `MAX_PEERS` and the declaration of `MAX_PEERS` as source text, each as a whole line that stands once outside comments and literals, requires the `pub use datagram::{...}` group of `crates/kestrike/src/net/mod.rs` to list `MAX_PEERS` under its own name, and compares the reader's constant with `usize::from(u16::MAX) * 34 + (1 << 20)`. |
-| `crates/kestrike-tools/src/genmc/identity.rs` | `verification/genmc/provision.sh` | The toolchain record that the recipe's inline program writes and the Rust module checks: the digest of the `genmc-std` tree, `tree` in both; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the Rust module passes over such a line with no target and the recipe takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the recipe records and `rustc_identity` reads. |
+| `crates/kestrike-tools/src/genmc/identity.rs` | `crates/kestrike-tools/src/tools/genmc_record/record.rs` | The toolchain record that the recipe `verification/genmc/provision.sh` writes through the tool `genmc-record` and the judge's module checks: the digest of the `genmc-std` tree, which the tool takes from the judge's own `tree`; the libLLVM that `ldd` reports for the `genmc` binary, `loaded_llvm` in both, the first line whose name starts with `libLLVM`, resolved, where the judge's module passes over such a line with no target and the tool takes it; and the fields `release`, `commit-hash` and `LLVM version` of `rustc -vV`, which the tool records, refusing a `rustc` that lacks one, and `rustc_identity` reads as `null` where a line is absent. The record's member `recipe` is the SHA-256 of `provision.sh`, so a change of the recipe's text selects a fresh cache entry and a new record. The GenMC lane's cache key digests `record.rs` beside the recipe and its patches, so a change of the record's writer selects both as well. |
 | `crates/kestrike-tools/src/hook/table.rs` | `crates/kestrike-tools/src/verify_receipts/admit.rs` | `selection_input` lists the changed-path triggers for `select-tests check` and `verify-receipts admit`; the [pre-push guide](ci.md#pre-push-checks) lists these paths and the separate ignore-change rule. The hook groups paths in `SELECTION_INPUTS`, `SELECTION_PATTERN`, `ADMISSION_MODULES`, `CENSUS_DIRS`, `CENSUS_READS` and its prefixes. Under `tla/`, the entire subtree selects; under `quint/`, direct `.qnt` children select. Admission also reads regression and history sources selected by the inventory and intake register. The tests `each_admission_input_runs_its_checks`, `each_module_the_admission_reads_in_its_own_process_runs_the_admission` and `the_quint_runner_s_library_and_models_select_the_admission` verify selection. When admission gains a fixed input or in-process module, check its selection rule and update the selection cases and guide; the cases exercise the hook rather than tracing the verifier’s reads. |
 | `crates/kestrike-tools/src/judge_quint/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The two words of the tool `judge-quint` the receipt verifier starts for the job `quint`, each from its own image through `bounded-start` under the limit its caller holds, crediting exit 0 with an empty standard error alone: `derive --evidence=<directory>`, with `--revision=<revision>` for a given revision, in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt`, for an aggregate run, the join's run handed to the tool as `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` with `QUINT_HOST_RUN` removed; direct credit uses the caller's run environment; and `model-files` in `checker_inputs`, one repository path a line, each line ended by a line feed, which `model_files` of the tool's module writes and `repository_paths` of the verifier's module reads. The verifier refuses, with `judge-quint model-files printed <text>, which is no list of repository paths`, an output with no final line feed, a line that stands twice, and a line that is blank, absolute or holds an empty, `.` or `..` component, and joins each path to the checkout's top. `the_quint_lane_binds_each_path_the_built_judge_lists` of `crates/kestrike-tools/tests/verify_receipts_starts.rs` holds the pair for `model-files` on the built binary. Every other end of a start is the verifier's `Crash`. |
 | `crates/kestrike-tools/src/judge_tlc/command.rs` | `crates/kestrike-tools/src/verify_receipts/checker.rs` | The words of the tool `judge-tlc` the receipt verifier starts for the job `tlc`, each from its own image through `bounded-start --seconds 60 --bytes 67108864` (`TLC` of the verifier's module), crediting exit 0 with an empty standard error and one JSON document alone: `derive --evidence=<directory> --revision=<revision> --profile=<module>` in `derive_checker_receipt`, whose one line is a JSON object with the members `report` and `receipt` (the tool writes it with sorted keys and one line feed, exit 0 whatever the report's code, the judgment away from the lane's host), with the text `None` for a revision the caller does not give, since the word needs the option; and `profile-cases --profile=<module>` in `CheckerJudges::names`, one JSON array of the case names in name order. For the files a TLC receipt binds the verifier calls `judge_tlc::model_files`, the function behind the word `model-files`, in its own process. Every other end of a start is the verifier's `Crash`. |
@@ -1620,7 +1621,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 starts a Python interpreter today, verbatim, with its file. A starting line passes where the list holds a row of its path
 and its bytes that no other line of the file has taken. A starting line with no such row is a fault,
 and so is a row that no line of the tree takes, so a tree passes with exactly the listed lines. The
-change that ports a line removes its row in the same commit, and the list leaves with its last row.
+change that ports a line removes its row in the same commit. The last row left with the port of the
+hardware workflow's, the reach measurement's and the GenMC recipe's lines, so the list stands with no
+row and a tree passes with no starting line.
 The list is a constant of the rule's source: no option, other file of the tree or variable adds a row,
 so a new starting line needs an edit of the rule itself, which
 [the review policy](../../REVIEW.md) has a reviewer report. A change that adds a starting line
@@ -2057,6 +2060,11 @@ bash scripts/tool.sh lane-summary barriers REPORT SUMMARY CODE
 bash scripts/tool.sh lane-summary tag-compare REPORT SUMMARY CODE
 bash scripts/tool.sh lane-summary report LANE EVIDENCE MODULE
 bash scripts/tool.sh lane-quarantine EVIDENCE SUMMARY
+bash scripts/tool.sh hardware-gate admission JOBS
+bash scripts/tool.sh hardware-gate revision (hardware | fis)
+bash scripts/tool.sh reach-measure campaign-executable
+bash scripts/tool.sh reach-measure batches SCRATCH PROFILES RECOVERY RESTARTS LONG COMMIT FLAGS LAST WIDTH BUILD
+bash scripts/tool.sh genmc-record PREFIX RECIPE COMMIT TOOLCHAIN NAME LLVM_CONFIG CLANG CXX
 ```
 
 The lane script reads its declarations, a judge's report and a build's messages through the first two tools,
@@ -2239,6 +2247,149 @@ the same candidates in the same order. A SIGINT that reaches the tool itself end
 signal's default action, where the interpreter killed the run it was waiting for and ended with a
 traceback; a lane started with the signal ignored keeps it ignored in the tool and at its default in
 the run, as the program did.
+
+### The hardware workflow's steps
+
+`.github/workflows/hardware.yml` starts the tool `hardware-gate` in three steps. Each step first
+installs the stable toolchain that the default branch's `agent-checks.yml` pins, by one `rustup toolchain
+install` line that reads the pin with `sed`, since the launcher builds with that toolchain and installs
+none; the launcher reads the same line by its own rule ([The launcher](#the-launcher)). The launcher
+of each step is the default branch's. The `gate` job checks that branch out. A device job first empties
+its workspace: the step exits 1 where `/proc/self/mountinfo` names a mount point below the workspace,
+or where the workspace's path holds a blank or a backslash, which that file writes in another form;
+it then gives the owner write permission with `chmod -R u+w .` and removes every entry with
+`find . -mindepth 1 -xdev -delete`. The job then checks out the revision it runs into `revision`
+and the default branch into `gate` beside it. Its revision step and its lane steps run in `revision`,
+where the job's `EVIDENCE` stays. The launcher resolves a relative `CARGO_HOME`, `RUSTUP_HOME` or
+`PATH` entry in the directory it starts from, which here is the revision's, so the revision step
+first exits 1 with the variable's name for a relative `CARGO_HOME` or `RUSTUP_HOME` and for an empty
+or relative entry of `PATH`. The step then starts
+`bash ../gate/scripts/tool.sh hardware-gate revision` and removes `../gate`
+behind the tool, so a revision from before the tool is read as one that holds it. The step's
+`timeout-minutes` of 15 bounds the toolchain install and the launcher's cold build of the tool in the
+clean `gate` checkout, as the `gate` job's limit of 15 minutes bounds the same build there. A device
+job's own `timeout-minutes` holds that limit, the toolchains step and the lane step, each of the two
+with its kill grace: the cases `rust_lane_workflows::event_policy::fast_dependencies_precede_heavy_lanes`
+and `rust_lane_fis::the_fis_campaign_budget_is_what_the_build_left_of_the_step` hold the sums for the
+hardware job and the FIS job. Cargo reads the
+configuration of the directory it starts in and of each parent, and the launcher starts it in `gate`,
+whose parent is the workspace's top that the job emptied, so the tool's build reads no
+`.cargo/config.toml` of the revision. The cases
+`rust_lane_workflows::each_revision_step_reads_a_revision_that_holds_no_launcher`,
+`rust_lane_workflows::the_gate_s_build_reads_no_cargo_configuration_of_the_revision` and
+`rust_lane_workflows::each_revision_step_keeps_every_file_of_the_revision` run both steps over a
+revision and a gate checkout placed as the workflow's `path` values place them. In the second, the
+gate's stand-in launcher starts Cargo in the gate checkout's top with an alias that the revision's
+configuration defines; the launcher's own build of the tools runs in this checkout.
+`rust_lane_workflows::each_device_job_checks_the_revision_and_the_default_branch_out_side_by_side`
+reads the checkout steps' order and keys,
+`rust_lane_workflows::each_revision_step_refuses_a_relative_home_or_search_path_entry_ahead_of_the_launcher`
+runs the revision step under each such variable, and
+`rust_lane_workflows::each_device_job_empties_its_workspace_ahead_of_its_checkouts` runs the first
+step's lines over a workspace that holds a directory its owner cannot write, and in a user namespace
+over one that holds a mount point; on a host that starts no such namespace the case prints a line
+and leaves that run out.
+
+`hardware-gate admission JOBS` reads the jobs of a completed `agent-checks` run from the JSON file
+`JOBS`, as the REST API lists them, and the attempt from `RUN_ATTEMPT`. It prints `true` or `false` for
+the hardware lane, a space, and `true` or `false` for the FIS campaign. Both need the jobs
+`comment-policy` and `preflight` with the conclusion `success` in any attempt. The hardware lane also
+needs `workspace` with `success` in the attempt `RUN_ATTEMPT` names; the FIS campaign needs `workspace`
+with `success` in any attempt and `fis-controller` with `success` in that attempt. A job the list names
+twice counts by its last entry. The gate job runs on the default branch's checkout, so the admission's
+rule is that branch's.
+
+`hardware-gate revision hardware` and `hardware-gate revision fis` read the checked-out revision from
+the working directory. They take the first `env:` block of `.github/workflows/agent-checks.yml`, the
+lines behind a line `env:` that open with two spaces and a character that is no white space, and append
+`NAME=VALUE` to the file `GITHUB_ENV` names for each line `  NAME: VALUE` of it, the value without the
+white space around it and without one pair of double quotes. `revision hardware` appends
+`SPDK_PKG_CONFIG_PATH` with the value of `NATIVE_SPDK` behind the pins where that value is not empty.
+Each then appends `split=true` or `split=false` to the file `GITHUB_OUTPUT` names and prints one line
+that states it: the hardware job is split where `agent-checks.yml` holds no line `  hardware:`, and the
+FIS job where `scripts/rust-lane.sh` holds a line that opens with `  fis) ` and `agent-checks.yml` holds
+no line `  fis:`.
+
+Both words exit 1 with `hardware-gate: <reason>` where the inline program ended in a traceback: a file
+that cannot be read, a jobs document of another form, a job without `name`, `conclusion` or
+`run_attempt`, a workflow without an `env:` block, and an unset `RUN_ATTEMPT`, `GITHUB_ENV`,
+`GITHUB_OUTPUT` or, for the hardware job, `NATIVE_SPDK`. A command line of another form exits 2 with the
+usage. `revision hardware` and `revision fis` open `.github/workflows/agent-checks.yml`, and
+`revision fis` alone opens `scripts/rust-lane.sh`, each beneath the working directory through
+`readiness::open_beneath`, which opens each component of a path on the descriptor of the directory
+above it with `O_NOFOLLOW`. Where a component of such a path is a link, also one whose target lies
+inside the revision, or the path ends at an entry that is no regular file, the word exits 1 with
+`hardware-gate: <path> is no regular file of the revision: a link, another entry or a refused open
+stands on its path` and writes neither file; the inline program followed the link. That open is built
+on Linux: on another host both words exit 1 with `hardware-gate: a revision is read on a Linux host`.
+The case
+`tools::hardware_gate::tests::a_revision_file_behind_a_link_is_refused_with_its_target_unread` holds
+that for a linked workflow under both words, a linked lane script under `revision fis` and a linked
+`.github`. The case
+`tools::hardware_gate::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
+both words with 88 rows recorded from the workflow's three inline programs under Python 3.9.25, the
+twelve admission rows of the workflow's earlier self-test among them.
+
+### The reach measurement's steps
+
+`verification/reach/measure.sh` starts the tool `reach-measure` through the launcher of the checkout it
+measures. Each start runs under `timeout --kill-after=60` with the bound `TOOL_SECONDS`, a
+positive integer, 1800 by default, which holds the launcher's build of the tools and its wait on the
+build's lock: at the bound `timeout` signals the process group it leads, which holds the launcher and
+its build, and the script ends with exit 124, or 137 where the launcher needed SIGKILL. The script's
+`HUP`, `INT` and `TERM` traps stay set over the `batches` start, where such a signal ends the script
+once the start has ended. `reach-measure campaign-executable` reads Cargo's JSON messages on standard input, one a
+line, and prints the one executable a `compiler-artifact` message names for the target `campaign`; it
+exits 1 where a line is no JSON object or the messages name none or several. `reach-measure batches`
+judges the run's batches. It first holds the archive's build record `BUILD` to the commit `COMMIT`, a
+clean tree and the flags `FLAGS`. For each profile of `PROFILES` and each batch of `WIDTH` roots up to
+`LAST`, it requires exactly one nonempty profile file `<profile>-<first>-<id>.profraw` under
+`SCRATCH/prof`, the batch's roots and no other among the blocks an `end:` line closes in
+`SCRATCH/out/<profile>-<first>.out`, each of `code`,
+`terminal`, `counts` and `profile` once in a root's block, and each closed block a complete run of the batch's
+profile, credited (`code: 0`, `counts: true`, a terminal that opens with `complete pass `) or not
+(`code: 1`, `counts: false`, a terminal that opens with `complete `). A `root:` line replaces a block
+that is still open, which is then judged by none of these, as under the inline program; a block left
+open at the end of the output is refused. A batch that fails one of these
+ends the tool with exit 2 and `measure.sh: <reason>` on standard error, and no file written. Behind the
+last batch it writes `SCRATCH/run.json`, the run's record on one line, `SCRATCH/merge.list`, the profile
+files one a line, and `SCRATCH/violations.txt`, one line for each root whose terminal opens with
+`complete violation`, and prints `<profile>: <passes> of <last> roots pass` for each profile. It exits 1
+with `reach-measure: <reason>` where the inline program ended in a traceback, and 2 with the usage for
+a command line of another form. The case
+`tools::reach_measure::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
+both words with 91 rows recorded from the script's two inline programs, and the cases of
+`verification/reach/tool/tests/measure.rs` run the script over the tool through a stand-in launcher that
+starts this checkout's. Two differences stand: a last root or a width outside 64 bits is refused, and a
+profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob.
+
+### The GenMC recipe's record
+
+`verification/genmc/provision.sh` ends with `genmc-record`, which writes `PREFIX/identity.json` and
+prints the same record on one line with its keys sorted: the upstream commit `COMMIT`; the SHA-256 of
+each file of `RECIPE/patches` whose name ends in `.patch`, by name; the SHA-256 of `RECIPE/provision.sh`;
+the path and SHA-256 of `PREFIX/build/bin/genmc` and of the libLLVM that `ldd` reports for it; the path of
+the shipped `genmc-std` tree with the digest `tree` of `crates/kestrike-tools/src/genmc/identity.rs`
+gives it; the first line of `--version` of `LLVM_CONFIG`, `CLANG` and `CXX`; and of the Rust toolchain
+`TOOLCHAIN`, the fields `release`, `commit-hash` and `LLVM version` of its `rustc -vV`, the rustup name
+`NAME`, its path and the SHA-256 of its `rustc`. It exits 1 with `provision: <binary> loads no libLLVM`
+where `ldd` names none, 1 with `genmc-record: <reason>` where a file cannot be read, a command fails
+or prints no line, or `rustc -vV` lacks a field, and 2 with the usage for another count of operands. The
+case `tools::genmc_record::tests::each_recorded_prefix_gives_the_program_s_record` compares the printed
+record and the written file with 31 rows recorded from the recipe's inline program over stand-ins for
+`ldd`, the compilers and `rustc`, and the cases of `crates/kestrike-tools/tests/genmc_recipe.rs` run the
+recipe's checks ahead of it. The record's commands start as the crate's other children start, through
+`git::spawned`: `ldd`, and a compiler named without a `/`, are searched along this process's `PATH` by
+one start a candidate, each name of the environment is handed once with its first value, and a
+candidate the kernel refuses with `ENOEXEC` fails the start, which ends the record with exit 1, where
+the program tried the next entry. The record's module builds on Linux, where `judge-genmc` digests the
+`genmc-std` tree. On another host the tool exits 1 with
+`genmc-record: the identity of a GenMC toolchain is recorded on a Linux host`, and the other tools build.
+The lane `genmc` of `scripts/rust-lane.sh` names a toolchain's cache entry by the nightly's name and
+`sha256sum`'s lines for the recipe, each patch and `crates/kestrike-tools/src/tools/genmc_record/record.rs`,
+so a change of the record's writer provisions the toolchain and writes its record afresh. The case
+`rust_lane_checkers::genmc::a_cache_keyed_by_the_recipe_and_the_patches_alone_is_provisioned_afresh`
+holds that for an entry keyed without the writer.
 
 ## The tool cargo-config
 

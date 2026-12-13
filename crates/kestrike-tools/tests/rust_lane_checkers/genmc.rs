@@ -65,11 +65,16 @@ fn recipe() -> PathBuf {
     checkout("verification/genmc/provision.sh")
 }
 
-/// `key` is the cache key the lane derives: the first 16 digits of the digest of the nightly's name
-/// and `sha256sum`'s lines for the recipe and each patch.
 fn key() -> String {
-    let listing: String = std::iter::once(recipe())
-        .chain(patches())
+    keyed(
+        std::iter::once(recipe())
+            .chain(patches())
+            .chain([checkout(super::GENMC_RECORD)]),
+    )
+}
+
+fn keyed(files: impl Iterator<Item = PathBuf>) -> String {
+    let listing: String = files
         .map(|path| {
             let relative = path
                 .strip_prefix(top())
@@ -220,7 +225,16 @@ fn a_cache_keyed_without_patch_names_is_provisioned_afresh() {
         contents
             .extend(fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())));
     }
-    let chain = genmc_toolchain(&hexdigest(&contents)[..16]);
+    missed(&hexdigest(&contents)[..16]);
+}
+
+#[test]
+fn a_cache_keyed_by_the_recipe_and_the_patches_alone_is_provisioned_afresh() {
+    missed(&keyed(std::iter::once(recipe()).chain(patches())));
+}
+
+fn missed(key: &str) {
+    let chain = genmc_toolchain(key);
     executable(
         &chain.lane.bin().join("llvm-config-22"),
         "#!/usr/bin/env bash\necho 'the stand-in llvm-config-22 ran' >&2\nexit 1\n",

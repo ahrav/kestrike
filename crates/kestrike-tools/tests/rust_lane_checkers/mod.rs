@@ -34,14 +34,17 @@ use crate::rust_lane_workflows::workflow::{
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
-const COPIED: [&str; 6] = [
+const COPIED: [&str; 7] = [
     "scripts",
     "verification",
     "crates/kestrike",
     "crates/spdk-sys",
+    GENMC_RECORD,
     "Cargo.toml",
     "Cargo.lock",
 ];
+
+const GENMC_RECORD: &str = "crates/kestrike-tools/src/tools/genmc_record/record.rs";
 
 /// `commands` reads the two workflows as one text, so a lane's step in either is found.
 fn commands() -> Keyed {

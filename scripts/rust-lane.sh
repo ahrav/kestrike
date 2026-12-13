@@ -1945,9 +1945,6 @@ kani_compare() {
   [ "$code" -eq 0 ] || fail "the comparison refused: $(tail -n 1 "$EVIDENCE/compare.txt") $(head -c 2000 "$EVIDENCE/compare.json")"
 }
 
-# The patched checker is built once per nightly, recipe and patch set (each
-# patch's name and digest, since the identity records patches by name) under
-# the runner's cache, then checked against its identity before each run.
 # GenMC runs `cargo clean` and `cargo build` in the package it is given and
 # links every bitcode file under its target/*/deps, so each case runs in its
 # own copy beside the package: kernels/ holds no build state and the manifest
@@ -1962,7 +1959,7 @@ genmc() {
   local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
   shift
   rm -f "$EVIDENCE/cargo-config.json"
-  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch; } \
+  key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
     | sha256sum | cut -c1-16)
   prefix="$HOME/.cache/kestrike-genmc/$key"
   [ -f "$prefix/identity.json" ] || step provision deadline 40m bash verification/genmc/provision.sh "$prefix"
