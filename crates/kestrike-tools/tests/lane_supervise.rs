@@ -659,8 +659,8 @@ fn a_marker_that_is_no_process_id_fails_the_look_at_its_process() {
         running(&format!("{}\n", std::process::id())),
         "this process reads as ended"
     );
-    let mut child = Command::new("true").spawn().expect("true starts");
+    let mut child = Tool::started(Command::new("true"));
     let reaped = format!("{}\n", child.id());
-    child.wait().expect("true is reaped");
+    child.ended();
     assert!(!running(&reaped), "a reaped child reads as running");
 }

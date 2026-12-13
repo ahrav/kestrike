@@ -186,9 +186,10 @@ fn a_clearing_or_a_reap_that_fails_gives_the_code_of_an_unread_exit() {
         };
         let code = supervised(&request, &kernel, &interrupt);
         if unread {
+            assert!(matches!(ended(group.get().unsigned_abs()), Held::Ended(_)));
             // SAFETY: a null status pointer makes `waitpid` store nothing, and `group` holds the
             // ID of the command, which the row leaves unreaped.
-            unsafe { libc::waitpid(group.get(), std::ptr::null_mut(), 0) };
+            unsafe { libc::waitpid(group.get(), std::ptr::null_mut(), libc::WNOHANG) };
         }
         let named = format!("({})", group.get());
         let lines = lines.into_inner();
