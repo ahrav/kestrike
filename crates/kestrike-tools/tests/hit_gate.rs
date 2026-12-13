@@ -31,15 +31,15 @@ pub(crate) const LIMIT: u64 = 1 << 20;
 /// `headroom` panics if the test process's soft file size limit is below `LIMIT` + 64 KiB. The
 /// check reserves at least 64 KiB for the control arm to append help text.
 pub(crate) fn headroom() {
-    let mut bounds = libc::rlimit {
+    let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the process's file size limits into the local `bounds`.
-    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut bounds) };
+    // SAFETY: `getrlimit64` writes the process's file size limits into the local `bounds`.
+    let read = unsafe { libc::getrlimit64(libc::RLIMIT_FSIZE, &mut bounds) };
     assert_eq!(read, 0, "{}", io::Error::last_os_error());
     assert!(
-        bounds.rlim_cur == libc::RLIM_INFINITY || bounds.rlim_cur >= LIMIT + (1 << 16),
+        bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= LIMIT + (1 << 16),
         "the soft file size limit of {} bytes is below the {} bytes of the control arm",
         bounds.rlim_cur,
         LIMIT + (1 << 16)

@@ -109,7 +109,10 @@ fn released(fx: &Fixture, input: &str, signal: Option<libc::c_int>) -> Run {
     let (mut tool, entered) = validating(fx, input);
     let memory = [
         libc::SYS_brk,
+        #[cfg(not(target_arch = "arm"))]
         libc::SYS_mmap,
+        #[cfg(any(target_arch = "arm", target_arch = "x86"))]
+        libc::SYS_mmap2,
         libc::SYS_mremap,
         libc::SYS_munmap,
     ];
