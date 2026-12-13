@@ -197,7 +197,7 @@ absent() {
 # entry value plus 11 or a pause fails, `reap` reports the failure under its caller's name and returns 1 with
 # `ID` unreaped. `SECONDS` follows the wall clock.
 reap() {
-  local cutoff=$((SECONDS + 11)) record shown='' pause state threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
+  local cutoff=$((SECONDS + 11)) record='' shown='' pause state threads="^Z $BASHPID( [^ ]+){15} ([0-9]+) "
   builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
   [[ $'\n'$record$'\n' != *$'\nNStgid:\t'"$BASHPID"$'\n'* ]] || shown=1
   while :; do

@@ -1884,6 +1884,23 @@ fn a_copier_behind_a_failed_pause_is_left_unreaped_with_a_line() {
     );
 }
 
+#[test]
+fn a_reap_that_cannot_open_the_shell_s_status_looks_by_signal_0_alone_under_nounset() {
+    let lane = Lane::new();
+    let reap = cut(&lane_script(), &["reap"]);
+    assert_eq!(reap.matches("/proc/self/status").count(), 1, "{reap}");
+    let reap = reap.replace("/proc/self/status", &quoted_path(&lane.path("no-status")));
+    let hide = format!("set -u\n{}", unread("none", false));
+    let prefix = "on_signal: the copier ";
+    let line = unreaped(&lane, &reap, &hide, COPIER, prefix);
+    assert!(
+        line.ends_with(
+            " stays unreaped: 10 seconds behind its KILL no look read its record or its end"
+        ),
+        "{line}"
+    );
+}
+
 /// `READ` makes a stalled child-status check fail the test before the 20-second command deadline
 /// expires.
 const READ: Duration = Duration::from_secs(12);
