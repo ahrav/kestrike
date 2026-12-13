@@ -167,7 +167,10 @@
 //!   that receipt keeps its unit. Any other created replacement's host is the one its record's attach event names,
 //!   else the live owner with attachment and recovery headroom, else the active, live, reporting host of fewest roles
 //!   below `host_roles_max` with that headroom, a standby role a shard record names with no census entry counted, and
-//!   the plan's reservations and earlier replacement hosts charged to the same tally. A host a pending replacement's
+//!   one role and one attachment charged to the same tally for each earlier `Reserve` of the plan and for each
+//!   host the plan chose for an earlier shard's replacement that holds no attach event. A replacement with no attach
+//!   event whose shard record names another spare keeps its host and charges that tally nothing: its step raises
+//!   `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`). A host a pending replacement's
 //!   attach event names holds a role until the flip names it owner.
 //! - LOSS-NEEDS-EVIDENCE, CORRELATED-HOLD: for a shard with no retirement request and no receipt of a later
 //!   generation (ONE-STATE in `zone_loop::status` orders those first), `Zone::assess` passes a lost active volume to
@@ -1700,7 +1703,10 @@ impl<'a> Zone<'a> {
     /// attachment and recovery headroom, else the host of fewest roles that meets the same conditions and that
     /// `fits_owner` admits, lowest first among equals. A host the census or a shard record names standby holds that
     /// role in the count (`Zone::roles`). `picked` tallies the hosts this plan chose for earlier replacements and the
-    /// hosts of its reservations; a chosen host that has no attach event yet joins it.
+    /// hosts of its reservations; a chosen host that has no attach event yet joins it, unless the shard record names
+    /// a spare other than the created volume under that host (`names_other_spare`). The step of such a replacement
+    /// raises `Spare` and writes no attach record (ATTACH-ENTRY in `zone_loop::replace`), so its choice takes no
+    /// attachment and no role of the host from a later shard of this plan.
     fn replacement_host(
         &self,
         records: &ShardRecords,
@@ -1732,7 +1738,10 @@ impl<'a> Zone<'a> {
                 .min_by_key(|view| (roles(view.entry.host), view.entry.host))
                 .map(|view| view.entry.host)
         })?;
-        *picked.entry(chosen).or_default() += 1;
+        let made = pending(records).and_then(|receipt| receipt.phase.volume());
+        if !made.is_some_and(|made| names_other_spare(record, made, chosen)) {
+            *picked.entry(chosen).or_default() += 1;
+        }
         Some(chosen)
     }
 
@@ -2088,6 +2097,13 @@ fn attacher(records: &ShardRecords) -> Option<Host> {
         .flatten()
         .find(|volume| volume.volume == made)?;
     held.events.first().map(|event| event.host)
+}
+
+/// Whether `record` names a spare other than `volume` under its attaching `host`. The plan and the `Replace` step
+/// read a created replacement by this one rule: the step refuses the replacement's attach record and attach request
+/// with `Spare` (ATTACH-ENTRY in `zone_loop::replace`), and the plan charges its host nothing for it.
+pub(crate) fn names_other_spare(record: &ShardRecord, volume: VolumeId, host: Host) -> bool {
+    record.spare.is_some_and(|spare| spare != (volume, host))
 }
 
 /// LOSS-NEEDS-EVIDENCE for a replacement's start and for each of its effects: `judged` reads the active volume lost on

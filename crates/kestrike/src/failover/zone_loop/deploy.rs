@@ -106,7 +106,9 @@ use crate::failover::zone_loop::config::Controller;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Moves, Plan, Step, Survey, hold_due, need_of, owner_hold};
+use crate::failover::zone_loop::plan::{
+    Moves, Plan, Step, Survey, hold_due, names_other_spare, need_of, owner_hold, pending,
+};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
@@ -605,12 +607,26 @@ fn name_owner_holds(
 pub(crate) type GateAnswer = (TickOutcome, Vec<Result<(), Reason>>, String);
 
 /// Whether `survey`'s plan designates a standby this tick, by a `Designate` step or a `Replace` that names a host.
+/// `designating` skips a `Replace` whose surveyed shard record names a spare other than the receipt's created
+/// volume under the step's host (`names_other_spare`): that step raises `Spare` (ATTACH-ENTRY in
+/// `zone_loop::replace`).
 pub(super) fn designating(survey: &Survey) -> bool {
-    (survey.plan().steps.iter()).any(|step| {
-        matches!(
-            step,
-            Step::Designate { .. } | Step::Replace { host: Some(_), .. }
-        )
+    let view = survey.observation().zone.as_ref().ok();
+    let superseded = |shard: Shard, host: Host| {
+        let records = view.and_then(|view| records(view, shard));
+        records.is_some_and(|records| {
+            let made = pending(records).and_then(|receipt| receipt.phase.volume());
+            made.is_some_and(|made| names_other_spare(&records.record, made, host))
+        })
+    };
+    (survey.plan().steps.iter()).any(|step| match *step {
+        Step::Designate { .. } => true,
+        Step::Replace {
+            shard,
+            host: Some(host),
+            ..
+        } => !superseded(shard, host),
+        _ => false,
     })
 }
 

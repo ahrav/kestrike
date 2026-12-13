@@ -282,6 +282,8 @@ pub(super) struct Java<'a> {
 }
 
 const CAPTURE_JOIN: Duration = Duration::from_secs(1);
+/// `REAP` bounds the polls for Java's exit status after SIGKILL.
+const REAP: Duration = Duration::from_secs(5);
 
 type CaptureEnd = (Instant, Result<Vec<u8>, RunFailure>);
 type CaptureResult = Arc<Mutex<Option<CaptureEnd>>>;
@@ -417,6 +419,10 @@ impl LaunchedJava {
     /// If the kernel takes the signal and its `waitid` takes no process descriptor, as on Linux
     /// 5.3, `end` reaps the killed Java through `child`.
     ///
+    /// After an accepted signal, `end` retains the first descriptor wait error for which
+    /// [`java_ended`] and [`wait_unsupported`] are both false, reaps the killed Java through
+    /// `child` within the original five-second deadline, and returns an error.
+    ///
     /// Each reap through `child` waits by Java's process id. The id names Java while this process
     /// is Java's only waiter, the premise [`run_case`] states for its caller; `end` checks no
     /// other waiter.
@@ -425,22 +431,22 @@ impl LaunchedJava {
     ///
     /// Returns the signal's error when the id names no child of this process, an error of the
     /// kill or the reap, or `TimedOut` when Java stays unreaped five seconds after the SIGKILL.
+    /// The [`REAP`] poll returns `TimedOut` if its final wait finds Java unreaped.
+    /// With a retained descriptor wait error, `end` returns that error once `child` reaps Java,
+    /// and the error of [`unreaped`] when that reap fails or times out.
     fn end(&mut self) -> io::Result<()> {
-        self.end_by(reap_java)
+        self.end_by(REAP, reap_java)
     }
 
-    /// `end_by` is [`LaunchedJava::end`] with `reap` as the wait through the descriptor. Where
-    /// `reap` fails as [`wait_unsupported`] reads it, each poll reaps through `child`. Under the
-    /// premise of [`LaunchedJava::end`], Java stands unreaped until that wait, so `child`'s id
-    /// still names it.
     fn end_by(
         &mut self,
+        limit: Duration,
         reap: impl Fn(&OwnedFd) -> io::Result<Option<ExitStatus>>,
     ) -> io::Result<()> {
         match process::killed_through(&self.descriptor) {
             Err(error) if java_ended(&error) => return Ok(()),
             Err(error) => {
-                return match process::held(self.child.id()) {
+                return match process::answered(libc::P_PID, self.child.id(), libc::WNOHANG) {
                     Ok(process::Held::Gone) => Err(error),
                     _ => ended_by_id(&mut self.child),
                 };
@@ -450,16 +456,23 @@ impl LaunchedJava {
         let Self {
             child, descriptor, ..
         } = self;
-        let reaped = || match reap(descriptor) {
-            Ok(status) => Ok(status.map(drop)),
-            Err(error) if java_ended(&error) => Ok(Some(())),
-            Err(error) if wait_unsupported(&error) => {
-                child.try_wait().map(|status| status.map(drop))
+        let mut failed = None;
+        let ended = reaped_within(limit, || {
+            if failed.is_none() {
+                match reap(descriptor) {
+                    Ok(status) => return Ok(status.map(drop)),
+                    Err(error) if java_ended(&error) => return Ok(Some(())),
+                    Err(error) if wait_unsupported(&error) => {}
+                    Err(error) => failed = Some(error),
+                }
             }
-            Err(error) => Err(error),
-        };
-        process::polled(Duration::from_secs(5), process::POLL, &|| false, reaped)?
-            .ok_or_else(unended)
+            reaped_by_id(child.id())
+        });
+        match (failed, ended) {
+            (None, ended) => ended,
+            (Some(error), Ok(())) => Err(error),
+            (Some(error), Err(later)) => Err(unreaped(later, &error)),
+        }
     }
 }
 
@@ -472,14 +485,48 @@ impl LaunchedJava {
 /// seconds after the SIGKILL.
 fn ended_by_id(child: &mut Child) -> io::Result<()> {
     child.kill()?;
-    process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-        child.try_wait().map(|status| status.map(drop))
-    })?
-    .ok_or_else(unended)
+    reaped_within(REAP, || reaped_by_id(child.id()))
+}
+
+fn reaped_within(limit: Duration, step: impl FnMut() -> io::Result<Option<()>>) -> io::Result<()> {
+    process::polled(limit, process::POLL, &|| false, step)?.ok_or_else(unended)
+}
+
+/// For a positive `id` that fits `pid_t`, `reaped_by_id` calls `waitpid` once with `WNOHANG` and
+/// returns `Some(())` when the call consumes the child's terminal status. It returns `None` when
+/// `waitpid` returns zero, reports a stop, or fails with `EINTR`.
+///
+/// # Errors
+///
+/// `reaped_by_id` returns the conversion error for an `id` above `pid_t::MAX` and each `waitpid`
+/// error other than `EINTR`.
+fn reaped_by_id(id: u32) -> io::Result<Option<()>> {
+    let id = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status through a pointer to a live local.
+    let found = unsafe { libc::waitpid(id, &raw mut status, libc::WNOHANG) };
+    if found == -1 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::Interrupted => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let ended = libc::WIFEXITED(status) || libc::WIFSIGNALED(status);
+    Ok((found == id && ended).then_some(()))
 }
 
 fn unended() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "Java did not end after SIGKILL")
+}
+
+/// `unreaped` combines a fallback wait failure or timeout (`later`) with the preceding
+/// descriptor wait error (`wait`).
+fn unreaped(later: io::Error, wait: &io::Error) -> io::Error {
+    io::Error::new(
+        later.kind(),
+        format!("{later}, behind a failed wait through Java's process descriptor: {wait}"),
+    )
 }
 
 fn reap_java(descriptor: &OwnedFd) -> io::Result<Option<ExitStatus>> {

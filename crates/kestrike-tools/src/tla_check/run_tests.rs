@@ -6,6 +6,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::paths::tests::{Scratch, names_in, private_dir};
+use crate::process_support::Pinned;
 use crate::tla_check::recorded_support::{case_of, object_of, rows, text_of};
 
 pub(in crate::tla_check) fn directory(path: &Path) {
@@ -1441,7 +1442,6 @@ fn supervision_ends_java_where_its_descriptor_refuses_the_wait_and_the_signal() 
 /// Linux 5.3 opens a process descriptor and sends a signal through it, and its `waitid` takes no
 /// descriptor. Where the wait through the descriptor fails with `EINVAL` or `ENOSYS` behind an
 /// accepted SIGKILL, `end` reaps the killed Java through its child handle and returns `Ok`.
-/// Another error of that wait is `end`'s own, and Java then stays for the caller's reap.
 #[test]
 fn a_descriptor_wait_the_kernel_lacks_reaps_the_killed_java_through_its_child() {
     let scratch = Scratch::new("tlc-unwaited-java");
@@ -1456,27 +1456,342 @@ fn a_descriptor_wait_the_kernel_lacks_reaps_the_killed_java_through_its_child() 
     };
     for code in [libc::EINVAL, libc::ENOSYS] {
         let mut launched = job.spawn(|| Ok(Stdio::null())).unwrap();
-        let id = launched.child.id();
-        let ended = launched.end_by(|_| Err(io::Error::from_raw_os_error(code)));
+        let pin = Pinned::child(&launched.child);
+        let ended = launched.end_by(REAP, |_| Err(io::Error::from_raw_os_error(code)));
         assert!(ended.is_ok(), "{code}: {ended:?}");
-        assert_eq!(process::held(id).unwrap(), process::Held::Gone, "{code}");
+        assert!(pin.reaped(), "{code}");
+        pin.released();
     }
-    let mut launched = job.spawn(|| Ok(Stdio::null())).unwrap();
-    let id = launched.child.id();
-    let ended = launched.end_by(|_| Err(io::Error::from_raw_os_error(libc::EIO)));
+}
+
+fn eio() -> io::Error {
+    io::Error::from_raw_os_error(libc::EIO)
+}
+
+fn sleeper() -> Child {
+    Command::new("/usr/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("sleep starts")
+}
+
+fn sleeping_java() -> (LaunchedJava, Pinned) {
+    let child = sleeper();
+    let pin = Pinned::child(&child);
+    let descriptor = process::pidfd(child.id()).expect("the child's descriptor opens");
+    let java = LaunchedJava {
+        child,
+        descriptor,
+        started: Instant::now(),
+    };
+    (java, pin)
+}
+
+fn collected(id: libc::pid_t) -> Option<libc::c_int> {
+    let mut status = 0;
+    // SAFETY: `waitpid` writes the status through a pointer to a live local.
+    let found = unsafe { libc::waitpid(id, &raw mut status, libc::WNOHANG) };
+    assert!(found == 0 || found == id, "{}", io::Error::last_os_error());
+    (found == id && (libc::WIFEXITED(status) || libc::WIFSIGNALED(status))).then_some(status)
+}
+
+fn killed(status: libc::c_int) -> bool {
+    libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
+}
+
+fn assert_joined(error: &io::Error, later: &io::Error) {
+    assert_eq!(error.kind(), later.kind(), "{error}");
+    assert_eq!(error.raw_os_error(), None, "{error}");
+    let text = error.to_string();
+    assert!(text.starts_with(&later.to_string()), "{text}");
+    assert!(text.ends_with(&eio().to_string()), "{text}");
+}
+
+/// The stand-in descriptor wait reaps the killed Java by its id and then returns `ESRCH` or
+/// `ECHILD`. A wait by Java's id after that reap fails with `ECHILD`, so `Ok` from
+/// `end_by` shows that it returned at the descriptor wait's error.
+#[test]
+fn a_descriptor_wait_that_finds_java_gone_ends_with_no_wait_through_the_child() {
+    for code in [libc::ESRCH, libc::ECHILD] {
+        let (mut java, pin) = sleeping_java();
+        let id = pin.pid;
+        let waits = std::cell::Cell::new(0);
+        let ended = java.end_by(REAP, |_| {
+            waits.set(waits.get() + 1);
+            let Some(status) = collected(id) else {
+                return Ok(None);
+            };
+            assert!(killed(status), "{code}: {status}");
+            Err(io::Error::from_raw_os_error(code))
+        });
+        assert!(ended.is_ok(), "{code}: {ended:?}");
+        assert!(waits.get() > 0, "{code}");
+        assert!(pin.reaped(), "{code}");
+        pin.released();
+    }
+}
+
+#[test]
+fn a_failed_descriptor_wait_returns_its_error_behind_a_reap_through_the_child() {
+    let (mut java, pin) = sleeping_java();
+    let id = java.child.id();
+    let ended = java.end_by(REAP, |_| match process::held(id)? {
+        process::Held::Running => Ok(None),
+        held => {
+            assert_eq!(held, process::Held::Ended(-libc::SIGKILL));
+            Err(eio())
+        }
+    });
+    assert!(pin.reaped());
     assert_eq!(
         ended.map_err(|error| error.raw_os_error()),
         Err(Some(libc::EIO))
     );
-    let killed = process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
-        Ok(matches!(process::held(id)?, process::Held::Ended(_)).then_some(()))
-    });
-    assert_eq!(killed.unwrap(), Some(()), "the SIGKILL ends Java");
-    assert!(launched.child.try_wait().unwrap().is_some());
+    pin.released();
 }
 
+fn sleeper_behind_another_descriptor() -> (Child, Pinned, OwnedFd) {
+    let other = sleeper();
+    let pin = Pinned::child(&other);
+    let descriptor = process::pidfd(other.id()).expect("the other child's descriptor opens");
+    (other, pin, descriptor)
+}
+
+/// The descriptor wait and the child-handle poll share one `LIMIT`.
 #[test]
-fn a_traced_tlc_stop_is_not_a_terminal_status() {
+fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
+    const LIMIT: Duration = Duration::from_millis(2500);
+    const PENDING: Duration = Duration::from_millis(2000);
+    let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
+    let child = sleeper();
+    let pin = Pinned::child(&child);
+    let mut java = LaunchedJava {
+        child,
+        descriptor,
+        started: Instant::now(),
+    };
+    let failures = std::cell::Cell::new(0);
+    let begun = Instant::now();
+    let ended = java.end_by(LIMIT, |_| {
+        if begun.elapsed() < PENDING {
+            return Ok(None);
+        }
+        failures.set(failures.get() + 1);
+        let code = if failures.get() == 1 {
+            libc::EIO
+        } else {
+            libc::EBADF
+        };
+        Err(io::Error::from_raw_os_error(code))
+    });
+    let elapsed = begun.elapsed();
+    let alive = !pin.ended();
+    let stopped = java.child.kill();
+    let waited = process::exited_within(&mut java.child, REAP, None);
+    let signalled = process::exited_within(&mut other, REAP, None);
+    assert_joined(
+        &ended.expect_err("the child handle's process outlives the limit"),
+        &unended(),
+    );
+    assert!(alive, "the child handle's process runs at the return");
+    assert_eq!(failures.get(), 1);
+    assert!(elapsed >= LIMIT, "{elapsed:?}");
+    assert!(elapsed < PENDING + LIMIT, "{elapsed:?}");
+    assert!(stopped.is_ok(), "{stopped:?}");
+    assert!(matches!(waited, Ok(Some(_))), "{waited:?}");
+    let signal = signalled.unwrap().and_then(|status| status.signal());
+    assert_eq!(signal, Some(libc::SIGKILL));
+    pin.released();
+    other_pin.released();
+}
+
+/// `waitpid` reports the exec stop of a traced child as a status. `end_by` returns the joined
+/// `TimedOut` while that child stays stopped.
+#[test]
+fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
+    const LIMIT: Duration = Duration::from_millis(300);
+    let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
+    let (child, pin) = trapped();
+    let mut java = LaunchedJava {
+        child,
+        descriptor,
+        started: Instant::now(),
+    };
+    let ended = java.end_by(LIMIT, |_| Err(eio()));
+    let alive = !pin.ended();
+    let stopped = pin.signal(libc::SIGKILL);
+    let reaped = process::polled(REAP, process::POLL, &|| false, || Ok(collected(pin.pid)));
+    let signalled = process::exited_within(&mut other, REAP, None);
+    assert_joined(
+        &ended.expect_err("a stopped Java stands unreaped"),
+        &unended(),
+    );
+    assert!(alive, "the traced child stands stopped at the return");
+    assert!(matches!(stopped, Ok(true)), "{stopped:?}");
+    assert!(reaped.unwrap().is_some_and(killed));
+    let signal = signalled.unwrap().and_then(|status| status.signal());
+    assert_eq!(signal, Some(libc::SIGKILL));
+    pin.released();
+    other_pin.released();
+}
+
+const FAILED_REAP: &str = "KESTRIKE_TLC_FAILED_REAP";
+
+/// The stand-in reaps Java and returns `EIO` before the child handle waits on Java's PID.
+#[test]
+fn a_failed_reap_through_the_child_names_the_failed_descriptor_wait() {
+    if crate::restart::started_again(FAILED_REAP).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_failed_reap_through_the_child_names_the_failed_descriptor_wait",
+            FAILED_REAP,
+        );
+        return;
+    }
+    let (mut java, pin) = sleeping_java();
+    let id = pin.pid;
+    let ended = java.end_by(REAP, |_| {
+        let Some(status) = collected(id) else {
+            return Ok(None);
+        };
+        assert!(killed(status), "{status}");
+        Err(eio())
+    });
+    assert_joined(
+        &ended.expect_err("the wait by Java's id finds no child to reap"),
+        &io::Error::from_raw_os_error(libc::ECHILD),
+    );
+    pin.released();
+}
+
+const REFUSED_WAITID: &str = "KESTRIKE_TLC_REFUSED_WAITID";
+
+/// The thread's filter returns `ENOSYS` for `waitid`.
+#[test]
+fn a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id() {
+    if crate::restart::started_again(REFUSED_WAITID).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id",
+            REFUSED_WAITID,
+        );
+        return;
+    }
+    let (mut java, pin) = sleeping_java();
+    let mut unpinned = sleeper();
+    let other = Pinned::child(&unpinned);
+    crate::process_support::call_answered(libc::SYS_waitid, libc::ENOSYS);
+    let refused = |answer: io::Result<process::Held>| answer.map_err(|error| error.raw_os_error());
+    assert_eq!(
+        refused(process::held(java.child.id())),
+        Err(Some(libc::ENOSYS)),
+        "premise"
+    );
+    let ended = java.end();
+    let killed = ended_by_id(&mut unpinned);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(pin.reaped());
+    assert!(killed.is_ok(), "{killed:?}");
+    assert!(other.reaped());
+    pin.released();
+    other.released();
+}
+
+const INTERRUPTED: &str = "KESTRIKE_TLC_INTERRUPTED_WAITS";
+
+#[test]
+fn a_wait_interrupted_on_every_call_holds_no_reap_past_its_limit() {
+    const LIMIT: Duration = Duration::from_millis(300);
+    const SLACK: Duration = Duration::from_secs(2);
+    if crate::restart::started_again(INTERRUPTED).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_wait_interrupted_on_every_call_holds_no_reap_past_its_limit",
+            INTERRUPTED,
+        );
+        return;
+    }
+    let (mut killed, killed_pin) = sleeping_java();
+    let unsignalled = sleeper();
+    let unsignalled_pin = Pinned::child(&unsignalled);
+    let mut unsignalled = LaunchedJava {
+        child: unsignalled,
+        descriptor: fs::File::open("/dev/null").map(OwnedFd::from).unwrap(),
+        started: Instant::now(),
+    };
+    let (mut unwaited, unwaited_pin) = sleeping_java();
+    crate::process_support::call_answered(libc::SYS_waitid, libc::EINTR);
+    let interrupted = process::answered(libc::P_PID, killed.child.id(), libc::WNOHANG);
+    assert_eq!(
+        interrupted.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EINTR)),
+        "premise"
+    );
+    let begun = Instant::now();
+    let failed = killed.end_by(LIMIT, |_| Err(eio()));
+    let refused = unsignalled.end_by(LIMIT, |_| Err(eio()));
+    let elapsed = begun.elapsed();
+    assert_eq!(
+        failed.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EIO))
+    );
+    assert!(killed_pin.reaped());
+    assert!(refused.is_ok(), "{refused:?}");
+    assert!(unsignalled_pin.reaped());
+    assert!(elapsed < SLACK, "{elapsed:?}");
+    crate::process_support::call_answered(libc::SYS_wait4, libc::EINTR);
+    let begun = Instant::now();
+    let ended = unwaited.end_by(LIMIT, |_| Err(eio()));
+    let elapsed = begun.elapsed();
+    assert_joined(&ended.expect_err("each wait is interrupted"), &unended());
+    assert!(elapsed >= LIMIT, "{elapsed:?}");
+    assert!(elapsed < LIMIT + SLACK, "{elapsed:?}");
+    assert!(unwaited_pin.ended());
+    assert!(!unwaited_pin.reaped());
+    killed_pin.released();
+    unsignalled_pin.released();
+    unwaited_pin.released();
+}
+
+const RESUMED: &str = "KESTRIKE_TLC_RESUMED_WAIT";
+
+#[test]
+fn a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java() {
+    use crate::process_support::{answering, continued, failure};
+
+    const INTERRUPTS: usize = 3;
+    if crate::restart::started_again(RESUMED).is_none() {
+        crate::restart::rerun(
+            Command::new(std::env::current_exe().unwrap()),
+            module_path!(),
+            "a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java",
+            RESUMED,
+        );
+        return;
+    }
+    let mut child = sleeper();
+    let pin = Pinned::child(&child);
+    let answers = answering(libc::SYS_wait4, |index| match index {
+        index if index < INTERRUPTS => failure(libc::EINTR),
+        _ => continued(),
+    });
+    let ended = ended_by_id(&mut child);
+    assert!(ended.is_ok(), "{ended:?}");
+    assert!(pin.reaped());
+    let answered = (0..=INTERRUPTS)
+        .filter(|_| answers.recv_timeout(Duration::from_secs(10)).is_ok())
+        .count();
+    assert_eq!(answered, INTERRUPTS + 1);
+    pin.released();
+}
+
+fn trapped() -> (Child, Pinned) {
     use std::os::unix::process::CommandExt;
 
     let mut command = std::process::Command::new("/usr/bin/sleep");
@@ -1484,8 +1799,7 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
     // SAFETY: try_trace_me must use only async-signal-safe operations between fork and exec, including on error paths.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
     let child = command.spawn().unwrap();
-    let pin = crate::process_support::Pinned::child(&child);
-    let pid = pin.pid;
+    let pin = Pinned::child(&child);
     let id = child.id();
     process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
         // SAFETY: info provides writable storage for the signal record throughout the waitid call.
@@ -1506,7 +1820,14 @@ fn a_traced_tlc_stop_is_not_a_terminal_status() {
     })
     .unwrap()
     .expect("exec traps the stand-in before the Java wait");
+    (child, pin)
+}
 
+#[test]
+fn a_traced_tlc_stop_is_not_a_terminal_status() {
+    let (child, pin) = trapped();
+    let pid = pin.pid;
+    let id = child.id();
     let job = Java {
         args: &[],
         directory: None,

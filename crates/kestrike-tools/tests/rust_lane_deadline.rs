@@ -1200,3 +1200,286 @@ fn a_process_that_leaves_between_two_reads_of_it_is_not_listed() {
         assert_eq!(entry, None, "cmdline failed with {code}");
     }
 }
+
+/// The bound of a shell of the pause's cases, on the monotonic clock from a reading before its
+/// start.
+const PAUSED: Duration = Duration::from_secs(30);
+
+/// `prelude` is the head of a pause case's program: the evidence directory, the lane's three
+/// variables, `bodies` and the stop trap.
+fn prelude(lane: &Lane, bodies: &str) -> String {
+    format!(
+        "EVIDENCE={}\nCHILD= TIMER= STARTING=\n{bodies}trap on_signal TERM INT\n",
+        quoted_path(lane.dir())
+    )
+}
+
+/// With the pause of `deadline` at two seconds, the looks fall near 0, 2 and 4 seconds. The timer
+/// of three seconds and the command, which exits 7 half a second later, both end between two
+/// looks, and the look behind them takes the timer's end: the step returns 124 and states the
+/// limit. A command that ends ahead of its timer returns its own code.
+#[test]
+fn a_command_that_ends_behind_its_timer_inside_one_pause_is_a_timeout() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let body = cut(&script, &["deadline"]);
+    assert_eq!(body.matches("-t 0.05").count(), 1, "{body}");
+    let bodies = [
+        cut(&script, &["stop_group", "drain_group", "on_signal"]),
+        body.replace("-t 0.05", "-t 2"),
+    ]
+    .concat();
+    for (limit, command, code, passed) in [
+        ("3", "sleep 3.5; exit 7", 124, true),
+        ("30", "exit 7", 7, false),
+    ] {
+        let program = format!(
+            "{}code=0\ndeadline {limit} bash -c {} || code=$?\nexit \"$code\"\n",
+            prelude(&lane, &bodies),
+            quoted(command)
+        );
+        let ran = waited(
+            bash(&lane, &program),
+            Streams::Piped,
+            PAUSED,
+            "the deadline's shell",
+        );
+        assert_eq!(ran.code, Some(code), "{command}: {}", ran.stderr);
+        assert_eq!(
+            ran.stderr
+                .contains(&format!("deadline: bash passed {limit}; stopping it")),
+            passed,
+            "{command}: {}",
+            ran.stderr
+        );
+    }
+}
+
+/// The program plants a record for `/proc/self/stat` that shows process 1 and one record for both
+/// ids `deadline` reads, a running child of the shell. A `deadline` that polled those records
+/// would look past its command's end and its limit. `deadline` reads that `/proc` shows another
+/// process as itself, waits with `wait -n` and returns the command's code.
+#[test]
+fn a_deadline_polls_no_record_of_a_proc_that_shows_another_process_as_the_shell() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let body = cut(&script, &["deadline"]);
+    let polled = "\"/proc/$id/stat\"";
+    assert_eq!(body.matches(polled).count(), 1, "{body}");
+    let (own, record) = (lane.path("self-stat"), lane.path("id-stat"));
+    let bodies = [
+        cut(&script, &["stop_group", "drain_group", "on_signal"]),
+        body.replace(polled, &quoted_path(&record))
+            .replace("/proc/self/stat", &quoted_path(&own)),
+    ]
+    .concat();
+    let fields = "0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0";
+    let program = format!(
+        "{}printf '1 (bash) S 0 1 1 {fields}\\n' > {}\n\
+         printf '7 (x) S %s 7 7 {fields}\\n' \"$BASHPID\" > {}\n\
+         code=0\ndeadline 2 bash -c 'exit 7' || code=$?\nexit \"$code\"\n",
+        prelude(&lane, &bodies),
+        quoted_path(&own),
+        quoted_path(&record)
+    );
+    let ran = waited(
+        bash(&lane, &program),
+        Streams::Piped,
+        PAUSED,
+        "the deadline polled the records of another namespace past its limit",
+    );
+    assert_eq!(ran.code, Some(7), "{}", ran.stderr);
+}
+
+/// `alive` is true where `/proc` shows a process at `pid` in another state than `Z`.
+fn alive(pid: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|record| {
+        !record
+            .rsplit(") ")
+            .next()
+            .unwrap_or_default()
+            .starts_with('Z')
+    })
+}
+
+/// A bystander is a `sleep` whose parent has exited, so its record names another parent than the
+/// shell, as the record of a process does that took a reaped timer's number. In the first program
+/// TIMER names the bystander when the stop arrives. In the second a `wait` function ends the
+/// timer and puts the bystander's id in TIMER once `deadline` has waited for its command. Neither
+/// the stop handler nor `deadline` signals the bystander.
+#[test]
+fn a_timer_number_that_names_another_process_gets_no_signal() {
+    let script = lane_script();
+    let started = "bystander=$(bash -c 'sleep 600 > /dev/null 2>&1 & echo $!')\n";
+    let swap = "wait() {\n  local code=0\n  builtin wait \"$@\" || code=$?\n  \
+                if [ -z \"${swapped-}\" ] && [ \"${FUNCNAME[1]-}\" = deadline ]; then\n    \
+                swapped=1\n    builtin kill \"$TIMER\"\n    builtin wait \"$TIMER\"\n    \
+                TIMER=$bystander\n  fi\n  return \"$code\"\n}\n";
+    let rows = [
+        (
+            "the stop handler",
+            "TIMER=$bystander\nkill -TERM $$\nsleep 60\n".to_owned(),
+            143,
+        ),
+        (
+            "deadline",
+            format!("{swap}code=0\ndeadline 30 bash -c 'exit 0' || code=$?\nexit \"$code\"\n"),
+            0,
+        ),
+    ];
+    for (name, tail, code) in rows {
+        let lane = Lane::new();
+        let bodies = cut(
+            &script,
+            &["stop_group", "drain_group", "on_signal", "deadline"],
+        );
+        let noted = lane.path("bystander");
+        let program = format!(
+            "{}{started}echo \"$bystander\" > {}\n{tail}",
+            prelude(&lane, &bodies),
+            quoted_path(&noted)
+        );
+        let ran = waited(bash(&lane, &program), Streams::Piped, PAUSED, name);
+        assert_eq!(ran.code, Some(code), "{name}: {}", ran.stderr);
+        let pid = fs::read_to_string(&noted).expect("the program noted its bystander");
+        assert!(alive(pid.trim()), "{name} signalled the bystander {pid}");
+    }
+}
+
+/// The source of a program whose first thread exits at once and whose second thread ends the
+/// process with code 7 after as many milliseconds as its first argument names. With a second
+/// argument the program ignores SIGTERM. From the first thread's exit to the process's end, the
+/// program's record shows the state `Z` and two threads.
+const THREADED: &str = r#"use std::{env, process, thread, time::Duration};
+
+extern "C" {
+    fn syscall(number: i64, ...) -> i64;
+    fn signal(number: i32, handler: usize) -> usize;
+}
+
+fn main() {
+    let millis: u64 = env::args().nth(1).expect("a count").parse().expect("a count");
+    if env::args().nth(2).is_some() {
+        unsafe { signal(15, 1) };
+    }
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(millis));
+        process::exit(7)
+    });
+    let exit = if cfg!(target_arch = "x86_64") { 60 } else { 93 };
+    unsafe { syscall(exit, 0) };
+    unreachable!("the exit call ends the thread")
+}
+"#;
+
+/// `threaded` compiles [`THREADED`] with the `rustc` beside the test run's `cargo` and returns
+/// the program's path.
+fn threaded(lane: &Lane) -> PathBuf {
+    let (source, program) = (lane.path("threaded.rs"), lane.path("threaded"));
+    fs::write(&source, THREADED).expect("the source is written");
+    let rustc = crate::plant_runner::roots::pinned_cargo().with_file_name("rustc");
+    let built = Command::new(&rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(&program)
+        .arg(&source)
+        .output()
+        .unwrap_or_else(|error| panic!("{}: {error}", rustc.display()));
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    program
+}
+
+/// The `wait` function of each program logs, ahead of the builtin, how many tasks `/proc` lists
+/// for the command: two while the command's second thread runs behind its first thread's exit,
+/// and one for a command that has ended, whose task directory holds its first thread alone or is
+/// gone. `deadline` and `stop_group` read the record's thread count and wait for the command
+/// once the whole process has ended, so each logged count is one.
+#[test]
+fn a_command_whose_first_thread_has_exited_is_waited_for_once_its_last_thread_has() {
+    let script = lane_script();
+    let logging = |log: &Path| {
+        format!(
+            "wait() {{\n  local tasks=(/proc/\"$CHILD\"/task/*)\n  echo \"${{#tasks[@]}} $*\" >> {}\n  \
+             builtin wait \"$@\"\n}}\n",
+            quoted_path(log)
+        )
+    };
+    let rows = [
+        (
+            "deadline",
+            "code=0\ndeadline 30 {program} 1500 || code=$?\nexit \"$code\"\n",
+            7,
+        ),
+        (
+            "stop_group",
+            "setsid {program} 2000 ignored &\nCHILD=$!\nsleep 0.5\nkill -TERM $$\nsleep 60\n",
+            143,
+        ),
+    ];
+    for (name, tail, code) in rows {
+        let lane = Lane::new();
+        let program = threaded(&lane);
+        let bodies = cut(
+            &script,
+            &["stop_group", "drain_group", "on_signal", "deadline"],
+        );
+        let log = lane.path("entered");
+        let text = format!(
+            "{}{}{}",
+            prelude(&lane, &bodies),
+            logging(&log),
+            tail.replace("{program}", &quoted_path(&program))
+        );
+        let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
+        assert_eq!(ran.code, Some(code), "{name}: {}", ran.stderr);
+        let entered = lines_of(&fs::read_to_string(&log).expect("a wait was logged"));
+        let early: Vec<&String> = entered
+            .iter()
+            .filter(|line| !line.starts_with("1 "))
+            .collect();
+        assert_eq!(early, Vec::<&String>::new(), "{name}: {entered:?}");
+    }
+}
+
+/// Where `/proc` shows another process as the shell, `deadline` calls `wait -n -p`, and Bash
+/// unsets the variable of `-p` where the call finds no job. The `wait` function here reaps both
+/// children ahead of the builtin's `wait -n`, which then names no job and returns 127, the code
+/// of a command that was not found. The command exited 7, and `deadline` has read neither code:
+/// it returns 125 with one line and, under `set -u`, reads no unset variable.
+#[test]
+fn a_fallback_wait_that_names_no_job_returns_the_lane_s_refusal_under_nounset() {
+    let lane = Lane::new();
+    let script = lane_script();
+    let body = cut(&script, &["deadline"]);
+    let (own, record) = (lane.path("self-stat"), lane.path("id-stat"));
+    let bodies = [
+        cut(&script, &["stop_group", "drain_group", "on_signal"]),
+        body.replace("\"/proc/$id/stat\"", &quoted_path(&record))
+            .replace("/proc/self/stat", &quoted_path(&own)),
+    ]
+    .concat();
+    let program = format!(
+        "set -u\n{}printf '1 (bash) S 0 1 1 0\\n' > {}\n\
+         wait() {{\n  if [ \"${{1-}}\" = -n ]; then builtin wait \"$CHILD\" \"$TIMER\"; fi\n  \
+         builtin wait \"$@\"\n}}\n\
+         code=0\ndeadline 1 bash -c 'exit 7' || code=$?\necho \"returned $code\"\n",
+        prelude(&lane, &bodies),
+        quoted_path(&own)
+    );
+    let ran = waited(
+        bash(&lane, &program),
+        Streams::Piped,
+        PAUSED,
+        "the deadline's shell",
+    );
+    assert!(!ran.stderr.contains("unbound variable"), "{}", ran.stderr);
+    assert_eq!(
+        ran.stderr.lines().last(),
+        Some("deadline: the wait for bash named no job; its exit is unknown")
+    );
+    assert_eq!(ran.stdout, "returned 125\n", "{}", ran.stderr);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+}
