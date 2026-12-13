@@ -290,7 +290,8 @@ const NAMESPACE: Namespace = Namespace::new(*b"kestrike-soak-v1").expect("nonzer
 /// directory must first pass the owner lock's state-directory rule, the one attach applies to the authority files: a
 /// 0700 directory of this user, under ancestors only root or this user can write, with a canonical path outside
 /// `/run` and `/var/run`, whose contents survive a reboot. The state directory is then opened once and that
-/// descriptor must be a 0700 directory of this user; the store directory's create, its open and the state
+/// descriptor must identify the directory held by the owner lock, with a matching device and inode, and be a 0700
+/// directory of this user; the store directory's create, its open and the state
 /// directory's sync go through it. The store directory is created with mode `0o700` when absent and opened once;
 /// the open admits a directory alone, not a symbolic link, and the opened descriptor must be owned by this
 /// process's user with no group or other permission bits. The state directory is synced, so the directory's entry
@@ -351,7 +352,7 @@ fn store_dir(lock: &OwnerLock) -> Result<(HeldDir, u32), String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
     Rule,
-    /// The state directory is open, and the check of its owner and mode comes next.
+    /// The state directory is open, and the check of its identity, owner and mode comes next.
     Open,
     State,
     Store,
