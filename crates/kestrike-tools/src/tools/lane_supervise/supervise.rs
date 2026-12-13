@@ -238,27 +238,26 @@ pub(super) enum End {
     Unread(io::Error),
 }
 
-/// `settled` judges the wait's answer `waited`, `None` for a wait that its clock or a recorded
-/// signal ended, beside `recorded`, the signal read behind the wait. A failed reading comes
-/// first, then a child another waiter reaped, then the recorded signal, whatever the child's
-/// state. With no signal, the clock read that ended the wait stands behind the wait's last
-/// reading, so `last` takes one more: an ended child returns its own status, and a running one is
-/// past its limit.
+/// `Ok(None)` means the deadline or a recorded signal ended the wait. Read errors take precedence
+/// over a child reaped by another waiter. For a running or exited child, the signal that
+/// `recorded` returns takes precedence. With no signal after an expired deadline, `last` takes
+/// one more reading: an exited child returns its own status, and a running one is past its limit.
+/// A signal recorded during `last` takes precedence over the child's exit status or timeout.
 pub(super) fn settled(
-    recorded: Option<i32>,
+    recorded: &dyn Fn() -> Option<i32>,
     waited: io::Result<Option<Held>>,
     last: impl FnOnce() -> io::Result<Held>,
 ) -> End {
     let read = match waited {
         Err(error) => return End::Unread(error),
         Ok(Some(read)) => read,
-        Ok(None) if recorded.is_some() => Held::Running,
+        Ok(None) if recorded().is_some() => Held::Running,
         Ok(None) => match last() {
             Ok(read) => read,
             Err(error) => return End::Unread(error),
         },
     };
-    match (read, recorded) {
+    match (read, recorded()) {
         (Held::Gone, _) => End::Gone,
         (_, Some(signal)) => End::Signal(signal),
         (Held::Ended(_), None) => End::Exited,
@@ -308,7 +307,7 @@ pub(super) fn supervised(request: &Request<'_>, kernel: &Kernel<'_>, interrupt: 
     let waited = process::polled(request.limit, POLL, &interrupted, || {
         Ok(Some((kernel.held)(pid)?).filter(|held| *held != Held::Running))
     });
-    match settled(interrupt.recorded(), waited, || (kernel.held)(pid)) {
+    match settled(&|| interrupt.recorded(), waited, || (kernel.held)(pid)) {
         End::Exited => {
             if request.drain {
                 clear(kernel, &child, &name, &interrupted);

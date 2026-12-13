@@ -55,40 +55,108 @@ fn requested<'a>(limit: Duration, shown: &str, command: &'a [OsString]) -> Reque
     }
 }
 
+/// `behind_the_probe` treats the first PID as the probe and uses `process::held` for every read of
+/// that PID. `script` receives each non-probe PID and the total number of prior calls to `script`.
+fn behind_the_probe<'a>(
+    script: impl Fn(u32, usize) -> io::Result<Held> + 'a,
+) -> impl Fn(u32) -> io::Result<Held> + 'a {
+    let (probe, given) = (Cell::new(None), Cell::new(0));
+    move |pid| {
+        if probe.get().unwrap_or(pid) == pid {
+            probe.set(Some(pid));
+            return process::held(pid);
+        }
+        script(pid, given.replace(given.get() + 1))
+    }
+}
+
+/// With `Duration::ZERO`, the wait's single command read returns the scripted `Held::Running`. The
+/// script records SIGTERM inside the last read. SIGTERM takes precedence over the last read's
+/// result for both commands.
+#[test]
+fn a_signal_recorded_during_the_last_reading_stops_the_group_with_the_signal_s_code() {
+    let rows: [&[&str]; 2] = [&["sh", "-c", "exit 5"], &["sleep", "600"]];
+    let ends = rows.map(|command| {
+        let interrupt = Interrupt::new();
+        let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let held = behind_the_probe(|pid, given| match (given, command[0]) {
+            (0, _) => Ok(Held::Running),
+            (1, "sh") => {
+                interrupt.record(libc::SIGTERM);
+                Ok(ended(pid))
+            }
+            (1, _) => {
+                interrupt.record(libc::SIGTERM);
+                process::held(pid)
+            }
+            _ => process::held(pid),
+        });
+        let signal = |group: libc::pid_t, signal: libc::c_int| {
+            sends.borrow_mut().push(signal);
+            (Kernel::REAL.signal)(group, signal)
+        };
+        let kernel = Kernel {
+            held: &held,
+            signal: &signal,
+            say: &|line| lines.borrow_mut().push(line),
+        };
+        let command = words(command);
+        let request = requested(Duration::ZERO, "0", &command);
+        let code = supervised(&request, &kernel, &interrupt);
+        (code, sends.into_inner(), lines.into_inner())
+    });
+    let stopped = (
+        143,
+        vec![libc::SIGTERM, libc::SIGKILL],
+        Vec::<String>::new(),
+    );
+    assert_eq!(ends, [stopped.clone(), stopped]);
+}
+
 #[test]
 fn a_signal_comes_ahead_of_an_ended_child_and_a_last_reading_decides_an_expired_clock() {
     let never = || -> io::Result<Held> { panic!("the last reading is taken") };
     let shown = |end: End| format!("{end:?}");
+    let (none, term) = (|| None, || Some(15));
     assert_eq!(
-        shown(settled(None, Ok(Some(Held::Ended(7))), never)),
+        shown(settled(&none, Ok(Some(Held::Ended(7))), never)),
         "Exited"
     );
-    assert_eq!(shown(settled(None, Ok(Some(Held::Gone)), never)), "Gone");
+    assert_eq!(shown(settled(&none, Ok(Some(Held::Gone)), never)), "Gone");
     assert_eq!(
-        shown(settled(Some(15), Ok(Some(Held::Ended(0))), never)),
+        shown(settled(&term, Ok(Some(Held::Ended(0))), never)),
         "Signal(15)"
     );
-    assert_eq!(shown(settled(Some(15), Ok(None), never)), "Signal(15)");
+    assert_eq!(shown(settled(&term, Ok(None), never)), "Signal(15)");
+    assert_eq!(shown(settled(&term, Ok(Some(Held::Gone)), never)), "Gone");
     assert_eq!(
-        shown(settled(Some(15), Ok(Some(Held::Gone)), never)),
-        "Gone"
-    );
-    assert_eq!(
-        shown(settled(None, Ok(None), || Ok(Held::Ended(7)))),
+        shown(settled(&none, Ok(None), || Ok(Held::Ended(7)))),
         "Exited"
     );
     assert_eq!(
-        shown(settled(None, Ok(None), || Ok(Held::Running))),
+        shown(settled(&none, Ok(None), || Ok(Held::Running))),
         "Limit"
     );
-    assert_eq!(shown(settled(None, Ok(None), || Ok(Held::Gone))), "Gone");
+    assert_eq!(shown(settled(&none, Ok(None), || Ok(Held::Gone))), "Gone");
+    for read in [Held::Ended(5), Held::Running] {
+        let record = Cell::new(None);
+        let last = || {
+            record.set(Some(15));
+            Ok(read)
+        };
+        assert_eq!(
+            shown(settled(&|| record.get(), Ok(None), last)),
+            "Signal(15)",
+            "{read:?}"
+        );
+    }
     let refused = || io::Error::from_raw_os_error(libc::EPERM);
     assert!(matches!(
-        settled(None, Ok(None), || Err(refused())),
+        settled(&none, Ok(None), || Err(refused())),
         End::Unread(_)
     ));
     assert!(matches!(
-        settled(Some(15), Err(refused()), never),
+        settled(&term, Err(refused()), never),
         End::Unread(_)
     ));
 }
