@@ -227,13 +227,13 @@ impl Answer {
     }
 }
 
-/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Arm {
     Event,
     Control,
 }
 
+/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` holds the other cell's records under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
 pub(crate) struct Case<'c> {
     pub(crate) pattern: &'c Pattern,
     pub(crate) ledger: &'c Ledger,
