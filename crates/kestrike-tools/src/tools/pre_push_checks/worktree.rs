@@ -100,6 +100,8 @@ use super::{Exit, NAME, fail, failed, say, shown};
 
 #[path = "comparison.rs"]
 mod comparison;
+#[path = "replay_row.rs"]
+mod replay_row;
 
 const PREFIX: &str = "kestrike-pre-push-";
 /// The link that names the image this process runs, also after a build has replaced the file at the
@@ -592,41 +594,8 @@ fn checks_in(
             continue;
         }
         if *check == Check::Replay {
-            if let Err(reason) = fidelity::faithful(environ, tree, tip, tip)? {
-                failures.push(format!("{command}: tip {}: {reason}", short(tip)));
-                continue;
-            }
-            // Each base is made ready and checked in a worktree of its own before the tip's
-            // replay starts, so a base that refuses ahead of its replay leaves the row with no
-            // replay at either arm.
-            let mut unready = Vec::new();
-            for pair in plan.comparisons(tip, *check) {
-                let (label, base) =
-                    match labelled(&command, &pair.reference, pair.base.as_ref(), pair.new_ref) {
-                        Ok(named) => named,
-                        Err(reason) => {
-                            unready.push(reason);
-                            continue;
-                        }
-                    };
-                say(&format!("pre-push: {}: {label}", short(tip))).map_err(Ended::Stream)?;
-                if pair.new_ref
-                    && let Err(reason) = fresh_base(environ, tree, base, tip)?
-                {
-                    unready.push(format!("{label}: {reason}"));
-                    continue;
-                }
-                let arms = Arms {
-                    tip_tree: tree,
-                    tip,
-                    base,
-                };
-                unready.extend(base_results(environ, top, &arms, *check, None, &label)?);
-            }
-            if !unready.is_empty() {
-                failures.extend(unready);
-                continue;
-            }
+            failures.extend(replay_row::row(plan, tree, tip, &command)?);
+            continue;
         }
         let paired = compared(*check);
         let output = paired
@@ -742,12 +711,8 @@ fn checks_in(
                                 continue;
                             }
                         };
-                        // The replay's row names each base and reads its freshness ahead of
-                        // the tip's replay.
-                        if *check != Check::Replay {
-                            say(&format!("pre-push: {}: {label}", short(tip)))
-                                .map_err(Ended::Stream)?;
-                        }
+                        say(&format!("pre-push: {}: {label}", short(tip)))
+                            .map_err(Ended::Stream)?;
                         let arms = Arms {
                             tip_tree: tree,
                             tip,
@@ -758,7 +723,7 @@ fn checks_in(
                             top,
                             &arms,
                             *check,
-                            Some(&report),
+                            &report,
                             &label,
                         )?);
                     }
@@ -988,7 +953,9 @@ pub(super) fn unlinked(tree: &Path, path: &str) -> Result<(), String> {
 
 /// `judged_alike` gives `base_tree` the tip's entry at each path the judges' digest covers, the
 /// lockfile among them: the bytes of the regular file `tip_tree` holds there, and no entry where
-/// it holds none. The replay copies those paths beside the tree's `chaos/` for its judges, which
+/// it holds none. `judged_alike` attempts to create the corresponding ancestor directories in
+/// `base_tree`, for a path whose file the tip lacks too. The replay copies those paths beside
+/// the tree's `chaos/` for its judges, which
 /// refuse to start on sources their image was not built from. With the tip's entries the hook's
 /// image judges the base's `chaos/` as it judges the tip's, so a diagnostic differs between the
 /// two arms only through the trees' `chaos/`. Each read, removal and write stays inside its
@@ -1009,6 +976,22 @@ fn judged_alike(tip_tree: &Path, base_tree: &Path) -> Result<(), String> {
         let named = |error: io::Error| format!("{path}: {error}");
         unlinked(tip_tree, &path)?;
         unlinked(base_tree, &path)?;
+        for directory in fidelity::above(&path) {
+            match fs::symlink_metadata(tip_tree.join(directory)) {
+                Ok(status) if status.is_dir() => (),
+                Ok(_) => break,
+                Err(error) if ignored(&error) => break,
+                Err(error) => return Err(format!("{directory}: {error}")),
+            }
+            // `AlreadyExists` preserves an existing non-directory entry at
+            // `base_tree.join(directory)`.
+            match fs::create_dir(base_tree.join(directory)) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) if ignored(&error) => break,
+                Err(error) => return Err(format!("{directory}: {error}")),
+            }
+        }
         match fs::remove_file(&to) {
             Err(error) if !ignored(&error) => return Err(named(error)),
             _ => (),
@@ -1161,18 +1144,12 @@ fn older_than_validator(
         .map_err(|reason| format!("{label}: {reason}")))
 }
 
-/// `base_results` makes a worktree at the base of `arms`, readies it for `check` and removes
-/// it. With the tip's report in `tip` it runs the check there and returns each reason by which
-/// that report refuses the row against the base's. With no report, which the replay's row
-/// gives ahead of the tip's replay, it starts no check and returns the reasons that refuse the
-/// base ahead of one: those of the checkout, of the marker, of the tip's judged sources it gives
-/// the base and of [`fidelity::faithful`].
 fn base_results(
     environ: &Environ,
     top: &Path,
     arms: &Arms<'_>,
     check: Check,
-    tip: Option<&comparison::Report>,
+    tip: &comparison::Report,
     label: &str,
 ) -> Result<Vec<String>, Ended> {
     cancel::check().map_err(Ended::Cancelled)?;
@@ -1182,7 +1159,6 @@ fn base_results(
         base,
     } = *arms;
     let skipped = |why: &str| -> Result<Vec<String>, Ended> {
-        let tip = tip.expect("only the replay's row readies a base ahead, and it skips none");
         say(&format!("pre-push: {label}: {why}, so {}", alone(check))).map_err(Ended::Stream)?;
         Ok(tip
             .refusals(&comparison::Report::empty(check))
@@ -1192,8 +1168,6 @@ fn base_results(
     };
     match in_history(environ, base, head)? {
         Ok(true) => (),
-        // The replay runs at a base outside the tip's history as it runs at any other.
-        Ok(false) if check == Check::Replay => (),
         Ok(false) => return skipped("the tip's history ends short of this commit"),
         Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
     }
@@ -1209,29 +1183,9 @@ fn base_results(
             .row()
             .held
             .expect("each compared row names its marker file");
-        let added = if check == Check::Replay {
-            // The replay's row reads the marker from each arm's commit with Git, so the base's
-            // worktree is first read by the fidelity check, which follows no link.
-            let held = |commit: &Text| fidelity::held(environ, &tree, commit, marker);
-            match held(head)? {
-                Ok(true) => match held(base)? {
-                    Ok(held) => Ok(!held),
-                    Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
-                },
-                Ok(false) => Ok(false),
-                Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
-            }
-        } else {
-            holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?))
-        };
+        let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(&tree, marker)?));
         match added {
             Ok(false) => (),
-            Ok(true) if check == Check::Replay => {
-                return Ok(vec![format!(
-                    "{label}: the tip adds {marker} to this commit's tree, so the base has no \
-                     receipt replay to compare the tip's with"
-                )]);
-            }
             Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
             Err(error) => return Ok(vec![format!("{label}: {marker}: {error}")]),
         }
@@ -1246,35 +1200,14 @@ fn base_results(
                 Err(reason) => return Ok(vec![format!("{label}: {reason}")]),
             }
         }
-        let row = check.row();
-        let ready = if row.image {
-            judged_alike(tip_tree, &tree)
-        } else {
-            private_build(top, &tree, base)?
-        };
-        if let Err(reason) = ready {
+        if let Err(reason) = private_build(top, &tree, base)? {
             return Ok(vec![format!("{label}: {reason}")]);
         }
-        if check == Check::Replay
-            && let Err(reason) = fidelity::faithful(environ, &tree, base, head)?
-        {
-            return Ok(vec![format!("{label}: {reason}")]);
-        }
-        let Some(tip) = tip else {
-            return Ok(Vec::new());
-        };
         let file = comparison::capture(&tree)
             .map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
-        let (program, args) = if row.image {
-            (SELF_IMAGE, &row.argv[LAUNCHER.len()..])
-        } else {
-            (row.argv[0], &row.argv[1..])
-        };
-        let started = git::spawned(environ, program, |cmd| {
-            if row.image {
-                cmd.arg(&tree);
-            }
-            cmd.args(args)
+        let argv = check.row().argv;
+        let started = git::spawned(environ, argv[0], |cmd| {
+            cmd.args(&argv[1..])
                 .current_dir(&tree)
                 .process_group(0)
                 .stdout(file.try_clone()?);
@@ -1293,10 +1226,10 @@ fn base_results(
             comparison::text(file).and_then(|text| comparison::report(check, &text, Some(code)));
         let failures = match read {
             Ok(report) => {
-                let kind = match check {
-                    Check::Contract => "findings",
-                    Check::Replay => "diagnostics",
-                    _ => "failing cases",
+                let kind = if check == Check::Contract {
+                    "findings"
+                } else {
+                    "failing cases"
                 };
                 say(&format!(
                     "pre-push: {label}: {kind}: tip {}, base {}",

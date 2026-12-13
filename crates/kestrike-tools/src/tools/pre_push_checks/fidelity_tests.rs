@@ -411,7 +411,7 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
     let scratch = scratch();
     let tree = scratch.join("tree");
     let names = [SOURCE.to_owned(), LOCK.to_owned()];
-    let commit = flat(&[(SOURCE, "100644", b"j\n")]);
+    let commit = held(&[(SOURCE, "100644", b"j\n")]);
     let judged = |held: &Held| sourced(&tree, &Text::from(COMMIT), held, &names);
     write(&tree, SOURCE, b"j\n");
     assert_eq!(judged(&commit), Ok(()));
@@ -421,11 +421,11 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
     fs::remove_file(tree.join(LOCK)).expect("removed");
     link(&tree, SOURCE, LOCK);
     assert_eq!(judged(&commit), linked(LOCK));
-    let locked = flat(&[(SOURCE, "100644", b"j\n"), (LOCK, "100644", b"j\n")]);
+    let locked = held(&[(SOURCE, "100644", b"j\n"), (LOCK, "100644", b"j\n")]);
     assert_eq!(judged(&locked), linked(LOCK));
     fs::remove_file(tree.join(LOCK)).expect("removed");
     assert_eq!(judged(&locked), lacks(LOCK, b"j\n"));
-    let as_link = flat(&[(SOURCE, "100644", b"j\n"), (LOCK, "120000", b"x")]);
+    let as_link = held(&[(SOURCE, "100644", b"j\n"), (LOCK, "120000", b"x")]);
     assert_eq!(judged(&as_link), linked(LOCK));
 
     write(&tree, SOURCE, b"other\n");
@@ -459,13 +459,13 @@ fn a_judged_source_matches_the_commit_or_is_absent() {
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
 
-/// The commit's entry at a path of the judges' digest is a file or none, and at each directory
-/// above one a directory or none, by the type Git records. A checkout holds no directory for a
-/// tree without files and, under sparse patterns, no link the commit holds above a source, so
-/// the worktree reads as it does where the commit holds no entry: a directory at a source's
-/// path, a link above a source and a file above a source each refuse there. A file the checkout
-/// holds where the commit holds a directory above a source refuses, and a directory the
-/// checkout lacks refuses through the source alone.
+/// `sourced` reads the commit's entry at a judged source and at each directory above it by the
+/// type Git records. When the judged source is missing from the checkout, `sourced` rejects a
+/// commit tree at the source path or a commit link or file at the ancestor's path. It rejects a
+/// checkout file at a path where the commit records a source ancestor as a tree. When the
+/// commit records the source blob, `sourced` reports a missing checkout ancestor at the source
+/// path. Where the commit holds no blob at the source, `sourced` rejects the first directory
+/// above the source present in exactly one of the commit and the checkout.
 #[test]
 fn a_committed_source_is_a_file_below_directories_by_the_types_git_records() {
     let scratch = scratch();
@@ -517,7 +517,25 @@ fn a_committed_source_is_a_file_below_directories_by_the_types_git_records() {
     assert_eq!(judged(&whole), lacks(SOURCE, b"j\n"));
     let mut directories = whole.clone();
     directories.remove(SOURCE);
+    let omitted = |directory: &str| {
+        Err(format!(
+            "the checkout holds no directory at {directory}, above {SOURCE}, and the commit \
+             111111111111 holds one there"
+        ))
+    };
+    assert_eq!(judged(&directories), omitted("crates"));
+    fs::create_dir_all(tree.join("crates/kestrike-tools")).expect("made");
+    assert_eq!(judged(&directories), omitted("crates/kestrike-tools/src"));
+    assert_eq!(
+        judged(&absent),
+        Err(format!(
+            "the checkout holds crates, above {SOURCE}, and the commit 111111111111 holds no \
+             entry there"
+        ))
+    );
+    fs::create_dir_all(tree.join(sources)).expect("made");
     assert_eq!(judged(&directories), Ok(()));
+    fs::remove_dir(tree.join(sources)).expect("removed");
     write(&tree, sources, b"a file\n");
     assert_eq!(
         judged(&directories),

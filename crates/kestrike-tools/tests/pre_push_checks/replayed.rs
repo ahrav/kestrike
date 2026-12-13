@@ -1424,3 +1424,128 @@ fn a_base_whose_checkout_refuses_leaves_the_tip_unreplayed() {
     assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
 }
+
+/// `hooked` gives the fixture's clone a `post-checkout` hook that appends the checked-out commit
+/// and the worktree's directory to the returned log, one line for each `git worktree add`, and
+/// then runs `then`, a shell text that reads `$log` and the hook's arguments.
+fn hooked(fx: &Fixture, then: &str) -> std::path::PathBuf {
+    let (hooks, log) = (fx.temp.join("hooks"), fx.temp.join("checkouts.log"));
+    fs::create_dir(&hooks).expect("the hooks' directory is made");
+    let script = format!(
+        "#!/bin/sh\nlog='{}'\nprintf '%s %s\\n' \"$2\" \"$PWD\" >> \"$log\"\n{then}",
+        log.display()
+    );
+    executable(&hooks.join("post-checkout"), &script);
+    let hooks = hooks.to_str().expect("the fixture's path is UTF-8");
+    fx.git(&["config", "core.hooksPath", hooks]);
+    log
+}
+
+/// `checkouts` lists the worktree directory of each checkout of `commit` that `log` holds.
+fn checkouts(log: &Path, commit: &str) -> Vec<String> {
+    let text = fs::read_to_string(log).expect("the hook wrote its log");
+    text.lines()
+        .filter_map(|line| line.strip_prefix(commit)?.strip_prefix(' '))
+        .map(str::to_owned)
+        .collect()
+}
+
+const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+
+/// When sparse checkout excludes `.github/`, the pre-push hook rejects the tip checkout before
+/// replaying either commit.
+#[test]
+fn a_checkout_that_omits_a_directory_above_a_judged_source_refuses_the_replay() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let tip = fx.commit(&[
+        (".github/workflows/other.yml", "o\n"),
+        ("chaos/survey.md", "s\n\n"),
+    ]);
+    assert!(
+        judges::files("chaos_judges")
+            .is_some_and(|files| { files.iter().any(|file| judges::below_top(file) == WORKFLOW) })
+    );
+    let run = fx.push(&[(&tip, &clean)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&counted(&clean, 0, 0)),
+        "{}",
+        run.stderr
+    );
+    fx.git(&["sparse-checkout", "set", "--no-cone", "/*", "!/.github/"]);
+    assert!(!fx.repo.join(".github").exists());
+    let run = fx.push(&[(&tip, &clean)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let start = format!(
+        "tip {}: {DIFFERS}the checkout holds no directory at .github, above {WORKFLOW}, and \
+         the commit {} holds one there; ",
+        &tip[..12],
+        &tip[..12]
+    );
+    assert!(failure.starts_with(&start), "{}", run.stderr);
+    assert_eq!(run.stdout, "", "{}", run.stderr);
+    assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+/// The pre-push hook checks out each replayed base once, so the worktree it verifies is the
+/// worktree it replays.
+#[test]
+fn each_base_is_checked_out_once_for_its_check_and_its_replay() {
+    let fx = Fixture::new();
+    contract(&fx);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let inherited = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    let log = hooked(&fx, "");
+    let run = fx.push(&[(&inherited, &stale)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&counted(&stale, 1, 1)),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(checkouts(&log, &inherited).len(), 1, "{}", run.stderr);
+    // The contract check's row accounts for one checkout of the base, and the replay's row
+    // for the other.
+    assert!(run.stderr.contains("findings: tip 0, base 0"));
+    assert_eq!(checkouts(&log, &stale).len(), 2, "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}
+
+/// A `post-checkout` hook rewrites the tip worktree's run record during the replay's checkout
+/// of the base. The pre-push hook then rejects the tip checkout before replaying either commit.
+#[test]
+fn a_base_checkout_that_rewrites_the_tip_s_inputs_refuses_before_either_replay() {
+    let fx = Fixture::new();
+    let clean = contract(&fx);
+    let stale = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
+    let then = format!(
+        "[ \"$2\" = {clean} ] || exit 0\n\
+         [ \"$(grep -c '^{clean} ' \"$log\")\" -gt 1 ] || exit 0\n\
+         tip=$(sed -n 's/^{stale} //p' \"$log\" | head -n 1)\n\
+         printf '%s' '{RUN}' > \"$tip/chaos/runs/run/run.json\"\n"
+    );
+    let log = hooked(&fx, &then);
+    let run = fx.push(&[(&stale, &clean)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let [failure] = refused(&run)[..] else {
+        panic!("one failure names the replay: {}", run.stderr);
+    };
+    let held = fx.git(&["rev-parse", &format!("{stale}:chaos/runs/run/run.json")]);
+    let read = fx.git(&["rev-parse", &format!("{clean}:chaos/runs/run/run.json")]);
+    let start = format!(
+        "tip {}: {DIFFERS}the checkout's chaos/runs/run/run.json hashes to blob {read}, and \
+         the commit {} holds blob {held} there; ",
+        &stale[..12],
+        &stale[..12]
+    );
+    assert!(failure.starts_with(&start), "{}", run.stderr);
+    assert_eq!(run.stdout, "", "{}", run.stderr);
+    assert!(!run.stderr.contains("diagnostics: "), "{}", run.stderr);
+    assert!(checkouts(&log, &clean).len() > 1, "{}", run.stderr);
+    assert_eq!(fx.worktrees(), 1);
+}

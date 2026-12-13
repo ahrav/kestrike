@@ -4184,12 +4184,18 @@ so each read, removal and write stays inside its worktree.
 
 Each arm of the row replays only a checkout that holds the replay's inputs
 as its commit does, and the row starts no replay until both arms have
-passed this check. Ahead of the tip's replay the hook checks the tip's
-worktree and then each base: it makes a worktree at the base, gives it the
-tip's judged sources, checks it and removes it. A base that refuses there,
-or on an earlier ground of its checkout, leaves the tip unreplayed. Behind
-the tip's replay the hook makes each base's worktree again and checks it
-again before the base's replay starts in it. The check reads the worktree
+passed this check. The hook checks the tip's worktree first, and a refusal
+there ends the row. It then makes one worktree at each base and gives it
+the tip's judged sources. A checkout runs the clone's hooks and filters,
+which can write any worktree of the clone, so once the row's last checkout
+has returned the hook checks the tip's worktree again and then each base's.
+A tip or a base that refuses there, or a base that refuses on an earlier
+ground of its checkout, leaves both arms unreplayed. The hook then replays
+the tip, and replays each base in the worktree it checked: it keeps each
+base's worktree from the base's checkout to the row's end and makes no
+checkout between the check and a replay. It removes each base's worktree
+at the row's end, and keeps one only where a process of its checkout or of
+its replay may still run in it, as it keeps the tip's. The check reads the worktree
 in this order. The receipt
 directory `chaos/receipts` stands in the worktree as a directory, and the
 arm's own commit holds a tree at that path. `chaos/` holds no symbolic link
@@ -4212,9 +4218,19 @@ directory that listing lacks, `git ls-tree -z --full-tree` at the directory.
 A commit that holds a directory at such a path, an empty one included, or a
 link or another entry than a directory above one, refuses the row, as does
 a worktree that holds another entry than a directory where the commit holds
-a directory above such a path. The base's checkout
-holds the tip's entries at those paths by then, so this compares the base's
-overlay with the tip's inputs. That overlay is the one place where an arm's
+a directory above such a path. Each directory above such a path stands in
+the worktree where the tip's commit holds it and nowhere else: a directory
+the commit holds and the worktree lacks, as under sparse patterns that
+leave it out, refuses the row also where the commit holds no file below
+it at a path of the digest, and so does an entry of the worktree at the
+first directory the commit lacks. The refusal names the first such
+directory and stands behind the path's own reasons, so a file the worktree
+lacks refuses by its blob. The base's checkout
+holds the tip's entries at those paths by then, and each directory the
+tip's worktree holds above one, so this compares the base's
+overlay with the tip's inputs. A directory that the base's checkout holds
+above such a path and the tip's commit lacks stays and refuses the row.
+That overlay is the one place where an arm's
 worktree holds other entries than the arm's own commit. A worktree without
 the receipt directory, a receipt directory the commit lacks, a link, a file
 or a directory the worktree lacks, a file whose bytes hash to another blob,
