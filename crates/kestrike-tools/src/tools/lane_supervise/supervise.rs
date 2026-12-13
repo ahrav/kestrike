@@ -26,6 +26,9 @@ const SLACK: Duration = Duration::from_secs(86_400);
 
 const SAID: Duration = Duration::from_secs(1);
 
+/// `READS` caps `waitid` attempts per state read.
+const READS: usize = 32;
+
 /// The calls a run makes for its child and its lines. The tool passes [`Kernel::REAL`], and a
 /// case replaces a call to script its answers.
 pub(super) struct Kernel<'a> {
@@ -36,10 +39,29 @@ pub(super) struct Kernel<'a> {
 
 impl Kernel<'static> {
     pub(super) const REAL: Self = Self {
-        held: &process::held,
+        held: &read,
         signal: &signal_group,
         say: &say,
     };
+}
+
+/// `read` checks the child's state without blocking and retries when `waitid` returns `EINTR`.
+///
+/// # Errors
+///
+/// `read` propagates non-`EINTR` errors and returns an error of kind `Interrupted` once
+/// [`READS`] calls in a row have returned `EINTR`.
+fn read(pid: u32) -> io::Result<Held> {
+    for _ in 0..READS {
+        match process::answered(libc::P_PID, pid, libc::WNOHANG) {
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+            answer => return answer,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Interrupted,
+        format!("waitid was interrupted {READS} times in a row"),
+    ))
 }
 
 /// `say` waits up to [`SAID`] for a worker thread to write `line` to standard error.

@@ -367,3 +367,34 @@ fn an_absent_group_and_a_reaped_leader_get_no_further_signal() {
     assert!(matches!(gone, Ok(Cleared::Gone)), "{gone:?}");
     assert_eq!(*sends.borrow(), [], "a reading of Gone ends the signals");
 }
+
+const INTERRUPTED: &str = "KESTRIKE_LANE_SUPERVISE_INTERRUPTED";
+
+/// The thread's filter answers `waitid` with `EINTR`, so the case runs in a process of its own.
+/// The request names a program that no file holds, so a start that is tried prints its own line.
+#[test]
+fn a_state_reading_interrupted_at_every_call_starts_no_command() {
+    const NAME: &str = "a_state_reading_interrupted_at_every_call_starts_no_command";
+    if crate::restart::started_again(INTERRUPTED).is_none() {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), NAME, INTERRUPTED);
+        return;
+    }
+    let scratch = Scratch::new("lane-supervise");
+    let absent = scratch.0.join("absent");
+    let command = words(&[absent.to_str().expect("UTF-8")]);
+    crate::process_support::call_answered(libc::SYS_waitid, libc::EINTR);
+    let lines = RefCell::new(Vec::new());
+    let kernel = Kernel {
+        say: &|line| lines.borrow_mut().push(line),
+        ..Kernel::REAL
+    };
+    let request = requested(Duration::from_secs(30), "30", &command);
+    assert_eq!(supervised(&request, &kernel, &Interrupt::new()), UNREAD);
+    let said = format!(
+        "deadline: the kernel refused the state reading of a child: waitid was interrupted 32 \
+         times in a row; {} is not started",
+        absent.display()
+    );
+    assert_eq!(*lines.borrow(), [said]);
+}
