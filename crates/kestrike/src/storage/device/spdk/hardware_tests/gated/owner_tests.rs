@@ -1420,6 +1420,52 @@ fn a_failed_turn_clock_advances_each_reading_past_the_patience_and_raises_the_st
     }
 }
 
+/// `clock_ended` returns `true` if the open's submission preceded the clock's failure.
+///
+/// It treats a numeric `first_publish.turn_us` in the start record as evidence of the open's submission. A numeric
+/// turn requires a cold open whose `ended` is `clock` or starts with `clock, `. A null turn requires an open refused
+/// with code `clock`. Both require one stop or one containment of the driver.
+fn clock_ended(setup: &Setup, rig: &Sim<'_>, tenured: &Tenured, what: &str) -> bool {
+    let start = record(setup, "cell-gated.1");
+    let first = &start["first_publish"];
+    assert!(
+        first.is_null() || first["cause"] == "time-ceiling",
+        "{what}: {start}"
+    );
+    let turn = &first["turn_us"];
+    assert!(turn.is_null() || turn.is_u64(), "{what}: {start}");
+    let submitted = turn.is_u64();
+    let open = record(setup, "cell-open.1");
+    let recorded = (open["open"].as_str(), open["reason_code"].as_str());
+    let returned = (tenured.open, tenured.code.as_str());
+    if submitted {
+        assert_eq!(
+            returned,
+            (Opened::Cold, "opened fresh"),
+            "{what}: {tenured:?}"
+        );
+        assert_eq!(recorded, (Some("cold"), Some("opened fresh")), "{what}");
+        let ended = tenured.ended.as_deref();
+        assert!(
+            ended.is_some_and(|ended| ended == "clock" || ended.starts_with("clock, ")),
+            "{what}: {tenured:?}"
+        );
+    } else {
+        assert_eq!(returned, (Opened::Refused, "clock"), "{what}: {tenured:?}");
+        assert_eq!(recorded, (Some("refused"), Some("clock")), "{what}");
+    }
+    assert_eq!(tenured.record, Recorded::Written, "{what}: {tenured:?}");
+    match (rig.stops, rig.contained) {
+        (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{what}: {tenured:?}"),
+        (0, 1) => assert!(
+            matches!(tenured.stopped, Stopped::Unproven(_)),
+            "{what}: {tenured:?}"
+        ),
+        other => panic!("{what}: one stop or one containment, not {other:?}: {tenured:?}"),
+    }
+    submitted
+}
+
 #[test]
 fn a_clock_that_fails_ends_the_tenure_with_the_clock_s_code_within_the_watchdog() {
     let setup = owner_setup();
@@ -1432,22 +1478,11 @@ fn a_clock_that_fails_ends_the_tenure_with_the_clock_s_code_within_the_watchdog(
     };
     let run = Run {
         ticks_ns: &ticks,
+        stops_at_open: false,
         ..Run::of(1)
     };
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-    assert_eq!(
-        (tenured.open, tenured.code.as_str()),
-        (Opened::Refused, "clock"),
-        "{tenured:?}"
-    );
-    match (rig.stops, rig.contained) {
-        (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}"),
-        (0, 1) => assert!(
-            matches!(tenured.stopped, Stopped::Unproven(_)),
-            "{tenured:?}"
-        ),
-        other => panic!("one stop or one containment, not {other:?}: {tenured:?}"),
-    }
+    clock_ended(&setup, &rig, &tenured, "from the 40th reading");
 }
 
 #[test]
@@ -3122,7 +3157,9 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
     assert!(no_store(&setup));
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
 
-    for behind in [0_u32, 1, 8, 64] {
+    // A failure at the first, second or ninth reading behind the driver's start must refuse the open. A failure at
+    // the 65th reading may come ahead of the open's submission or behind it.
+    for (behind, strict) in [(0_u32, true), (1, true), (8, true), (64, false)] {
         let setup = owner_setup();
         let mut rig = Sim::new(&arena, shape().bytes);
         let started = Rc::new(Cell::new(false));
@@ -3141,23 +3178,37 @@ fn a_clock_that_panics_reads_as_a_failed_clock_with_the_driver_stopped_or_contai
         };
         let run = Run {
             ticks_ns: &ticks,
+            stops_at_open: false,
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-        assert_eq!(
-            (tenured.open, tenured.code.as_str()),
-            (Opened::Refused, "clock"),
-            "{behind}: {tenured:?}"
+        let submitted = clock_ended(&setup, &rig, &tenured, &format!("behind {behind}"));
+        assert!(
+            !(strict && submitted),
+            "{behind}: the open was submitted ahead of the failure: {tenured:?}"
         );
-        match (rig.stops, rig.contained) {
-            (1, 0) => assert_eq!(tenured.stopped, Stopped::Clean, "{behind}: {tenured:?}"),
-            (0, 1) => assert!(
-                matches!(tenured.stopped, Stopped::Unproven(_)),
-                "{behind}: {tenured:?}"
-            ),
-            other => panic!("one stop or one containment, not {other:?}: {tenured:?}"),
-        }
     }
+
+    let setup = owner_setup();
+    let (mut rig, _) = self::rig(&arena);
+    let accepted = Cell::new(false);
+    let ticks = || {
+        if accepted.get() {
+            panic!("the clock fails behind the accepted open");
+        }
+        boot_ticks()
+    };
+    let run = Run {
+        opened: &|_| accepted.set(true),
+        ticks_ns: &ticks,
+        stops_at_open: false,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert!(
+        clock_ended(&setup, &rig, &tenured, "behind the accepted open"),
+        "{tenured:?}"
+    );
 }
 
 #[test]
