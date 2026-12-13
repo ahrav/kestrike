@@ -891,7 +891,11 @@ fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_en
     );
     let (finished, stopped, stands) = readied(&setup, unwritten);
     assert!(finished.is_err() && stopped, "{finished:?}");
-    assert_eq!(stands.as_deref(), Some(foreign), "a refusal ahead of the install");
+    assert_eq!(
+        stands.as_deref(),
+        Some(foreign),
+        "a refusal ahead of the install"
+    );
 
     let setup = owner_setup();
     let unsynced = Box::new(
@@ -1615,6 +1619,41 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         state::publish(dir, "cell-gated.2", line(partial).as_bytes()).unwrap();
         let refused = composed(dir, 2, parsed("cold", OPENED_COLD), &base);
         assert!(refused.is_err(), "{member}: {refused:?}");
+    }
+    let unread = serde_json::json!({"cause": "time-ceiling", "turn_us": null});
+    for (first, refused_reads, accepted_reads) in [
+        (serde_json::Value::Null, true, false),
+        (unread, true, false),
+        (
+            serde_json::json!({"cause": "time-ceiling", "turn_us": 1}),
+            true,
+            true,
+        ),
+        (serde_json::json!({}), false, false),
+        (
+            serde_json::json!({"cause": "another", "turn_us": 1}),
+            false,
+            false,
+        ),
+        (serde_json::json!({"turn_us": 1}), false, false),
+    ] {
+        let mut form = whole.clone();
+        form["first_publish"] = first.clone();
+        state::publish(dir, "cell-gated.2", line(form).as_bytes()).unwrap();
+        let beside_refused = composed(dir, 2, refused.clone(), &base);
+        assert_eq!(
+            beside_refused.is_ok(),
+            refused_reads,
+            "{first} beside a refused open: {beside_refused:?}"
+        );
+        for accepted in [warm.clone(), parsed("cold", OPENED_COLD)] {
+            let beside = composed(dir, 2, accepted, &base);
+            assert_eq!(
+                beside.is_ok(),
+                accepted_reads,
+                "{first} beside an accepted open: {beside:?}"
+            );
+        }
     }
     let fixture = Opening {
         composition: Composition::Fixture,

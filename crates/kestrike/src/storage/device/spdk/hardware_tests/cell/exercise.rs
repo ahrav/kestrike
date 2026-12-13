@@ -791,9 +791,12 @@ pub(crate) fn opening(
 /// # Errors
 ///
 /// For `Composition::Cache`, `composed` returns an error when `held` returns `Err` for the `gated` record, and
-/// when it returns `Ok(None)` for a warm or cold open; a refused open with no such record returns unchanged. For
-/// `Ok(Some(value))`, `composed` requires a string `owner` equal to `opening.composition.words().0` and a
-/// boolean `checkpoint_named`; otherwise it returns an error.
+/// when it returns `Ok(None)` for a warm or cold open; a refused open with no such record returns unchanged.
+/// When `held` returns `Ok(Some(value))`, `composed` requires a string `owner` equal to
+/// `opening.composition.words().0`, a boolean `checkpoint_named` and a `first_publish` member of the open's form:
+/// for a refused open, `first_publish` is null or an object whose `cause` is `time-ceiling` and whose `turn_us`
+/// is a `u64` or null, and for a warm or cold open it is such an object with a `u64` `turn_us`. Otherwise it
+/// returns an error.
 pub(crate) fn composed(
     dir: &Path,
     ordinal: u64,
@@ -804,18 +807,28 @@ pub(crate) fn composed(
         return Ok(opening);
     };
     let name = record_name("gated", ordinal);
+    let refused = opening.open == Opened::Refused;
     let value = match held(dir, "gated", ordinal, base)? {
         Some(value) => value,
-        None if opening.open == Opened::Refused => return Ok(opening),
+        None if refused => return Ok(opening),
         None => return Err(format!("{name} stands nowhere")),
     };
     let strings = |member: &str| {
         (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
     };
+    let published = match value.get("first_publish") {
+        Some(Value::Null) => refused,
+        Some(first @ Value::Object(_)) => {
+            let turn = first.get("turn_us");
+            first["cause"].as_str() == Some("time-ceiling")
+                && (turn.is_some_and(Value::is_u64) || (refused && turn == Some(&Value::Null)))
+        }
+        _ => false,
+    };
     let whole = value["why"].as_str().is_some_and(|why| !why.is_empty())
         && strings("seeded")
         && strings("played")
-        && value["first_publish"].is_object();
+        && published;
     let named = match (value["owner"].as_str(), value["checkpoint_named"].as_bool()) {
         (Some(owner), Some(named)) if whole && owner == opening.composition.words().0 => named,
         _ => {
