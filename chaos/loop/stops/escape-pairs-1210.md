@@ -102,19 +102,26 @@ texts that note names change at the next freeze.
 
 ## Answer
 
-A ruling of 13 December 2026 at 03:13 UTC, made in the owner's place and relayed to the
-helper session of #1613 that wrote this section. It is not the delegate's answer, and
-this note can cite no recorded owner delegation for it.
+This section holds
+the answer of the owner's delegate, the side session, of 13 December 2026 at 04:28 UTC, recorded outside the repository, under the overseer's ruling of 03:13.
+The maintainers relayed its text to the helper session of #1613 that wrote this
+section, and the owner did not write it. The answer names
+`record-escape-live-1125b`, `record-escape-judged-open-1125b` and
+`record-loop-1-1125b`, with their receipt directories, for retirement, set down for
+good. It replaces condition 3 of the first answer
+(`chaos/loop/stops/scenario-rows-1210.md`, "Answer") for these three pairs alone. The
+ruling of 03:13 UTC was made in the owner's place, and the commit `2a94fa851794`
+removed the directories on it, before the delegate's answer was given.
 
 The three pairs are set down for good: their run and receipt directories leave the
-tree as stale pairs that will not be made again. The commit that holds this section
-removes the directories of `record-escape-live-1125b`, `record-loop-1-1125b` and
+tree as stale pairs that will not be made again. The commit `2a94fa851794`
+removed the directories of `record-escape-live-1125b`, `record-loop-1-1125b` and
 `record-escape-judged-open-1125b` under `chaos/runs/` and `chaos/receipts/`, fifteen
 evidence files and six receipts. They stand at `main`
 `d05a6694032da241f4e1bc9c7f2b60374734ea69`. Undo: restore the six directories from that
 commit, which brings back the nine lines of the runs and the six of the replay.
 
-The ruling takes none of the three options as written. No run is made, no status
+The answer takes none of the three options as written. No run is made, no status
 changes and no record of the fix of #298 replaces the pairs. The second half of this
 stop's request, which record of the fix replaces them, has no answer here, and
 `chaos/loop/stops/2075-fix-record.md` still asks it.

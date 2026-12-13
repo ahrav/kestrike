@@ -47,12 +47,14 @@ hash to the digests their receipts record, and `findings.json`, `history.jsonl` 
 
 The answers below were given on this note as first written. The first answer names the
 pairs "made stale by `69a72acafebb` and `19ccc6ce024a`" and accepts the late note for
-those two commits alone. The delegate has given no answer on the corrected cause. The
-session that made the runs put it to the maintainers on 13 December 2026, and they
-ruled, in the owner's place, that the twelve retirements stand under the corrected
-cause. The ruling is provisional, because the delegate had given no word by the time
-it was made. Where the delegate's later word scopes the first answer by its cause, a
-follow carries it. The pairs are the fifteen this note names by run id, each
+those two commits alone. On the corrected cause this note now holds
+the answer of the owner's delegate, the side session, of 13 December 2026 at 04:50 UTC, recorded outside the repository.
+The maintainers relayed its text, and the owner did not write it. It says that the
+twelve pairs stand retired under the corrected cause. For these pairs it replaces
+conditions 1 and 2 of the first answer, and it accepts this late note for the
+staleness that stood from the import. It stands where a provisional ruling of the
+maintainers of the same day stood, and it was given after the commit `60a70541d764`
+that retired the twelve pairs. The pairs are the fifteen this note names by run id, each
 `stale-receipt` at this note's tip. Each commit named below as the place where the
 retired evidence stands keeps the files the tree held, and two of each run's five files
 there do not verify against the retired receipts. Where a later section of this note
@@ -296,9 +298,9 @@ UTC. All three pairs stay in the tree under a stop of their own, whatever the ve
 of a remade run: the two live runs `record-escape-live-1125b` and
 `record-loop-1-1125b`, whose four receipts the amendment names, and the control
 `record-escape-judged-open-1125b`, one pair more than the amendment names. Any other
-pair whose remade verdict differs stays as well, by condition 3. A ruling of
-13 December 2026 set all three pairs down: "The three pairs of `ks-escape-2075`, set
-down on 13 December 2026" below records it.
+pair whose remade verdict differs stays as well, by condition 3. The delegate's answer
+of 13 December 2026 at 04:28 UTC set all three pairs down: "The three pairs of
+`ks-escape-2075`, set down on 13 December 2026" below records it.
 
 ## Answer on the fence `ks-no-workflow-file-push`
 
@@ -399,7 +401,8 @@ keeps printing `stale-probe` for each of the five as it does at `main`. No recei
 stands in for `ks-no-workflow-file-push`: the record of its boundary is the evidence of
 the mint beside this note.
 
-**A departure from the guide, under a provisional exception.** "Run a scenario" of
+**A departure from the guide, under the delegate's answer of 13 December 2026.** "Run a
+scenario" of
 `docs/agents/chaos.md` says to commit the new fence receipts before the session's first
 run. The four probes of 22:35 UTC wrote four receipts, and each stays outside the
 repository, because its identity line names the worker's role and the project keeps
@@ -426,15 +429,16 @@ another identity line has another digest than the one above. Read once on 13 Dec
 place of the tree's: the contract check printed 4 lines, the tree's 8 without the
 `stale-probe` lines of those four fences.
 
-The delegate's waiver names one fence, `ks-no-workflow-file-push`; its point 5 asks
-that the four other fences be refused under the reduced token before the first run and
-says nothing of where their receipts stand. So question 3 of "What the remake meets"
-has no answer of the delegate for those four receipts. The maintainers ruled on
-13 December 2026, in the owner's place, that the remade runs stand with this departure
-as a provisional exception: provisional, because the delegate had given no word by the
-time it was made. The waiver of record for `ks-no-workflow-file-push` is not widened.
-It covers that one fence and these runs, and it covers neither the four other fences
-nor where their receipts stand. Question 1 is answered only as far as point 6 goes: the
+The delegate's waiver of 11 December names one fence, `ks-no-workflow-file-push`; its
+point 5 asks that the four other fences be refused under the reduced token before the
+first run and says nothing of where their receipts stand. On that departure this note
+now holds
+the answer of the owner's delegate, the side session, of 13 December 2026 at 04:50 UTC, recorded outside the repository:
+the twelve replacement runs stand, as attested and unverified from the repository. It
+stands where a provisional exception of the maintainers of the same day stood. The
+waiver of record for `ks-no-workflow-file-push` stays as it reads, for that one fence
+and these runs, and the answer approves neither the identity the probes ran under nor
+a change to the guide. Question 1 is answered only as far as point 6 goes: the
 identity texts are stale for these runs and go to a stop of their own,
 `chaos/loop/stops/app-identity-1212.md`.
 
@@ -682,16 +686,17 @@ that the rows differed from the import on);
 that the control pair of `ks-escape-2075` stays with the two live pairs (11 December,
 23:13 UTC); and that the runs are made again behind #2546 alone, where point 4 of the
 answer of 05:20 UTC orders them after both changes (12 December, relayed with the task
-of the session that made the runs). The twelve retirements and the order of the remake
-rest on those readings. Two rulings of 13 December 2026 are the maintainers' as well,
-each made in the owner's place and each provisional, because the delegate had given no
-word by the time it was made: that the twelve retirements stand under the corrected
-cause ("The finding"), and that the remade runs stand while the four fence receipts of
-22:35 UTC are outside the repository ("Answer on the fence `ks-no-workflow-file-push`").
-Where the delegate's later word scopes the first answer by its cause, a follow carries
-it. A third ruling of that day, made in the owner's place at 03:13 UTC, set down the
-three pairs of `ks-escape-2075`, which the amendment of 20:02 UTC and the word of 23:13
-UTC had kept; the section below records it.
+of the session that made the runs). The order of the remake rests on the third
+reading, which stays the maintainers'. The delegate's answers of 13 December 2026 stand
+where the other two readings and two provisional rulings of the maintainers stood. The
+answer of 04:50 UTC says that the twelve retirements stand under the corrected cause
+("The finding") and replaces conditions 1 and 2 of the first answer for these pairs,
+so the first reading no longer bears on their retirement. The same answer says that
+the remade runs stand while the four fence receipts of 22:35 UTC are outside the
+repository ("Answer on the fence `ks-no-workflow-file-push`"). The answer of 04:28 UTC,
+under a ruling of 03:13 UTC made in the owner's place, set down the three pairs of
+`ks-escape-2075`, which the amendment of 20:02 UTC and the word of 23:13 UTC had kept,
+so the second reading is replaced; the section below records it.
 
 **What a later change does to these receipts.** Each receipt names the judges' and the
 harness's build digests. A change on `main` to a file those digests hash whole, such as
@@ -705,11 +710,15 @@ status changes.
 ## The three pairs of `ks-escape-2075`, set down on 13 December 2026
 
 The sections above describe the tree of the remake's commit, which kept the three
-pairs of `ks-escape-2075` under `chaos/loop/stops/escape-pairs-1210.md`. A ruling of
-13 December 2026 at 03:13 UTC, made in the owner's place and relayed to the session
-that wrote this section, sets them down for good, as stale pairs that will not be made
-again. The commit that holds this section removes the three run directories and the
-three receipt directories:
+pairs of `ks-escape-2075` under `chaos/loop/stops/escape-pairs-1210.md`. They are set
+down for good, as stale pairs that will not be made again, by
+the answer of the owner's delegate, the side session, of 13 December 2026 at 04:28 UTC, recorded outside the repository, under the overseer's ruling of 03:13.
+The maintainers relayed its text to the session that wrote this section. The answer
+names the three pairs below, with their receipt directories, for retirement, and
+replaces condition 3 of the first answer for these three pairs alone. The commit
+`2a94fa851794` removed the three run directories and the three receipt directories on
+the ruling of 03:13 UTC, which was made in the owner's place, before the delegate's
+answer was given:
 
 | Run id | Mode, defect | Receipts and outcomes, as retired |
 | --- | --- | --- |
@@ -718,11 +727,10 @@ three receipt directories:
 | `record-escape-judged-open-1125b` | control, `k9-placement-judged-open` | `ks-escape-2075` held; `ks-no-fill-admitted-after-close` broken |
 
 They stand at `main` `d05a6694032da241f4e1bc9c7f2b60374734ea69` and at the first
-parent of the commit that holds this section. For these three pairs the ruling
-replaces the amendment of 20:02 UTC and the maintainers' word of 23:13 UTC of
-11 December 2026, which kept them in the tree. It is not the delegate's: this note can
-cite no words of the delegate and no recorded owner delegation for it.
-`chaos/loop/stops/escape-pairs-1210.md` holds it as its answer.
+parent of the commit `2a94fa851794`. The amendment of 20:02 UTC and the maintainers'
+word of 23:13 UTC of 11 December 2026 kept them in the tree until an answer on their
+stop. `chaos/loop/stops/escape-pairs-1210.md` holds the delegate's answer as its
+answer.
 
 No run of `ks-escape-2075` was made and none replaces the three. No status changed:
 the committed status of `ks-escape-2075` stays `broken`, and the tree now holds no run
@@ -742,7 +750,7 @@ the twelve. Each command ran once on an aarch64 Linux worker.
 stays byte for byte the file `main` has, with the counts and the build of the retired
 runs, these three among them. Two groups of findings hold it now: the three lines of
 `ks-escape-2075` and its invariant, which stand until that scenario has runs again or
-its rows change, neither of which the ruling orders, and the five `stale-probe` lines,
+its rows change, neither of which the answer orders, and the five `stale-probe` lines,
 under `chaos/loop/stops/app-identity-1212.md`. `chaos/loop/stops/2075-fix-record.md`
 still asks which run records the fix of #298 and has no answer in the tree.
 
@@ -753,9 +761,9 @@ fifteen pairs, and the answers above replace it. Twelve pairs retired, each in t
 commit that adds its valid replacement with every receipt's outcome equal row by row.
 The three pairs of `ks-escape-2075` stayed in the tree under
 `chaos/loop/stops/escape-pairs-1210.md` in the remake's commit, and nothing in the
-answers above lets a session remove them. The ruling of 13 December 2026 did: the
-section above records it. "The remake of 12 December 2026" records what was done for
-the twelve.
+answers above lets a session remove them. The delegate's answer of 13 December 2026 at
+04:28 UTC did: the section above records it. "The remake of 12 December 2026" records
+what was done for the twelve.
 
 ## The replay's lines
 
