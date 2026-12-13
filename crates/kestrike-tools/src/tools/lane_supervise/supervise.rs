@@ -460,6 +460,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     // A write to standard error past the soft file size limit then returns `EFBIG`, where the
     // default action of SIGXFSZ would end the tool ahead of its stop of the command.
     if let Err(error) = process::ignore_file_size_signal() {
+        let _ = crate::stream::block_file_size_signal();
         (kernel.say)(format!(
             "deadline: SIGXFSZ was not ignored: {error}; no command is started"
         ));

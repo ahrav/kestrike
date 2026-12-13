@@ -1,13 +1,16 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, Request, TIMED_OUT, UNREAD, cleared, probed, settled, stopped, supervised,
+    Cleared, End, Kernel, Request, TIMED_OUT, UNREAD, cleared, probed, run, settled, stopped,
+    supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -111,6 +114,33 @@ fn a_signal_recorded_during_the_last_reading_stops_the_group_with_the_signal_s_c
         Vec::<String>::new(),
     );
     assert_eq!(ends, [stopped.clone(), stopped]);
+}
+
+#[test]
+fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
+    let interrupt = Interrupt::new();
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let held = behind_the_probe(|pid, given| {
+        if given > 0 {
+            return process::held(pid);
+        }
+        interrupt.record(libc::SIGTERM);
+        Ok(ended(pid))
+    });
+    let signal = |group: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(group, signal)
+    };
+    let kernel = Kernel {
+        held: &held,
+        signal: &signal,
+        say: &|line| lines.borrow_mut().push(line),
+    };
+    let command = words(&["sh", "-c", "exit 5"]);
+    let request = requested(Duration::from_secs(30), "30", &command);
+    assert_eq!(supervised(&request, &kernel, &interrupt), 143);
+    assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
+    assert_eq!(*lines.borrow(), [] as [String; 0]);
 }
 
 /// The drain and deadline cases inject `EPERM` when `supervised` sends `SIGKILL`. The SIGTERM case
@@ -291,29 +321,29 @@ fn a_refused_state_reading_starts_no_command() {
         "sh",
         mark.to_str().expect("UTF-8"),
     ]);
+    let absent = scratch.0.join("absent");
+    let unstarted = words(&[absent.to_str().expect("UTF-8")]);
     let rows: [(Reading<'_>, &str); 2] = [
         (
             &|_| Err(io::Error::from_raw_os_error(libc::EPERM)),
-            "deadline: the kernel refused the state reading of a child: Operation not permitted \
-             (os error 1); sh is not started",
+            "the kernel refused the state reading of a child: Operation not permitted (os error 1)",
         ),
         (
             &|_| Ok(Held::Gone),
-            "deadline: the state reading answered that an unreaped child of this process is gone; \
-             sh is not started",
+            "the state reading answered that an unreaped child of this process is gone",
         ),
     ];
-    for (held, said) in rows {
+    for (held, reason) in rows {
         let lines = RefCell::new(Vec::new());
         let kernel = Kernel {
             held,
             say: &|line| lines.borrow_mut().push(line),
             ..Kernel::REAL
         };
-        let request = requested(Duration::from_secs(30), "30", &command);
+        let request = requested(Duration::from_secs(30), "30", &unstarted);
         assert_eq!(supervised(&request, &kernel, &Interrupt::new()), UNREAD);
+        let said = format!("deadline: {reason}; {} is not started", absent.display());
         assert_eq!(*lines.borrow(), [said]);
-        assert!(!mark.exists(), "the command started");
     }
     let request = requested(Duration::from_secs(30), "30", &command);
     assert_eq!(supervised(&request, &Kernel::REAL, &Interrupt::new()), 0);
@@ -338,7 +368,7 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
             ..Kernel::REAL
         };
         let began = Instant::now();
-        stopped(&kernel, &mut child, "sleep");
+        let reaped = stopped(&kernel, &mut child, "sleep");
         let took = began.elapsed();
         assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{refusal}");
         assert!(took < super::GRACE, "a refused TERM holds no grace");
@@ -348,6 +378,16 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
             io::Error::from_raw_os_error(refusal)
         );
         assert_eq!(*lines.borrow(), [said]);
+        assert!(
+            reaped,
+            "the stop reports the group signalled and the leader reaped"
+        );
+        let left = process::held(child.id()).expect("the leader's state reads");
+        assert_eq!(
+            left,
+            Held::Gone,
+            "the stop left the leader to the case's wait"
+        );
         let status = child.try_wait().expect("the leader's status reads");
         assert_eq!(
             status.and_then(|status| status.signal()),
@@ -412,4 +452,44 @@ fn a_state_reading_interrupted_at_every_call_starts_no_command() {
         absent.display()
     );
     assert_eq!(*lines.borrow(), [said]);
+}
+
+const UNIGNORED: &str = "KESTRIKE_LANE_SUPERVISE_UNIGNORED";
+
+/// The thread's filter answers `rt_sigaction` with `EPERM`, so the case runs in a process of its
+/// own. Standard error is a file at its soft size limit of 4096 bytes, with SIGXFSZ at its default
+/// action.
+#[test]
+fn a_refused_ignore_of_sigxfsz_is_reported_without_a_signal_from_the_full_standard_error() {
+    const NAME: &str =
+        "a_refused_ignore_of_sigxfsz_is_reported_without_a_signal_from_the_full_standard_error";
+    if crate::restart::started_again(UNIGNORED).is_none() {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), NAME, UNIGNORED);
+        return;
+    }
+    let scratch = Scratch::new("lane-supervise");
+    let log = scratch.0.join("stderr");
+    std::fs::write(&log, vec![b'x'; 4096]).expect("the file is written");
+    let full = std::fs::OpenOptions::new().append(true).open(&log);
+    let full = full.expect("the file opens");
+    process::file_size_signal_default().expect("SIGXFSZ takes its default action");
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes `limit`, `setrlimit` reads it, and `dup2` takes two open
+    // descriptors of this process, whose standard error the rerun's harness reads no further.
+    let placed = unsafe {
+        let read = libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit);
+        limit.rlim_cur = 4096;
+        let set = libc::setrlimit(libc::RLIMIT_FSIZE, &limit);
+        (read, set, libc::dup2(full.as_raw_fd(), 2))
+    };
+    assert_eq!(placed, (0, 0, 2), "{}", io::Error::last_os_error());
+    crate::process_support::call_answered(libc::SYS_rt_sigaction, libc::EPERM);
+    let code = run(Path::new("."), &words(&["30", "sh", "-c", "exit 0"]));
+    assert_eq!(code, UNREAD);
+    let held = std::fs::metadata(&log).expect("the file stands").len();
+    assert_eq!(held, 4096, "the file took a byte past its limit");
 }
