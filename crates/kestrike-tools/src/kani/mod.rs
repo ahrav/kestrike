@@ -24,6 +24,7 @@ pub mod judge;
 pub mod output;
 pub mod run;
 pub mod surface;
+pub(crate) mod top;
 
 pub use declaration::{Declaration, Harness, batch_files, batches, declaration, profile_cases};
 pub use surface::{COMPILED, GIT_SECONDS, MANIFESTS, compiled_sources};
