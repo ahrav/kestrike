@@ -1223,8 +1223,9 @@ ROOT/fuzz.json        next run, the last run started and its build, control
                       counts, alarm, each key's count, failed merges in a row
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
-ROOT/corpus.swap      while a merge's swap runs: the inode of the merged
-                      directory
+ROOT/corpus.swap      from a merge's swap, a restore of corpus.old/ or a
+                      start's removals until they settle: the inodes of
+                      the directories they act on
 ROOT/failures/ID/     input, claim, bundle, rerun/, rerun.stderr, stderr.tail,
                       record.json
 ROOT/control/         the last control's intake
@@ -1237,17 +1238,48 @@ A run goes through these steps:
 1. It claims the root and the cgroup root, verifies the archive and
    probes the archived worker with `-merge=1` and `-help=1`: a worker that
    refuses a merge exits 2, and a probe that cannot run or passes 60
-   seconds exits 4. It restores the corpus when a kill cut a merge's
-   swap: where `corpus.swap` stands and `corpus/` is the directory that
-   file records, `corpus/` is kept and `corpus.old/` removed; another
-   directory at `corpus/` is kept where no `corpus.old/` stands, and
-   beside `corpus.old/` it ends the run with exit 4
-   and every corpus directory as it stands; with no `corpus/`,
-   `corpus.old/` comes back by rename, and a root with neither ends the
-   run with exit 4. An entry at `corpus` or
-   `corpus.old` that is no directory ends the run with exit 4 before
-   anything is renamed or removed, and so does a symlink in the root's
-   path or a kept corpus directory that does not open for reading. It makes `findings.jsonl`
+   seconds exits 4. It restores the corpus when a kill or a failed
+   rename cut a merge's swap. `corpus.swap` names by inode the
+   directories the swap or an earlier start acted on, and the start reads
+   it and the directories at `corpus`, `corpus.old` and `corpus.new`
+   first. Under a record of the merged directory and the corpus it
+   replaced: the merged directory at `corpus/` is kept and the replaced
+   corpus at `corpus.old/` removed; the merged or the replaced directory
+   alone at `corpus/` is kept; with no `corpus/`, the replaced corpus at
+   `corpus.old/` comes back by rename. Under a record of the merged
+   directory alone, which a swap writes where it finds no `corpus/`,
+   that directory alone at `corpus/` is kept. Under a record of a
+   restore, the recorded directory alone at `corpus/` is kept, and alone
+   at `corpus.old/` it comes back by rename. Under a record of a start's
+   or a swap's removals, the recorded directory at `corpus/` is kept
+   and the recorded backup at `corpus.old/` removed. A record of an
+   earlier build names the merged directory and leaves the replaced
+   corpus unrecorded: that directory at `corpus/` is kept, and a
+   directory beside it at `corpus.old/` is removed though the record
+   does not name it; `corpus.old/` alone, or another directory alone at
+   `corpus/`, ends the run with exit 4. Every other root under a record,
+   such as another directory at either name or a root with neither, ends
+   the run with exit 4 and every corpus directory and the record as they
+   stand, and so does a record that does not parse. With no record:
+   `corpus/` is kept and a directory at `corpus.old/` removed; with no
+   `corpus/`, the start writes a record of `corpus.old/` and renames it
+   back; a root with neither gets an empty `corpus/`, and ends the run
+   with exit 4 where `corpus.new/` stands. Before it removes a directory
+   at `corpus.old/` or `corpus.new/`, the start writes a record of the
+   corpus it keeps, and it removes the record only behind those
+   removals, where `corpus/` is still that corpus and `corpus.old/` is
+   gone; a removal that finds another directory at the name ends the run
+   with exit 4 and keeps the record. An entry at `corpus`, `corpus.old`
+   or `corpus.new` that is no directory, a mount point at one of those
+   names, one directory at two of them, a name that changes between two
+   of the start's reads, or a kept corpus directory that does not open
+   for reading ends the run with exit 4. A symlink in the root's path
+   that admission did not refuse with exit 2, because it took a
+   component's place behind the claim, ends the run with exit 4 at the
+   start's open of the root. To release a root held on its record, move
+   the directory to keep to `corpus/` and every other corpus directory
+   out of the root, then remove `corpus.swap`: a start with no record
+   removes a directory at `corpus.old/` beside `corpus/`. It makes `findings.jsonl`
    and the key counts agree with the
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.
@@ -1337,7 +1369,7 @@ it holds every finding and the missed control's `control/`.
 | 1 | the planted control was missed: its worker passed, failed another way, was killed at its 600-second or 64 MiB bound, or its rerun did not reproduce it. `alarm` is set in `fuzz.json` and stays set, and no fuzz worker started. The checks let a known failure through, so a run that found nothing proves nothing until this is explained. Every later run of the root exits 4 before it takes a run number, so `control/` keeps what the missed control left |
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
-| 4 | a held record: a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
 
 ## Run a supervised campaign
 
