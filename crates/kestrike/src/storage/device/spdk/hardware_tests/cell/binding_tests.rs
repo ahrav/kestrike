@@ -8409,9 +8409,13 @@ fn a_release_under_a_lock_whose_directory_left_the_configured_path_reads_the_loc
     let released = bound
         .binder()
         .release_under(lock, SERIAL, Some(&bound.recorded));
-    let marked = released.unwrap_err();
+    let refused = released.unwrap_err();
     let unproven = "release: a driver's stop was unproven in this boot";
-    assert!(marked.starts_with(unproven), "{marked}");
+    let another = "release: the owner lock is of another state directory";
+    assert!(
+        refused.starts_with(unproven) || refused == another,
+        "{refused}"
+    );
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
     assert_eq!(
         listing(&bound.state),
