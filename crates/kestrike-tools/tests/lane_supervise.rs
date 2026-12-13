@@ -599,7 +599,7 @@ fn a_stop_inside_a_drain_kills_the_group_at_once_with_the_leader_held_unreaped()
     tool.signal(libc::SIGTERM);
     let status = tool.ended();
     assert_eq!(status.code(), Some(6));
-    assert!(began.elapsed() < GRACE, "{:?}", began.elapsed());
+    assert!(began.elapsed() < GRACE / 2, "{:?}", began.elapsed());
     ended(&member);
 }
 
