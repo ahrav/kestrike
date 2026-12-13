@@ -254,6 +254,12 @@ pub(crate) fn open_nofollow(path: &CStr, flags: libc::c_int) -> io::Result<File>
     openat2(libc::AT_FDCWD, path, flags, 0, resolve)
 }
 
+pub(crate) fn open_dir_below(dir: &File, name: &CStr) -> io::Result<File> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    openat2(dir.as_raw_fd(), name, flags, 0, resolve)
+}
+
 type Word = libc::c_long;
 
 /// # Safety

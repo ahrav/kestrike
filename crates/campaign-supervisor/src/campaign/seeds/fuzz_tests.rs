@@ -657,7 +657,13 @@ fn a_failed_lookup_in_recovery_keeps_every_copy() {
         std::fs::write(root.join(name).join(file), file).unwrap();
     }
     let before = snapshot(&root);
-    for (at, step) in [(2, Step::Check), (3, Step::Check), (4, Step::Rename)] {
+    let steps = [
+        (2, Step::Check),
+        (3, Step::Check),
+        (4, Step::Open),
+        (6, Step::Rename),
+    ];
+    for (at, step) in steps {
         let failed = [(at, Outcome::Errno(libc::EIO))];
         let (recovery, reached) = scripted(failed, || recovered(&root));
         assert!(recovery.unwrap().is_err(), "step {at}");
@@ -2345,4 +2351,73 @@ fn a_swap_and_a_recovery_change_the_root_they_opened_alone() {
          the recovery opened"
     );
     assert_eq!(snapshot(&aside.join("corpus")), corpus("old"));
+}
+
+#[test]
+fn a_recovery_refuses_a_root_behind_a_symlink_in_its_path_and_keeps_that_root() {
+    use std::os::unix::fs::MetadataExt;
+    let case = Case::new();
+    let (other, host) = (case.root.join("other"), case.root.join("host"));
+    std::os::unix::fs::symlink(&other, &host).unwrap();
+    for recorded in [false, true] {
+        std::fs::remove_dir_all(&other).ok();
+        for (name, file) in [("corpus", "kept"), ("corpus.old", "old")] {
+            std::fs::create_dir_all(other.join("run").join(name)).unwrap();
+            std::fs::write(other.join("run").join(name).join(file), file).unwrap();
+        }
+        if recorded {
+            let inode = std::fs::metadata(other.join("run/corpus")).unwrap().ino();
+            std::fs::write(other.join("run/corpus.swap"), format!("{inode}\n")).unwrap();
+        }
+        let before = snapshot(&other);
+        let recovery = recovered(&host.join("run"));
+        assert_eq!(
+            (
+                recovery.map_err(|error| error.raw_os_error()),
+                snapshot(&other)
+            ),
+            (Err(Some(libc::ELOOP)), before),
+            "recorded {recorded}: the recovery's result through a symlink above its root, and \
+             the root behind the link"
+        );
+    }
+}
+
+#[test]
+fn a_recovery_keeps_the_backup_and_the_record_where_the_corpus_it_keeps_does_not_open() {
+    use std::os::unix::fs::MetadataExt;
+    if crate::sys::euid() == 0 {
+        return;
+    }
+    let case = Case::new();
+    let root = case.root.join("fuzz");
+    for recorded in [false, true] {
+        std::fs::remove_dir_all(&root).ok();
+        for (name, file) in [("corpus", "kept"), ("corpus.old", "old")] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join(file), file).unwrap();
+        }
+        if recorded {
+            let inode = std::fs::metadata(root.join("corpus")).unwrap().ino();
+            std::fs::write(root.join("corpus.swap"), format!("{inode}\n")).unwrap();
+        }
+        let entries = names(&root);
+        let mode = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(root.join("corpus"), permissions).unwrap();
+        };
+        mode(0o300);
+        let recovery = recovered(&root);
+        mode(0o700);
+        assert_eq!(
+            (
+                recovery.map_err(|error| error.raw_os_error()),
+                names(&root),
+                std::fs::read(root.join("corpus.old/old")).ok()
+            ),
+            (Err(Some(libc::EACCES)), entries, Some(b"old".to_vec())),
+            "recorded {recorded}: the recovery's result with a corpus of mode 0300, the root's \
+             entries and the backup"
+        );
+    }
 }

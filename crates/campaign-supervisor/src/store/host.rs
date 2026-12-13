@@ -1062,9 +1062,9 @@ impl HeldDir {
     /// If the last name of `path` is a symlink or another nondirectory,
     /// `open` returns the operating system's error.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-        let open = || OpenOptions::new().read(true).custom_flags(flags).open(path);
-        step::call(Step::Open, open).map(Self)
+        let spelled = CString::new(path.as_os_str().as_encoded_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        step::call(Step::Open, || sys::open_dir_nofollow(&spelled)).map(Self)
     }
 
     /// Moves entry `from` to the vacant name `to`.
@@ -1141,6 +1141,12 @@ impl HeldDir {
             )),
             found => found,
         }
+    }
+
+    pub fn opened(&self, name: &super::Name) -> io::Result<(u64, u64)> {
+        let dir = step::call(Step::Open, || sys::open_dir_below(&self.0, name.as_c_str()))?;
+        let status = step::call(Step::Stat, || dir.metadata())?;
+        Ok((status.dev(), status.ino()))
     }
 
     pub fn create_dir(&self, name: &super::Name) -> io::Result<()> {

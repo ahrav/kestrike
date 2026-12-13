@@ -1246,7 +1246,8 @@ A run goes through these steps:
    `corpus.old/` comes back by rename, and a root with neither ends the
    run with exit 4. An entry at `corpus` or
    `corpus.old` that is no directory ends the run with exit 4 before
-   anything is renamed or removed. It makes `findings.jsonl`
+   anything is renamed or removed, and so does a symlink in the root's
+   path or a kept corpus directory that does not open for reading. It makes `findings.jsonl`
    and the key counts agree with the
    failure directories. A root whose `alarm` is set or whose key table is
    full ends here with exit 4.

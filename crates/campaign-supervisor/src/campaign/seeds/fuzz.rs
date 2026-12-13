@@ -458,26 +458,33 @@ fn recovered(root: &Path) -> io::Result<()> {
         None => None,
     };
     let (current, backup) = (held.directory(&corpus)?, held.directory(&old)?);
-    match (recorded, current.is_some(), backup.is_some()) {
-        (Some(_), true, _) if recorded == current => {
-            held.sync()?;
-            settled(&held)?;
-        }
-        (Some(_), true, true) => {
+    let kept = match (recorded, current, backup) {
+        (Some(_), Some(_), Some(_)) if recorded != current => {
             return Err(unresolved(
                 "corpus is another directory than the recorded one",
             ));
         }
-        (Some(_), false, false) => return Err(unresolved("the root holds no corpus")),
-        (Some(_), false, true) => {
-            held.moved(&old, &corpus)?;
+        (Some(_), None, None) => return Err(unresolved("the root holds no corpus")),
+        (_, Some(kept), _) => Some((&corpus, kept)),
+        (_, None, Some(kept)) => Some((&old, kept)),
+        (None, None, None) => None,
+    };
+    if let Some((name, read)) = kept
+        && held.opened(name)? != read
+    {
+        let reason = format!("{} changed behind the recovery's read", name.as_str());
+        return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+    }
+    match (current, backup) {
+        (None, Some(_)) => held.moved(&old, &corpus)?,
+        (None, None) => held.create_dir(&corpus)?,
+        (Some(_), _) => {}
+    }
+    if recorded.is_some() {
+        if recorded == current || current.is_none() {
             held.sync()?;
-            settled(&held)?;
         }
-        (Some(_), true, false) => settled(&held)?,
-        (None, false, true) => held.moved(&old, &corpus)?,
-        (None, false, false) => held.create_dir(&corpus)?,
-        (None, true, _) => {}
+        settled(&held)?;
     }
     held.remove(&entry(&format!("{PENDING}.tmp")))?;
     held.remove_tree(&entry("corpus.new"))?;
