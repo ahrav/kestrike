@@ -433,6 +433,15 @@ pub(super) fn replay(
     let stdout = decoded(output.stdout, "standard output")?;
     let stderr = decoded(output.stderr, "standard error")?;
     let mut lines = build(&where_, key)?;
+    if !VERDICT_EXITS.contains(&code) {
+        lines.push(text!(
+            where_,
+            ": its judge exits ",
+            code,
+            " and gives no verdict on ",
+            evidence
+        ));
+    }
     judging.top.found().map_err(Failed::Scratch)?;
     let written = match judging.top.written(receipt) {
         Ok(written) => written,
@@ -592,6 +601,10 @@ fn record(mut file: File) -> io::Result<Vec<u8>> {
 }
 
 const VOLATILE: [(&str, &str); 2] = [("run", "judged"), ("run", "interpreter")];
+
+/// For a judge's exit outside `VERDICT_EXITS`, [`replay`] prints a line with the exit and the
+/// evidence awaiting a verdict.
+const VERDICT_EXITS: std::ops::RangeInclusive<i32> = 0..=2;
 
 fn differences(stored: &Value, written: &Value) -> Result<Vec<Text>, Text> {
     let (Value::Object(stored), Value::Object(written)) = (stored, written) else {

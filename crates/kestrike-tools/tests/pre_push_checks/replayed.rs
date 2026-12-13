@@ -7,7 +7,7 @@ use kestrike_tools::judges;
 use kestrike_tools::tools::chaos_receipt_replay::completion;
 
 use super::chaos_checks::{JUDGES, RUN, TOOL, contract};
-use super::push::{Fixture, Run, ZERO, executable, finished};
+use super::push::{BINARY, Fixture, Run, ZERO, executable, finished};
 
 const REPLAY: &str = "bash scripts/tool.sh chaos-receipt-replay";
 
@@ -1096,11 +1096,11 @@ fn a_judge_that_writes_a_receipt_and_gives_no_verdict_refuses_beside_an_equal_ba
     let run = fx.push(&[(&tip, &stored)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(
-        run.stderr.contains(&counted(&stored, 1, 1)),
+        run.stderr.contains(&counted(&stored, 2, 2)),
         "{}",
         run.stderr
     );
-    let expected = format!(
+    let differs = format!(
         "refs/heads/x: remote base {}: incomplete replay: chaos/receipts/run/row.json differs \
          in key.command, key.defect, key.detail, key.evidence, key.harness, key.judge, \
          key.mode, key.outcome, key.rows, key.scenario, key.system_build, run.run_id, \
@@ -1109,8 +1109,92 @@ fn a_judge_that_writes_a_receipt_and_gives_no_verdict_refuses_beside_an_equal_ba
          started'",
         &stored[..12]
     );
-    assert_eq!(refused(&run), [expected], "{}", run.stderr);
+    let exits = format!(
+        "refs/heads/x: remote base {}: incomplete replay: chaos/receipts/run/row.json: its \
+         judge exits 3 and gives no verdict on chaos/runs/gone",
+        &stored[..12]
+    );
+    assert_eq!(refused(&run), [differs, exits], "{}", run.stderr);
     assert_eq!(fx.worktrees(), 1);
+}
+
+const SCENARIO: &str = "{\"fences\": [], \"invariants\": [{\"id\": \"row-a\", \"judge\": \
+                        \"chaos-judge-invariant row-a\"}], \"scenarios\": [{\"id\": \"s\", \
+                        \"judge\": \"chaos-judge-validity s\", \"invariants\": [\"row-a\"]}]}\n";
+const UNFINISHED: &str = "{\"schema\": 1, \"run_id\": \"run\", \"scenario\": \"s\", \
+\"system_build\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \
+\"campaign\": \"run\", \"mode\": \"live\", \"defect\": \"\", \"harness\": {\"h\": \"1\"}, \
+\"started\": \"2026-11-24T10:27:34Z\", \"counts\": {}, \"profiles\": [\"p\"], \"complete\": false}\n";
+
+/// Replay rejects a matching `incomplete` receipt when the judge exits 3. The hook rejects the
+/// push if either the tip or the base contains the receipt.
+#[test]
+fn a_stored_incomplete_receipt_that_its_judge_writes_again_refuses_at_either_arm() {
+    const STORED: &str = "chaos/receipts/run/row.json";
+    let fx = Fixture::new();
+    executable(&fx.bin.join("bash"), &format!("#!/bin/sh\nshift\n{TOOL}"));
+    contract(&fx);
+    let sources = judged_sources();
+    let mut files: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    files.push(("chaos/ledger.json", SCENARIO));
+    files.push(("chaos/runs/run/run.json", UNFINISHED));
+    let unjudged = fx.commit(&files);
+    fs::create_dir(fx.repo.join("chaos/receipts/run")).expect("the run's directory is made");
+    let judged = fx
+        .command(BINARY)
+        .args([".", "chaos-judge-invariant", "row-a"])
+        .args(["--evidence", "chaos/runs/run", "--receipt", STORED])
+        .output()
+        .expect("the judge runs");
+    assert_eq!(
+        (
+            judged.status.code(),
+            String::from_utf8_lossy(&judged.stdout).as_ref()
+        ),
+        (
+            Some(3),
+            "row-a: incomplete: run.json does not mark the run complete: campaign sweep did not \
+             return by itself or the evidence was not written\n"
+        )
+    );
+    let receipt = fs::read_to_string(fx.repo.join(STORED)).expect("the judge wrote a receipt");
+    assert!(receipt.contains("\"outcome\": \"incomplete\""), "{receipt}");
+    let stored = fx.commit(&[(STORED, &receipt)]);
+    let inherited = fx.commit(&[("chaos/survey.md", "s\n\n")]);
+    fx.git(&["rm", "-q", "--", STORED]);
+    let removed = fx.commit(&[("chaos/survey.md", "s\n\n\n")]);
+    let line = format!("{STORED}: its judge exits 3 and gives no verdict on chaos/runs/run");
+    let printed = format!("chaos-receipt-replay: {line}\n{}", completion(1));
+    let arms = [
+        (&stored, &unjudged, (1, 0), "incomplete replay", &printed),
+        (&inherited, &stored, (1, 1), "incomplete replay", &printed),
+        (
+            &removed,
+            &stored,
+            (0, 1),
+            "incomplete replay at the base",
+            &String::new(),
+        ),
+    ];
+    for (tip, base, (at_tip, at_base), reason, stdout) in arms {
+        let run = fx.push(&[(tip, base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert!(
+            run.stderr.contains(&counted(base, at_tip, at_base)),
+            "{}",
+            run.stderr
+        );
+        let expected = format!(
+            "refs/heads/x: remote base {}: {reason}: {line}",
+            &base[..12]
+        );
+        assert_eq!(refused(&run), [expected], "{}", run.stderr);
+        assert_eq!(&run.stdout, stdout, "{}", run.stderr);
+        assert_eq!(fx.worktrees(), 1);
+    }
 }
 
 /// `git mktree` reads `listing`, one tree's records, and returns the tree it writes.

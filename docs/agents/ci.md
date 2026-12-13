@@ -4117,7 +4117,12 @@ or that states a judge's exit other than 0, 1 or 2 behind
 with exit 0, 1 or 2. Exit 3 is the outcome `incomplete`, as where the judge
 could not read an evidence file, and every other status is of a judge that a
 signal or a fault ended, so such a judge decided nothing, a judge that wrote
-its receipt before it ended included.
+its receipt before it ended included. The replay states every such exit
+itself, ahead of its comparison of the two receipts, as
+`<receipt>: its judge exits <status> and gives no verdict on <evidence>`,
+so the line stands also where the receipt the judge wrote equals the stored
+one, as it does for a stored receipt of the outcome `incomplete` whose judge
+ends at exit 3 again.
 Such a line can come from the host, the image or the scratch tree, which
 both replays share, so an equal line at the base shows nothing about the
 tip's receipt, and a base whose receipt, run or tree went unjudged is no
@@ -4205,16 +4210,22 @@ a missing receipt directory never replays as an empty one and a made one
 never replays as a commit's.
 A tip or a base whose commit holds no receipt, or holds a link below
 `chaos/`, refuses the row for the same reasons.
-Two limits stand. A receipt the tip changes passes where its diagnostic stays equal
-byte for byte. A stored receipt whose outcome is `incomplete` and that its
-judge writes again at exit 3 prints no diagnostic, so the row reads no
-unjudged line for it: the replay compares receipts, and that receipt states
-itself that its judge decided nothing. Once such a receipt differs from the
-one its judge writes, as every run receipt does in `key.judge` after a
-change to a file the judges' digest covers, its diagnostic states exit 3 and
-the row refuses it at the tip and at a base, the base of the push that
-writes the receipts again included. The receipts stored at the commit that
-adds this sentence hold the outcomes `held`, `broken` and `invalid` alone.
+One limit stands. A receipt the tip changes passes where its diagnostic stays equal
+byte for byte.
+
+A stored receipt of the outcome `incomplete` whose judge ends at exit 3 again
+refuses the row, and that is the cost of reading every exit other than 0, 1
+or 2 as unjudged. The replay prints that exit whether the receipt the judge
+writes equals the stored one or differs from it. Where the row is
+selected, it therefore refuses each push that meets such a receipt: the push
+that adds it, each later push of a ref whose tip holds it, and each push of
+a ref whose base holds it, the push that removes it or stores the receipt of
+a new judgment in its place included, since that push's base is unjudged.
+The row passes again once the receipt's owner has judged the run again to
+`held`, `broken` or `invalid` and neither the tip nor the base holds the
+incomplete receipt. The replay run by hand prints the same line and exits 1
+on such a tree. The receipts stored at the commit that adds this paragraph
+hold the outcomes `held`, `broken` and `invalid` alone.
 
 The test selection's check, the receipt
 admission, receipt replay, links check and Verus reconciliation start

@@ -58,6 +58,57 @@ fn a_judge_word_that_names_a_tool_starts_the_binary_s_own_judge() {
     }
 }
 
+/// The oversized `suspects.jsonl` forces the judge to generate an `incomplete` receipt.
+/// Replay rejects a matching `incomplete` receipt when the judge exits 3.
+#[test]
+fn a_stored_incomplete_receipt_that_its_judge_writes_again_is_refused_with_the_judge_s_exit() {
+    const RECEIPT: &str = "chaos/receipts/run-a/row-a.json";
+    let tree = Tree::new(COPY);
+    tree.write(
+        "chaos/ledger.json",
+        r#"{"invariants": [{"id": "row-a", "judge": "chaos-judge-invariant row-a"}], "scenarios": []}"#,
+    );
+    tree.write(
+        "chaos/runs/run-a/run.json",
+        &format!(
+            "{{\"run_id\": \"run-a\", \"system_build\": \"{}\"}}\n",
+            super::BUILD
+        ),
+    );
+    fs::File::create(tree.root.join("chaos/runs/run-a/suspects.jsonl"))
+        .and_then(|large| large.set_len((1 << 28) + 1))
+        .expect("the evidence file is made");
+    fs::remove_file(tree.root.join(RECEIPT)).expect("the fixture's receipt is removed");
+    let judged = std::process::Command::new(super::BINARY)
+        .args([".", "chaos-judge-invariant", "row-a"])
+        .args(["--evidence", "chaos/runs/run-a", "--receipt", RECEIPT])
+        .current_dir(&tree.root)
+        .env_clear()
+        .output()
+        .expect("the judge runs");
+    let verdict = String::from_utf8_lossy(&judged.stdout);
+    assert_eq!(judged.status.code(), Some(3), "{verdict}");
+    assert_eq!(
+        verdict,
+        "row-a: incomplete: an evidence file could not be read for the receipt's digest: \
+         suspects.jsonl holds more than 268435456 bytes\n"
+    );
+    let stored = fs::read_to_string(tree.root.join(RECEIPT)).expect("the judge wrote a receipt");
+    assert!(stored.contains("\"outcome\": \"incomplete\""), "{stored}");
+    let mut command = tree.command();
+    command.arg0(super::BINARY);
+    let run = finished(started(&mut command));
+    let expected = format!(
+        "chaos-receipt-replay: {RECEIPT}: its judge exits 3 and gives no verdict on \
+         chaos/runs/run-a\nchaos-receipt-replay: replay complete, diagnostics: 1\n"
+    );
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(1), expected.as_str(), "")
+    );
+    assert!(tree.left().is_empty(), "{:?}", tree.left());
+}
+
 #[test]
 fn an_accepted_tree_prints_no_line_exits_0_and_removes_the_scratch_tree_its_judge_ran_in() {
     let tree = Tree::new(COPY);

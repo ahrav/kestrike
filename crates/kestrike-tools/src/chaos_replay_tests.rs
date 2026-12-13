@@ -301,9 +301,15 @@ fn a_receipt_passes_until_its_outcome_build_or_out_of_scope_list_is_edited() {
         r#"{{"id": "{ROW}", "judge": "chaos/judges/core/absent.py {ROW}"}}"#
     ));
     let lines = tree.replay().expect("the replay returns its lines");
-    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
-        lines[0].contains("has no receipt of its judge to compare with"),
+        lines[0].ends_with(&format!(
+            ": its judge exits 127 and gives no verdict on chaos/runs/{RUN}"
+        )),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].contains("has no receipt of its judge to compare with"),
         "{lines:?}"
     );
 }
@@ -377,9 +383,14 @@ fn a_judge_that_a_signal_ends_behind_its_receipt_is_named_with_the_signal() {
     tree.judge(&format!("{COPY}kill -KILL $$\n"));
     assert_eq!(
         lines_of(&tree),
-        [path_of(&format!(
-            ": its judge exits -9 and writes the outcome 'held' on chaos/runs/{RUN}, which is not the outcome of that exit"
-        ))]
+        [
+            path_of(&format!(
+                ": its judge exits -9 and gives no verdict on chaos/runs/{RUN}"
+            )),
+            path_of(&format!(
+                ": its judge exits -9 and writes the outcome 'held' on chaos/runs/{RUN}, which is not the outcome of that exit"
+            ))
+        ]
     );
     assert_eq!(tree.calls(), 1, "the judge ran and wrote its receipt");
 }
@@ -391,9 +402,14 @@ fn an_exit_that_is_not_the_written_outcome_s_is_refused() {
     tree.judge(&format!("{COPY}exit 3\n"));
     assert_eq!(
         lines_of(&tree),
-        [path_of(&format!(
-            ": its judge exits 3 and writes the outcome 'held' on chaos/runs/{RUN}, which is not the outcome of that exit"
-        ))]
+        [
+            path_of(&format!(
+                ": its judge exits 3 and gives no verdict on chaos/runs/{RUN}"
+            )),
+            path_of(&format!(
+                ": its judge exits 3 and writes the outcome 'held' on chaos/runs/{RUN}, which is not the outcome of that exit"
+            ))
+        ]
     );
 }
 
@@ -559,6 +575,8 @@ fn the_lines_follow_the_receipts_by_path_components_and_then_the_runs() {
             "chaos/receipts/a/ks-upload-no-fault.json",
             "chaos/receipts/a/ks-upload-no-fault.json",
             "chaos/receipts/a/ks-upload-no-fault.json",
+            "chaos/receipts/a/ks-upload-no-fault.json",
+            "chaos/receipts/a-b/ks-upload-no-fault.json",
             "chaos/receipts/a-b/ks-upload-no-fault.json",
             "chaos/receipts/a-b/ks-upload-no-fault.json",
             "chaos/receipts/a-b/ks-upload-no-fault.json",
@@ -568,10 +586,19 @@ fn the_lines_follow_the_receipts_by_path_components_and_then_the_runs() {
     );
     assert!(lines[0].contains("has system_build 'x'"), "{lines:?}");
     assert!(
-        lines[1].contains("differs in key.detail, key.system_build"),
+        lines[1].ends_with(&format!(
+            ": its judge exits 3 and gives no verdict on chaos/runs/{RUN}"
+        )),
         "{lines:?}"
     );
-    assert!(lines[2].contains("its judge exits 3"), "{lines:?}");
+    assert!(
+        lines[2].contains("differs in key.detail, key.system_build"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[3].contains("its judge exits 3 and writes the outcome 'held'"),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -1696,23 +1723,35 @@ fn a_listing_that_fails_otherwise_gives_its_one_line() {
 }
 
 #[test]
-fn each_exit_meets_its_own_outcome_and_an_unmapped_exit_passes_beside_a_null_outcome() {
-    let outcome_line = |code: u8, outcome: &str| {
+fn each_verdict_exit_meets_its_own_outcome_and_every_other_exit_is_stated_beside_an_equal_receipt()
+{
+    let unjudged = |code: i32| {
+        path_of(&format!(
+            ": its judge exits {code} and gives no verdict on chaos/runs/{RUN}"
+        ))
+    };
+    let outcome_line = |code: i32, outcome: &str| {
         path_of(&format!(
             ": its judge exits {code} and writes the outcome {outcome} on chaos/runs/{RUN}, which is not the outcome of that exit"
         ))
     };
-    let rows: [(u8, &str, Vec<String>); 5] = [
-        (0, "\"held\"", Vec::new()),
-        (2, "\"invalid\"", Vec::new()),
-        (3, "\"incomplete\"", Vec::new()),
-        (7, "null", Vec::new()),
-        (7, "\"held\"", vec![outcome_line(7, "'held'")]),
+    let rows: [(&str, i32, &str, Vec<String>); 6] = [
+        ("exit 0", 0, "\"held\"", Vec::new()),
+        ("exit 2", 2, "\"invalid\"", Vec::new()),
+        ("exit 3", 3, "\"incomplete\"", vec![unjudged(3)]),
+        ("exit 7", 7, "null", vec![unjudged(7)]),
+        ("kill -KILL $$", -9, "null", vec![unjudged(-9)]),
+        (
+            "exit 7",
+            7,
+            "\"held\"",
+            vec![unjudged(7), outcome_line(7, "'held'")],
+        ),
     ];
-    for (code, outcome, expected) in rows {
+    for (ending, code, outcome, expected) in rows {
         let tree = Tree::new("replay-exits");
         tree.stored(&held().replace("\"outcome\": \"held\"", &format!("\"outcome\": {outcome}")));
-        tree.judge(&format!("{COPY}exit {code}\n"));
+        tree.judge(&format!("{COPY}{ending}\n"));
         assert_eq!(lines_of(&tree), expected, "exit {code} beside {outcome}");
         assert_eq!(tree.calls(), 1, "the judge ran and wrote its receipt");
     }
@@ -2863,8 +2902,14 @@ fn the_copy_reaches_below_the_top_of_chaos_with_links_modes_and_nested_receipts(
         if whole {
             assert_eq!(lines, Vec::<String>::new());
         } else {
-            assert_eq!(lines.len(), 1, "{lines:?}");
-            assert!(lines[0].contains("; the judge exits 7 with "), "{lines:?}");
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            assert!(
+                lines[0].ends_with(&format!(
+                    ": its judge exits 7 and gives no verdict on chaos/runs/{RUN}"
+                )),
+                "{lines:?}"
+            );
+            assert!(lines[1].contains("; the judge exits 7 with "), "{lines:?}");
         }
     }
 }
@@ -3094,6 +3139,10 @@ fn every_refusal_of_a_receipt_stands_in_its_order_behind_the_project_s() {
             receipt_at("a")
         ),
         format!(
+            "{}: its judge exits 3 and gives no verdict on chaos/runs/{RUN}",
+            receipt_at("a")
+        ),
+        format!(
             "{} differs in key.detail from the receipt its judge writes on chaos/runs/{RUN}; the judge exits 3 with ''",
             receipt_at("a")
         ),
@@ -3107,6 +3156,10 @@ fn every_refusal_of_a_receipt_stands_in_its_order_behind_the_project_s() {
         ),
         format!(
             "{} has system_build 'x', not 64 lowercase hexadecimal digits",
+            receipt_at("a-b")
+        ),
+        format!(
+            "{}: its judge exits 3 and gives no verdict on chaos/runs/{RUN}",
             receipt_at("a-b")
         ),
         format!(

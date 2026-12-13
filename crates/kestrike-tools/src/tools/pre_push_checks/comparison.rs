@@ -665,6 +665,9 @@ mod tests {
             "chaos/runs/run/run.json cannot be read: No such file or directory (os error 2)",
             // A judge that wrote a receipt and gave no verdict: the outcome incomplete at exit
             // 3, a signal behind the receipt, and a status of no outcome.
+            "chaos/receipts/run/row.json: its judge exits 3 and gives no verdict on chaos/runs/run",
+            "chaos/receipts/run/row.json: its judge exits -9 and gives no verdict on chaos/runs/run",
+            "chaos/receipts/run/row.json: its judge exits 7 and gives no verdict on chaos/runs/run",
             "chaos/receipts/run/row.json differs in key.detail, key.outcome from the receipt its \
              judge writes on chaos/runs/run; the judge exits 3 with 'row: incomplete: an evidence \
              file could not be read for the receipt's digest: Input/output error'",
