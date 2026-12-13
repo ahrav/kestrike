@@ -1604,6 +1604,12 @@ mod communicate {
     /// A `FLAGGED` claim makes the stop case set `SA_NOCLDWAIT` for its process.
     const FLAGGED: &str = "KESTRIKE_GIT_STOP_NOCLDWAIT";
 
+    #[cfg(target_os = "linux")]
+    const BESIDE: &str =
+        "a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable";
+    #[cfg(target_os = "linux")]
+    const UNCAPTURED: &str = "KESTRIKE_GIT_STOP_BESIDE_UNCAPTURED";
+
     const STOPS: [&str; 2] = [
         "a_refused_reservation_kills_and_reaps_the_child",
         "a_stop_by_id_kills_and_reaps_a_child_under_each_action_of_sigchld",
@@ -1925,8 +1931,6 @@ mod communicate {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable() {
-        const NAME: &str =
-            "a_stop_case_beside_other_cases_fails_with_its_start_unclaimed_and_sigchld_waitable";
         const ROLE: &str = "KESTRIKE_GIT_STOP_BESIDE_ROLE";
         if crate::restart::started_again(ROLE).is_some() {
             let held = crate::restart::sigchld_held().expect("the action of SIGCHLD reads");
@@ -1937,9 +1941,10 @@ mod communicate {
             );
             return;
         }
+        crate::restart::started_again(UNCAPTURED);
         let id = |name| crate::restart::case_id(module_path!(), name);
         let [first, second] = STOPS.map(id);
-        let witness = id(NAME);
+        let witness = id(BESIDE);
         assert!(
             first < witness && second < witness,
             "the ID of the role, {witness}, sorts behind the stop cases"
@@ -1962,7 +1967,11 @@ mod communicate {
             for modes in [&[FLAGGED][..], &[IGNORED], &[FLAGGED, IGNORED]] {
                 let mut beside =
                     Command::new(std::env::current_exe().expect("the test executable"));
-                beside.args(list).env_remove(FLAGGED).env_remove(IGNORED);
+                beside
+                    .args(list)
+                    .env_remove(FLAGGED)
+                    .env_remove(IGNORED)
+                    .env_remove("RUST_TEST_NOCAPTURE");
                 let given = format!("{:?}", beside.get_args().collect::<Vec<_>>());
                 let row = format!("{modes:?} with {given}");
                 let starts: Vec<_> = modes
@@ -2012,6 +2021,17 @@ mod communicate {
                 }
             }
         }
+    }
+
+    /// With `RUST_TEST_NOCAPTURE=1`, libtest leaves panic output on standard error.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_beside_case_passes_where_rust_test_nocapture_is_set() {
+        let mut uncaptured = Command::new("/usr/bin/env");
+        uncaptured
+            .arg("RUST_TEST_NOCAPTURE=1")
+            .arg(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(uncaptured, module_path!(), BESIDE, UNCAPTURED);
     }
 
     /// The case reaps the child itself first. On Linux the open of `identified` then finds no

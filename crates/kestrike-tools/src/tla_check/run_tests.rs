@@ -1466,32 +1466,45 @@ fn eio() -> io::Error {
 type Spawn = fn(&mut Command) -> io::Result<Child>;
 
 /// `Started` guards the child from spawn until the fixture takes ownership with `kept`.
-/// If setup unwinds before `kept`, the guard calls `ended_by_id` with [`REAP`] to attempt cleanup.
-struct Started(Option<Child>);
+/// If setup unwinds before `kept`, the guard calls `end` with [`REAP`] unless [`process::held`]
+/// reports the child's id as `Gone`.
+/// Cleanup by id relies on the fixture remaining the child's sole waiter until `kept`, as
+/// [`sole_waiter`] states. [`process::held`] probes by id, so an id that another child of this
+/// process took still reads as held.
+struct Started {
+    child: Option<Child>,
+    end: fn(&mut Child, Duration) -> io::Result<()>,
+}
 
 impl Started {
+    fn of(child: Child) -> Self {
+        Self {
+            child: Some(child),
+            end: ended_by_id,
+        }
+    }
+
     fn held(&self) -> &Child {
-        self.0.as_ref().expect("the fixture holds its child")
+        self.child.as_ref().expect("the fixture holds its child")
     }
 
     fn kept(mut self) -> Child {
-        self.0.take().expect("the fixture holds its child")
+        self.child.take().expect("the fixture holds its child")
     }
 }
 
 impl Drop for Started {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = ended_by_id(&mut child, REAP);
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if !matches!(process::held(child.id()), Ok(process::Held::Gone)) {
+            let _ = (self.end)(&mut child, REAP);
         }
     }
 }
 
-fn sleeper() -> Child {
-    sleeper_by(Command::spawn)
-}
-
-fn sleeper_by(spawn: Spawn) -> Child {
+fn sleeper(spawn: Spawn) -> Child {
     sole_waiter();
     let mut command = Command::new("/usr/bin/sleep");
     command
@@ -1531,9 +1544,9 @@ fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
     }
     let ignored = !flagged && crate::restart::started_again(ROLE).is_some();
     let fixtures: [(&str, fn()); 3] = [
-        ("sleeper", || drop(sleeper_by(counted))),
-        ("ended_witness", || drop(ended_witness_by(counted))),
-        ("trapped", || drop(trapped_by(counted))),
+        ("sleeper", || drop(sleeper(counted))),
+        ("ended_witness", || drop(ended_witness(counted))),
+        ("trapped", || drop(trapped(counted))),
     ];
     let names = fixtures.map(|(name, _)| name);
     let observed = fixtures.map(|(name, fixture)| {
@@ -1547,26 +1560,14 @@ fn the_child_fixtures_refuse_an_ignored_sigchld_ahead_of_their_spawn() {
             process::SIGCHLD_IGNORED
         };
         let refused = format!("{UNSTARTED}: {sentence}");
-        let wrappers: [(&str, fn()); 3] = [
-            ("sleeper", || drop(Pinned::child(&sleeper()))),
-            ("ended_witness", || drop(ended_witness())),
-            ("trapped", || drop(trapped())),
-        ];
-        let wrapped = wrappers.map(|(name, wrapper)| (name, refusal(wrapper)));
         let left = process::answered(libc::P_ALL, 0, libc::WNOHANG);
         assert_eq!(
-            (
-                observed,
-                wrapped,
-                left.map_err(|error| error.raw_os_error())
-            ),
+            (observed, left.map_err(|error| error.raw_os_error())),
             (
                 names.map(|name| (name, Some(refused.clone()), 0)),
-                names.map(|name| (name, Some(refused.clone()))),
                 Ok(process::Held::Gone)
             ),
-            "each fixture's panic and spawn count, each wrapper's panic, and the wait for any child, \
-             under {sentence}"
+            "each fixture's panic and spawn count, and the wait for any child, under {sentence}"
         );
         return;
     }
@@ -1618,16 +1619,16 @@ fn assert_reaped_behind_a_failed_setup(fixture: fn()) {
 
 #[test]
 fn a_witness_that_stays_running_is_killed_and_reaped_as_its_fixture_fails() {
-    assert_reaped_behind_a_failed_setup(|| drop(ended_witness_by(stubborn)));
+    assert_reaped_behind_a_failed_setup(|| drop(ended_witness(stubborn)));
 }
 
 #[test]
 fn a_stand_in_that_reaches_no_trap_is_killed_and_reaped_as_its_fixture_fails() {
-    assert_reaped_behind_a_failed_setup(|| drop(trapped_by(stubborn)));
+    assert_reaped_behind_a_failed_setup(|| drop(trapped(stubborn)));
 }
 
 fn sleeping_java() -> (LaunchedJava, Pinned) {
-    let child = Started(Some(sleeper()));
+    let child = Started::of(sleeper(Command::spawn));
     let pin = Pinned::child(child.held());
     let descriptor = process::pidfd(child.held().id()).expect("the child's descriptor opens");
     let java = LaunchedJava {
@@ -1663,9 +1664,55 @@ fn ended_through(pin: &Pinned) -> Option<libc::c_int> {
     process::polled(REAP, process::POLL, &|| false, collect).expect("the collect returns no error")
 }
 
+/// The pidfd lets the case observe the third sleeper while `Started` alone kills and reaps it.
+#[test]
+fn a_guard_ends_a_child_that_runs_and_calls_no_cleanup_for_one_the_kernel_reports_gone() {
+    thread_local! {
+        static CLEANUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn counted(_: &mut Child, _: Duration) -> io::Result<()> {
+        CLEANUPS.set(CLEANUPS.get() + 1);
+        Ok(())
+    }
+    let gone = sleeper(Command::spawn);
+    let pin = Pinned::child(&gone);
+    assert!(ended_through(&pin).is_some_and(killed));
+    assert!(pin.reaped());
+    pin.released();
+    let guard = Started {
+        child: Some(gone),
+        end: counted,
+    };
+    drop(guard);
+    assert_eq!(CLEANUPS.take(), 0, "a child the case reaped by its id");
+
+    let live = sleeper(Command::spawn);
+    let pin = Pinned::child(&live);
+    let guard = Started {
+        child: Some(live),
+        end: counted,
+    };
+    drop(guard);
+    let cleanups = CLEANUPS.take();
+    assert!(ended_through(&pin).is_some_and(killed));
+    pin.released();
+    assert_eq!(cleanups, 1, "a child that runs");
+
+    let own = sleeper(Command::spawn);
+    let watch = process::pidfd(own.id()).expect("the child's descriptor opens");
+    let id = libc::id_t::try_from(watch.as_raw_fd()).expect("a descriptor fits");
+    drop(Started::of(own));
+    let left = process::answered(libc::P_PIDFD, id, libc::WNOHANG);
+    assert_eq!(
+        left.map_err(|error| error.raw_os_error()),
+        Ok(process::Held::Gone),
+        "the guard's own cleanup kills and reaps the sleeper"
+    );
+}
+
 #[test]
 fn a_cleanup_after_the_childs_reap_makes_no_wait_by_its_id() {
-    let mut child = sleeper();
+    let mut child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     ended_by_id(&mut child, REAP).expect("the child is killed and reaped");
     assert_eq!(ended_through(&pin), None);
@@ -1691,14 +1738,10 @@ fn assert_joined(error: &io::Error, later: &io::Error) {
     assert!(text.ends_with(&eio().to_string()), "{text}");
 }
 
-fn ended_witness() -> (Child, Pinned) {
-    ended_witness_by(Command::spawn)
-}
-
-fn ended_witness_by(spawn: Spawn) -> (Child, Pinned) {
+fn ended_witness(spawn: Spawn) -> (Child, Pinned) {
     sole_waiter();
     let witness = spawn(Command::new("/usr/bin/true").stdin(Stdio::null())).expect("true starts");
-    let witness = Started(Some(witness));
+    let witness = Started::of(witness);
     let pin = Pinned::child(witness.held());
     let exited = || Ok(pin.ended().then_some(()));
     let exited = process::polled(REAP, process::POLL, &|| false, exited);
@@ -1715,7 +1758,7 @@ fn ended_witness_by(spawn: Spawn) -> (Child, Pinned) {
 fn a_descriptor_wait_that_finds_java_gone_ends_with_no_wait_through_the_child() {
     for code in [libc::ESRCH, libc::ECHILD] {
         let (_java, pin, descriptor) = sleeper_behind_another_descriptor();
-        let (witness, witness_pin) = ended_witness();
+        let (witness, witness_pin) = ended_witness(Command::spawn);
         let mut java = LaunchedJava {
             child: witness,
             descriptor,
@@ -1765,7 +1808,7 @@ fn a_failed_descriptor_wait_returns_its_error_behind_a_reap_through_the_child() 
 }
 
 fn sleeper_behind_another_descriptor() -> (Child, Pinned, OwnedFd) {
-    let other = Started(Some(sleeper()));
+    let other = Started::of(sleeper(Command::spawn));
     let pin = Pinned::child(other.held());
     let descriptor = process::pidfd(other.held().id()).expect("the other child's descriptor opens");
     (other.kept(), pin, descriptor)
@@ -1777,7 +1820,7 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
     const LIMIT: Duration = REAP;
     const PENDING: Duration = Duration::from_millis(4500);
     let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
-    let child = sleeper();
+    let child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let mut java = LaunchedJava {
         child,
@@ -1817,7 +1860,7 @@ fn a_java_alive_at_the_limit_behind_a_failed_descriptor_wait_times_out() {
 fn a_stop_of_a_traced_java_behind_a_failed_descriptor_wait_is_no_reap() {
     const LIMIT: Duration = Duration::from_millis(300);
     let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
-    let (child, pin) = trapped();
+    let (child, pin) = trapped(Command::spawn);
     let mut java = LaunchedJava {
         child,
         descriptor,
@@ -1885,7 +1928,7 @@ fn a_refused_waitid_leaves_the_reap_of_the_killed_java_to_its_process_id() {
         return;
     }
     let (mut java, pin) = sleeping_java();
-    let mut unpinned = sleeper();
+    let mut unpinned = sleeper(Command::spawn);
     let other = Pinned::child(&unpinned);
     crate::process_support::call_answered(libc::SYS_waitid, libc::ENOSYS);
     let refused = |answer: io::Result<process::Held>| answer.map_err(|error| error.raw_os_error());
@@ -1920,7 +1963,7 @@ fn a_wait_interrupted_on_every_call_holds_no_reap_past_its_limit() {
         return;
     }
     let (mut killed, killed_pin) = sleeping_java();
-    let unsignalled = sleeper();
+    let unsignalled = sleeper(Command::spawn);
     let unsignalled_pin = Pinned::child(&unsignalled);
     let mut unsignalled = LaunchedJava {
         child: unsignalled,
@@ -1979,7 +2022,7 @@ fn a_wait_by_id_interrupted_three_times_still_reaps_the_killed_java() {
         );
         return;
     }
-    let mut child = sleeper();
+    let mut child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let answers = answering(libc::SYS_wait4, |index| match index {
         index if index < INTERRUPTS => failure(libc::EINTR),
@@ -2014,7 +2057,7 @@ fn a_wait_that_ends_unreaped_past_the_limit_is_followed_by_one_more_wait() {
         );
         return;
     }
-    let mut child = sleeper();
+    let mut child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let answers = answering(libc::SYS_wait4, |index| match index {
         0 => {
@@ -2050,7 +2093,7 @@ fn a_kill_by_id_behind_a_refused_signal_polls_for_the_limit_of_its_caller() {
         );
         return;
     }
-    let child = sleeper();
+    let child = sleeper(Command::spawn);
     let pin = Pinned::child(&child);
     let mut java = LaunchedJava {
         child,
@@ -2082,7 +2125,7 @@ fn a_java_unreaped_with_no_kept_error_times_out_at_the_shorter_of_its_limit_and_
     ];
     for (limit, bound, code) in rows {
         let (mut other, other_pin, descriptor) = sleeper_behind_another_descriptor();
-        let child = sleeper();
+        let child = sleeper(Command::spawn);
         let pin = Pinned::child(&child);
         let mut java = LaunchedJava {
             child,
@@ -2117,11 +2160,7 @@ fn a_java_unreaped_with_no_kept_error_times_out_at_the_shorter_of_its_limit_and_
     }
 }
 
-fn trapped() -> (Child, Pinned) {
-    trapped_by(Command::spawn)
-}
-
-fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
+fn trapped(spawn: Spawn) -> (Child, Pinned) {
     use std::os::unix::process::CommandExt;
 
     sole_waiter();
@@ -2130,7 +2169,7 @@ fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
     // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
     // async-signal-safe.
     unsafe { command.pre_exec(crate::restart::try_trace_me) };
-    let child = Started(Some(spawn(&mut command).unwrap()));
+    let child = Started::of(spawn(&mut command).unwrap());
     let pin = Pinned::child(child.held());
     let id = child.held().id();
     process::polled(Duration::from_secs(5), process::POLL, &|| false, || {
@@ -2157,7 +2196,7 @@ fn trapped_by(spawn: Spawn) -> (Child, Pinned) {
 
 #[test]
 fn a_traced_tlc_stop_is_not_a_terminal_status() {
-    let (child, pin) = trapped();
+    let (child, pin) = trapped(Command::spawn);
     let id = child.id();
     let job = Java {
         args: &[],
