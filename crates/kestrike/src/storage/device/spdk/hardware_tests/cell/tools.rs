@@ -210,21 +210,35 @@ impl Tools {
     }
 }
 
-/// `Pinned` holds a copy of an input file's bytes in an anonymous memory file whose seals refuse every write, growth and shrinking through any descriptor. A reader of [`Pinned::path`] therefore reads the copied bytes while the `Pinned` lives, whatever is written at the input's own path.
-pub(crate) struct Pinned(File);
+/// `Pinned` keeps a sealed copy of the bytes it is given readable through [`Pinned::path`] for its lifetime. Its SHA-256 digest covers the bytes read back from that copy.
+pub(crate) struct Pinned {
+    copy: File,
+    sha256: String,
+}
 
 impl Pinned {
+    /// `of` propagates each I/O error of the copy and returns `UnexpectedEof` where the sealed copy's length differs from `bytes.len()`.
     pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
-        let mut image = memory_file(anonymous)?;
-        image.write_all(bytes)?;
-        sealed(&image)?;
-        Ok(Self(image))
+        let mut copy = memory_file(anonymous)?;
+        copy.write_all(bytes)?;
+        sealed(&copy)?;
+        if copy.metadata()?.len() != bytes.len() as u64 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let sha256 = copy
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| sha256_through(&copy))?;
+        Ok(Self { copy, sha256 })
     }
 
     /// The copy's path under this process's number in `/proc`, which a child of this process opens after its `execve` closed the descriptor.
     pub(crate) fn path(&self) -> PathBuf {
-        let (process, descriptor) = (std::process::id(), self.0.as_raw_fd());
+        let (process, descriptor) = (std::process::id(), self.copy.as_raw_fd());
         PathBuf::from(format!("/proc/{process}/fd/{descriptor}"))
+    }
+
+    pub(crate) fn sha256(&self) -> &str {
+        &self.sha256
     }
 }
 

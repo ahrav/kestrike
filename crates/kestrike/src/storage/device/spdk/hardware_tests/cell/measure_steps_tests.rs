@@ -837,6 +837,10 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
     let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        (read.inputs.targets.as_ref(), read.targets_sha256()),
+        (None, None)
+    );
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -864,8 +868,23 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.targets_sha256(), Some(sha256_of(b"{}").as_str()));
+    let uncopied = on_low_cpus(|| {
+        super::tools_tests::refuse_calls(&[libc::SYS_memfd_create]);
+        let mut baseline = whole.clone();
+        drop(baseline.remove("KESTRIKE_CELL_TARGETS"));
+        baseline.insert("KESTRIKE_CELL_CLASS".to_owned(), "baseline".to_owned());
+        let unsealed = checked(&|name| baseline.get(name).cloned().map(Into::into));
+        let unsealed = unsealed.map(|read| read.tools.is_err());
+        (
+            unsealed,
+            checked(&|name| whole.get(name).cloned().map(Into::into)).err(),
+        )
+    });
+    let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
+    assert_eq!(uncopied, (Ok(true), refused));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
@@ -1760,10 +1779,6 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
             assert_eq!(refusal(name, &ended(&dangling, ending)), named, "{ending}");
         }
         assert_eq!(refusal(name, &ended(&direct, "/")), None);
-    }
-    for name in ["WORKLOAD", "TOOLS", "TARGETS"] {
-        let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(refusal(name, &ended(&dangling, "/")), named);
     }
     for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
         let crossed = collides(&state, &ended(&dangling, ending));
@@ -3068,7 +3083,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         cpus,
         mut step,
         hugepages,
-        targets: _targets,
+        targets,
         bytes,
         limit_us,
     } = match checked(var) {

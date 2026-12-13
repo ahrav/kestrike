@@ -611,6 +611,7 @@ pub(crate) fn provenance() -> Provenance {
         workload_sha256: digest(),
         wc_manifest_sha256: Some("c".repeat(64)),
         samples_sha256: Some("a".repeat(64)),
+        targets_sha256: Some("b".repeat(64)),
         load_start: Some("0.10 0.20 0.30".to_owned()),
         load_end: Some("0.40 0.50 0.60".to_owned()),
         limit_reached: false,
@@ -667,6 +668,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let run = Provenance {
         samples_sha256: stored,
         wc_manifest_sha256: Some(sha256_of(manifest)),
+        targets_sha256: None,
         generator: made.clone(),
         hugepages: Some(shared.clone()),
         ..provenance()
@@ -715,6 +717,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         (&6.into(), &2.into(), &0.into())
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
+    assert_eq!(record.get("targets_sha256"), Some(&serde_json::Value::Null));
     assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
     let shares = (record.get("generator"), record.get("hugepages"));
     assert_eq!(shares, (Some(&made), Some(&shared)));
@@ -779,6 +782,10 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     assert!(!wired(&command.replacen(read, lined, 1)));
     let filled = "wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),";
     assert_eq!(include_str!("measure.rs").matches(filled).count(), 1);
+    let copied =
+        "\n        targets_sha256: targets.as_ref().map(|targets| targets.sha256().to_owned()),\n";
+    assert_eq!(command.matches(copied).count(), 1);
+    assert_eq!(command.matches("targets_sha256").count(), 1);
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let handed = format!(
         "measure-judge samples --workload {} --samples {}",
@@ -809,9 +816,21 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         )
         .map_err(unjudged)
     };
-    let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
+    let digest = sha256_of(b"{}");
+    let judged_run = Provenance {
+        targets_sha256: Some(digest.clone()),
+        ..run
+    };
+    let end = ended(
+        (&candidate, "made"),
+        Ok(&ran),
+        released(),
+        judge,
+        judged_run,
+    );
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
+    assert_eq!(end.record["targets_sha256"], digest.as_str());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let targets = format!("--targets {}/targets.json", scratch.path().display());
     assert_eq!(words, format!("{handed}\n{handed} {targets}\n"));
@@ -864,6 +883,85 @@ fn the_judge_reads_the_targets_bytes_of_the_preflight_whatever_stands_at_the_pat
     let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
     assert_eq!(lines, Ok(Vec::new()));
     assert_eq!(std::fs::read(&seen).unwrap(), first);
+}
+
+/// The judge reads the preflight's bytes through the `--targets` path `/proc/<pid>/fd/<n>` of this process, whether its child leaves its rewrite of the operator's file in place or restores the file after the read.
+#[test]
+fn a_targets_file_rewritten_inside_the_judge_s_child_leaves_the_judge_on_the_preflight_s_bytes() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut candidate = variables(&state);
+    let at = |name: &str| scratch.path().join(name);
+    let (workload, targets, kept) = (at("workload.json"), at("targets.json"), at("kept"));
+    std::fs::write(&workload, WORKLOAD).unwrap();
+    let first = br#"{"the targets": "of the preflight"}"#;
+    let rewrite = br#"{"the targets": "of the judge's child"}"#;
+    std::fs::write(&targets, first).unwrap();
+    std::fs::write(&kept, first).unwrap();
+    let given = [
+        ("WORKLOAD", &workload),
+        ("TARGETS", &targets),
+        ("TOP", &at("script")),
+    ];
+    for (name, path) in given {
+        let path = path.to_str().unwrap().to_owned();
+        candidate.insert(format!("KESTRIKE_CELL_{name}"), path);
+    }
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    let read = on_low_cpus(|| checked(&|name| candidate.get(name).cloned().map(Into::into)))
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.targets_sha256(), Some(sha256_of(first).as_str()));
+
+    std::fs::create_dir(&state).unwrap();
+    let samples = state.join("cell-samples");
+    std::fs::write(at("rewrite"), rewrite).unwrap();
+    for restored in [false, true] {
+        std::fs::write(&targets, first).unwrap();
+        let (seen, there) = (at("seen"), at("there"));
+        let path = |path: &Path| path.display().to_string();
+        let restore = match restored {
+            true => format!("; cat {} > {}", path(&kept), path(&targets)),
+            false => String::new(),
+        };
+        let body = format!(
+            "while [ $# -gt 1 ]; do [ \"$1\" = --targets ] && word=\"$2\"; shift; done; \
+             cat {rewrite} > {targets}; cat \"$word\" > {seen}; cat {targets} > {there}{restore}",
+            rewrite = path(&at("rewrite")),
+            targets = path(&targets),
+            seen = path(&seen),
+            there = path(&there),
+        );
+        stand_in(&read.inputs, &body);
+        let judging = (&read.inputs, &sh());
+        let lines = judged(judging, "made", &samples, (&mut clock(), u64::MAX));
+        assert_eq!(lines, Ok(Vec::new()), "restored: {restored}");
+        assert_eq!(
+            std::fs::read(&there).unwrap(),
+            rewrite,
+            "restored: {restored}"
+        );
+        assert_eq!(std::fs::read(&seen).unwrap(), first, "restored: {restored}");
+        let after: &[u8] = if restored { first } else { rewrite };
+        assert_eq!(
+            std::fs::read(&targets).unwrap(),
+            after,
+            "restored: {restored}"
+        );
+    }
+    let handed = read.inputs.targets.clone().expect("a candidate's targets");
+    let descriptor = handed.strip_prefix(format!("/proc/{}/fd", std::process::id()));
+    let descriptor = descriptor
+        .ok()
+        .and_then(|name| name.to_str()?.parse::<i32>().ok());
+    assert!(descriptor.is_some(), "{}", handed.display());
+    let words = std::fs::read_to_string(state.join("words")).unwrap();
+    let handed = format!("--targets {}\n", handed.display());
+    assert_eq!(words.lines().count(), 2);
+    assert!(
+        words
+            .lines()
+            .all(|line| format!("{line}\n").ends_with(&handed))
+    );
 }
 
 #[test]
@@ -2874,10 +2972,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let ran = whole(&scratch);
     let judge = || Ok::<_, Unjudged>(Vec::new());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
-    let (e, f, a, c) = (
+    let (e, f, a, b, c) = (
         "e".repeat(64),
         "f".repeat(64),
         "a".repeat(64),
+        "b".repeat(64),
         "c".repeat(64),
     );
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
@@ -2887,7 +2986,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900}]"#;
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},"release":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
