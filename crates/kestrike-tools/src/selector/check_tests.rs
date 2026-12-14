@@ -1882,39 +1882,54 @@ fn a_mod_line_in_a_comment_or_a_string_above_the_root_s_unit_test_keeps_no_test_
     assert_eq!(found, expected);
 }
 
+fn above_the_root(line: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    replace_in(
+        &net.join("client.rs"),
+        &format!("#[cfg(test)]\n{KEEPER}"),
+        "",
+    );
+    replace_in(&net.join("mod.rs"), &root, &format!("{line}{root}"));
+    let (cited, plants) = net_rules(&scratch);
+    (cited, plants, client_moved(&scratch))
+}
+
 #[test]
 fn a_mod_line_above_the_root_s_unit_test_under_another_attribute_keeps_no_test_of_net() {
-    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
     let unread = format!(
         "crates/kestrike/src/net/mod.rs declares the keeper client{}",
         super::UNREAD_LINE
     );
     let rows = [
-        ("#[cfg(any())]\nmod client;\n", true),
-        ("#[cfg(not(test))]\nmod client;\n", true),
-        ("#[cfg(test)]\n#[path = \"client.rs\"]\nmod client;\n", true),
-        ("#[cfg(test)]\npub(crate) mod client;\n", false),
+        "#[cfg(any())]\nmod client;\n",
+        "#[cfg(not(test))]\nmod client;\n",
+        "#[cfg(all(test, loom))]\nmod client;\n",
+        "#[cfg(test)]\n#[path = \"client.rs\"]\nmod client;\n",
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (line, refused) in rows {
-        let scratch = Top::new();
-        let net = with_net(&scratch);
-        replace_in(
-            &net.join("client.rs"),
-            &format!("#[cfg(test)]\n{KEEPER}"),
-            "",
-        );
-        replace_in(&net.join("mod.rs"), &root, &format!("{line}{root}"));
-        found.push((line, net_rules(&scratch)));
-        expected.push((
-            line,
-            if refused {
-                let cited = [vec![unread.clone()], client_moved(&scratch)].concat();
-                (cited, vec![CLIENT_PLANT.to_owned()])
-            } else {
-                (Vec::new(), Vec::new())
-            },
-        ));
+    for line in rows {
+        let (cited, plants, moved) = above_the_root(line);
+        found.push((line, (cited, plants)));
+        let cited = [vec![unread.clone()], moved].concat();
+        expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_mod_line_above_the_root_s_unit_test_in_a_form_the_check_reads_keeps_its_module_s_tests() {
+    let rows = [
+        "mod client;\n",
+        "#[cfg(test)]\npub(crate) mod client;\n",
+        "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\nmod client;\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for line in rows {
+        let (cited, plants, _) = above_the_root(line);
+        found.push((line, (cited, plants)));
+        expected.push((line, (Vec::new(), Vec::new())));
     }
     assert_eq!(found, expected);
 }
@@ -1983,6 +1998,13 @@ fn a_keeper_below_a_directory_of_net_keeps_its_own_module_s_tests() {
     replace_in(&net.join("client.rs"), &kept, "");
     fs::create_dir(net.join("client")).expect("the directory is made");
     fs::write(net.join("client/route.rs"), kept).expect("the file is written");
+    let route = Text::from("net::client::route::");
+    assert!(
+        super::cited(&scratch.loaded())
+            .iter()
+            .any(|test| test.starts_with(&route)),
+        "a record of the workspace job cites a test of net::client::route"
+    );
     let moved = moved(&scratch, &["net::client::"], &["net::client::route::"]);
     let cited = [vec![LEFT_OUT.to_owned()], moved].concat();
     assert_eq!(net_rules(&scratch), (cited, vec![CLIENT_PLANT.to_owned()]));
@@ -2061,6 +2083,34 @@ fn the_net_root_s_unit_test_in_a_refused_form_is_the_one_problem_of_each_rule() 
 }
 
 #[test]
+fn a_net_root_s_unit_test_that_hands_its_tests_elsewhere_or_stands_behind_a_test_is_a_problem() {
+    let whole = format!(
+        "#[cfg(test)]\n{}",
+        KEEPER.replace("library_unit_test", "net_unit_test")
+    );
+    let rows = [
+        (
+            whole.replace("net_unit_test", "library_unit_test"),
+            " hands its tests to another macro than net_unit_test!",
+        ),
+        (
+            format!("#[test]\nfn early() {{}}\n{whole}"),
+            super::BEHIND_TEST,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (to, words) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), &whole, &to);
+        found.push((to.clone(), net_rules(&scratch)));
+        let problem = format!("the unit_test! of crates/kestrike/src/net/mod.rs{words}");
+        expected.push((to, (vec![problem], Vec::new())));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_net_source_that_does_not_tokenize_is_the_fault_of_each_rule() {
     let root = format!("#[cfg(test)]\n{UNIT_TEST}");
     let rows = [
@@ -2068,11 +2118,13 @@ fn a_net_source_that_does_not_tokenize_is_the_fault_of_each_rule() {
             "client.rs",
             KEEPER.to_owned(),
             format!("// A line.\r{KEEPER}"),
+            crate::text::LONE_RETURN,
         ),
-        ("mod.rs", root.clone(), format!("/*\n{root}")),
+        ("client.rs", KEEPER.to_owned(), format!("/*\n{KEEPER}"), ""),
+        ("mod.rs", root.clone(), format!("/*\n{root}"), ""),
     ];
-    let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, from, to) in rows {
+    let mut found = Vec::new();
+    for (file, from, to, ends) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         let path = net.join(file);
@@ -2083,11 +2135,13 @@ fn a_net_source_that_does_not_tokenize_is_the_fault_of_each_rule() {
                 .err()
                 .map(|error| shown(&[super::problem_of(&error)]).join(""));
             let opens = format!("unexpected {}: line ", path.display());
-            found.push((file, fault.is_some_and(|words| words.starts_with(&opens))));
-            expected.push((file, true));
+            let refused = fault
+                .as_deref()
+                .is_some_and(|words| words.starts_with(&opens) && words.ends_with(ends));
+            found.push((file, refused, fault));
         }
     }
-    assert_eq!(found, expected);
+    assert!(found.iter().all(|(_, refused, _)| *refused), "{found:#?}");
 }
 
 fn own_copy(scratch: &Top, directory: &str) {

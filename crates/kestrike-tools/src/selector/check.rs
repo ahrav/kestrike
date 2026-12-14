@@ -1330,6 +1330,7 @@ const SEVERAL: &str = " is one of several in its file";
 const ELSEWHERE: &str = " hands its tests to another macro than library_unit_test!";
 const OTHER_PLACE: &str = " stands in another module than the one whose tests it keeps";
 const BEHIND: &str = " stands behind a module or a test of its module";
+const BEHIND_TEST: &str = " stands behind a test of its module";
 const OTHER_BUILD: &str =
     " stands in a module of another build than the one that compiles its tests";
 const UNREAD_LINE: &str = " under attributes outside the forms this check reads";
@@ -1609,14 +1610,14 @@ fn root_marker<'a>(root: &str, definitions: &'a [UnitTest]) -> Result<&'a UnitTe
 }
 
 /// `keeper_refusals` returns the words of each keeper rule that `item` breaks, in the order the check
-/// reports them. `build` is the build named by `item.form`. `placed` is true when the keeper stands in
-/// the module whose tests it keeps. `counted` is the build that compiles the file's tests.
-fn keeper_refusals(
-    item: &UnitTest,
-    build: Build,
-    placed: bool,
-    counted: Build,
-) -> Vec<&'static str> {
+/// reports them. If `item.form` is `Err(words)`, `keeper_refusals` returns only `words`. `placed` is
+/// true when the keeper stands in the module whose tests it keeps. `counted` is the build that compiles
+/// the file's tests.
+fn keeper_refusals(item: &UnitTest, placed: bool, counted: Build) -> Vec<&'static str> {
+    let build = match item.form {
+        Ok(build) => build,
+        Err(words) => return vec![words],
+    };
     [
         (item.rules != handing("library_unit_test"), ELSEWHERE),
         (!placed, OTHER_PLACE),
@@ -1626,6 +1627,10 @@ fn keeper_refusals(
     .into_iter()
     .filter_map(|(broken, words)| broken.then_some(words))
     .collect()
+}
+
+fn declares_keeper(path: &str, name: &str, words: &str) -> Text {
+    text!(path, " declares the keeper ", name, words)
 }
 
 const FAILOVER_LIBRARY: [(&str, &str); 7] = [
@@ -1835,8 +1840,7 @@ impl Split {
                 place.insert(lines)
             }
         };
-        let keeper =
-            |words: &str| Some(text!(shown.as_str(), " declares the keeper ", name, words));
+        let keeper = |words: &str| Some(declares_keeper(&shown, name, words));
         let own: Vec<&Line> = lines
             .iter()
             .filter(|line| line.file && line.name == name)
@@ -1913,10 +1917,7 @@ impl Split {
             ));
         }
         if marker.after_test {
-            problems.push(misplaced(
-                &self.root(),
-                " stands behind a test of its module",
-            ));
+            problems.push(misplaced(&self.root(), BEHIND_TEST));
         }
         if !self.by_file {
             for line in declared(&root, &text)? {
@@ -1927,12 +1928,7 @@ impl Split {
                 let read =
                     matches!(&line.attributes[..], [one] if ORDINARY_LINES.contains(&one.as_str()));
                 if keeper && !read {
-                    problems.push(text!(
-                        self.root(),
-                        " declares the keeper ",
-                        line.name,
-                        UNREAD_LINE
-                    ));
+                    problems.push(declares_keeper(&self.root(), &line.name, UNREAD_LINE));
                 }
             }
         }
@@ -1966,13 +1962,10 @@ impl Split {
                 problems.push(of_file(SEVERAL));
                 continue;
             };
-            let build = match item.form {
-                Ok(build) => build,
-                Err(words) => {
-                    problems.push(of_file(words));
-                    continue;
-                }
-            };
+            if let Err(words) = item.form {
+                problems.push(of_file(words));
+                continue;
+            }
             let Some((_, prefix)) = self.library.iter().find(|(kept, _)| kept == file) else {
                 continue;
             };
@@ -1983,7 +1976,7 @@ impl Split {
                 .is_none_or(|name| *prefix == format!("{module}::{own}::{name}::"));
             let counted = self.counted(file);
             problems.extend(
-                keeper_refusals(item, build, placed, counted)
+                keeper_refusals(item, placed, counted)
                     .into_iter()
                     .map(of_file),
             );
@@ -2091,30 +2084,35 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     let root = directory.join("mod.rs");
     let text = rust_source(&root)?;
     let definitions = unit_tests(&root, &text)?;
-    let boundary = match root_marker(&format!("{NET}mod.rs"), &definitions) {
-        Ok(definition) => definition.start,
+    let shown_root = format!("{NET}mod.rs");
+    let definition = match root_marker(&shown_root, &definitions) {
+        Ok(definition) => definition,
         Err(problem) => return Ok(Err(problem)),
     };
-    let mut kept = BTreeSet::new();
     let mut problems = Vec::new();
-    for line in declared(&root, &text)? {
+    if definition.rules != handing("net_unit_test") {
+        problems.push(misplaced(
+            &shown_root,
+            " hands its tests to another macro than net_unit_test!",
+        ));
+    }
+    if definition.after_test {
+        problems.push(misplaced(&shown_root, BEHIND_TEST));
+    }
+    let mut kept = BTreeSet::new();
+    let above = declared(&root, &text)?
+        .into_iter()
+        .filter(|line| line.start < definition.start);
+    for line in above {
         let read = match &line.attributes[..] {
             [] => true,
             [one] => ORDINARY_LINES.contains(&one.as_str()),
             _ => false,
         };
-        if line.start > boundary {
-            continue;
-        } else if read {
+        if read {
             kept.insert(format!("net::{}::", line.name));
         } else {
-            let shown = format!("{NET}mod.rs");
-            problems.push(text!(
-                shown,
-                " declares the keeper ",
-                line.name,
-                UNREAD_LINE
-            ));
+            problems.push(declares_keeper(&shown_root, &line.name, UNREAD_LINE));
         }
     }
     for (file, items) in own_unit_tests(&directory)? {
@@ -2124,10 +2122,7 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
             problems.push(misplaced(&shown, SEVERAL));
             continue;
         };
-        let refused = match item.form {
-            Ok(build) => keeper_refusals(item, build, true, Build::Ordinary),
-            Err(words) => vec![words],
-        };
+        let refused = keeper_refusals(item, true, Build::Ordinary);
         if refused.is_empty() {
             kept.insert(match &item.module {
                 Some(name) => format!("net::{own}::{name}::"),
