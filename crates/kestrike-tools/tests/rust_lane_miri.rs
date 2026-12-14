@@ -206,6 +206,19 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         ("CARGO_HOST_LINKER", "/elsewhere/ld"),
         ("CARGO_UNSTABLE_HOST_CONFIG", "true"),
         ("CARGO_UNSTABLE_TARGET_APPLIES_TO_HOST", "false"),
+        (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+            "/elsewhere/run",
+        ),
+        (
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
+            "/elsewhere/run",
+        ),
+        (
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            "/elsewhere/ld",
+        ),
+        ("CARGO_TARGET_DIR", "/elsewhere/target"),
         ("STUB_RUN_EXIT", "101"),
     ]);
     command.env("STUB_ENV", lane.path("cargo-env.txt"));
@@ -213,13 +226,38 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     configure_corpus(&lane, &mut command, &corpus, false, &run);
     let got = lane.run(command);
     assert_eq!(got.code, Some(1), "{got:?}");
+    let dump = lane.read("cargo-env-dump.txt");
+    let cleared = [
+        "CARGO_RESOLVER_LOCKFILE_PATH=",
+        "CARGO_HOST_",
+        "CARGO_UNSTABLE_",
+        "CARGO_TARGET_",
+    ];
+    let reached: Vec<_> = dump
+        .lines()
+        .filter(|line| cleared.iter().any(|family| line.starts_with(family)))
+        .filter(|line| !line.starts_with("CARGO_TARGET_DIR="))
+        .collect();
+    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
     let env = lane.read("evidence/miri-env.txt");
     let lines: Vec<_> = env.lines().collect();
-    assert_eq!(lines.len(), 3, "{env}");
+    assert_eq!(lines.len(), 4, "{env}");
     assert_eq!(lines[0], "CARGO_ENCODED_RUSTFLAGS=");
-    assert_eq!(lines[1], format!("MIRIFLAGS=-Zmiri-seed=0 {PROVENANCE}"));
+    let cache = format!(
+        "CARGO_TARGET_DIR={}/.cache/kestrike-target/",
+        lane.path("home").display()
+    );
+    let key = lines[1]
+        .strip_prefix(&cache)
+        .and_then(|rest| rest.strip_suffix("-miri"))
+        .expect("the lane's own target directory");
+    assert!(
+        Regex::new(r"\A[0-9a-f]{16}\z").unwrap().is_match(key),
+        "{env}"
+    );
+    assert_eq!(lines[2], format!("MIRIFLAGS=-Zmiri-seed=0 {PROVENANCE}"));
     let prefix = format!("MIRI_SYSROOT={}/miri-sysroot.", lane.dir().display());
-    let suffix = lines[2]
+    let suffix = lines[3]
         .strip_prefix(&prefix)
         .expect("fresh Miri sysroot path");
     assert!(Regex::new(r"\A\w+\z").unwrap().is_match(suffix), "{env}");
@@ -233,18 +271,9 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         miri.iter().all(|line| line.starts_with("encoded=[] ")),
         "{calls}"
     );
-    let dump = lane.read("cargo-env-dump.txt");
-    assert!(dump.lines().any(|line| line == lines[1]), "{dump}");
-    let cleared = [
-        "CARGO_RESOLVER_LOCKFILE_PATH=",
-        "CARGO_HOST_",
-        "CARGO_UNSTABLE_",
-    ];
-    let reached: Vec<_> = dump
-        .lines()
-        .filter(|line| cleared.iter().any(|family| line.starts_with(family)))
-        .collect();
-    assert_eq!(reached, Vec::<&str>::new(), "{dump}");
+    for own in &lines[1..3] {
+        assert!(dump.lines().any(|line| line == *own), "{own}: {dump}");
+    }
     assert!(lane.read("evidence/failure.txt").contains("failed"));
     let recorded = lane.read("evidence/run.txt");
     assert!(
@@ -275,13 +304,15 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
     assert!(lines.contains(&selected.as_str()), "{replay}");
 }
 
-/// Bash passes a dotted name to child processes, and `${!CARGO_HOST_@}` and
-/// `${!CARGO_UNSTABLE_@}` expand to shell identifiers alone, so a dotted name of either family
+/// Bash passes a dotted name to child processes, and `${!CARGO_HOST_@}`, `${!CARGO_UNSTABLE_@}`
+/// and `${!CARGO_TARGET_@}` expand to shell identifiers alone, so a dotted name of each family
 /// survives the lane's `unset`.
 #[test]
-fn the_miri_lane_refuses_a_host_or_unstable_variable_that_its_unset_leaves_in_the_environment() {
+fn the_miri_lane_refuses_a_name_of_a_cleared_family_that_its_unset_leaves_in_the_environment() {
     use std::os::unix::ffi::OsStrExt;
-    let rows: [(&str, &[u8]); 4] = [
+    let rows: [(&str, &[u8]); 6] = [
+        ("CARGO_TARGET_A.B_RUNNER", b"/elsewhere/run"),
+        ("CARGO_TARGET_A.B_RUNNER", b"\xff"),
         ("CARGO_HOST_A.B", b"1"),
         ("CARGO_UNSTABLE_A.B", b"1"),
         ("CARGO_UNSTABLE_A.B", b"\xff"),
@@ -299,20 +330,27 @@ fn the_miri_lane_refuses_a_host_or_unstable_variable_that_its_unset_leaves_in_th
         assert_eq!(got.code, Some(1), "{name} {value:?}: {got:?}");
         assert_eq!(
             lane.read("evidence/failure.txt"),
-            "ambient Miri, rustc flag, profile, host, unstable or lock file variables survived clearing\n",
+            format!("{SURVIVED}\n"),
             "{name} {value:?}"
         );
-        let calls = match fs::read_to_string(lane.path("cargo-env.txt")) {
-            Ok(calls) => calls,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => panic!("{name}: the stand-in's calls do not read: {error}"),
-        };
-        let miri: Vec<_> = calls
-            .lines()
-            .filter(|line| line.split(' ').any(|word| word == "miri"))
-            .collect();
-        assert_eq!(miri, Vec::<&str>::new(), "{name} {value:?}: {calls}");
+        assert_eq!(miri_calls(&lane), Vec::<String>::new(), "{name} {value:?}");
     }
+}
+
+const SURVIVED: &str = "ambient Miri, rustc flag, profile, target, host, unstable or lock file \
+                        variables survived clearing";
+
+fn miri_calls(lane: &Lane) -> Vec<String> {
+    let calls = match fs::read_to_string(lane.path("cargo-env.txt")) {
+        Ok(calls) => calls,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("the stand-in's calls do not read: {error}"),
+    };
+    calls
+        .lines()
+        .filter(|line| line.split(' ').any(|word| word == "miri"))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `refusal` is the opening of the lane's failure line for the control `id` at the exit `exit`.

@@ -1376,24 +1376,25 @@ CORPUS_FLAGS="-Zmiri-seed=0 $PROVENANCE_FLAG"
 # rebuilt per run, so no earlier job's copy is interpreted. Runs `miri setup`
 # and writes miri-env.txt and pins.txt.
 interpreter() {
-  local version scoped
+  local version
   toolchain_pins
-  target_dir miri
   # Cargo reads rustflags from CARGO_ENCODED_RUSTFLAGS before any config file,
   # so its empty value also overrides config-file rustflags. A fresh
-  # MIRI_SYSROOT directory isolates each run's sysroot.
-  unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}" RUSTFLAGS \
-    RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
-  mapfile -t scoped < <(compgen -v | grep -E '^CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS$' || true)
-  [ "${#scoped[@]}" -eq 0 ] || unset "${scoped[@]}"
+  # MIRI_SYSROOT directory isolates each run's sysroot. For a target with an
+  # inherited CARGO_TARGET_<TRIPLE>_RUNNER, Cargo uses that runner to launch
+  # test binaries, so the lane clears the CARGO_TARGET_ family and then sets
+  # its own CARGO_TARGET_DIR.
+  unset "${!MIRI@}" "${!CARGO_PROFILE_@}" "${!CARGO_BUILD_@}" "${!CARGO_HOST_@}" "${!CARGO_UNSTABLE_@}" \
+    "${!CARGO_TARGET_@}" RUSTFLAGS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_RESOLVER_LOCKFILE_PATH
+  target_dir miri
   export CARGO_ENCODED_RUSTFLAGS=
   export MIRIFLAGS=$1
   MIRI_SYSROOT=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/miri-sysroot.XXXXXX")
   export MIRI_SYSROOT
-  env -0 | { LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_HOST_|CARGO_UNSTABLE_|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS=|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
+  env -0 | { LC_ALL=C grep -zaE '^(MIRI|RUSTFLAGS=|CARGO_ENCODED_RUSTFLAGS=|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_|CARGO_HOST_|CARGO_UNSTABLE_|RUSTC_(WORKSPACE_)?WRAPPER=|CARGO_RESOLVER_LOCKFILE_PATH=)' || true; } \
     | LC_ALL=C sort -z | tr '\0' '\n' > "$EVIDENCE/miri-env.txt"
-  [ "$(cat "$EVIDENCE/miri-env.txt")" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$1" "$MIRI_SYSROOT")" ] \
-    || fail "ambient Miri, rustc flag, profile, host, unstable or lock file variables survived clearing"
+  [ "$(cat "$EVIDENCE/miri-env.txt")" = "$(printf 'CARGO_ENCODED_RUSTFLAGS=\nCARGO_TARGET_DIR=%s\nMIRIFLAGS=%s\nMIRI_SYSROOT=%s' "$CARGO_TARGET_DIR" "$1" "$MIRI_SYSROOT")" ] \
+    || fail "ambient Miri, rustc flag, profile, target, host, unstable or lock file variables survived clearing"
   step setup deadline 10m cargo "+$NIGHTLY" miri setup
   version=$(cargo "+$NIGHTLY" miri --version)
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" "- $version; MIRIFLAGS=$MIRIFLAGS" \
