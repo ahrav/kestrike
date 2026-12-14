@@ -1787,9 +1787,10 @@ impl Gate {
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
         }
-        let standing =
-            (self.wave.as_ref()).map(|started| (started.release.id, started.authorization.wave));
-        if standing != Some((release.id, wave)) {
+        let replaced = (self.wave.as_ref()).is_some_and(|started| {
+            (started.release.id, started.authorization.wave) != (release.id, wave)
+        });
+        if replaced {
             (self.owners).retain(|shard, _| observation.shard(*shard).is_some());
         }
         let finished_hosts = (self.wave.as_ref())

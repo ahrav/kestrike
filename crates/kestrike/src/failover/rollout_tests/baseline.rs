@@ -2,7 +2,7 @@
 //! omitted shards.
 
 use super::gate::{admitted_pairs, solo, tick};
-use super::rules::handoff;
+use super::rules::{handoff, logged};
 use super::*;
 use crate::failover::standbys::MAX_SLOTS;
 
@@ -159,6 +159,26 @@ fn the_install_of_another_wave_ends_the_baseline_of_an_omitted_shard() {
         let listed = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(read(&listed) == TAKEOVER, halted, "{name}: {listed:?}");
     }
+}
+
+#[test]
+fn the_first_wave_a_gate_installs_keeps_the_baseline_of_an_omitted_shard() {
+    let mut world = solo();
+    let restored = logged(&world, 7, 1);
+    let mut gate = Gate::new(bounds());
+    gate.rebuild([restored], [], world.now_us).unwrap();
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    world.omitted.push(shard(2));
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    take(&mut world, 2);
+    let started = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    world.later(1);
+    world.omitted.clear();
+    let listed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&listed), TAKEOVER);
 }
 
 #[test]

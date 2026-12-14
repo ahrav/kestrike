@@ -34,9 +34,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   a tick whose record names another owner, with no transfer of the gate behind the change, halts `takeover`
   while the gate holds an unfinished wave or an unreleased action (`Gate::halt_input`, `Gate::latch`). For a
   shard the directory omits, the gate keeps the recorded owner for one wave at most: while it holds an
-  unfinished wave, one whose release's last color has not read done, or an unreleased action, up to the install
-  of another release id or another color (a renewed authorization of the installed wave keeps it), and for the
-  4,096 lowest-numbered omitted shards (`MAX_SLOTS`). The tick that lists the shard again inside that bound compares its owner with the recorded
+  unfinished wave, one whose release's last color has not read done, or an unreleased action, up to an install
+  that replaces the installed wave with another release id or another color (a renewed authorization of the
+  installed wave keeps it, and so does the first wave a gate installs), and for the 4,096 lowest-numbered
+  omitted shards (`MAX_SLOTS`). The tick that lists the shard again inside that bound compares its owner with the recorded
   one and halts `takeover` on a change, as it does for a listed shard. Past that bound the gate takes the
   listed owner as a first reading and compares nothing, so a takeover during the omission halts nothing. The
   comparison reads the owner alone: a shard listed again under the recorded owner reads unchanged, whatever
@@ -656,8 +657,8 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   owner of record with the owner it recorded at the shard's last listing (BASELINE, What the code does): where
   the record names another owner and no transfer of the gate explains the change, the gate halts `takeover` on
   that tick ([step 5](#step-5-a-halted-wave)) and refuses the new `Start` `halted` until step 6's `Resume`. The
-  gate keeps that owner for one wave at most. Where another release id or another color was installed while
-  the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last
+  gate keeps that owner for one wave at most. Where another release id or another color replaced the installed
+  wave while the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last
   color with no action unreleased, where the tick that lists the shard again reads `Halted`, or for an omitted
   shard beyond the 4,096 lowest-numbered, the gate compares no owner for the shard and `gate.reason` shows no
   takeover of the omission: name the shard in the escalation's record as one the gate did not compare. The

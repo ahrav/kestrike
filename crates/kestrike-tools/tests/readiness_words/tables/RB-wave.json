@@ -1201,12 +1201,12 @@
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "4", "field": "Action"}],
    "in": ["On the tick that lists an omitted shard again, the gate compares the shard's owner of record with the owner it recorded at the shard's last listing (BASELINE, What the code does): where the record names another owner and no transfer of the gate explains the change, the gate halts `takeover` on that tick ([step 5](#step-5-a-halted-wave)) and refuses the new `Start` `halted` until step 6's `Resume`.",
-          "The gate keeps that owner for one wave at most. Where another release id or another color was installed while the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last color with no action unreleased, where the tick that lists the shard again reads `Halted`, or for an omitted shard beyond the 4,096 lowest-numbered, the gate compares no owner for the shard and `gate.reason` shows no takeover of the omission: name the shard in the escalation's record as one the gate did not compare."]},
+          "The gate keeps that owner for one wave at most. Where another release id or another color replaced the installed wave while the directory omitted the shard, where a tick of the omission read `Idle`, or `Done` under the release's last color with no action unreleased, where the tick that lists the shard again reads `Halted`, or for an omitted shard beyond the 4,096 lowest-numbered, the gate compares no owner for the shard and `gate.reason` shows no takeover of the omission: name the shard in the escalation's record as one the gate did not compare."]},
   {"case": "a_committed_held_wave_states_the_takeover_check_of_a_shard_the_directory_lists_again",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"section": "## What the code does"}],
    "in": ["BASELINE: each tick the gate records the owner that each listed shard's record names (`Gate::remember`), and a tick whose record names another owner, with no transfer of the gate behind the change, halts `takeover` while the gate holds an unfinished wave or an unreleased action (`Gate::halt_input`, `Gate::latch`).",
-          "For a shard the directory omits, the gate keeps the recorded owner for one wave at most: while it holds an unfinished wave, one whose release's last color has not read done, or an unreleased action, up to the install of another release id or another color (a renewed authorization of the installed wave keeps it), and for the 4,096 lowest-numbered omitted shards (`MAX_SLOTS`).",
+          "For a shard the directory omits, the gate keeps the recorded owner for one wave at most: while it holds an unfinished wave, one whose release's last color has not read done, or an unreleased action, up to an install that replaces the installed wave with another release id or another color (a renewed authorization of the installed wave keeps it, and so does the first wave a gate installs), and for the 4,096 lowest-numbered omitted shards (`MAX_SLOTS`).",
           "The tick that lists the shard again inside that bound compares its owner with the recorded one and halts `takeover` on a change, as it does for a listed shard. Past that bound the gate takes the listed owner as a first reading and compares nothing, so a takeover during the omission halts nothing. The comparison reads the owner alone: a shard listed again under the recorded owner reads unchanged, whatever tenures passed between. A tick that reads `Halted` latches nothing further and records each listed owner, so a shard listed again on such a tick is compared with nothing, as a listed shard whose owner changes under a halt is."]},
   {"case": "a_committed_held_wave_states_the_takeover_check_of_a_shard_the_directory_lists_again",
    "document": "docs/runbooks/failover/RB-wave.md",
@@ -1224,5 +1224,5 @@
           "release id or another color; a renewed authorization of the installed wave keeps it.",
           "baselines of the [`MAX_SLOTS`] lowest-numbered omitted shards.",
           "keeps && omitted <= MAX_SLOTS",
-          "if standing != Some((release.id, wave)) {"]}
+          "(started.release.id, started.authorization.wave) != (release.id, wave)"]}
 ]}
