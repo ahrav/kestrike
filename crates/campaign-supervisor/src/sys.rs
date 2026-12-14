@@ -294,7 +294,8 @@ const _: () = assert!(size_of::<usize>() == size_of::<Word>());
 /// once, to its caller on the calling thread. A handler, callback or later
 /// kernel action that the call registers must be safe at each time it runs.
 /// The call's effect must leave each descriptor, mapping and thread that
-/// Rust code owns as that code expects.
+/// Rust code owns as that code expects, and each resource that Rust code
+/// borrows as its owner and the borrow expect.
 unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
     // SAFETY: the caller's contract covers the words the call uses, and
@@ -583,14 +584,19 @@ pub(crate) fn mount_id(file: &File) -> io::Result<u64> {
 /// `buffer.len()` exceeds `c_int::MAX`, `entries` returns an error before
 /// it writes `buffer` or reads.
 pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
-    let count = read_count(buffer.len())?;
+    let length = match crate::step::overlong_listing() {
+        true => OVERLONG,
+        false => buffer.len(),
+    };
+    let count = read_count(length)?;
     // A reply that names a count and writes nothing then fails the
     // framing check on zeroed bytes.
     buffer.fill(0);
     // SAFETY: the kernel reads the descriptor, which `dir` keeps open for
     // the call, and writes at most the third word's count of bytes through
     // the second, the address of `buffer`, which is writable for that length
-    // during the call.
+    // during the call. The count is `buffer.len()`: `read_count` returns an
+    // error for `OVERLONG`, the one other length this function gives it.
     let filled = unsafe {
         raw(
             libc::SYS_getdents64,
@@ -622,6 +628,9 @@ pub(crate) fn entries(dir: &File, buffer: &mut [u8]) -> io::Result<usize> {
     }
     Ok(filled)
 }
+
+/// A test script uses `OVERLONG` to exercise `read_count`'s error path.
+const OVERLONG: usize = libc::c_int::MAX as usize + 1;
 
 /// The count word of a `getdents64` read into `length` bytes. Linux keeps
 /// its remaining count in a signed `int`, so when `length` exceeds
@@ -2216,17 +2225,20 @@ pub(crate) mod tests {
     }
 
     /// During panic unwinding, `Held::drop` attempts to terminate and reap
-    /// the child.
-    struct Held(Child);
+    /// the child. The second field bounds the drop's polls.
+    struct Held(Child, Duration);
 
     impl Drop for Held {
         fn drop(&mut self) {
-            let until = Instant::now() + Duration::from_secs(5);
+            let begun = Instant::now();
             let mut killed = None;
             let left = loop {
                 match self.0.try_wait() {
-                    Ok(None) if Instant::now() < until => {
+                    Ok(None) => {
                         killed.get_or_insert_with(|| self.0.kill());
+                        if begun.elapsed() >= self.1 {
+                            break Ok(None);
+                        }
                         std::thread::yield_now();
                     }
                     left => break left,
@@ -2246,7 +2258,7 @@ pub(crate) mod tests {
     #[test]
     fn a_process_descriptor_reaps_the_child_it_names() {
         let _processes = processes();
-        let mut child = Held(quiet("/bin/true").spawn().unwrap());
+        let mut child = Held(quiet("/bin/true").spawn().unwrap(), Duration::from_secs(5));
         let begun = Instant::now();
         let proc =
             kept_threads::descriptor::check_proc().expect("premise: `/proc` numbers the case");
@@ -2266,6 +2278,75 @@ pub(crate) mod tests {
             Err(Some(libc::ECHILD)),
             "the wait through the descriptor reaped the child"
         );
+    }
+
+    /// The filter refuses each guard's `kill` call, so its child runs past
+    /// the guard's bound.
+    #[test]
+    fn a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound() {
+        const ID: &str =
+            "sys::tests::a_guard_whose_child_outlives_its_kill_reports_the_child_at_its_bound";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        drop(Held(quiet("/bin/true").spawn().unwrap(), Duration::MAX));
+        let bounds = [Duration::ZERO, Duration::from_millis(200)];
+        let children = bounds.map(|_| quiet("/bin/sleep").arg("120").spawn().unwrap());
+        answers(
+            libc::SYS_kill,
+            libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap(),
+        );
+        for (child, bound) in children.into_iter().zip(bounds) {
+            let id = child.id();
+            let pid = libc::pid_t::try_from(id).unwrap();
+            let held = Held(child, bound);
+            let begun = Instant::now();
+            let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(held)));
+            let waited = begun.elapsed();
+            if let Ok(ended) = super::exited(id) {
+                if !ended {
+                    let thread = libc::c_long::from(pid);
+                    // SAFETY: `tgkill` takes a thread group, a thread and a
+                    // signal by value. `exited` just read `id` as a running
+                    // child of this process, so `pid` names it.
+                    let sent = unsafe {
+                        let kill = super::Word::from(libc::SIGKILL);
+                        super::raw(libc::SYS_tgkill, [thread, thread, kill, 0, 0, 0])
+                    };
+                    assert_eq!(sent, 0, "{}", io::Error::last_os_error());
+                }
+                let begun = Instant::now();
+                loop {
+                    let mut status = 0;
+                    // SAFETY: `status` is a writable integer that outlives
+                    // the call.
+                    let reaped = unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) };
+                    if reaped == pid {
+                        break;
+                    }
+                    assert_eq!(reaped, 0, "{}", io::Error::last_os_error());
+                    assert!(
+                        begun.elapsed() < Duration::from_secs(20),
+                        "the killed child stays unreaped"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            let report = report.expect_err("a guard dropped over a running child reports nothing");
+            let report = report
+                .downcast_ref::<String>()
+                .expect("the guard's report is a formatted message");
+            assert!(
+                report.starts_with(&format!("child {id} outlived its kill: Some(Err("))
+                    && report.contains("PermissionDenied"),
+                "{report}"
+            );
+            assert!(
+                waited >= bound && waited < Duration::from_secs(4),
+                "the guard polled for {waited:?} against a bound of {bound:?}"
+            );
+        }
     }
 
     #[test]
@@ -2592,6 +2673,58 @@ pub(crate) mod tests {
             (filled, taken.try_recv()),
             (0, Ok(4096)),
             "the count word of a 4096-byte buffer"
+        );
+        for length in [8192_u64, 32768] {
+            let mut buffer = vec![0; usize::try_from(length).unwrap()];
+            let filled = super::entries(&root, &mut buffer).expect("the listener answers 0");
+            assert_eq!(
+                (filled, taken.try_recv()),
+                (0, Ok(length)),
+                "the count word of a {length}-byte buffer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_listing_whose_length_exceeds_the_largest_int_is_refused_ahead_of_its_write_and_call() {
+        use crate::step::{self, Script};
+        const ID: &str = "sys::tests::\
+            a_listing_whose_length_exceeds_the_largest_int_is_refused_ahead_of_its_write_and_call";
+        let _processes = processes();
+        if !enters(ID) {
+            return;
+        }
+        let root = super::open_dir_nofollow(c"/").expect("premise: the root opens");
+        let (given, taken) = std::sync::mpsc::channel();
+        answered(libc::SYS_getdents64, move |data| {
+            let _ = given.send(data.args[2]);
+            Some(0)
+        });
+        let mut buffer = [0xA5_u8; 4096];
+        let listed = super::entries(&root, &mut buffer).ok();
+        let zeroed = buffer.iter().all(|byte| *byte == 0);
+        assert_eq!(
+            (listed, taken.try_recv(), zeroed),
+            (Some(0), Ok(4096), true),
+            "premise: an unscripted listing zeroes its buffer and reaches the listener"
+        );
+        buffer.fill(0xA5);
+        step::install(Some(Script {
+            overlong_listing: true,
+            ..Script::default()
+        }));
+        let refused = super::entries(&root, &mut buffer);
+        step::install(None);
+        let refused = refused.expect_err("a length past the largest int is listed");
+        assert_eq!(refused.kind(), io::ErrorKind::Other, "{refused}");
+        assert_eq!(
+            taken.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty),
+            "the refused listing called `getdents64`"
+        );
+        assert!(
+            buffer.iter().all(|byte| *byte == 0xA5),
+            "the refused listing wrote its buffer"
         );
     }
 

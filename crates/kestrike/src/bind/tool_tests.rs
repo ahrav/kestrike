@@ -4,6 +4,7 @@
 //! cases.
 
 use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixDatagram;
@@ -17,6 +18,7 @@ use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped}
 use super::walk::{Directory, shares_leader_table};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
+use crate::sim::chaos_guard_tests::{Function, closing, enclosing, functions, test_only};
 
 /// Bounds each case's fresh process from its spawn.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -862,6 +864,119 @@ fn the_binder_sources_outside_tests_name_the_syscall_wrapper_in_raw_alone() {
             ("bind/planted_alias.rs", 1)
         ],
         "a planted call and a planted alias, and no planted text"
+    );
+}
+
+/// `inline_test_modules` returns token ranges for test-only inline
+/// modules, each from its first attribute to its closing brace.
+fn inline_test_modules(source: &str, tokens: &[&str]) -> Vec<Range<usize>> {
+    let (gated, _) = test_only(source, tokens);
+    let module = |range: &Range<usize>| {
+        let mut at = range.start;
+        while tokens.get(at) == Some(&"#") {
+            at = closing(tokens, at + 1) + 1;
+        }
+        if tokens.get(at) == Some(&"pub") {
+            at += 1;
+            if tokens.get(at) == Some(&"(") {
+                at = closing(tokens, at) + 1;
+            }
+        }
+        tokens.get(at) == Some(&"mod") && tokens.get(at + 2) == Some(&"{")
+    };
+    gated.into_iter().filter(module).collect()
+}
+
+/// `wrapper_sites` reports the file and qualified enclosing function for
+/// each `syscall` token outside test modules, with `""` for a token
+/// outside every function. A test module is a source [`test_source`]
+/// names or a range of [`inline_test_modules`].
+fn wrapper_sites(sources: &[(String, String)]) -> Vec<(&str, String)> {
+    let mut sites = Vec::new();
+    for (path, text) in sources.iter().filter(|(path, _)| !test_source(path)) {
+        let tokens = tokens(text);
+        let skipped = inline_test_modules(text, &tokens);
+        let functions = functions(text, &tokens);
+        for (at, token) in tokens.iter().enumerate() {
+            if *token != "syscall" || skipped.iter().any(|range| range.contains(&at)) {
+                continue;
+            }
+            let holder = enclosing(&functions, at).map_or_else(String::new, Function::qualified);
+            sites.push((path.as_str(), holder));
+        }
+    }
+    sites
+}
+
+/// The cases' seccomp filter installer, whose module `mod.rs` declares
+/// under `cfg(test)`, calls the `syscall` wrapper.
+const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
+
+#[test]
+fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone()
+{
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut scanned = Vec::new();
+    sources(&root, &root, &mut scanned);
+    scanned.sort();
+    let site = |(path, holder): (&'static str, &str)| (path, holder.to_owned());
+    let standing = [site(("bind/tool.rs", "raw")), site(INSTALLER)];
+    assert_eq!(wrapper_sites(&scanned), standing);
+    let (_, tree) = scanned
+        .iter()
+        .find(|(path, _)| path == "mod.rs")
+        .expect("the module tree");
+    let tree_tokens = tokens(tree);
+    let declared = tree_tokens
+        .windows(3)
+        .position(|window| window == ["mod", "seccomp", ";"])
+        .expect("the installer's declaration");
+    let (gated, _) = test_only(tree, &tree_tokens);
+    assert!(
+        gated.iter().any(|range| range.contains(&declared)),
+        "mod.rs declares the installer's module outside `cfg(test)`"
+    );
+    const CALL: &str = "fn planted() { unsafe { libc::syscall(libc::SYS_getppid) }; }";
+    let planted = [
+        ("storage/planted_call.rs", CALL.to_owned(), Some("planted")),
+        ("sim/planted_worker.rs", CALL.to_owned(), Some("planted")),
+        (
+            "storage/planted_alias.rs",
+            "use libc::syscall as wrapper;".to_owned(),
+            Some(""),
+        ),
+        (
+            "storage/planted_gated.rs",
+            format!("#[cfg(test)]\n{CALL}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_live.rs",
+            format!("#[cfg(not(test))]\nmod live {{ {CALL} }}"),
+            Some("planted"),
+        ),
+        (
+            "storage/planted_inline.rs",
+            format!("#[cfg(all(test, unix))]\npub(crate) mod tests {{ {CALL} }}"),
+            None,
+        ),
+        ("storage/planted_tests.rs", CALL.to_owned(), None),
+        ("storage/planted_tests/case.rs", CALL.to_owned(), None),
+        (
+            "storage/planted_text.rs",
+            "const TEXT: &str = \"syscall\"; // syscall\n/* syscall */ fn syscalls() {}".to_owned(),
+            None,
+        ),
+    ];
+    let mut expected = standing.to_vec();
+    for (path, text, holder) in planted {
+        scanned.push((path.to_owned(), text));
+        expected.extend(holder.map(|holder| (path, holder.to_owned())));
+    }
+    assert_eq!(
+        wrapper_sites(&scanned),
+        expected,
+        "each planted site outside a test module, and none inside one or in text"
     );
 }
 
