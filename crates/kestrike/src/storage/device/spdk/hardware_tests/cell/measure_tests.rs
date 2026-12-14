@@ -1035,14 +1035,14 @@ fn the_words_log_holds_each_argument_of_each_call_and_a_path_that_is_not_utf_8_i
     let inputs = inputs(scratch.path());
     stand_in(&inputs, "exit 0");
     let odd = ["a\nb", r"c\nd\\e", "", "f g"];
-    let quiet = super::binding::spawn_quiet();
+    let limit = deadline(&inputs);
     for args in [&odd[..], &[]] {
         let mut call = std::process::Command::new("/bin/sh");
-        let call = call.arg(&inputs.top).args(args);
-        let status = call.stdout(std::process::Stdio::null()).status().unwrap();
+        call.arg(&inputs.top).args(args);
+        let ran = super::units::ran("the stand-in", call, false, (&mut clock_us, limit));
+        let (status, _) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
         assert!(status.success(), "{status:?}");
     }
-    drop(quiet);
     let calls = invocations(&scratch.path().join("words"));
     assert_eq!(calls, [odd.map(str::to_owned).to_vec(), Vec::new()]);
     scratch.held();
