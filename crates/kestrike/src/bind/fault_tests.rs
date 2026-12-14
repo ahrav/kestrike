@@ -275,6 +275,52 @@ fn a_row_with_another_name_s_body_fails_by_both_names() {
 }
 
 #[test]
+fn each_row_under_another_body_s_text_fails_by_its_own_name() {
+    for row in &CASES {
+        check_pairing(std::slice::from_ref(row));
+        let others = CASES
+            .iter()
+            .filter(|other| other.name != row.name)
+            .map(|other| other.body);
+        let changed = row
+            .body
+            .char_indices()
+            .map(|(at, _)| one_changed(row.body, at));
+        for text in others.chain(changed).chain([""]) {
+            let wrong = [Case { body: text, ..*row }];
+            let Err(payload) = std::panic::catch_unwind(|| check_pairing(&wrong)) else {
+                panic!(
+                    "{} passed the pairing check under the body text {text:?}",
+                    row.name
+                );
+            };
+            let refusal = format!(
+                "{} runs the body {text} where its name reads {}",
+                row.name, row.body
+            );
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some(refusal.as_str()),
+                "{} under the body text {text:?} is refused by its own name",
+                row.name
+            );
+        }
+    }
+}
+
+fn one_changed(text: &str, at: usize) -> &'static str {
+    let changed: String = text
+        .char_indices()
+        .map(|(index, c)| match (index == at, c) {
+            (true, 'x') => 'y',
+            (true, _) => 'x',
+            (false, c) => c,
+        })
+        .collect();
+    changed.leak()
+}
+
+#[test]
 fn a_row_runs_the_body_whose_text_it_records() {
     static RAN: Mutex<[bool; 2]> = Mutex::new([false; 2]);
     fn control_marks() {
