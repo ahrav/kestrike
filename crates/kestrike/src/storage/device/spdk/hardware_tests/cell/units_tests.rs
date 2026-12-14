@@ -2280,6 +2280,39 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
 }
 
 #[test]
+fn ran_reads_its_clock_once_ahead_of_its_spawn_and_next_behind_it() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    for listing in [false, true] {
+        let scratch = Scratch::new();
+        let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
+        let descriptor = mark.as_raw_fd();
+        let spawned = move || {
+            // SAFETY: `mark` keeps `descriptor` open, and the buffer pointer remains valid for a one-byte read throughout `libc::write`.
+            let wrote = unsafe { libc::write(descriptor, [1_u8].as_ptr().cast(), 1) };
+            if wrote == 1 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        let mut command = shell("exit 0");
+        // SAFETY: Between fork and exec, the hook uses only async-signal-safe operations: it calls `libc::write` once and reads `errno` if `wrote != 1`.
+        unsafe { command.pre_exec(spawned) };
+        let (mut since, mut marked) = (since_the_spawn(clock_us), Vec::new());
+        let mut clock = || {
+            if marked.len() < 2 {
+                marked.push(mark.metadata().map(|mark| mark.len()).ok());
+            }
+            since()
+        };
+        let (status, _) = ran("sh", command, listing, (&mut clock, 10_000_000)).unwrap();
+        assert!(status.success(), "{status}");
+        assert_eq!(marked, [Some(0), Some(1)], "listing: {listing}");
+    }
+}
+
+#[test]
 fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     let limit = Duration::from_secs(10);
     let (status, text) = ran_within("sh", shell("echo listed; exit 3"), true, limit).unwrap();
