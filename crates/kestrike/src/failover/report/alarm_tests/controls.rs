@@ -1080,6 +1080,7 @@ fn writer(host: Host, boot: u8) -> Writer {
     Writer {
         key: ReportKey::derive(&KEY),
         envelope: Envelope::new(WriterId { host, boot }, PERIOD),
+        carried: Vec::new(),
     }
 }
 

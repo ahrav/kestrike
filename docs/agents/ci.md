@@ -779,18 +779,27 @@ when the step's test selection or the nightly pin changes.
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
   generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 17, 4, 2, 13 and 16: the 48-harness cut with the
-  four stamp harnesses in its last batch, where the ownership round-trip
-  proof stays alone of its weight. At each budget from 42 to 56 one batch
+  39 cuts five batches of 13, 8, 2, 13 and 16. The first batch holds two
+  proofs of weight 14, the tenure writers' proof
+  (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
+  beside the ancestry codec proof
+  (`ancestry_codec_admits_exactly_ordered_bounded_chains`), and the last
+  holds the four stamp harnesses, where the ownership round-trip
+  proof stays alone of its weight. At each budget from 42 to 56 a batch
   holds three proofs of weight 14, and at 40 and 41 the fourth of five
   batches holds the ownership proof beside the inverted-role control.
+  With the tenure writers' proof at weight 1, the 52 harnesses cut five
+  batches of 17, 4, 2, 13 and 16 at that budget: the 48-harness cut with
+  the four stamp harnesses in its last batch.
   Under the same limits, on a 32-processor aarch64 host whose other
-  processors ran Cargo builds and tests of the workspace, one run of the
-  52-harness cut verified the five batches and peaked at 9.24 GiB in
+  processors ran Cargo builds and tests of the workspace, one run of
+  that cut of 17, 4, 2, 13 and 16 verified the five batches and peaked
+  at 9.24 GiB in
   1,108.4 seconds with no memory-high event, inside the 30-minute deadline
   at 1,028.8 seconds on the lane's clock; it built the crate inside its
   memory scope. It ran on a tree with uncommitted changes, so the judge
-  credited no record of it.
+  credited no record of it. No `pr` run has measured the cut of 13, 8, 2,
+  13 and 16 under the runner's limits.
   No time of a single harness inside those runs is
   recorded here. Measured alone, the CBMC process of the pending-count proof
   took 256 seconds, and those of its role-only control, its inverted-role

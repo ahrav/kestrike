@@ -19,9 +19,9 @@
 //! - Each Register, Acquire and Preempt-and-Abort names the connected pair as its issuer; a command for another pair
 //!   refuses before its submit.
 //! - Two Report contracts. The takeover's `report` returns a Report's bytes once the driver's identity check passed.
-//!   The restart's and the fresh path's `report` return the bytes of every Report that completed with success,
-//!   through `CommandTable::refused_report` when that check refused, so the sequence's own parse judges an
-//!   own-host-ID alias or a second own record as observed evidence and keeps its flip.
+//!   On the restart and fresh paths, `report` returns the bytes of every successful Report the identity check
+//!   evaluates, using `CommandTable::refused_report` if the check refuses the Report. The sequence preserves the
+//!   flip when its parser observes an own-host-ID alias or a second own record.
 //! - NoWriteBeforeFB: the fresh path's activation-unit write and read pass the sequence's `Fenced` value to
 //!   `CommandTable::admit_medium` before the table submits them, so the driver admits a medium command only after
 //!   the fencing boundary. A `Fenced` value for another pair, or a unit other than the activation unit, refuses before the
@@ -30,6 +30,10 @@
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
 //!   [`CommandTable::timeout_report`]; its late terminal ends custody and exposes status alone.
+//! - DEVICE-LOSS-HOLD: a step returns `Failed` with no status when its poll leaves a device loss in the table's
+//!   record (`CommandTable::recorded_loss`), including a poll that delivered the command's successful terminal.
+//! - REPORT-JUDGED: a successful Report whose identity check gave no judgement (`ReportError::Unchecked`) fails its
+//!   step.
 //! - NoPredecessorEffectAfterFB: [`Fencer::release`] returns the driver through `CommandTable::release_idle` only
 //!   after the fencer's table has received every command's terminal. If a command remains outstanding,
 //!   `Fencer::release` returns the `CommandTable` with admission closed so the caller can stop the driver, and every
@@ -60,8 +64,8 @@ use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnec
 use crate::storage::device::{Mechanism, Supply, attaches_kind, mechanism};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, DeviceRange, Disk, EngineBudget,
-    Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReservationCommand, ReservationLimits,
-    SelfPreempt, ServingClock, Terminal,
+    Fenced, IO_UNIT, LineagePreempt, Platform, PoolKind, ReportError, ReservationCommand,
+    ReservationLimits, SelfPreempt, ServingClock, Terminal,
 };
 
 #[cfg(test)]
@@ -481,8 +485,19 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 unreachable!("the state stays ready while a step waits")
             };
             table.poll(&mut out);
+            // DEVICE-LOSS-HOLD: A recorded device loss takes precedence over a terminal result delivered by the poll.
+            if table.recorded_loss() {
+                table.timeout_report(token);
+                table.close();
+                return Err(Failed(None));
+            }
             if let Some(terminal) = out.drain(..).find(|terminal| terminal.token() == token) {
                 let ended = match terminal {
+                    // REPORT-JUDGED: `Unchecked` means the driver's identity check gave no judgement of this Report.
+                    Terminal::Reservation {
+                        report_error: Some(ReportError::Unchecked),
+                        ..
+                    } => Err(Failed(None)),
                     Terminal::Reservation {
                         status: Some(status),
                         ..
