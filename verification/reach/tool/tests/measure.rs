@@ -221,6 +221,17 @@ impl Host {
     /// When `REACH_ZERO` is nonempty, the script's Bash receives it as
     /// `argv[0]`.
     fn measure(&self, mode: &str, workers: Option<&str>) -> Command {
+        let (state, scratch) = (self.root.join("state"), self.root.join("scratch"));
+        self.measure_into(mode, workers, &state, &scratch)
+    }
+
+    fn measure_into(
+        &self,
+        mode: &str,
+        workers: Option<&str>,
+        state: &Path,
+        scratch: &Path,
+    ) -> Command {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
         let path = std::env::var("PATH").expect("a search path");
         let mut command = Command::new("sh");
@@ -232,8 +243,8 @@ impl Host {
             ])
             .arg(script)
             .arg("storage")
-            .arg(self.root.join("state"))
-            .arg(self.root.join("scratch"))
+            .arg(state)
+            .arg(scratch)
             .current_dir(self.root.join("repo"))
             .env(
                 "PATH",
@@ -1648,6 +1659,28 @@ fn a_working_directory_that_pwd_cannot_read_ends_the_script_with_2() {
         "{stderr}"
     );
     assert!(!host.root.join("state").exists());
+}
+
+#[test]
+fn a_relative_state_and_scratch_take_the_working_directory_s_whole_name() {
+    let mut host = Host::new("relative-state");
+    let directory = host.root.join("repo/deep\n");
+    std::fs::create_dir(&directory).expect("a new directory");
+    let mut command = host.measure_into(
+        "count",
+        None,
+        Path::new("../../state"),
+        Path::new("../../scratch"),
+    );
+    command.current_dir(&directory);
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    assert!(
+        !host.root.join("repo/deep").exists(),
+        "the script made a directory under the name without its line feed: {stderr}"
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+    assert!(host.root.join("state/archive").exists(), "{stderr}");
 }
 
 #[test]

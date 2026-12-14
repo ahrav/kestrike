@@ -63,17 +63,13 @@ if ! bash=$(builtin set +h; builtin type -P bash) || [[ ! -f "$bash" || ! -x "$b
   echo "measure.sh: the search path holds no bash" >&2
   exit 2
 fi
-case $bash in
-  /*) ;;
-  *)
-    if ! here=$(pwd -P && echo .); then
-      echo "measure.sh: the working directory cannot be read" >&2
-      exit 2
-    fi
-    here=${here%.}
-    bash="${here%$'\n'}/$bash"
-    ;;
-esac
+if ! here=$(pwd -P && echo .); then
+  echo "measure.sh: the working directory cannot be read" >&2
+  exit 2
+fi
+here=${here%.}
+here=${here%$'\n'}
+case $bash in /*) ;; *) bash="$here/$bash" ;; esac
 clean() {
   local status
   status=$(git -C "$checkout" status --porcelain --untracked-files=all)
@@ -83,8 +79,8 @@ clean() {
   fi
 }
 clean
-case $state in /*) ;; *) state="$(pwd -P)/$state" ;; esac
-case $scratch in /*) ;; *) scratch="$(pwd -P)/$scratch" ;; esac
+case $state in /*) ;; *) state="$here/$state" ;; esac
+case $scratch in /*) ;; *) scratch="$here/$scratch" ;; esac
 if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
   echo "measure.sh: STATE and SCRATCH must be new directories" >&2
   exit 2

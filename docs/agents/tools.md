@@ -2368,10 +2368,10 @@ supervisor's command: `bash`, the first `bash` that Bash's own search of `PATH` 
 absolute pathname. The search is `builtin type -P bash` in a subshell with hashing off
 (`builtin set +h`), so a location Bash remembers for `bash` and a function named `type` or `set`
 change nothing. The script ends with 2 and `measure.sh: the search path holds no bash` where that
-search finds none or its answer is no executable regular file. A relative answer is joined to the
-working directory, which the script reads whole with `pwd -P`, a line feed at the end of its name
-included, and the script ends with 2 and `measure.sh: the working directory cannot be read` where
-`pwd` fails. The script reads no `$BASH`: Bash derives that value from its argument zero,
+search finds none or its answer is no executable regular file. The script reads the working
+directory once with `pwd -P`, whole, a line feed at the end of its name included, and ends with 2
+and `measure.sh: the working directory cannot be read` where `pwd` fails. A relative answer of that
+search, a relative `STATE` and a relative `SCRATCH` are joined to that directory. The script reads no `$BASH`: Bash derives that value from its argument zero,
 which can name a program that is no Bash. The supervisor searches no `PATH` for a command named with a `/`, so a search
 path with an entry of `PATH_MAX` bytes or more ahead of its last starts both words, where the
 supervisor's search for a bare name refuses such a path with 126. The script turns job control off at
