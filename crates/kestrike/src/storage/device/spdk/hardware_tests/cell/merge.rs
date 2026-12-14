@@ -76,7 +76,7 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
-state that is an absolute path with no .. component and no other unit's path, a
+state that is an absolute path with no .. component, no : and no other unit's path, a
 samples_sha256 of 64 lowercase hexadecimal digits, a shape_sha256 of null or 64, cpus of an owner and a recovery
 count the rules below admit, a serial and a namespace that the rules below admit in an identity, a generator
 that the rules below admit under the record's bound_ppm, and hugepages of null or of an arena, a share and a
@@ -249,6 +249,10 @@ fn unit_path(path: &Path) -> bool {
     path.is_absolute() && plain(path)
 }
 
+fn listable(unit: &str) -> bool {
+    !unit.contains(':') && unit_path(Path::new(unit))
+}
+
 /// `given_by` reads `KESTRIKE_CELL_STATE` through `Reader::state`, so a run directory that `placed` classifies as `Overlap::Overlapping` or `Overlap::StateUnread` returns `Err("KESTRIKE_CELL_STATE")`. `Overlap::DeviceUnread(kind)` for the run directory returns `Err(format!("device-directory view {kind:?}"))`. A unit that `placed` classifies as `Overlap::Overlapping` or `Overlap::DeviceUnread` returns `Err("KESTRIKE_CELL_UNITS")`. A unit classified `Overlap::Apart` or `Overlap::StateUnread` stays listed, and `prepared`, the entry rule and `read_units` then read it by its number.
 pub(crate) fn given_by(
     var: &dyn Fn(&str) -> Option<OsString>,
@@ -260,16 +264,17 @@ pub(crate) fn given_by(
         (_, Some(kind)) => return Err(format!("device-directory view {kind:?}")),
     };
     Reader::held("STATE", plain(&state))?;
-    let units: Vec<PathBuf> = reader
-        .text("UNITS")?
-        .split(':')
-        .map(PathBuf::from)
+    let units: Vec<String> = (reader.text("UNITS")?.split(':'))
+        .map(str::to_owned)
         .collect();
     let mut seen = HashSet::new();
-    let apart = |unit: &PathBuf| matches!(placed(unit), Overlap::Apart | Overlap::StateUnread(_));
-    let once = |unit: &PathBuf| unit_path(unit) && seen.insert(unit.clone()) && apart(unit);
+    let apart = |unit: &Path| matches!(placed(unit), Overlap::Apart | Overlap::StateUnread(_));
+    let once = |unit: &String| {
+        listable(unit) && seen.insert(PathBuf::from(unit)) && apart(Path::new(unit))
+    };
     let listed = (1..=UNITS_MAX).contains(&units.len()) && units.iter().all(once);
     Reader::held("UNITS", listed)?;
+    let units = units.into_iter().map(PathBuf::from).collect();
     let bound_ppm = match reader.set("GENERATOR_PPM")? {
         Some(_) => reader.number("GENERATOR_PPM")?,
         None => BOUND_PPM,
@@ -958,7 +963,7 @@ impl MergedUnit {
         let pages = (self.hugepages.as_ref()).is_none_or(|Keyed(pages)| pages.admitted());
         let device = device_named(&self.serial, &self.namespace);
         let generated = generator.admitted(bound_ppm).is_ok();
-        unit_path(Path::new(&self.state))
+        listable(&self.state)
             && hex(&self.samples_sha256, 64)
             && shaped
             && cpus.admitted()
