@@ -1071,18 +1071,27 @@ fn a_receipt_at_a_character_device_that_fails_with_enxio_keeps_the_unopenable_te
             // SAFETY: `setsid` takes no arguments; this child leads no process group, so it starts a session.
             let session = unsafe { libc::setsid() };
             assert_ne!(session, -1, "the child starts a session without a terminal");
-            let tty = Path::new("/dev/tty");
+            let pinned = (fs::OpenOptions::new().read(true))
+                .custom_flags(libc::O_PATH)
+                .open("/dev/tty")
+                .unwrap();
+            let device = pinned.metadata().unwrap().file_type().is_char_device();
+            assert!(device, "the premise: /dev/tty is a character device");
+            // The link names the pinned device through its descriptor, so the receipt's opens reach that device
+            // whatever stands at `/dev/tty` later.
+            let tty = std::path::PathBuf::from(format!("/proc/self/fd/{}", pinned.as_raw_fd()));
             assert_eq!(
-                write_only(tty),
+                write_only(&tty),
                 Err(Some(libc::ENXIO)),
                 "the premise: /dev/tty fails ENXIO"
             );
             let state = state("receipt-no-terminal");
             let receipt = state.join("tty");
-            std::os::unix::fs::symlink(tty, &receipt).unwrap();
+            std::os::unix::fs::symlink(&tty, &receipt).unwrap();
             let linked = write_only(&receipt);
             let refusal = (linked == Err(Some(libc::ENXIO))).then(|| open(&receipt, &state).err());
             remove(&state);
+            drop(pinned);
             assert_eq!(
                 linked,
                 Err(Some(libc::ENXIO)),
@@ -1220,14 +1229,6 @@ fn an_existing_regular_receipt_opens_with_blocking_writes_and_is_truncated() {
 #[test]
 fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
     use std::os::unix::fs::PermissionsExt;
-    // SAFETY: `geteuid` has no caller-side safety preconditions.
-    if unsafe { libc::geteuid() } == 0 {
-        let _written = writeln!(
-            std::io::stderr(),
-            "not run: root writes a FIFO of mode 0o400"
-        );
-        return;
-    }
     let state = state("receipt-unwritable-fifo");
     let fifo = state.join("fifo");
     make_fifo(&fifo);
@@ -1235,14 +1236,17 @@ fn a_receipt_at_a_fifo_the_user_cannot_write_keeps_the_unopenable_text() {
     let direct = write_only(&fifo);
     let refusal = (direct == Err(Some(libc::EACCES))).then(|| open(&fifo, &state).err());
     remove(&state);
-    assert_eq!(
-        direct,
-        Err(Some(libc::EACCES)),
-        "the premise: the FIFO refuses a write-only open"
-    );
+    // A caller with effective `CAP_DAC_OVERRIDE` bypasses the FIFO's mode 0o400 write restriction.
+    let Some(refusal) = refusal else {
+        let _written = writeln!(
+            std::io::stderr(),
+            "not run: the caller writes a FIFO of mode 0o400: {direct:?}"
+        );
+        return;
+    };
     assert_eq!(
         refusal,
-        Some(Some(format!("{} cannot be created", fifo.display())))
+        Some(format!("{} cannot be created", fifo.display()))
     );
 }
 
