@@ -1557,6 +1557,28 @@ fn a_removal_that_fails_at_the_script_s_exit_keeps_the_supervisor_s_125() {
     assert!(!host.root.join("state").exists());
 }
 
+#[test]
+fn a_signal_to_the_script_s_group_ends_a_removal_that_blocks_at_the_script_s_exit() {
+    for (name, signal, _) in SIGNALS {
+        let mut host = Host::new(&format!("blocked-{name}"));
+        host.ahead_of_supervisor("campaign-executable", "  exit 125");
+        host.stand_in(
+            "rm",
+            "#!/bin/sh\ntrue > \"$REACH_FIXTURE/held/$$\" || exit 3\nexec sleep 120\n",
+        );
+        let mut command = host.measure("count", None);
+        let held = started(&mut host, &mut command, name);
+        let script = host.script.as_ref().expect("the script");
+        assert!(send_to_group(signal, script), "{name}");
+        assert_eq!(ended(&mut host, 30), Some(125), "{name}");
+        assert_eq!(
+            unended(&held),
+            None,
+            "{name}: the removal outlives the script"
+        );
+    }
+}
+
 const HOLDER: &str = "  sh -c ': > \"$REACH_FIXTURE/held/$$\" && exec sleep 120' 2> /dev/null &\n  \
      tries=0\n  \
      until [ -n \"$(ls \"$REACH_FIXTURE/held\")\" ]; do\n    \

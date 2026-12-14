@@ -96,12 +96,14 @@ fi
 # returns, and `$?` in that trap holds the exit status of `lane-supervise`.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 answer=
-# The exit trap ignores `HUP`, `INT` and `TERM`, so the script's exit
-# status stands, and a failed removal leaves that status in place.
+# The `EXIT` trap uses `:` for `HUP`, `INT` and `TERM` to preserve the
+# script's exit status during cleanup. `rm` starts with the three signals
+# at their default action unless the script inherited them as ignored. A
+# failed removal preserves the script's exit status.
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-trap 'trap "" HUP INT TERM; [[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
+trap 'trap : HUP INT TERM; [[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
 answer=$(mktemp -d --tmpdir measure.XXXXXXXXXX)
 trap 'exit $(($? == 125 ? 125 : 129))' HUP
 trap 'exit $(($? == 125 ? 125 : 130))' INT
@@ -187,11 +189,11 @@ done > "$scratch/batches.list"
 # `timeout --foreground` leaves each worker in that group, so one signal to
 # the group reaches every batch. A worker that outlasts SIGTERM gets SIGKILL
 # from its `timeout` 60 seconds later.
-# `reap` preserves the script's exit status by ignoring `HUP`, `INT` and
-# `TERM` during cleanup.
+# `reap` uses `:` for `HUP`, `INT` and `TERM` to preserve the script's exit
+# status during cleanup.
 pool=
 reap() {
-  trap '' HUP INT TERM
+  trap : HUP INT TERM
   if [[ -n "$pool" ]]; then kill -TERM -- "-$pool" 2> /dev/null || true; fi
 }
 trap reap EXIT
