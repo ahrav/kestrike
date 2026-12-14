@@ -2096,11 +2096,15 @@ It holds a listed name to the form of a test's path, two or more words of ASCII
 letters, digits and `_` joined by `::`. The word shares the parse of the declaration, the reading of a case's
 line and the count of a passing line with the
 credit of a workspace receipt (`crates/kestrike-tools/src/verify_receipts/unheld.rs`).
-The word `unheld-kept FILE SHA256` opens `FILE` once, with a link at its last component refused and with
-no wait on a FIFO, and prints nothing where the opened file is a regular file of at most 2^30 bytes whose
-SHA-256 is `SHA256`, 64 lowercase hexadecimal digits. It reads the file through the descriptor it opened,
+The word `unheld-kept FILE SHA256` takes a descriptor of `FILE` with `O_PATH` and `O_NOFOLLOW`, reads the
+entry's type at that descriptor, and prints nothing where the entry is a regular file of at most 2^30 bytes
+whose SHA-256 is `SHA256`, 64 lowercase hexadecimal digits. It refuses a link at the last component, a
+FIFO, a socket and a device by that type, ahead of any read open, so it starts the open of a regular file
+alone. It opens the regular file for reading through the descriptor's entry under `/proc/self/fd`, which
+is the inode whose type it read, with `O_NONBLOCK` and `O_NOCTTY`, and reads it
 with `bounded_read` of `crates/kestrike-tools/src/verify_receipts/shared.rs`, the reader of the receipt's
-credit. The workspace lane starts it as its last step on `unheld.txt` of the evidence, with the digest it
+credit. The word runs on Linux, and on every other system it refuses each call. The workspace lane starts
+it as its last step on `unheld.txt` of the evidence, with the digest it
 took of the log ahead of `lane-read unheld`.
 
 | Exit | Cause | Output |
@@ -2112,7 +2116,7 @@ took of the log ahead of `lane-read unheld`.
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
 | 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not five`; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
-| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>` |
+| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/self/fd does not resolve, which the read needs`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 

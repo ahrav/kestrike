@@ -3,16 +3,18 @@
 //! `kept` checks that a regular file's bytes have a given SHA-256.
 
 use std::ffi::OsStr;
-use std::fs::File;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::OpenOptionsExt, path::Path};
 
+#[cfg(target_os = "linux")]
 use crate::python::hexdigest;
 use crate::text::newlines;
-use crate::tools::json_field::document::{Stop, read, read_error};
-use crate::verify_receipts::{
-    READ_LIMIT, bounded_read, case_lines, mount_cases, passed_once, repeated, stands_once,
-};
+#[cfg(target_os = "linux")]
+use crate::tools::json_field::document::read_error;
+use crate::tools::json_field::document::{Stop, read};
+#[cfg(target_os = "linux")]
+use crate::verify_receipts::{READ_LIMIT, bounded_read};
+use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
 const CASES: usize = 5;
 
@@ -86,22 +88,49 @@ pub fn unheld(script: &OsStr, file: &OsStr) -> Result<String, Stop> {
     }
 }
 
-/// `kept` returns an empty string when `file` opens as a regular file of at most [`READ_LIMIT`]
+/// The directory whose entries name this process's descriptors.
+#[cfg(target_os = "linux")]
+const DESCRIPTORS: &str = "/proc/self/fd";
+
+/// `kept` returns an empty string when `file` names a regular file of at most [`READ_LIMIT`]
 /// bytes whose SHA-256 equals `digest`.
 ///
 /// # Errors
 ///
-/// `kept` returns a `Stop` when `digest` is not 64 lowercase hexadecimal digits, when the open of
-/// `file` fails, when [`bounded_read`] returns an error for the opened file, and when the bytes
-/// have another SHA-256.
+/// `kept` returns a `Stop` when `digest` is not 64 lowercase hexadecimal digits, when `file` does
+/// not open or names a link, when [`bounded_read`] returns an error for the file, and when the
+/// bytes have another SHA-256.
+#[cfg(target_os = "linux")]
 pub fn kept(file: &OsStr, digest: &OsStr) -> Result<String, Stop> {
-    kept_within(file, digest, READ_LIMIT)
+    kept_within(Path::new(DESCRIPTORS), file, digest, READ_LIMIT)
 }
 
-/// `kept_within` validates `digest` before opening `file`. `O_NOFOLLOW` makes the open reject a
-/// symbolic link at the final path component, and `O_NONBLOCK` makes the open of a FIFO return at
-/// once.
-fn kept_within(file: &OsStr, digest: &OsStr, limit: u64) -> Result<String, Stop> {
+/// The read uses `O_PATH` and `/proc/self/fd`, which Linux provides, so on every other system
+/// `kept` refuses each call.
+///
+/// # Errors
+///
+/// `kept` returns a `Stop` for exit status 1 whose line names Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn kept(_file: &OsStr, _digest: &OsStr) -> Result<String, Stop> {
+    Err(Stop::refused("the word unheld-kept needs Linux"))
+}
+
+/// `kept_within` validates `digest`, then opens `file` with `O_PATH | O_NOFOLLOW`. The kernel
+/// runs the open of a FIFO, a socket or a device for a read open alone, so this descriptor names
+/// the entry at the final path component, a link included, and leaves the entry as it stands.
+/// `kept_within` reads the entry's type at that descriptor. It refuses a link with `ELOOP`, the
+/// error of a read open under `O_NOFOLLOW`. It opens a regular file for reading through the
+/// descriptor's entry under `descriptors`, with `O_NONBLOCK` and `O_NOCTTY`, so the read open
+/// reaches the inode whose type it read. It passes the held descriptor of an entry of any other
+/// type to [`bounded_read`], which refuses the entry by its type ahead of any read.
+#[cfg(target_os = "linux")]
+fn kept_within(
+    descriptors: &Path,
+    file: &OsStr,
+    digest: &OsStr,
+    limit: u64,
+) -> Result<String, Stop> {
     let hexadecimal = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let named = (digest.to_str())
         .filter(|digits| digits.len() == 64 && digits.bytes().all(hexadecimal))
@@ -112,11 +141,31 @@ fn kept_within(file: &OsStr, digest: &OsStr, limit: u64) -> Result<String, Stop>
             ))
         })?;
     let shown = Path::new(file).display();
-    let opened = File::options()
+    let unopened = |error: &io::Error| Stop::refused(read_error(&shown, error));
+    let held = File::options()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(file)
-        .map_err(|error| Stop::refused(read_error(&shown, &error)))?;
+        .map_err(|error| unopened(&error))?;
+    let entry = held.metadata().map_err(|error| unopened(&error))?;
+    if entry.file_type().is_symlink() {
+        return Err(unopened(&io::Error::from_raw_os_error(libc::ELOOP)));
+    }
+    let opened = if entry.is_file() {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(descriptors.join(held.as_raw_fd().to_string()))
+            .map_err(|error| match error.raw_os_error() {
+                Some(libc::ENOENT) if !descriptors.exists() => Stop::refused(format!(
+                    "{shown}: {} does not resolve, which the read needs",
+                    descriptors.display()
+                )),
+                _ => unopened(&error),
+            })?
+    } else {
+        held
+    };
     let bytes = bounded_read(opened, limit)
         .map_err(|unread| Stop::refused(format!("{shown}: {unread}")))?;
     let held = hexdigest(&bytes);
