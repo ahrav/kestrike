@@ -398,7 +398,7 @@ fn on_a_pipe(body: impl FnOnce()) -> String {
     text
 }
 
-/// The child selects its own memory stream, `other`, as DPDK's log stream before each capture and echo. With the hold inactive, capture restores standard error and echo writes once to descriptor 2. With the hold active, capture restores the shim's stream even on unwind, and echo writes exclusively to the hold's buffer. `other` stays empty.
+/// The child selects `other` as DPDK's log stream before each capture and echo. Before the first hold opens the shim's stream, capture restores standard error and echo writes once to descriptor 2. After the stream opens, capture restores the shim's stream even on unwind. During the hold, echo writes only to the shim's stream, and the hold buffers the echoed bytes. `other` stays empty.
 #[test]
 fn a_capture_restores_the_shim_s_stream_and_the_echo_writes_to_it_alone() {
     crate::exact_child::run(ROUTED, Duration::from_secs(120), || {
