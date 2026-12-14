@@ -15,7 +15,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::fixture::Live;
 use super::held_directory::HeldDirectory;
@@ -26,6 +26,8 @@ use crate::exact_child;
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 const SLEEP_SECONDS: libc::c_uint = 60;
+
+const WITHIN: Duration = Duration::from_secs(5);
 
 /// What a probe of a directory's `bind.lock` entry finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,23 +211,68 @@ fn refused(at_act: Entry) -> Observed {
     }
 }
 
-/// A forked copy of the test process. The copy keeps every file the process had open at the fork, sleeps
-/// [`SLEEP_SECONDS`] and exits. Dropping the guard kills and reaps the copy.
-struct Sleeper(libc::pid_t);
+/// `sigchld` returns the previous `SIGCHLD` action. `Some(action)` also installs `action`.
+fn sigchld(action: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
+    let new = action.map_or(std::ptr::null(), std::ptr::from_ref);
+    // SAFETY: all-zero bytes are a valid `sigaction`. `new` is null or points to an action that outlives the
+    // call, and the call stores the previous action in `found`.
+    unsafe {
+        let mut found: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGCHLD, new, &raw mut found) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(found)
+    }
+}
+
+/// Returns an action with `handler`, an empty mask and no flags.
+fn disposition(handler: libc::sighandler_t) -> libc::sigaction {
+    // SAFETY: all-zero bytes are a valid `sigaction`.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = handler;
+    action
+}
+
+/// Returns `true` for an action that is neither `SIG_IGN` nor set with `SA_NOCLDWAIT`. Under such an
+/// action the kernel keeps an ended child, with its process ID, until a wait reaps it.
+fn keeps_ended_children(action: &libc::sigaction) -> bool {
+    action.sa_sigaction != libc::SIG_IGN && action.sa_flags & libc::SA_NOCLDWAIT == 0
+}
+
+/// A forked copy of the test process, for a case that runs alone in its process. The copy keeps every file
+/// the process had open at the fork.
+///
+/// `forked` gives `SIGCHLD` its default action, so an ended copy keeps its process ID until the guard reaps
+/// it. Dropping the guard kills and reaps the copy and restores the earlier action.
+struct Sleeper {
+    copy: libc::pid_t,
+    earlier: libc::sigaction,
+}
 
 impl Sleeper {
-    /// Returns `None` when the fork fails.
+    /// Returns `None` when the `sigaction` call or the fork fails.
     fn forked() -> Option<Self> {
-        // SAFETY: the copy calls `sleep` and `_exit` alone, and both are async-signal-safe.
+        let earlier = sigchld(Some(&disposition(libc::SIG_DFL))).ok()?;
+        let parent = libc::pid_t::try_from(std::process::id()).ok()?;
+        // SAFETY: the child stays on the syscall path through `_exit`, so it cannot acquire a test-harness
+        // lock held across `fork`.
         let copy = unsafe { libc::fork() };
         if copy == 0 {
-            // SAFETY: `_exit` ends the copy before the harness's exit handlers run.
+            // SAFETY: `prctl` reads its signal argument as an `unsigned long`, which the cast supplies, and
+            // `_exit` ends the copy before the harness's exit handlers run.
             unsafe {
-                libc::sleep(SLEEP_SECONDS);
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                if libc::getppid() == parent {
+                    libc::sleep(SLEEP_SECONDS);
+                }
                 libc::_exit(0);
             }
         }
-        (copy > 0).then(|| Self(copy))
+        if copy < 0 {
+            let _ = sigchld(Some(&earlier));
+            return None;
+        }
+        Some(Self { copy, earlier })
     }
 
     /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
@@ -233,7 +280,7 @@ impl Sleeper {
         let Ok(wanted) = fs::metadata(file) else {
             return false;
         };
-        let Ok(open) = fs::read_dir(format!("/proc/{}/fd", self.0)) else {
+        let Ok(open) = fs::read_dir(format!("/proc/{}/fd", self.copy)) else {
             return false;
         };
         open.flatten().any(|entry| {
@@ -242,8 +289,25 @@ impl Sleeper {
         })
     }
 
-    /// Kills and reaps the copy. Returns `true` when `kill` succeeds and `waitpid` reports that `SIGKILL`
-    /// ended the copy.
+    /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in
+    /// state `Z`, ended and unreaped, and `false` once that file is gone.
+    fn ended(&self, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        loop {
+            let stat = fs::read_to_string(format!("/proc/{}/stat", self.copy)).unwrap_or_default();
+            // The state is the first field behind the command name, which ends at the last `)`.
+            let state =
+                (stat.rsplit_once(')')).and_then(|(_, rest)| rest.trim_start().chars().next());
+            match state {
+                Some('Z') => return true,
+                Some(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => return false,
+            }
+        }
+    }
+
+    /// Kills and reaps the copy and restores the earlier action of `SIGCHLD`. Returns `true` when each call
+    /// succeeds and `waitpid` reports that `SIGKILL` ended the copy.
     fn killed(self) -> bool {
         let ended = self.end();
         std::mem::forget(self);
@@ -251,12 +315,17 @@ impl Sleeper {
     }
 
     fn end(&self) -> bool {
-        let (copy, mut status) = (self.0, 0);
-        // SAFETY: `copy` is the positive ID `forked` stored, and `status` is a writable `c_int`.
+        if !sigchld(None).is_ok_and(|action| keeps_ended_children(&action)) {
+            return false;
+        }
+        let (copy, mut status) = (self.copy, 0);
+        // SAFETY: under the action read above, the copy keeps its process ID until the `waitpid` here, the
+        // one wait that reaps it. `status` is a writable `c_int`.
         let reaped = unsafe {
             libc::kill(copy, libc::SIGKILL) == 0 && libc::waitpid(copy, &mut status, 0) == copy
         };
-        reaped && libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
+        let restored = sigchld(Some(&self.earlier)).is_ok();
+        reaped && restored && libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL
     }
 }
 
@@ -490,16 +559,66 @@ fn a_refused_acquire_unlocks_the_lock_file_a_forked_copy_holds_open() {
                 .map_err(|error| error.kind());
             drop(ahead);
             let (copy, removed) = acted.take();
+            let entry = probed(&scene.state);
             let lock_file = scene.state.join("bind.lock");
             let holds = copy.as_ref().is_some_and(|copy| copy.holds(&lock_file));
-            let entry = probed(&scene.state);
             let killed = copy.is_some_and(Sleeper::killed);
             fs::remove_dir_all(&scene.dir).unwrap();
             assert_eq!(
-                (removed, outcome, holds, entry, killed),
-                (true, Err(io::ErrorKind::NotFound), true, Entry::Free, true),
-                "(the link removed, acquire, the copy has the lock file open, the entry while the copy lives, \
+                (removed, outcome, entry, holds, killed),
+                (true, Err(io::ErrorKind::NotFound), Entry::Free, true, true),
+                "(the link removed, acquire, the entry, the copy has the lock file open after the entry's probe, \
                  the kill ended the copy)"
+            );
+        },
+    );
+}
+
+/// `Sleeper::forked` sets `SIGCHLD` to its default action, so the copy keeps its process ID after it ends
+/// until the guard reaps it.
+#[test]
+fn a_sleeper_forked_under_an_ignored_sigchld_stays_unreaped_until_its_guard_reaps_it() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_sleeper_forked_under_an_ignored_sigchld_stays_unreaped_until_its_guard_reaps_it",
+        CHILD_DEADLINE,
+        || {
+            let ignored = sigchld(Some(&disposition(libc::SIG_IGN))).is_ok();
+            let sleeper = Sleeper::forked();
+            let signalled = sleeper.as_ref().is_some_and(|sleeper| {
+                // SAFETY: `forked` gave `SIGCHLD` its default action, so the copy keeps its process ID.
+                unsafe { libc::kill(sleeper.copy, libc::SIGKILL) == 0 }
+            });
+            let unreaped = sleeper
+                .as_ref()
+                .is_some_and(|sleeper| sleeper.ended(WITHIN));
+            let killed = sleeper.is_some_and(Sleeper::killed);
+            let restored = sigchld(None).is_ok_and(|action| action.sa_sigaction == libc::SIG_IGN);
+            assert_eq!(
+                (ignored, signalled, unreaped, killed, restored),
+                (true, true, true, true, true),
+                "(SIGCHLD ignored ahead of the fork, the test's signal sent, the ended copy unreaped, the guard \
+                 reaped a copy that SIGKILL ended, SIGCHLD ignored again)"
+            );
+        },
+    );
+}
+
+/// The forking thread's exit terminates the copy even if the test process keeps running.
+#[test]
+fn a_sleeper_ends_when_the_thread_that_forked_it_exits() {
+    exact_child::run(
+        "bind::lock_state_path_tests::a_sleeper_ends_when_the_thread_that_forked_it_exits",
+        CHILD_DEADLINE,
+        || {
+            let sleeper = std::thread::spawn(Sleeper::forked).join().unwrap();
+            let ended = sleeper
+                .as_ref()
+                .is_some_and(|sleeper| sleeper.ended(WITHIN));
+            let killed = sleeper.is_some_and(Sleeper::killed);
+            assert_eq!(
+                (ended, killed),
+                (true, true),
+                "(the copy ended once its thread had exited, SIGKILL ended it)"
             );
         },
     );
