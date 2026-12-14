@@ -24,7 +24,7 @@ use super::owner::{
     cpus_of, drawn_behind_zero, identity, keep_store, open, recover_store, remove_store,
     remove_store_with, settle_store, store_absent, zero,
 };
-use super::owner_tests::{Scratch, own_uid, put, scripted, shape};
+use super::owner_tests::{Scratch, own_uid, put, refreshed, scripted, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
 use super::phases_tests::{TAPE, form, plan};
 use super::record::Binding;
@@ -3530,7 +3530,11 @@ fn a_store_that_reads_as_a_mount_point_behind_its_admission_is_refused_at_the_ne
         let records = under(&dir.join("soak-store"));
         assert!(!records.is_empty(), "premise: the store holds records");
         let covered = Rc::new(Cell::new(false));
-        let mounted = |_: &std::fs::File| -> std::io::Result<bool> { Ok(covered.get()) };
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mounted = |root: &std::fs::File| -> std::io::Result<bool> {
+            let fresh = refreshed(&seen, root)?;
+            Ok(covered.get() && fresh)
+        };
         let (at, seam) = (Rc::clone(&covered), Rc::clone(&covered));
         let observe: Box<dyn FnMut(RecordStep)> = match from {
             Covered::At(place) => at_steps(place..=place, move || at.set(true)),

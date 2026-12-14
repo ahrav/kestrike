@@ -5682,6 +5682,28 @@ fn mount_at(
 const KEPT_REFUSED: &str =
     "the kept soak-store is refused, and it and the soak-store stand as they were";
 
+/// The mount checks use `refreshed` to simulate a mount point when a later check sees the same directory through a different descriptor.
+pub(crate) fn refreshed(
+    seen: &std::cell::RefCell<Vec<(u64, u64, i32)>>,
+    root: &std::fs::File,
+) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let meta = root.metadata()?;
+    let (device, inode, number) = (meta.dev(), meta.ino(), root.as_raw_fd());
+    let mut seen = seen.borrow_mut();
+    let first = seen
+        .iter()
+        .find(|(on, of, _)| (*on, *of) == (device, inode));
+    match first {
+        Some((_, _, first)) => Ok(*first != number),
+        None => {
+            seen.push((device, inode, number));
+            Ok(false)
+        }
+    }
+}
+
 /// A recovery admits the entry at the kept name by the store admission before it changes an entry. An entry that is no store is refused by name, and the live store's records, a staged retirement with its marker, the kept entry and every other entry of the state directory stand as they stood, with a live store and with none.
 #[test]
 fn a_recovery_refuses_a_kept_entry_that_is_no_store_and_leaves_the_live_store_and_the_kept_entry() {
@@ -6403,6 +6425,7 @@ fn a_refusal_behind_the_install_s_rename_names_a_failed_rename_back_and_a_failed
     let other = "soak-store is another directory than the admitted store";
     let rows = [
         ("a mount point", mount.to_owned(), 2, kept),
+        ("a mount point behind the sync", mount.to_owned(), 4, kept),
         (
             "a taken kept name",
             format!("{mount}; soak-store AlreadyExists"),
@@ -6423,9 +6446,10 @@ fn a_refusal_behind_the_install_s_rename_names_a_failed_rename_back_and_a_failed
         store_at(&dir.join("other-store"), b"another directory");
         let admitted = held_at(dir, kept);
         let substitute = held_at(dir, "other-store");
-        let checks = std::cell::Cell::new(0);
-        let mounted = |_: &std::fs::File| {
+        let (checks, seen) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        let mounted = |root: &std::fs::File| {
             checks.set(checks.get() + 1);
+            let fresh = refreshed(&seen, root)?;
             match (case, checks.get()) {
                 ("a failed sync", 2) => {
                     std::fs::rename(dir.join(kept), dir.join("moved-store"))?;
@@ -6434,9 +6458,9 @@ fn a_refusal_behind_the_install_s_rename_names_a_failed_rename_back_and_a_failed
                 }
                 ("a taken kept name", 3) => {
                     std::fs::rename(dir.join("other-store"), dir.join(kept))?;
-                    Ok(true)
+                    Ok(fresh)
                 }
-                ("a mount point", 3) => Ok(true),
+                ("a mount point", 3) | ("a mount point behind the sync", 4) => Ok(fresh),
                 _ => Ok(false),
             }
         };
@@ -6451,7 +6475,7 @@ fn a_refusal_behind_the_install_s_rename_names_a_failed_rename_back_and_a_failed
         assert_eq!(held_at(dir, stands), admitted, "{case}");
         let line = admitted.map(|(_, line)| line);
         assert_eq!(keep_marker(dir), line, "{case}");
-        if case == "a mount point" {
+        if case.starts_with("a mount point") {
             let left = ["other-store", owner::KEEPING, kept];
             assert_eq!(named(dir), left, "{case}");
             assert_eq!(owner::recover_store(dir), Ok(()), "{case}");
@@ -6466,6 +6490,38 @@ fn a_refusal_behind_the_install_s_rename_names_a_failed_rename_back_and_a_failed
             assert_eq!(again, Err(Cut::new(unnamed)), "{case}");
             assert_eq!(standing(dir), before, "{case}");
         }
+    }
+}
+
+#[test]
+fn a_kept_name_that_reads_as_a_mount_point_behind_the_keep_s_rename_is_refused_under_the_keep_marker()
+ {
+    let (live, kept) = (crate::soak::STORE_DIR, owner::KEPT);
+    for (check, steps) in [(3, 7), (4, 9)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        store_at(&dir.join(live), b"the admitted store");
+        let admitted = held_at(dir, live);
+        let (checks, seen) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        let mounted = |root: &std::fs::File| {
+            checks.set(checks.get() + 1);
+            let fresh = refreshed(&seen, root)?;
+            Ok(checks.get() == check && fresh)
+        };
+        let call = || owner::keep_store_with(dir, &mounted);
+        let (done, reached) = scripted(Vec::new(), Box::new(|_| {}), call);
+        let refused = "soak-store.kept is a mount point";
+        assert_eq!(done, Err(Cut::new(refused)), "{check}");
+        assert_eq!(checks.get(), check, "the keep's mount checks: {check}");
+        assert_eq!(reached.len(), steps, "{check}");
+        assert_eq!(named(dir), [owner::KEEPING, kept], "{check}");
+        assert_eq!(held_at(dir, kept), admitted, "{check}");
+        let line = admitted.map(|(_, line)| line);
+        assert_eq!(keep_marker(dir), line, "{check}");
+        assert_eq!(owner::recover_store(dir), Ok(()), "{check}");
+        assert_eq!(named(dir), [live], "{check}");
+        let installed = held_at(dir, live).map(|(_, line)| line);
+        assert_eq!(installed, line, "{check}");
     }
 }
 
