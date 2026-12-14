@@ -6212,6 +6212,84 @@ fn a_launch_whose_report_stays_blocking_behind_an_answered_flag_call_returns_ins
     );
 }
 
+/// A filter returns `EPERM` for each call in [`POLLS`] that the launching
+/// thread makes, and a listener holds the child's write of its thread ID
+/// until the launching thread starts its second `pid_t`-sized read. The
+/// first of those reads returned from an open, empty report. The launch
+/// returns `PermissionDenied` inside `bound` with one `SIGKILL` sent and
+/// the child reaped.
+#[test]
+fn a_launch_whose_first_poll_is_refused_reads_the_thread_id_that_follows_an_empty_report() {
+    let id = "child::tests::a_launch_whose_first_poll_is_refused_reads_the_thread_id_that_follows_an_empty_report";
+    run(id, DEADLINE, || {
+        let before = (open_descriptors(), signals_sent(), unreaped());
+        let this = caller().cast_unsigned();
+        let size = u32::try_from(size_of::<libc::pid_t>()).unwrap();
+        let sized = [Arg::Low {
+            index: 2,
+            word: size,
+        }];
+        let mut filter = reporting(&[(libc::SYS_read, &sized), (libc::SYS_write, &sized)]);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let mut writing = None::<u64>;
+        let serve = move |listener: &OwnedFd, notice: Option<&libc::seccomp_notif>| {
+            let Some(notice) = notice else {
+                return Ok(None);
+            };
+            let call = libc::c_long::from(notice.data.nr);
+            let launcher = notice.pid == this;
+            if !launcher && call == libc::SYS_write && counted.load(Ordering::SeqCst) < 2 {
+                writing = Some(notice.id);
+                return Ok(None);
+            }
+            if launcher
+                && call == libc::SYS_read
+                && counted.fetch_add(1, Ordering::SeqCst) >= 1
+                && let Some(id) = writing.take()
+            {
+                let mut released = libc::seccomp_notif_resp { id, ..continued() };
+                sent(listener, &mut released)?;
+            }
+            Ok(Some(continued()))
+        };
+        let attended = serving(id, || listener(&mut filter), serve);
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        answered(POLLS, refusal);
+        let (input, hold) = io::pipe().expect("premise: the case makes a pipe");
+        let mut launch = Launch::of("cat");
+        launch.stdin(input);
+        let bound = Duration::from_secs(5);
+        let began = Instant::now();
+        let launched = launch.spawn_within(bound);
+        let took = began.elapsed();
+        assert_eq!(attended.ended(), Ok(()));
+        let refused = launched
+            .map(|_| ())
+            .map_err(|error| (error.kind(), error.to_string()));
+        let eperm = io::Error::from_raw_os_error(libc::EPERM);
+        let told = format!("and the read of its child's thread ID failed: {eperm}");
+        assert!(
+            matches!(&refused, Err((io::ErrorKind::PermissionDenied, text)) if text.ends_with(&told)),
+            "a launch whose first poll is refused returned {refused:?}"
+        );
+        assert!(took < bound, "the launch returned after {took:?}");
+        assert_eq!(
+            (signals_sent(), unreaped()),
+            (before.1 + 1, before.2),
+            "the launch sent the child that reported other than one `SIGKILL`, or kept it"
+        );
+        let reads = reads.load(Ordering::SeqCst);
+        assert!(
+            reads >= 2,
+            "premise: the launch's first read finds the report empty: {reads} reads"
+        );
+        assert!(childless(), "the launch left the child it killed unreaped");
+        drop(hold);
+        assert_eq!(open_descriptors(), before.0);
+    });
+}
+
 /// The listener holds the child's `execve` and returns `forged` from the
 /// calling thread's second `ppoll`, with `revents` unwritten.
 fn forged_report_poll(id: &'static str, forged: i64, told: fn(&str) -> bool) {
