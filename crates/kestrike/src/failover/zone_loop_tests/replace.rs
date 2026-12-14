@@ -5192,7 +5192,7 @@ fn a_flip_another_reconciler_committed_is_not_reported_as_this_step_s() {
 
 /// Arms an uncommitted timeout for the loop's next store write to `key`; the loop keeps running after it. With
 /// `after`, the timeout is armed only once the loop has written that key in the same tick.
-fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
+pub(super) fn fail_next_write_to(cell: &Cell, key: Key, after: Option<Key>) {
     let faults = cell.faults.clone();
     let arm = move || {
         let mut faults = faults.borrow_mut();

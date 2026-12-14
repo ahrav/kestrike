@@ -26,10 +26,12 @@
 //!   create of a later attempt waits `backoff_us(create_backoff_us, create_backoff_max_us, failures - 1)` over the
 //!   request's failed creates. `failures` counts an attempt once where a call of it got a `Failed` create or a
 //!   confirming empty settling read, also where the raise write behind that answer commits with its reply lost.
+//!   A later call of a counted attempt that returns a volume leaves the count as it stands.
 //!   A create spends one write and one call of the tick's budget. The create step spends neither and raises
 //!   `Reason::Step` with `ReconcileError::Layout` for a layout `plan::unissuable` refuses. Its refusals include
 //!   the one `Provider::admits` gives an open receipt's layout, which the loop keeps in `Unissued` ahead of the
-//!   actuation's first step (`ZoneLoop::keep_refusals`).
+//!   actuation's first step (`ZoneLoop::keep_refusals`) and asks again on each actuation. A refusal the provider
+//!   no longer gives stands through that actuation's steps, and the next survey's plan counts the receipt's unit.
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   `Reconciler::create_attempt` returns `Stale` before the provider call once the shard record holds the receipt's
 //!   generation. The receipt keeps the issued token for the operator to settle.
@@ -620,19 +622,34 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Unissued` for the receipt's request and attempt. `ZoneLoop::actuate` calls it ahead of its first step, so
     /// the call's budget rules and the create step read the refusal through `plan::unissuable`, and so does the next
     /// survey's plan, which gives the receipt its step with no unit of `replacements_inflight_max`.
-    pub(super) fn keep_refusals(&mut self, view: &ZoneView, provider: &impl Provider) {
-        for shard in view.shards.iter().map(|held| held.shard) {
-            let Some(receipt) = records(view, shard).and_then(pending) else {
+    /// It returns each shard whose kept refusal the provider now admits, which `actuate` drops behind its steps.
+    pub(super) fn keep_refusals(
+        &mut self,
+        view: &ZoneView,
+        provider: &impl Provider,
+    ) -> Vec<Shard> {
+        let mut admitted = Vec::new();
+        for held in &view.shards {
+            let records = held.records.as_ref().ok().and_then(Option::as_ref);
+            let Some(receipt) = records.and_then(pending) else {
                 continue;
             };
-            let kept = self.unissued.get(&shard);
-            if receipt.held || receipt.phase != Phase::Open || unissuable(receipt, kept).is_some() {
+            let shard = held.shard;
+            let created = receipt.layout.check_created();
+            if receipt.held || receipt.phase != Phase::Open || created.is_err() {
                 continue;
             }
-            if let Err(refusal) = provider.admits(&receipt.layout) {
-                (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+            match provider.admits(&receipt.layout) {
+                Err(refusal) => {
+                    (self.unissued).insert(shard, (receipt.request, receipt.attempt, refusal));
+                }
+                Ok(()) if unissuable(receipt, self.unissued.get(&shard)).is_some() => {
+                    admitted.push(shard);
+                }
+                Ok(()) => {}
             }
         }
+        admitted
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds

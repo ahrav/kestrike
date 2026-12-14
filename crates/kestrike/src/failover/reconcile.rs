@@ -611,7 +611,8 @@ pub enum ReconcileError {
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
     /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue, or the layout of the
     /// volume record that step 2 or step 4 of [`Reconciler::create_replacement`] yields, whose volume the receipt
-    /// then records. The same layout refuses again.
+    /// then records. The layout checks refuse the same layout again, and [`Provider::admits`] does while the
+    /// provider's configuration stands.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -1599,6 +1600,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// 6. After step 2 or step 4 yields a volume record, `create_replacement` passes the record's layout, the
     ///    receipt's layout that step 4 recorded, to [`Provider::admits`]. On refusal, `create_replacement` returns
     ///    [`ReconcileError::Layout`], and the receipt keeps the volume it records, which the caller reads there.
+    ///    The answer follows the provider's configuration at the call: a volume whose listing row holds its layout
+    ///    (LAYOUT-LISTED) reads refused while that configuration refuses the layout, and a volume settled under a
+    ///    configuration that refused its layout passes step 6 if [`Provider::admits`] admits that layout on a
+    ///    later call.
     ///
     /// A `Failed` create opens the next attempt, held while `others` other volumes of the AZ are impaired or lost and
     /// the receipt is unreleased. A [`Provider::settle`] that returns `Ok(None)` opens the next attempt the same
@@ -1647,6 +1652,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// receipt retains its token for settlement by [`Reconciler::create_replacement`]. When the shard record reaches
     /// that generation while the provider call is in flight, `create_attempt` records the returned volume in the
     /// receipt and returns [`ReconcileError::Stale`], as step 5 of [`Reconciler::create_replacement`] states.
+    /// `create_attempt` returns the volume record from step 2 or step 4 whether or not [`Provider::admits`]
+    /// admits its layout, and the zone loop judges the volume by its row of the zone listing (LAYOUT-LISTED).
     ///
     /// # Errors
     ///

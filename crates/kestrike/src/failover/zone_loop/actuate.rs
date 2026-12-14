@@ -28,7 +28,12 @@
 //!   with `Budget` otherwise. The census keeps some of these entries for good, and their release then waits on
 //!   every tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
-//!   available and proceeds even at zero.
+//!   available and proceeds even at zero. A `Replace` step that `ZoneLoop::free` admits runs on a tick whose write
+//!   and call budgets are spent: one whose effect is the correlated hold, one that raises a layout or attempt
+//!   alarm ahead of its create's spend, one whose created volume's row refuses its layout (LAYOUT-LISTED in
+//!   `zone_loop::replace`), and one whose created volume's row shows a mismatch that retires, which keeps the
+//!   rejection in memory and waits `Budget` for the retirement's write (VERIFY-BEFORE-NAMING in
+//!   `zone_loop::replace`). Each write and call of such a step checks its budget.
 //! - WRITE-YIELD: a write step that was charged a write and did not advance is tried; a create step that raises its
 //!   alarm ahead of its spend is charged none. In a call whose plan holds
 //!   more write steps than `writes_per_tick`, a shard that holds a tried write step yields from its first such
@@ -417,6 +422,19 @@ fn refused_listing(view: &ZoneView, shard: Shard) -> bool {
     receipt.is_some_and(|receipt| matches!(listed_layout(receipt, view), Some(Err(_))))
 }
 
+/// Whether `shard`'s pending, unheld receipt records a created volume whose survey row shows a mismatch that
+/// retires (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Its replace step runs on a tick whose budgets are
+/// spent, so the loop keeps the rejection in memory; the retirement's write checks the write budget itself.
+fn retiring_row(view: &ZoneView, shard: Shard) -> bool {
+    let Some(held) = records(view, shard) else {
+        return false;
+    };
+    let receipt = pending(held).filter(|receipt| !receipt.held);
+    let made = receipt.and_then(|receipt| receipt.phase.volume());
+    let checked = made.and_then(|made| row_check(view, held, made));
+    checked.is_some_and(|checked| checked.is_err_and(|mismatch| mismatch.retires()))
+}
+
 /// Write-yield tracking uses the key to match a planned step to a charged attempt from an earlier tick.
 fn tried_key(step: Step) -> Step {
     match step {
@@ -801,7 +819,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
         let steps = &survey.plan().steps;
-        self.keep_refusals(view, &*effects);
+        let admitted = self.keep_refusals(view, &*effects);
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         let listed = (&self.volumes, self.ticks);
         // An incomplete survey preserves every mark in `self.tried` for the affected shard.
@@ -910,6 +928,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
+        // A kept refusal the provider no longer gives stands through this call's steps, since the plan gave the
+        // receipt's step no unit of `replacements_inflight_max`.
+        for shard in admitted {
+            self.unissued.remove(&shard);
+        }
         self.deploy(survey, now_us, effects);
         // END-BINDS: an `End` the plan refused reports alone. It names the host of a stuck entry whose end has no
         // instance to bind; no step ran for it, so it took no write and stops no step of its shard.
@@ -959,6 +982,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         records(view, shard).is_some_and(hold_due)
             || self.alarms(view, shard)
             || refused_listing(view, shard)
+            || retiring_row(view, shard)
     }
 
     /// Whether `step` keeps one call of the tick from the `Attach` and `Detach` steps. Only a ranked `Replace` step
@@ -1007,9 +1031,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     .is_some_and(|host| replace::admits(view, &held.record, host).is_none());
                 let available = self.volumes.health(made, self.ticks) == Some(Health::Available);
                 let requests = held.record.spare.is_none() && !self.rejected.contains_key(&made);
-                let missing = row_check(view, held, made)
-                    .is_none_or(|checked| checked.is_err_and(|mismatch| !mismatch.retires()));
-                admitted && available && live && requests && missing
+                let row_sends = || match row_check(view, held, made) {
+                    None => true,
+                    Some(Ok(())) => false,
+                    Some(Err(mismatch)) => !mismatch.retires(),
+                };
+                admitted && available && live && requests && row_sends()
             }
         }
     }
