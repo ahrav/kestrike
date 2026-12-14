@@ -13,6 +13,8 @@
 # `build` installs under PREFIX alone, so a `--prefix` or `--libdir` among the
 # CONFIGURE_OPTIONs is refused, and PREFIX starts absent or empty, so the
 # lineage measures this build's archives alone.
+# `build` lists an existing PREFIX before it clones, and refuses one whose
+# listing fails or shows an entry.
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
@@ -239,7 +241,7 @@ record() (
 )
 
 build() (
-  local prefix=$1 tree spdk dpdk option platform variable variables=()
+  local prefix=$1 entries tree spdk dpdk option platform variable variables=()
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -248,8 +250,13 @@ build() (
     esac
   done
   # measure hashes every archive under PREFIX/lib, so the lineage describes this build alone when PREFIX starts empty.
-  [ ! -e "$prefix" ] || [ -z "$(ls -A "$prefix")" ] \
-    || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
+  # `build` can infer that PREFIX is empty from an empty listing only when `ls` succeeds. `ls -q` writes a line feed
+  # of a name as `?`, so a name made of line feeds survives the command substitution.
+  if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+    entries=$(ls -Aq -- "$prefix" 2>&1) \
+      || die "$prefix cannot be listed (${entries:-ls exited $?}); the controlled build installs into a PREFIX it lists as empty"
+    [ -z "$entries" ] || die "$prefix is occupied; the controlled build installs into an empty PREFIX"
+  fi
   platform=$(dpdk_platform)
   for variable in "${MAKE_VARIABLES[@]}"; do
     [[ -z $platform || $variable != DPDKBUILD_FLAGS=* ]] || variable+=" $platform"

@@ -936,6 +936,125 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// What `native/install.sh build` finds when it lists a PREFIX.
+enum Listing {
+    /// An empty listing: the build proceeds to `git clone`.
+    Empty,
+    /// A listing with an entry: the build stops and reports PREFIX as occupied.
+    Entry,
+    /// On `ls` failure, the build stops and reports PREFIX with this error text.
+    Failed(&'static str),
+}
+
+/// `measure` hashes every archive under `PREFIX/lib`, so an empty starting PREFIX keeps earlier installs'
+/// archives out of this build's lineage.
+/// `native/install.sh build` reaches `git clone` with a PREFIX that is absent, an empty directory or a link
+/// to an empty directory.
+/// Before `git clone` the build refuses as occupied a PREFIX that holds a hidden entry alone or an entry
+/// whose name is one line feed, and a link to an absent target.
+/// The build reports the PREFIX path and the `ls` error for a self-referential link.
+/// If mode 0300 prevents `ls` from reading PREFIX, the build reports the permission error.
+/// If `ls` reads the mode 0300 PREFIX, as under root, it lists `lib` and the build reports PREFIX as occupied.
+#[test]
+fn the_build_clones_into_an_absent_or_empty_prefix_and_refuses_an_entry_or_a_failed_listing() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = crate::generators_tests::scratch("install-prefix");
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    executable(&stub, "git", "touch \"$(dirname \"$0\")/cloned\"\nexit 1\n");
+    let cloned = stub.join("cloned");
+    std::fs::create_dir(root.join("empty")).unwrap();
+    symlink("empty", root.join("link-to-empty")).unwrap();
+    std::fs::create_dir(root.join("hidden-entry")).unwrap();
+    std::fs::write(root.join("hidden-entry/.keep"), "").unwrap();
+    std::fs::create_dir(root.join("line-feed-name")).unwrap();
+    std::fs::write(root.join("line-feed-name").join("\n"), "").unwrap();
+    symlink("nowhere", root.join("link-to-nothing")).unwrap();
+    symlink("link-to-itself", root.join("link-to-itself")).unwrap();
+    let closed = root.join("mode-0300");
+    std::fs::create_dir_all(closed.join("lib")).unwrap();
+    std::fs::write(closed.join("lib/librte_net_stale.a"), "!<arch>\n").unwrap();
+    let path = std::format!("{}:{}", stub.display(), std::env::var("PATH").unwrap());
+    // The stub's `git clone` fails, so a build that reaches it exits nonzero as a refused build does.
+    let built = |prefix: &Path| {
+        let output = Command::new("bash")
+            .arg(script())
+            .arg("build")
+            .arg(prefix)
+            .env("PATH", &path)
+            // The rows name the errors of `ls` as the C locale words them.
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let reached = read_if_present(&cloned).is_some();
+        if reached {
+            std::fs::remove_file(&cloned).unwrap();
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{}: {stderr}", prefix.display());
+        (reached, stderr)
+    };
+    let judged = |prefix: &Path, listing: Listing, (reached, stderr): (bool, String)| {
+        let prefix = prefix.display();
+        let refusal = match listing {
+            Listing::Empty => {
+                assert!(reached, "{prefix}: {stderr}");
+                assert!(!stderr.contains("install.sh:"), "{prefix}: {stderr}");
+                return;
+            }
+            Listing::Entry => std::vec![std::format!(
+                "install.sh: {prefix} is occupied; the controlled build installs into an empty PREFIX"
+            )],
+            Listing::Failed(error) => std::vec![
+                std::format!("install.sh: {prefix} cannot be listed (ls: "),
+                std::format!(
+                    ": {error}); the controlled build installs into a PREFIX it lists as empty"
+                ),
+            ],
+        };
+        assert!(!reached, "{prefix}: the refused build reached git clone");
+        for part in refusal {
+            assert!(stderr.contains(&part), "{prefix}: {stderr}");
+        }
+    };
+    for (name, listing) in [
+        ("absent", Listing::Empty),
+        ("empty", Listing::Empty),
+        ("link-to-empty", Listing::Empty),
+        ("hidden-entry", Listing::Entry),
+        ("line-feed-name", Listing::Entry),
+        ("link-to-nothing", Listing::Entry),
+        (
+            "link-to-itself",
+            Listing::Failed("Too many levels of symbolic links"),
+        ),
+    ] {
+        let prefix = root.join(name);
+        judged(&prefix, listing, built(&prefix));
+    }
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o300)).unwrap();
+    let listing = match std::fs::read_dir(&closed) {
+        Ok(_) => Listing::Entry,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            Listing::Failed("Permission denied")
+        }
+        Err(error) => std::panic!("{}: {error}", closed.display()),
+    };
+    let build = built(&closed);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    judged(&closed, listing, build);
+    let kept: Vec<_> = std::fs::read_dir(&closed)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(kept, ["lib"]);
+    assert_eq!(
+        std::fs::read_to_string(closed.join("lib/librte_net_stale.a")).unwrap(),
+        "!<arch>\n"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// `native/install.sh record` checks the controlled build's `build.txt` for exactly one nonempty `Source`
 /// line, the line `select::lineage` requires once, and holds an install to the include-root rule its
 /// readers apply (`select::include_root`, `scripts/rust-lane.sh`): the flags open with `-I<includedir>`
